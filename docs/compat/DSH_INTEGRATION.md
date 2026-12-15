@@ -170,5 +170,7 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
 - Build runtime 的 workspace 在 `~/.ametrine/build/workspaces/<id>`，不指向用户主目录。
 - 网关 token 与控制桥 token 都是每进程随机值，不落库、不进日志。
 - 控制桥只绑 127.0.0.1；Ametrine API 侧再做一次管理员/所有权校验。
+- dsh 子进程不继承 Ametrine 的数据库口令、加密主密钥与 Provider API Key；
+  `sanitized_env()` 会剔除 `PROVIDER_KEY_ENCRYPTION_KEY`、`POSTGRE*`、`*_API_KEY` 等。
 - 插件安装可执行构建脚本，属于高风险动作：Plugin Studio 必须二次确认，并保留 profile 快照与审计。
 - 远端模式下 Provider 密钥只在 Ametrine 进程内解密；dsh 永远只看到本地网关地址和短期 token。

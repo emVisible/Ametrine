@@ -29,7 +29,7 @@ from src.middleware.logger import config_logger
 from src.models import (PluginAudit, ProfileSnapshot, User)
 
 from . import lock
-from .dsh import EngineSupervisor, get_supervisor
+from .dsh import EngineSupervisor, get_supervisor, sanitized_env
 from .service import reason_of
 
 PROFILE_FILES = (
@@ -94,7 +94,7 @@ class ControlRuntime:
         info.unlink(missing_ok=True)
         self.token = secrets.token_urlsafe(32)
         self.port = 0
-        env = os.environ.copy()
+        env = sanitized_env()
         env["DSH_HOME"] = str(lock.home())
         env["AMETRINE_CONTROL_INFO"] = str(info)
         env["AMETRINE_CONTROL_TOKEN"] = self.token
@@ -347,7 +347,7 @@ async def rollback_profile(
             "install",
             "--frozen-lockfile",
             cwd=str(pdir),
-            env={**os.environ, "CI": "1"},
+            env={**sanitized_env(), "CI": "1"},
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )

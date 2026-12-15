@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from src.build import lock
+from src.build.dsh import sanitized_env
 from src.build.gateway import (_flatten_tool_history, _normalize_messages,
                                _upstream_payload)
 from src.build.service import _scan_workspace
@@ -93,3 +94,15 @@ def test_scan_workspace_records_relative_files(tmp_path: Path):
     assert found["src/main.py"]["kind"] == "code"
     assert found["README.md"]["kind"] == "markdown"
     assert len(found["README.md"]["sha256"]) == 64
+
+
+def test_sanitized_env_strips_provider_and_db_secrets(monkeypatch):
+    monkeypatch.setenv("PROVIDER_KEY_ENCRYPTION_KEY", "secret")
+    monkeypatch.setenv("POSTGRE_ADDR", "postgresql://x")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-x")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    env = sanitized_env()
+    assert "PROVIDER_KEY_ENCRYPTION_KEY" not in env
+    assert "POSTGRE_ADDR" not in env
+    assert "OPENAI_API_KEY" not in env
+    assert env["PATH"] == "/usr/bin"

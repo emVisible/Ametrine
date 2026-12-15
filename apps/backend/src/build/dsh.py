@@ -45,6 +45,38 @@ def _session_uuid(value: UUID | str) -> UUID:
     return value if isinstance(value, UUID) else UUID(str(value))
 
 
+_SENSITIVE_ENV = {
+    "PROVIDER_KEY_ENCRYPTION_KEY",
+    "SECRET_KEY",
+    "POSTGRE_ADDR",
+    "POSTGRE_LOG",
+    "REDIS_PASSWORD",
+    "XINFERENCE_ADMIN_USER",
+    "XINFERENCE_ADMIN_PASSWORD",
+    "XINFERENCE_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GOOGLE_API_KEY",
+    "GEMINI_API_KEY",
+    "DEEPSEEK_API_KEY",
+}
+
+
+def sanitized_env() -> dict[str, str]:
+    """dsh 子进程不该继承 Ametrine 的数据库/Provider 密钥。
+
+    dsh 的模型调用只走本地网关；它需要的是 PATH/HOME/代理与 git 凭据助手。
+    Provider key、加密主密钥、PostgreSQL/Redis 口令一律剔除，避免插件构建脚本
+    或 agent shell 从环境里读到它们。
+    """
+    env = os.environ.copy()
+    for key in list(env):
+        upper = key.upper()
+        if key in _SENSITIVE_ENV or upper.endswith("_API_KEY") or upper.startswith("POSTGRE"):
+            env.pop(key, None)
+    return env
+
+
 @dataclass
 class RuntimeEntry:
     session_id: str
@@ -323,7 +355,7 @@ class EngineSupervisor:
     # ── profile 与状态 ──────────────────────────────────────────────────
 
     async def _run_dsh(self, *args: str, timeout: float = 180.0) -> tuple[int, str, str]:
-        env = os.environ.copy()
+        env = sanitized_env()
         env["DSH_HOME"] = str(lock.home())
         proc = await asyncio.create_subprocess_exec(
             str(lock.runtime_bin()),
@@ -486,7 +518,7 @@ class EngineSupervisor:
         return path
 
     def _runtime_env(self, grant: GatewayGrant, control_info: Path | None, control_token: str | None) -> dict[str, str]:
-        env = os.environ.copy()
+        env = sanitized_env()
         env["DSH_HOME"] = str(lock.home())
         env["AMETRINE_BUILD_TOKEN"] = grant.token
         env["AMETRINE_GATEWAY_URL"] = lock.gateway_base()
