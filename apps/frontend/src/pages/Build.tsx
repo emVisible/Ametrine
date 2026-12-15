@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -7,20 +7,18 @@ import {
   type BuildInteraction,
 } from "../api/build";
 import {
+  Composer,
   EmptyState,
-  ErrorState,
-  Loading,
-  PageHeader,
-  Panel,
-  StatusBadge,
-  TextArea,
-} from "../components/ui";
-import Markdown from "../components/Markdown";
+  ErrorNotice,
+  MessageList,
+  type ChatMessage,
+} from "../components/chat";
+import { ErrorState, Loading, Modal, StatusBadge } from "../components/ui";
+import { InferenceModeBar } from "../components/InferenceModeBadge";
 import PluginStudio from "../components/build/PluginStudio";
-import { LayersIcon, RefreshIcon, StopIcon, WarningIcon } from "../components/icons";
+import { LayersIcon, RefreshIcon, WarningIcon } from "../components/icons";
 import { useCurrentUser } from "../hooks/useAuth";
 import { useI18n } from "../i18n/context";
-
 
 function statusLabelKey(status: string): "build.idle" | "build.running" | "build.waiting" | "build.failed" {
   if (status === "idle") return "build.idle";
@@ -85,6 +83,39 @@ function interactionQuestionText(interaction: BuildInteraction): string {
   return JSON.stringify(interaction.payload?.raw ?? interaction.payload, null, 2).slice(0, 800);
 }
 
+function ToolCallBody({ event }: { event: BuildEvent }) {
+  return (
+    <details className="rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-3 py-2 text-[11px]">
+      <summary className="cursor-pointer text-ink-muted">
+        {String(event.data.name ?? "tool")}
+      </summary>
+      <pre className="mt-1.5 overflow-x-auto whitespace-pre-wrap break-all font-mono text-[10px] text-ink-subtle">
+        {String(event.data.arguments ?? "")}
+      </pre>
+    </details>
+  );
+}
+
+function ToolResultBody({ event }: { event: BuildEvent }) {
+  const text = eventText(event);
+  return (
+    <details className="rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-3 py-2 text-[11px]">
+      <summary className="cursor-pointer text-ink-muted">{text.slice(0, 120) || "…"}</summary>
+      <pre className="mt-1.5 max-h-72 overflow-auto whitespace-pre-wrap break-all font-mono text-[10px] text-ink-subtle">
+        {text.slice(0, 12000)}
+      </pre>
+    </details>
+  );
+}
+
+function ErrorBody({ message }: { message: string }) {
+  return (
+    <div className="rounded-[--radius-md] border border-danger-border bg-danger-soft px-3 py-2 text-[--text-sm] text-danger">
+      {message}
+    </div>
+  );
+}
+
 function InteractionCard({
   interaction,
   onRespond,
@@ -99,7 +130,7 @@ function InteractionCard({
   const [answers, setAnswers] = useState<Record<string, { selected: string[]; custom?: string }>>({});
   if (interaction.kind === "approval") {
     return (
-      <div className="rounded-[--radius-md] border border-amber-300/60 bg-amber-50/70 px-3 py-2.5 dark:border-amber-500/30 dark:bg-amber-950/20">
+      <div className="rounded-[--radius-lg] border border-amber-300/60 bg-amber-50/70 px-3.5 py-2.5 dark:border-amber-500/30 dark:bg-amber-950/20">
         <div className="flex items-center gap-2">
           <WarningIcon className="h-4 w-4 text-amber-600 dark:text-amber-400" />
           <span className="text-[--text-sm] font-medium text-ink">{t("build.approvalTitle")}</span>
@@ -154,7 +185,7 @@ function InteractionCard({
       }),
     });
   return (
-    <div className="rounded-[--radius-md] border border-line bg-surface-sunken px-3 py-2.5">
+    <div className="rounded-[--radius-lg] border border-line bg-surface-sunken px-3.5 py-2.5">
       <div className="text-[--text-sm] font-medium text-ink">{t("build.questionTitle")}</div>
       <div className="mt-2 space-y-2">
         {questions.map((question, index) => {
@@ -234,7 +265,7 @@ export default function BuildPage() {
   const { data: user } = useCurrentUser();
   const [input, setInput] = useState("");
   const [respondingId, setRespondingId] = useState<string | null>(null);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const [artifactsOpen, setArtifactsOpen] = useState(false);
   const isPlugins = location.pathname === "/build/plugins";
 
   const status = useQuery({
@@ -308,277 +339,226 @@ export default function BuildPage() {
 
   const events = useMemo(() => detail.data?.events ?? [], [detail.data]);
   const pending = (detail.data?.interactions ?? []).filter((item) => item.status === "pending");
+  const activeSession = detail.data?.session;
+  const artifacts = detail.data?.artifacts ?? [];
+  const runs = detail.data?.runs ?? [];
+  const ready = status.data?.ready !== false;
+  const busy = activeSession?.status === "running" || activeSession?.status === "waiting";
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [events.length, pending.length]);
-
-  const timeline = useMemo(() => {
-    const items: { key: string; body: ReactNode }[] = [];
+  const transcript = useMemo<ChatMessage[]>(() => {
+    const messages: ChatMessage[] = [];
     for (const event of events) {
       if (event.type === "ametrine/prompt") {
-        items.push({
-          key: `e${event.seq}`,
-          body: (
-            <div key={event.seq} className="flex justify-end">
-              <div className="max-w-[85%] whitespace-pre-wrap rounded-[--radius-md] bg-accent px-3 py-2 text-[--text-sm] text-accent-contrast">
-                {eventText(event)}
-              </div>
-            </div>
-          ),
-        });
+        messages.push({ role: "user", content: eventText(event) });
       } else if (event.type === "assistant/message") {
         const text = eventText(event);
         if (!text.trim()) continue;
-        items.push({
-          key: `e${event.seq}`,
-          body: (
-            <div key={event.seq} className="max-w-full rounded-[--radius-md] border border-line-subtle bg-surface px-3 py-2 text-[--text-sm]">
-              <Markdown content={text} />
-            </div>
-          ),
+        const reasoning = typeof event.data.reasoning === "string" ? event.data.reasoning : "";
+        messages.push({
+          role: "assistant",
+          content: text,
+          footer: reasoning ? (
+            <details className="mt-2 rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-3 py-2 text-[11px] text-ink-muted">
+              <summary className="cursor-pointer">{t("build.reasoning")}</summary>
+              <pre className="mt-1.5 whitespace-pre-wrap break-words font-sans text-[11px] text-ink-subtle">
+                {reasoning}
+              </pre>
+            </details>
+          ) : undefined,
         });
       } else if (event.type === "tool/call") {
-        items.push({
-          key: `e${event.seq}`,
-          body: (
-            <details key={event.seq} className="rounded-[--radius-sm] border border-line-subtle bg-surface-sunken px-2.5 py-1.5 text-[11px]">
-              <summary className="cursor-pointer text-ink-muted">
-                {t("build.toolCall")} · {String(event.data.name ?? "tool")}
-              </summary>
-              <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-all font-mono text-[10px] text-ink-subtle">
-                {String(event.data.arguments ?? "")}
-              </pre>
-            </details>
-          ),
+        messages.push({
+          role: "assistant",
+          content: "",
+          label: `${t("build.toolCall")} · ${String(event.data.name ?? "tool")}`,
+          body: <ToolCallBody event={event} />,
         });
       } else if (event.type === "tool/result") {
-        const text = eventText(event);
-        if (!text.trim()) continue;
-        items.push({
-          key: `e${event.seq}`,
-          body: (
-            <details key={event.seq} className="rounded-[--radius-sm] border border-line-subtle bg-surface-sunken px-2.5 py-1.5 text-[11px]">
-              <summary className="cursor-pointer text-ink-muted">{t("build.toolResult")}</summary>
-              <pre className="mt-1 max-h-52 overflow-auto whitespace-pre-wrap break-all font-mono text-[10px] text-ink-subtle">
-                {text.slice(0, 8000)}
-              </pre>
-            </details>
-          ),
+        if (!eventText(event).trim()) continue;
+        messages.push({
+          role: "assistant",
+          content: "",
+          label: t("build.toolResult"),
+          body: <ToolResultBody event={event} />,
         });
       } else {
         const error = errorOf(event);
         if (error) {
-          items.push({
-            key: `e${event.seq}`,
-            body: (
-              <div key={event.seq} className="rounded-[--radius-sm] border border-red-300/60 bg-red-50/60 px-2.5 py-1.5 text-[11px] text-red-700 dark:border-red-500/30 dark:bg-red-950/20 dark:text-red-300">
-                {error}
-              </div>
-            ),
+          messages.push({
+            role: "assistant",
+            content: "",
+            label: t("build.failed"),
+            body: <ErrorBody message={error} />,
           });
         }
       }
     }
-    return items;
+    return messages;
   }, [events, t]);
 
   if (isPlugins) {
     return <PluginStudio />;
   }
 
-  const ready = status.data?.ready !== false;
-  const activeSession = detail.data?.session;
-
-  return (
-    <div className="flex h-full flex-col">
-      <div className="mx-auto w-full max-w-[86rem] px-4 pt-5 md:px-8">
-        <PageHeader
-          title={t("build.title")}
-          description={t("build.desc")}
-          actions={
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                className="a-btn a-btn-primary lg:hidden"
-                disabled={create.isPending}
-                onClick={() => create.mutate("build")}
-              >
-                + {t("build.newSession")}
-              </button>
-              <button
-                type="button"
-                className="a-btn a-btn-ghost lg:hidden"
-                disabled={create.isPending}
-                onClick={() => create.mutate("creator")}
-              >
-                {t("build.creator")}
-              </button>
-              {user?.permissions?.includes("admin") && (
-                <Link to="/build/plugins" className="a-btn a-btn-ghost">
-                  {t("build.pluginsLink")}
-                </Link>
-              )}
-              {status.data && (
-                <StatusBadge tone={ready ? "success" : "warning"} dot>
-                  {ready ? `${status.data.version}` : t("build.runtimeMissing")}
-                </StatusBadge>
-              )}
-            </div>
-          }
-        />
-      </div>
-
+  const banner = (
+    <div className="space-y-2">
       {!ready && (
-        <div className="mx-auto mb-3 w-full max-w-[86rem] px-4 md:px-8">
-          <div className="flex flex-wrap items-center gap-3 rounded-[--radius-md] border border-amber-300/60 bg-amber-50/60 px-3 py-2 text-[11px] text-ink-muted dark:border-amber-500/30 dark:bg-amber-950/20">
-            <WarningIcon className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-            <span className="min-w-0 flex-1">
-              {status.data?.profile_error || t("build.runtimeMissing")}
-              {status.data?.llm_bound === false ? " · llm 未绑定" : ""}
-            </span>
-            {user?.permissions?.includes("admin") && (
-              <button
-                type="button"
-                className="a-btn a-btn-primary !py-1 text-[11px]"
-                disabled={bootstrap.isPending}
-                onClick={() => bootstrap.mutate()}
-              >
-                {t("build.bootstrap")}
-              </button>
-            )}
-          </div>
+        <div className="flex flex-wrap items-center gap-2 rounded-[--radius-lg] border border-amber-300/60 bg-amber-50/60 px-3 py-2 text-[11px] text-ink-muted dark:border-amber-500/30 dark:bg-amber-950/20">
+          <WarningIcon className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span className="min-w-0 flex-1">
+            {status.data?.profile_error || t("build.runtimeMissing")}
+            {status.data?.llm_bound === false ? " · llm 未绑定" : ""}
+          </span>
+          {user?.permissions?.includes("admin") && (
+            <button
+              type="button"
+              className="a-btn a-btn-primary !py-1 text-[11px]"
+              disabled={bootstrap.isPending}
+              onClick={() => bootstrap.mutate()}
+            >
+              {t("build.bootstrap")}
+            </button>
+          )}
         </div>
       )}
+      {send.isError && <ErrorNotice message={(send.error as Error).message} />}
+      {respond.isError && <ErrorNotice message={(respond.error as Error).message} />}
+      {pending.map((interaction) => (
+        <InteractionCard
+          key={interaction.id}
+          interaction={interaction}
+          busy={respondingId === interaction.id}
+          onRespond={(response) => respond.mutate({ interaction, response })}
+        />
+      ))}
+    </div>
+  );
+  const hasBanner = !ready || send.isError || respond.isError || pending.length > 0;
 
-      <div className="mx-auto flex min-h-0 w-full max-w-[86rem] flex-1 gap-3 px-4 pb-4 md:px-8">
-        <section className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-[--radius-md] border border-line-subtle bg-surface">
-          {!sessionId ? (
-            <EmptyState
-              icon={LayersIcon}
-              title={t("build.emptyTitle")}
-              description={t("build.emptyDesc")}
-              action={
-                <button type="button" className="a-btn a-btn-primary" onClick={() => create.mutate("build")}>
-                  {t("build.newSession")}
-                </button>
-              }
-            />
-          ) : detail.isLoading ? (
-            <Loading />
-          ) : detail.isError ? (
-            <ErrorState error={detail.error} onRetry={() => detail.refetch()} />
-          ) : (
-            <>
-              <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line-subtle bg-surface-sunken px-3 py-2">
-                <span className="truncate text-[--text-sm] font-medium text-ink">
-                  {activeSession?.title}
+  const empty = !sessionId ? (
+    <EmptyState
+      icon={LayersIcon}
+      title={t("build.emptyTitle")}
+      description={t("build.emptyDesc")}
+      aside={
+        <div className="flex flex-wrap justify-center gap-2">
+          <button
+            type="button"
+            className="a-btn a-btn-primary"
+            disabled={create.isPending}
+            onClick={() => create.mutate("build")}
+          >
+            {t("build.newSession")}
+          </button>
+          <button
+            type="button"
+            className="a-btn a-btn-ghost"
+            disabled={create.isPending}
+            onClick={() => create.mutate("creator")}
+          >
+            {t("build.creator")}
+          </button>
+        </div>
+      }
+    />
+  ) : detail.isLoading ? (
+    <Loading />
+  ) : detail.isError ? (
+    <ErrorState error={detail.error} onRetry={() => detail.refetch()} />
+  ) : (
+    <EmptyState
+      icon={LayersIcon}
+      title={t("build.noEvents")}
+      description={t("build.emptyDesc")}
+    />
+  );
+
+  return (
+    <div className="flex h-full flex-col bg-canvas">
+      <InferenceModeBar />
+      <MessageList messages={transcript} empty={empty} banner={hasBanner ? banner : undefined} />
+      <Composer
+        value={input}
+        onChange={setInput}
+        onSubmit={() => send.mutate(input.trim())}
+        onStop={busy ? () => cancel.mutate() : undefined}
+        busy={!!busy}
+        disabled={!activeSession}
+        placeholder={activeSession ? t("build.composerPlaceholder") : t("build.needSession")}
+        context={
+          <>
+            {activeSession && (
+              <>
+                <StatusBadge tone={statusTone(activeSession.status)} dot>
+                  {t(statusLabelKey(activeSession.status))}
+                </StatusBadge>
+                <span className="max-w-[18rem] truncate text-[11px] text-ink-subtle">
+                  {activeSession.title}
                 </span>
-                {activeSession && (
-                  <StatusBadge tone={statusTone(activeSession.status)} dot>
-                    {t(statusLabelKey(activeSession.status))}
-                  </StatusBadge>
-                )}
-                <span className="ml-auto flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    className="a-btn a-btn-ghost !px-1.5 !py-1"
-                    title={t("build.events")}
-                    onClick={() => detail.refetch()}
-                  >
-                    <RefreshIcon className="h-3.5 w-3.5" />
-                  </button>
-                  {(activeSession?.status === "running" || activeSession?.status === "waiting") && (
-                    <button
-                      type="button"
-                      className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
-                      disabled={cancel.isPending}
-                      onClick={() => cancel.mutate()}
-                    >
-                      <StopIcon className="mr-1 h-3 w-3" />
-                      {t("build.cancel")}
-                    </button>
-                  )}
-                </span>
-              </header>
-
-              <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-3">
-                {timeline.length === 0 && pending.length === 0 ? (
-                  <p className="py-8 text-center text-[11px] text-ink-subtle">{t("build.noEvents")}</p>
-                ) : (
-                  timeline.map((item) => item.body)
-                )}
-                {pending.map((interaction) => (
-                  <InteractionCard
-                    key={interaction.id}
-                    interaction={interaction}
-                    busy={respondingId === interaction.id}
-                    onRespond={(response) => respond.mutate({ interaction, response })}
-                  />
-                ))}
-                <div ref={bottomRef} />
-              </div>
-
-              <div className="border-t border-line-subtle p-2.5">
-                {send.isError && (
-                  <p className="mb-1.5 text-[11px] text-danger">
-                    {(send.error as Error).message}
-                  </p>
-                )}
-                <TextArea
-                  value={input}
-                  onChange={(event) => setInput(event.target.value)}
-                  placeholder={t("build.composerPlaceholder")}
-                  rows={2}
-                  className="resize-none"
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.shiftKey && input.trim() && !send.isPending) {
-                      event.preventDefault();
-                      send.mutate(input.trim());
-                    }
-                  }}
-                />
-                <div className="mt-1.5 flex justify-end">
-                  <button
-                    type="button"
-                    className="a-btn a-btn-primary"
-                    disabled={!input.trim() || send.isPending || activeSession?.status === "running"}
-                    onClick={() => send.mutate(input.trim())}
-                  >
-                    {t("build.send")}
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
-        </section>
-
-        <aside className="hidden w-72 shrink-0 flex-col gap-2 overflow-y-auto xl:flex">
-          <Panel title={t("build.artifacts")} bodyClass="max-h-72 overflow-y-auto">
-            {(detail.data?.artifacts ?? []).length === 0 ? (
-              <p className="px-3 py-3 text-[11px] text-ink-subtle">{t("build.noArtifacts")}</p>
-            ) : (
-              <ul className="divide-y divide-line-subtle">
-                {detail.data?.artifacts.map((artifact) => (
-                  <li key={artifact.id} className="px-3 py-2">
-                    <div className="truncate text-[11px] font-medium text-ink">{artifact.path}</div>
-                    <div className="mt-0.5 text-[10px] text-ink-subtle">
-                      {artifact.kind} · {Math.max(1, Math.round(artifact.size / 1024))} KB
-                    </div>
-                  </li>
-                ))}
-              </ul>
+              </>
             )}
-          </Panel>
-          <Panel title={t("build.runs")} bodyClass="max-h-60 overflow-y-auto">
-            {(detail.data?.runs ?? []).length === 0 ? (
-              <p className="px-3 py-3 text-[11px] text-ink-subtle">—</p>
+            {activeSession && (
+              <button
+                type="button"
+                className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
+                onClick={() => setArtifactsOpen(true)}
+              >
+                {t("build.artifacts")} · {artifacts.length}
+              </button>
+            )}
+            {activeSession && (
+              <button
+                type="button"
+                className="a-btn a-btn-ghost !px-1.5 !py-1"
+                title={t("build.events")}
+                onClick={() => detail.refetch()}
+              >
+                <RefreshIcon className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {user?.permissions?.includes("admin") && (
+              <Link to="/build/plugins" className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]">
+                {t("build.pluginsLink")}
+              </Link>
+            )}
+          </>
+        }
+      />
+
+      <Modal
+        open={artifactsOpen}
+        onClose={() => setArtifactsOpen(false)}
+        title={t("build.artifacts")}
+        description={activeSession?.title}
+        width="max-w-2xl"
+      >
+        <div className="max-h-[60vh] space-y-4 overflow-y-auto">
+          {artifacts.length === 0 ? (
+            <p className="text-[11px] text-ink-subtle">{t("build.noArtifacts")}</p>
+          ) : (
+            <ul className="divide-y divide-line-subtle rounded-[--radius-md] border border-line-subtle">
+              {artifacts.map((artifact) => (
+                <li key={artifact.id} className="px-3 py-2">
+                  <div className="truncate text-[11px] font-medium text-ink">{artifact.path}</div>
+                  <div className="mt-0.5 text-[10px] text-ink-subtle">
+                    {artifact.kind} · {Math.max(1, Math.round(artifact.size / 1024))} KB
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div>
+            <h3 className="a-section-title mb-1.5">{t("build.runs")}</h3>
+            {runs.length === 0 ? (
+              <p className="text-[11px] text-ink-subtle">—</p>
             ) : (
-              <ul className="divide-y divide-line-subtle">
-                {detail.data?.runs.map((run) => (
+              <ul className="divide-y divide-line-subtle rounded-[--radius-md] border border-line-subtle">
+                {runs.map((run) => (
                   <li key={run.id} className="px-3 py-2 text-[11px]">
                     <div className="flex items-center gap-2">
-                      <StatusBadge tone={run.status === "done" ? "success" : run.status === "running" ? "accent" : "danger"}>
+                      <StatusBadge
+                        tone={run.status === "done" ? "success" : run.status === "running" ? "accent" : "danger"}
+                      >
                         {run.status}
                       </StatusBadge>
                       <span className="text-[10px] text-ink-subtle">
@@ -590,9 +570,9 @@ export default function BuildPage() {
                 ))}
               </ul>
             )}
-          </Panel>
-        </aside>
-      </div>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

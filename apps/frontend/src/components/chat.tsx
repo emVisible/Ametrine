@@ -22,6 +22,10 @@ export interface ChatMessage {
   content: string;
   streaming?: boolean;
   footer?: ReactNode;
+  /** 自定义正文：构建页的工具调用/产物用同一套消息栅格，而不是另造一套聊天布局。 */
+  body?: ReactNode;
+  /** 覆盖消息头部标签（如“工具调用”）；默认仍是你 / Ametrine。 */
+  label?: string;
 }
 
 export function MessageList({
@@ -100,9 +104,9 @@ function MessageRow({
     <article className={animate ? "anim-rise" : undefined}>
       <header className="mb-1.5 flex items-center gap-2">
         <span className="a-section-title">
-          {isUser ? t("common.you") : t("chat.ametrine")}
+          {message.label ?? (isUser ? t("common.you") : t("chat.ametrine"))}
         </span>
-        {!isUser && !message.streaming && message.content && (
+        {!isUser && !message.streaming && message.content && message.body === undefined && (
           <button
             type="button"
             onClick={copy}
@@ -119,7 +123,9 @@ function MessageRow({
         )}
       </header>
 
-      {isUser ? (
+      {message.body !== undefined ? (
+        message.body
+      ) : isUser ? (
         <p className="whitespace-pre-wrap rounded-[--radius-lg] border-l-2 border-accent bg-surface-sunken px-3.5 py-2.5 text-[--text-sm] leading-relaxed text-ink">
           {message.content}
         </p>

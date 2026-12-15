@@ -323,6 +323,8 @@ export const zh = {
     backToBuild: "回到构建",
     toolCall: "工具调用",
     toolResult: "工具结果",
+    reasoning: "思考过程",
+    needSession: "先在左侧新建或选择一个构建会话",
     pluginReady: "控制桥就绪",
     pluginUnavailable: "控制桥未就绪",
     installDone: "安装结果",
