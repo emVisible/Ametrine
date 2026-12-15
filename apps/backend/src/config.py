@@ -87,6 +87,9 @@ class Settings(BaseSettings):
     ocr_agent: str = Field(..., alias="OCR_AGENT")
 
     semaphore: int = Field(..., alias="SEMAPHORE")
+    # 加密保存远程 Provider 密钥的密钥（32 字节 urlsafe base64）。留空 = 远程 provider 禁用，
+    # 本地 Xinference 照常工作。与 SECRET_KEY 分开：轮换 JWT 密钥不该把已存的 provider key 弄废。
+    provider_key_encryption_key: str = Field(default="", alias="PROVIDER_KEY_ENCRYPTION_KEY")
     # 单账号同时在生成的回答路数。全局 `SEMAPHORE` 管的是整机，没有它的话
     # 一个人开几十个标签页就能把整台机器占满，而别人看到的是「一直在转」。
     # <=0 表示不限制。

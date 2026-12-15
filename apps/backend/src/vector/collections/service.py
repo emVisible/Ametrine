@@ -4,11 +4,11 @@ from fastapi import Depends
 from pymilvus import CollectionSchema, DataType, FieldSchema, MilvusClient
 from src.client import get_milvus_service
 from src.config import (
-    embedding_dimension,
     milvus_index_nlist,
     milvus_index_type,
     milvus_metric_type,
 )
+from src.inference import bindings as inference_bindings
 from src.utils.other import use_vector_database
 
 
@@ -56,7 +56,7 @@ class CollectionService:
                 FieldSchema(
                     name="embedding",
                     dtype=DataType.FLOAT_VECTOR,
-                    dim=embedding_dimension,
+                    dim=inference_bindings.embedding_dimension_current(),
                 ),
                 FieldSchema(name="doc_id", dtype=DataType.VARCHAR, max_length=100),
                 FieldSchema(name="chunk_id", dtype=DataType.INT64),

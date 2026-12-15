@@ -38,7 +38,7 @@ from sqlalchemy import inspect, make_url, text  # noqa: E402
 from sqlalchemy.ext.asyncio import create_async_engine  # noqa: E402
 
 ROLES = [(1, "user"), (2, "manager"), (3, "admin")]
-HEAD = "c7e2a58f1b34"
+HEAD = "b3f7c2d9a1e4"
 # CREATE DATABASE 不接受绑定参数，库名只能白名单校验之后再拼进语句（PG 也没有 IF NOT EXISTS）
 _DB_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 

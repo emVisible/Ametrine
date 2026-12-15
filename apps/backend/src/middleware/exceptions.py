@@ -114,6 +114,23 @@ async def xinference_rejected_handler(request: Request, exc):
     )
 
 
+async def provider_error_handler(request: Request, exc):
+    """远程 Provider 调用错误 → 映射到语义化状态码（429/400/503），带 Retry-After。
+
+    消息里只有 provider 名字与可行动的话，没有 API key、没有上游鉴权头。
+    """
+    code = int(getattr(exc, "http_status", 502) or 502)
+    headers = {}
+    retry_after = getattr(exc, "retry_after", 0.0)
+    if retry_after:
+        headers["Retry-After"] = str(int(retry_after))
+    return JSONResponse(
+        status_code=code,
+        content=BaseResponse(code=code, message=str(exc), data=None).model_dump(),
+        headers=headers,
+    )
+
+
 async def unhandled_exception_handler(request: Request, exc: Exception):
     """兜底：任何没被路由接住的异常也走统一的响应信封。
 

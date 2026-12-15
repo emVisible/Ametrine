@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 # 与服务器同一条规则（`core/autostart.py:is_valid_model_uid` + normalize 的报错文案）：
 # 最长 100，且不能以保留后缀 `-rep<number>` 结尾 —— 副本 uid 是服务器自己拼的，
@@ -100,19 +100,71 @@ class LaunchBody(BaseModel):
         return {"enabled": True, "launch": self.to_launch_payload()}
 
 
-class BindingBody(BaseModel):
-    model_uid: str
-    model_name: Optional[str] = None
+class ProviderBody(BaseModel):
+    name: str
+    kind: str = "openai_compatible"
+    base_url: str = ""
+    api_key: str = ""
+    extra: Dict[str, Any] = Field(default_factory=dict)
+    enabled: bool = True
 
-    @field_validator("model_uid")
+    @field_validator("name")
     @classmethod
-    def _uid(cls, v: str) -> str:
+    def _name(cls, v: str) -> str:
         v = (v or "").strip()
         if not v:
-            raise ValueError("model_uid 不能为空")
-        if len(v) > UID_MAX_LEN:
-            raise ValueError(f"model_uid 最长 {UID_MAX_LEN} 字符")
+            raise ValueError("name 不能为空")
+        if len(v) > 64:
+            raise ValueError("name 最长 64 字符")
         return v
+
+    @field_validator("kind")
+    @classmethod
+    def _kind(cls, v: str) -> str:
+        v = (v or "").strip()
+        if v not in ("xinference", "openai_compatible"):
+            raise ValueError("kind 只接受 xinference / openai_compatible")
+        return v
+
+
+class ProviderPatchBody(BaseModel):
+    name: Optional[str] = None
+    base_url: Optional[str] = None
+    api_key: Optional[str] = None
+    extra: Optional[Dict[str, Any]] = None
+    enabled: Optional[bool] = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            raise ValueError("name 不能为空")
+        if len(v) > 64:
+            raise ValueError("name 最长 64 字符")
+        return v
+
+
+class BindingBody(BaseModel):
+    """兼容两种写法：旧 `{model_uid}`（= 默认本地 Xinference）与新 `{provider_id, model, params}`。"""
+
+    model_uid: Optional[str] = None
+    model: Optional[str] = None
+    model_name: Optional[str] = None
+    provider_id: Optional[int] = None
+    params: Optional[Dict[str, Any]] = None
+
+    @model_validator(mode="after")
+    def _model_present(self):
+        chosen = (self.model or self.model_uid or "").strip()
+        if not chosen:
+            raise ValueError("model 不能为空")
+        if len(chosen) > UID_MAX_LEN:
+            raise ValueError(f"model 最长 {UID_MAX_LEN} 字符")
+        self.model = chosen
+        return self
 
 
 class AutostartBody(BaseModel):

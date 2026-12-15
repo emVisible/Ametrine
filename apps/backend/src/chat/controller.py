@@ -10,6 +10,7 @@ from src.llm.prompt import (
     system_prompt_rag,
 )
 from src.llm.service import LLMService, get_llm_service
+from src.inference import usage as inference_usage
 from src.llm.streaming import aiter_sync, inference_slot
 from src.middleware.logger import config_logger
 from src.middleware.tags import ControllerTag
@@ -66,16 +67,19 @@ async def _stream_llm(
         # 名额覆盖整个消费循环（这条路径原本就是对的）；换成 inference_slot 是为了
         # 让「全局并发 + 单用户并发」只有一份实现，而不是两条路由各写一套语义。
         async with inference_slot(TaskType.LLM, redis_client, user_id):
-            res = service.llm_model.chat(
-                messages=messages,
-                generate_config={"stream": True, "max_tokens": max_model_len},
-            )
-            async for chunk in aiter_sync(res):
-                content = _chunk_content(chunk)
-                if content:
-                    yield _event("token", content=content)
-                if chunk["choices"][0].get("finish_reason") == "stop":
-                    break
+            with inference_usage.scope(
+                user_id=user_id, conversation_id=getattr(dto, "conversation_id", None)
+            ):
+                res = service.llm_model.chat(
+                    messages=messages,
+                    generate_config={"stream": True, "max_tokens": max_model_len},
+                )
+                async for chunk in aiter_sync(res):
+                    content = _chunk_content(chunk)
+                    if content:
+                        yield _event("token", content=content)
+                    if chunk["choices"][0].get("finish_reason") == "stop":
+                        break
         yield _event("done", conversation_id=dto.conversation_id)
     except Exception as exc:
         yield _error_event(exc)
@@ -116,16 +120,19 @@ async def _stream_rag(
             {"role": "user", "content": prompt},
         ]
         async with inference_slot(TaskType.RAG, redis_client, user_id):
-            res = service.llm_model.chat(
-                messages=messages,
-                generate_config={"stream": True, "max_tokens": max_model_len},
-            )
-            async for chunk in aiter_sync(res):
-                content = _chunk_content(chunk)
-                if content:
-                    yield _event("token", content=content)
-                if chunk["choices"][0].get("finish_reason") == "stop":
-                    break
+            with inference_usage.scope(
+                user_id=user_id, conversation_id=getattr(dto, "conversation_id", None)
+            ):
+                res = service.llm_model.chat(
+                    messages=messages,
+                    generate_config={"stream": True, "max_tokens": max_model_len},
+                )
+                async for chunk in aiter_sync(res):
+                    content = _chunk_content(chunk)
+                    if content:
+                        yield _event("token", content=content)
+                    if chunk["choices"][0].get("finish_reason") == "stop":
+                        break
         yield _event("done", conversation_id=dto.conversation_id)
     except Exception as exc:
         yield _error_event(exc)

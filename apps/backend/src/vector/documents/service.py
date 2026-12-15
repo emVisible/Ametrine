@@ -95,6 +95,57 @@ class DocumentService:
             runs.append(hits)
         return runs
 
+    async def _check_embedding_identity(self, sources: list[tuple[str, str]]) -> None:
+        """查询前校验：这些库里的向量是不是用当前绑定的 embedding 模型产生的。
+
+        不同 embedding 模型的向量空间不可比（维度相同也一样），混查的结果看起来正常、
+        实际接近随机 —— 所以宁可 409 说清楚，也不静默返回一堆无关命中。
+        """
+        if not sources:
+            return
+        from sqlalchemy import select, tuple_ as sa_tuple
+
+        from src.inference import bindings as inference_bindings
+        from src.models import Collection, Database, Document
+
+        current = inference_bindings.embedding_identity()
+        try:
+            from src.client import async_session
+
+            async with async_session() as session:
+                rows = (
+                    await session.execute(
+                        select(
+                            Database.name,
+                            Collection.name,
+                            Document.meta["embedding_model"].as_string().label("model"),
+                        )
+                        .join(Collection, Collection.database_id == Database.id)
+                        .join(Document, Document.collection_id == Collection.id)
+                        .where(sa_tuple(Database.name, Collection.name).in_(sources))
+                        .distinct()
+                    )
+                ).all()
+        except Exception:  # noqa: BLE001 读不到就退回既有行为，不因守卫本身把查询打断
+            return
+        bad = sorted({
+            (db, col, model)
+            for db, col, model in rows
+            if model and model != current
+        })
+        if not bad:
+            return
+        found = "、".join(sorted({model for _, _, model in bad}))
+        places = "、".join(sorted({f"{db}/{col}" for db, col, _ in bad}))
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"知识库（{places}）里的向量是用 {found} 生成的，而当前 embedding 绑定是 "
+                f"{current}。不同模型的向量空间不可比，查询结果会失去意义 —— "
+                "请在管理台把 embedding 绑定换回原模型，或重建这些知识库的索引。"
+            ),
+        )
+
     async def _embedded(self, text: str) -> list[float]:
         """嵌入放到线程里：`_embed_one` 是一到两次对外部 HTTP 的阻塞调用，
         而 Xinference 卡住时 `requests` 没有超时 ⇒ 一条请求冻住整个 worker，连 /health 都不答。
@@ -113,6 +164,7 @@ class DocumentService:
         # 这里原来挂着 `@use_vector_database()`：它在事件循环上同步调 `use_database()`，
         # 而 `_search_block` 已经在线程里、锁内切过一次库。留两份等于「同一个动作两个地方做」，
         # 并且多出来那次仍然是阻塞的 —— 拆掉之后切库点只剩一处。
+        await self._check_embedding_identity([(database_name, collection_name)])
         vector = await self._embedded(data)
         return (await self._search([(database_name, collection_name)], vector, limit))[0]
 
@@ -132,6 +184,7 @@ class DocumentService:
         """
         if not sources:
             raise HTTPException(status_code=422, detail="至少要指定一个检索来源")
+        await self._check_embedding_identity(list(sources))
         vector = await self._embedded(data)
         return rrf_merge(await self._search(sources, vector, limit))
 

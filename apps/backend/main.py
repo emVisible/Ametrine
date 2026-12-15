@@ -37,10 +37,13 @@ from src.inference import auth as inference_auth
 from src.inference import bindings as inference_bindings
 from src.inference.controller import route_inference
 from src.inference.errors import ModelUnavailable, XinferenceRejected, XinferenceUnavailable
+from src.inference.backends.base import ProviderError
+from src.inference import usage as inference_usage
 from src.llm.controller import route_llm
 from src.middleware.exceptions import (
     custom_http_exception_handler,
     model_unavailable_handler,
+    provider_error_handler,
     tokenizer_unavailable_handler,
     unhandled_exception_handler,
     validation_exception_handler,
@@ -112,10 +115,12 @@ async def lifespan(app: FastAPI):
     await create_all()
     await bootstrap_inference()
     refresher = asyncio.create_task(keep_bindings_fresh())
+    usage_flusher = asyncio.create_task(inference_usage.flush_loop())
     try:
         yield
     finally:
         refresher.cancel()
+        usage_flusher.cancel()
         # 关连接池不该看 CUDA 的脸色：engine 是无条件建出来的，原来它写在
         # `if is_available()` 里面 —— 没有 GPU 的部署每次关停都漏一个连接池。
         await engine.dispose()
@@ -153,6 +158,8 @@ app.add_exception_handler(XinferenceUnavailable, xinference_unavailable_handler)
 app.add_exception_handler(ModelUnavailable, model_unavailable_handler)
 # 服务器明确拒绝的动作（400/404/409）要原样说出去，不能退化成「服务内部错误 + 追踪码」
 app.add_exception_handler(XinferenceRejected, xinference_rejected_handler)
+# 远程 Provider 的 401/429/5xx/超时 → 429/400/503 + Retry-After（错误消息不含 key）
+app.add_exception_handler(ProviderError, provider_error_handler)
 # 兜底必须是**最后一个**注册的 Exception 处理器：它保证任何漏网异常也回到统一信封，
 # 而不是 Starlette 的纯文本 `Internal Server Error`（前端解析不到 message 就只剩转圈）。
 app.add_exception_handler(Exception, unhandled_exception_handler)

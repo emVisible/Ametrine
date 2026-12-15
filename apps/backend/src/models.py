@@ -6,7 +6,9 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     BigInteger,
@@ -331,3 +333,72 @@ class InferenceRoleBinding(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
     updated_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    # 远程 provider 接入（2026-12）：null = 旧行为（本地 Xinference，用 .env 地址）。
+    provider_id = Column(
+        Integer, ForeignKey("inference_provider.id", ondelete="RESTRICT"), nullable=True
+    )
+    params = Column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+
+
+class InferenceProvider(Base):
+    """一处远程/本地的模型服务接入点。
+
+    密钥只存密文（AES-256-GCM，AAD 绑定 provider id）与后 4 位掩码；
+    明文只在构造请求句柄那一刻解出来，不进快照、不进日志、不进任何响应。
+    """
+
+    __tablename__ = "inference_provider"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(64), nullable=False, unique=True)
+    kind = Column(String(32), nullable=False, default="openai_compatible")
+    base_url = Column(String(512), nullable=False, default="")
+    enabled = Column(Boolean, nullable=False, default=True)
+    extra = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    credential_ciphertext = Column(LargeBinary, nullable=True)
+    credential_nonce = Column(LargeBinary, nullable=True)
+    credential_hint = Column(String(32), nullable=False, default="")
+    credential_key_version = Column(Integer, nullable=False, default=1)
+    tenant_id = Column(Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=True)
+    created_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class InferenceUsage(Base):
+    """每次推理/嵌入/重排的用量台账。只记计量字段，不存 prompt 与回答正文。
+
+    null 与 0 语义不同：null = 这次没拿到（或没问 provider 要），0 = provider 明确给 0。
+    断流/超时仍可能被计费，所以缺失记 `usage_source='missing'`，不写 0。
+    """
+
+    __tablename__ = "inference_usage"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    request_id = Column(String(64), nullable=False)
+    user_id = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    conversation_id = Column(String(64), nullable=True)
+    role = Column(String(16), nullable=False)
+    provider_id = Column(
+        Integer, ForeignKey("inference_provider.id", ondelete="SET NULL"), nullable=True
+    )
+    provider_kind = Column(String(32), nullable=False, default="")
+    model = Column(String(160), nullable=False, default="")
+    input_tokens = Column(BigInteger, nullable=True)
+    output_tokens = Column(BigInteger, nullable=True)
+    cache_read_tokens = Column(BigInteger, nullable=True)
+    cache_write_tokens = Column(BigInteger, nullable=True)
+    reasoning_tokens = Column(BigInteger, nullable=True)
+    usage_source = Column(String(16), nullable=False, default="missing")
+    raw_usage = Column(JSONB, nullable=True)
+    latency_ms = Column(Integer, nullable=True)
+    status = Column(String(16), nullable=False, default="ok")
+    error_class = Column(String(64), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_inference_usage_user_created", "user_id", "created_at"),
+        Index("ix_inference_usage_provider_created", "provider_id", "created_at"),
+    )

@@ -317,6 +317,64 @@ def check_services() -> None:
 # ══════════════════════════════════════════════════════════════
 # 4. 推理面
 # ══════════════════════════════════════════════════════════════
+def check_providers() -> None:
+    """远程 Provider 接入面的只读检查（不依赖 xinference 可达）。"""
+    area = "模型接入"
+    from src.config import settings
+
+    enc_ok = False
+    try:
+        from src.inference import crypto
+
+        enc_ok = crypto.available()
+    except Exception:  # noqa: BLE001
+        enc_ok = False
+    add(area, "Provider 加密密钥（PROVIDER_KEY_ENCRYPTION_KEY）",
+        enc_ok or bool(not getattr(settings, "provider_key_encryption_key", "")),
+        "已配置" if enc_ok else "未配置（远程 Provider 保存/解密会被禁用，本地 Xinference 不受影响）",
+        "生成一个：python -c \"import os,base64;print(base64.urlsafe_b64encode(os.urandom(32)).decode())\""
+        "，写进 apps/backend/.env，然后重启后端")
+
+    async def load() -> tuple[list[dict], dict]:
+        from sqlalchemy import select
+
+        from src.client import async_session
+        from src.inference import bindings
+        from src.models import InferenceProvider
+
+        async with async_session() as s:
+            await bindings.refresh(s)
+            rows = (await s.execute(select(InferenceProvider))).scalars().all()
+            bound = {}
+            for role in bindings.ROLES:
+                spec = bindings.current_spec(role)
+                bound[role] = spec.model if spec else ""
+            return [
+                {"name": r.name, "kind": r.kind, "enabled": bool(r.enabled), "has_key": r.credential_ciphertext is not None}
+                for r in rows
+            ], bound
+
+    try:
+        provider_rows, bound = asyncio.run(load())
+    except Exception as exc:  # noqa: BLE001
+        add(area, "Provider / 绑定表可读", False,
+            f"{type(exc).__name__}: {str(exc).splitlines()[0][:120]}",
+            "关系库连不上时绑定表也读不到 —— 先修 Postgres，并确认迁移已跑到 head")
+        return
+    kinds = {}
+    for row in provider_rows:
+        kinds[row["kind"]] = kinds.get(row["kind"], 0) + 1
+    add(area, "Provider 表可读", True,
+        f"{len(provider_rows)} 个（{', '.join(f'{k}:{v}' for k, v in sorted(kinds.items())) or '空'}）")
+    remote = [r for r in provider_rows if r["kind"] != "xinference"]
+    if remote and not enc_ok:
+        add(area, "有远程 Provider 但加密密钥不可用", False,
+            f"{len(remote)} 个远程 Provider", "把 PROVIDER_KEY_ENCRYPTION_KEY 配好并重启后端")
+    for role, model in sorted(bound.items()):
+        add(area, f"绑定 {role} 有模型", bool(model), model or "(空)",
+            "到管理台「模型推理」页设置角色绑定")
+
+
 def check_inference(live: bool) -> None:
     area = "推理面"
     from src.config import settings
@@ -541,6 +599,7 @@ def main() -> int:
     check_config(settings)
     guard("解析能力", "解析能力检查", check_parsers)
     guard("外部服务", "外部服务检查", check_services)
+    guard("模型接入", "模型接入检查", check_providers)
     guard("推理面", "推理面检查", lambda: check_inference(args.live))
     guard("仓库与前端", "仓库检查", check_repo)
     guard("版本与 meta", "版本检查", check_version_meta)

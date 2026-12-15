@@ -53,6 +53,7 @@ import {
   useInferenceCatalog,
   useInferenceLiveness,
   useInferenceOverview,
+  useInferenceProviders,
   useInferenceRegistrations,
   useInferenceRelogin,
   useLaunchModel,
@@ -61,6 +62,8 @@ import {
   useTerminateModel,
 } from "../hooks/queries";
 import { useI18n } from "../i18n/context";
+import { InferenceProviders } from "../components/InferenceProviders";
+import { inferenceAPI, type ProviderInfo } from "../api/inference";
 import type { MsgKey } from "../i18n";
 import { useConfirm } from "../hooks/useConfirm";
 import {
@@ -192,19 +195,49 @@ function BindingRow({
   models,
   currentUid,
   fromSettings,
+  providerName,
+  providers,
   onPick,
+  onPickRemote,
 }: {
   role: InferenceRole;
   models: RunningModel[];
   currentUid: string;
   fromSettings: boolean;
+  providerName?: string;
+  providers: ProviderInfo[];
   onPick: (uid: string, name: string) => void;
+  onPickRemote: (providerId: number, model: string) => void;
 }) {
   const { t } = useI18n();
   const [picking, setPicking] = useState(false);
+  const [remoteId, setRemoteId] = useState<string>("");
+  const [remoteModel, setRemoteModel] = useState("");
+  const [remoteModels, setRemoteModels] = useState<string[]>([]);
+  const [remoteErr, setRemoteErr] = useState("");
+  const [fetching, setFetching] = useState(false);
   const candidates = modelsForRole(models, role);
   const current = models.find((m) => uidOf(m) === currentUid);
   const name = current?.model_name || currentUid;
+  const remoteProviders = providers.filter(
+    (p) => p.kind !== "xinference" && p.enabled,
+  );
+  const isRemote = Boolean(providerName && providerName !== "本地 Xinference");
+
+  const fetchRemoteModels = async (pid: number) => {
+    setFetching(true);
+    setRemoteErr("");
+    setRemoteModels([]);
+    try {
+      const res = await inferenceAPI.providerModels(pid);
+      if (res.ok) setRemoteModels(res.models);
+      else setRemoteErr(res.detail);
+    } catch (err) {
+      setRemoteErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFetching(false);
+    }
+  };
 
   return (
     <>
@@ -219,7 +252,10 @@ function BindingRow({
                 <span className="truncate text-ink-muted" title={currentUid}>
                   {name}
                 </span>
-                {!current && (
+                {isRemote && providerName && (
+                  <StatusBadge tone="accent">{providerName}</StatusBadge>
+                )}
+                {!isRemote && !current && (
                   <StatusBadge tone="warning" title={t("admin.inference.notLoadedHint")}>
                     {t("admin.inference.notLoaded")}
                   </StatusBadge>
@@ -249,12 +285,13 @@ function BindingRow({
         onClose={() => setPicking(false)}
         title={t("admin.inference.pickTitle", { role: t(ROLE_LABEL_KEY[role]) })}
         description={t("admin.inference.pickDesc")}
+        width="max-w-lg"
       >
         {candidates.length ? (
           <ul className="flex flex-col gap-1.5">
             {candidates.map((m) => {
               const uid = uidOf(m);
-              const selected = uid === currentUid;
+              const selected = uid === currentUid && !isRemote;
               return (
                 <li key={uid}>
                   <button
@@ -293,6 +330,85 @@ function BindingRow({
             title={t("admin.inference.noCandidate")}
             description={t("admin.inference.noCandidateDesc")}
           />
+        )}
+
+        {remoteProviders.length > 0 && (
+          <div className="mt-4 border-t border-line-subtle pt-3">
+            <p className="text-[--text-sm] font-medium text-ink">
+              {t("admin.inference.remoteTitle")}
+            </p>
+            <p className="mt-0.5 text-[11px] text-ink-subtle">
+              {t("admin.inference.remoteDesc")}
+            </p>
+            <div className="mt-2 flex flex-wrap items-end gap-2">
+              <div className="min-w-[10rem] flex-1">
+                <Select
+                  label={t("admin.inference.remotePickProvider")}
+                  value={remoteId}
+                  placeholder="—"
+                  options={remoteProviders.map((p) => ({
+                    value: String(p.id),
+                    label: p.name,
+                  }))}
+                  onChange={(v) => {
+                    const id = String(v ?? "");
+                    setRemoteId(id);
+                    setRemoteModels([]);
+                    setRemoteErr("");
+                    if (id) void fetchRemoteModels(Number(id));
+                  }}
+                />
+              </div>
+              <div className="min-w-[10rem] flex-1">
+                <TextInput
+                  label={t("admin.inference.remotePickModel")}
+                  value={remoteModel}
+                  placeholder={t("admin.inference.remoteModelPlaceholder")}
+                  list={`remote-models-${role}`}
+                  onChange={(e) => setRemoteModel(e.target.value)}
+                />
+                <datalist id={`remote-models-${role}`}>
+                  {remoteModels.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+              </div>
+              <button
+                type="button"
+                className="a-btn a-btn-outline !py-1"
+                disabled={!remoteId || fetching}
+                onClick={() => remoteId && void fetchRemoteModels(Number(remoteId))}
+              >
+                {t("admin.inference.remoteFetchModels")}
+              </button>
+              <button
+                type="button"
+                className="a-btn a-btn-primary !py-1"
+                disabled={!remoteId || !remoteModel.trim()}
+                onClick={() => {
+                  onPickRemote(Number(remoteId), remoteModel.trim());
+                  setPicking(false);
+                }}
+              >
+                {t("admin.inference.remoteBind", { role: t(ROLE_LABEL_KEY[role]) })}
+              </button>
+            </div>
+            {fetching && (
+              <p className="mt-1 text-[11px] text-ink-subtle">
+                {t("admin.inference.providerTesting")}
+              </p>
+            )}
+            {remoteErr && (
+              <p className="mt-1 text-[11px] text-danger">
+                {t("admin.inference.providerTestFail", { detail: remoteErr })}
+              </p>
+            )}
+            {!fetching && remoteModels.length > 0 && (
+              <p className="mt-1 text-[11px] text-ink-subtle">
+                {t("admin.inference.providerModelsCount", { n: remoteModels.length })}
+              </p>
+            )}
+          </div>
         )}
       </Modal>
     </>
@@ -936,6 +1052,7 @@ export default function AdminInference() {
   const forgetLaunch = (uid: string) =>
     setLaunched((p) => (p.includes(uid) ? p.filter((u) => u !== uid) : p));
   const overview = useInferenceOverview(launched);
+  const providers = useInferenceProviders().data ?? [];
   const bind = useBindModel();
   const terminate = useTerminateModel();
   const setAuto = useSetAutostart();
@@ -1263,11 +1380,19 @@ export default function AdminInference() {
                 models={models}
                 currentUid={b?.model_uid ?? ""}
                 fromSettings={Boolean(b?.from_settings)}
+                providerName={b?.provider_name}
+                providers={providers}
                 onPick={(uid, name) => bind.mutate({ role, uid, name })}
+                onPickRemote={(providerId, model) =>
+                  bind.mutate({ role, provider_id: providerId, model })
+                }
               />
             );
           })}
         </Panel>
+
+        {/* 远程 Provider 接入：添加/编辑/测试连接 + 近 7 天用量 */}
+        <InferenceProviders />
 
         {/* 活性探测：这条面板存在的唯一理由是「绑定在表里、注册表里有」都不等于「能出字」。
             本机那次 CUDA sticky 事故里，总览与 /health 全程绿灯，而请求成片回空回答。 */}

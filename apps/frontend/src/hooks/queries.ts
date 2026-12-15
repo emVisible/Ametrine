@@ -16,6 +16,10 @@ import {
   type InferenceRole,
   type LaunchBody,
   type LaunchProgress,
+  type ProviderBody,
+  type ProviderInfo,
+  type ProviderTestResult,
+  type UsageSummary,
 } from "../api/inference";
 import {
   isTerminalProgress,
@@ -49,6 +53,8 @@ export const qk = {
   inferenceRegistrations: (type: string) =>
     ["inference", "registrations", type] as const,
   launchProgress: (uid: string) => ["inference", "progress", uid] as const,
+  inferenceProviders: ["inference", "providers"] as const,
+  inferenceUsage: ["inference", "usage"] as const,
 };
 
 /** 管理台的「未解决 / 差评」队列。它是工单列表，不是仪表盘，所以不做长缓存。 */
@@ -549,6 +555,8 @@ function useInferenceMutation<TVars>(options: {
       // 模型继续说「权重已在盘上」（反之亦然）。按前缀一次清掉，不靠调用点记得枚举型号。
       queryClient.invalidateQueries({ queryKey: qk.inferenceCatalogAll });
       queryClient.invalidateQueries({ queryKey: qk.inferenceRegistrationsAll });
+      queryClient.invalidateQueries({ queryKey: qk.inferenceProviders });
+      queryClient.invalidateQueries({ queryKey: qk.inferenceUsage });
       if (options.successKey) toast(t(options.successKey), "success");
       // 后端把「其实失败了」写在 message 里（例如卸载时服务器报错但模型确实没了）
       const note = (data as { note?: string } | undefined)?.note;
@@ -579,13 +587,75 @@ export function useTerminateModel() {
   });
 }
 
+export type BindArgs = {
+  role: InferenceRole;
+  uid?: string;
+  name?: string;
+  provider_id?: number | null;
+  model?: string;
+};
+
 export function useBindModel() {
   return useInferenceMutation({
-    mutationFn: (args: { role: InferenceRole; uid: string; name: string }) =>
-      inferenceAPI.bind(args.role, args.uid, args.name),
+    mutationFn: (args: BindArgs) =>
+      args.provider_id != null
+        ? inferenceAPI.bindPayload(args.role, {
+            provider_id: args.provider_id,
+            model: args.model,
+          })
+        : inferenceAPI.bind(args.role, args.uid ?? "", args.name ?? args.uid ?? ""),
     successKey: "admin.inference.bound",
     // 换 embedding 被拦时，后端给的是成句的解释（维度、影响面、该怎么办）—— 原样透出
     errorKey: "admin.inference.bindFailed",
+  });
+}
+
+/* ───────────────────────── 远程 Provider 接入 ───────────────────────── */
+
+export function useInferenceProviders() {
+  return useQuery<ProviderInfo[]>({
+    queryKey: qk.inferenceProviders,
+    queryFn: async () => (await inferenceAPI.providers()).providers,
+    staleTime: 15_000,
+  });
+}
+
+export function useCreateProvider() {
+  return useInferenceMutation({
+    mutationFn: (body: ProviderBody) => inferenceAPI.createProvider(body),
+    successKey: "admin.inference.providerCreated",
+    errorKey: "admin.inference.providerFailed",
+  });
+}
+
+export function useUpdateProvider() {
+  return useInferenceMutation({
+    mutationFn: (args: { id: number; body: Partial<ProviderBody> }) =>
+      inferenceAPI.updateProvider(args.id, args.body),
+    successKey: "admin.inference.providerUpdated",
+    errorKey: "admin.inference.providerFailed",
+  });
+}
+
+export function useDeleteProvider() {
+  return useInferenceMutation({
+    mutationFn: (id: number) => inferenceAPI.deleteProvider(id),
+    successKey: "admin.inference.providerDeleted",
+    errorKey: "admin.inference.providerFailed",
+  });
+}
+
+export function useTestProvider() {
+  return useMutation<ProviderTestResult, Error, number>({
+    mutationFn: (id: number) => inferenceAPI.testProvider(id),
+  });
+}
+
+export function useUsageSummary(days = 7) {
+  return useQuery<UsageSummary>({
+    queryKey: [...qk.inferenceUsage, days] as const,
+    queryFn: () => inferenceAPI.usageSummary(days),
+    staleTime: 30_000,
   });
 }
 

@@ -1,0 +1,400 @@
+"""Provider 的存取、校验、连接测试与模型发现。
+
+安全约定：
+* 密钥只写不读：任何返回结构只有 `credential_hint`（后 4 位）与 `has_key`。
+* base_url 校验挡住 SSRF 常见目标；本地/内网地址必须显式 `extra.local=true`
+  （本地 Xinference 就在 127.0.0.1，不能一把全封）。
+* 日志/异常消息不带密钥。
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import socket
+import time
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from . import crypto
+
+PROVIDER_KINDS = ("xinference", "openai_compatible")
+XINFERENCE = "xinference"
+OPENAI_COMPATIBLE = "openai_compatible"
+_NAME_MAX = 64
+_URL_MAX = 512
+
+
+class ProviderError(Exception):
+    def __init__(self, message: str, status_code: int = 400):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def proxy_for_url(url: str) -> Optional[str]:
+    """按 .env 的 HTTP_PROXY/HTTPS_PROXY/NO_PROXY 选代理；忽略 ALL_PROXY。
+
+    为什么要忽略 ALL_PROXY：本机环境常带 `ALL_PROXY=socks5://...`，httpx 读到它就会去
+    要求 socksio（未安装）并直接 ImportError —— 应用里表现为「每个远程 provider 都连不上」。
+    只认明确配置的 HTTP(S)_PROXY，且命中 NO_PROXY（含 localhost/127.0.0.1）时不走代理。
+    """
+    from src import config
+
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    raw_no_proxy = str(getattr(config, "no_proxy", "") or "")
+    if not raw_no_proxy:
+        raw_no_proxy = "localhost,127.0.0.1"
+    for item in raw_no_proxy.split(","):
+        item = item.strip().lower().lstrip(".")
+        if not item:
+            continue
+        if host == item or host.endswith("." + item):
+            return None
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return None
+    if parsed.scheme == "https":
+        return str(getattr(config, "https_proxy", "") or "") or None
+    return str(getattr(config, "http_proxy", "") or "") or None
+
+
+def make_http_client(url: str, *, read_timeout: float = 60.0, connect_timeout: float = 5.0) -> httpx.Client:
+    """构造出站 httpx 客户端：trust_env=False（避免 ALL_PROXY socks），显式挂 HTTP(S) 代理。"""
+    proxy = proxy_for_url(url)
+    if proxy:
+        return httpx.Client(
+            timeout=httpx.Timeout(connect=connect_timeout, read=read_timeout, write=30.0, pool=10.0),
+            proxy=proxy,
+            trust_env=False,
+        )
+    return httpx.Client(
+        timeout=httpx.Timeout(connect=connect_timeout, read=read_timeout, write=30.0, pool=10.0),
+        trust_env=False,
+    )
+
+
+def default_base_url_for(kind: str, base_url: str) -> str:
+    """xinference 的 base_url 留空 → 用 .env 的 XINFERENCE_MAIN_ADDR（运行期解析）。"""
+    if kind == XINFERENCE and not base_url:
+        from src.config import xinference_addr  # noqa: PLC0415
+
+        return xinference_addr
+    return base_url
+
+
+def validate_base_url(url: str, extra: Optional[dict] = None) -> str:
+    """校验并规范化 base_url。返回规范化后的值；不合法抛 ProviderError(422)。"""
+    text = (url or "").strip()
+    if not text:
+        raise ProviderError("base_url 不能为空", 422)
+    if len(text) > _URL_MAX:
+        raise ProviderError(f"base_url 最长 {_URL_MAX} 字符", 422)
+    parsed = urlparse(text)
+    if parsed.scheme not in ("http", "https"):
+        raise ProviderError("base_url 只接受 http:// 或 https://", 422)
+    if parsed.username or parsed.password:
+        raise ProviderError("base_url 里不能带用户名或密码，凭据请填在 API Key 一栏", 422)
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise ProviderError("base_url 缺少主机名", 422)
+    local_allowed = bool((extra or {}).get("local"))
+    if not local_allowed and _is_private_host(host):
+        raise ProviderError(
+            "base_url 指向本机/内网地址。若这是你信任的本地或内网服务（如 Ollama、vLLM、"
+            "本地 Xinference），请在 Provider 设置里勾选「本地/内网服务」。",
+            422,
+        )
+    return text.rstrip("/")
+
+
+def _is_private_host(host: str) -> bool:
+    if host in ("localhost",) or host.endswith(".localhost"):
+        return True
+    if host in ("metadata.google.internal", "metadata"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return bool(
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    )
+
+
+def aad_for(provider_id: int) -> bytes:
+    return crypto.aad_for(provider_id)
+
+
+def provider_key(row) -> Optional[str]:
+    """解密 provider 的密钥；没存密钥返回 None。密钥未配置时抛 CryptoUnavailable。"""
+    if row is None or getattr(row, "credential_ciphertext", None) is None:
+        return None
+    return crypto.decrypt(
+        row.credential_ciphertext, row.credential_nonce, aad=aad_for(row.id)
+    )
+
+
+def provider_to_dict(row, bound_roles: Optional[List[str]] = None) -> Dict[str, Any]:
+    return {
+        "id": int(row.id),
+        "name": row.name,
+        "kind": row.kind,
+        "base_url": row.base_url or "",
+        "enabled": bool(row.enabled),
+        "extra": dict(row.extra or {}),
+        "credential_hint": row.credential_hint or "",
+        "has_key": row.credential_ciphertext is not None,
+        "credential_key_version": int(row.credential_key_version or 1),
+        "bound_roles": list(bound_roles or []),
+        "tenant_id": row.tenant_id,
+    }
+
+
+async def list_providers(session, bindings_snapshot: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    from src.models import InferenceProvider  # noqa: PLC0415
+
+    rows = (await session.execute(select(InferenceProvider).order_by(InferenceProvider.id))).scalars().all()
+    role_map: Dict[int, List[str]] = {}
+    if bindings_snapshot:
+        for item in bindings_snapshot.get("roles") or []:
+            pid = item.get("provider_id")
+            if pid is not None:
+                role_map.setdefault(int(pid), []).append(item["role"])
+    return [provider_to_dict(row, role_map.get(int(row.id), [])) for row in rows]
+
+
+async def get_provider_row(session, provider_id: int):
+    from src.models import InferenceProvider  # noqa: PLC0415
+
+    return await session.get(InferenceProvider, int(provider_id))
+
+
+async def create_provider(
+    session,
+    *,
+    name: str,
+    kind: str,
+    base_url: str,
+    api_key: Optional[str] = None,
+    extra: Optional[dict] = None,
+    enabled: bool = True,
+    user_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    from src.models import InferenceProvider  # noqa: PLC0415
+
+    name = (name or "").strip()
+    if not name:
+        raise ProviderError("名称不能为空", 422)
+    if len(name) > _NAME_MAX:
+        raise ProviderError(f"名称最长 {_NAME_MAX} 字符", 422)
+    if kind not in PROVIDER_KINDS:
+        raise ProviderError(f"kind 只接受 {' / '.join(PROVIDER_KINDS)}", 422)
+    extra = dict(extra or {})
+    if kind == XINFERENCE:
+        base_url = (base_url or "").strip().rstrip("/")
+        if base_url:
+            base_url = validate_base_url(base_url, {"local": True})
+    else:
+        base_url = validate_base_url(base_url, extra)
+
+    existing = (
+        await session.execute(select(InferenceProvider).where(InferenceProvider.name == name))
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise ProviderError(f"已经有同名 Provider：{name}", 409)
+
+    row = InferenceProvider(
+        name=name,
+        kind=kind,
+        base_url=base_url,
+        enabled=bool(enabled),
+        extra=extra,
+        created_by=user_id,
+    )
+    session.add(row)
+    try:
+        await session.flush()  # 拿 id（加密 AAD 要用）
+    except IntegrityError as exc:
+        await session.rollback()
+        raise ProviderError(f"已经有同名 Provider：{name}", 409) from exc
+
+    key = (api_key or "").strip()
+    if key:
+        try:
+            ciphertext, nonce = crypto.encrypt(key, aad=aad_for(row.id))
+        except crypto.CryptoUnavailable as exc:
+            await session.rollback()
+            raise ProviderError(str(exc), 503) from exc
+        row.credential_ciphertext = ciphertext
+        row.credential_nonce = nonce
+        row.credential_hint = crypto.hint(key)
+        row.credential_key_version = 1
+    await session.commit()
+    await session.refresh(row)
+    return provider_to_dict(row)
+
+
+async def update_provider(
+    session,
+    provider_id: int,
+    *,
+    name: Optional[str] = None,
+    base_url: Optional[str] = None,
+    api_key: Optional[str] = None,
+    extra: Optional[dict] = None,
+    enabled: Optional[bool] = None,
+) -> Dict[str, Any]:
+    from src.models import InferenceProvider  # noqa: PLC0415
+
+    row = await session.get(InferenceProvider, int(provider_id))
+    if row is None:
+        raise ProviderError("Provider 不存在", 404)
+
+    if name is not None:
+        name = name.strip()
+        if not name:
+            raise ProviderError("名称不能为空", 422)
+        if len(name) > _NAME_MAX:
+            raise ProviderError(f"名称最长 {_NAME_MAX} 字符", 422)
+        clash = (
+            await session.execute(
+                select(InferenceProvider).where(
+                    InferenceProvider.name == name, InferenceProvider.id != row.id
+                )
+            )
+        ).scalar_one_or_none()
+        if clash is not None:
+            raise ProviderError(f"已经有同名 Provider：{name}", 409)
+        row.name = name
+
+    merged_extra = dict(row.extra or {})
+    if extra is not None:
+        merged_extra = dict(extra)
+    if base_url is not None:
+        url = base_url.strip().rstrip("/")
+        if row.kind == XINFERENCE:
+            if url:
+                url = validate_base_url(url, {"local": True})
+        else:
+            url = validate_base_url(url, merged_extra)
+        row.base_url = url
+    if extra is not None:
+        # base_url 指向内网时 extra.local 已经校验过（上面）；这里只落 extra
+        row.extra = merged_extra
+    if enabled is not None:
+        row.enabled = bool(enabled)
+
+    # api_key: None 或 "" 表示不变；非空表示轮换（cred_rev +1，旧句柄失效）
+    key = (api_key or "").strip()
+    if key:
+        try:
+            ciphertext, nonce = crypto.encrypt(key, aad=aad_for(row.id))
+        except crypto.CryptoUnavailable as exc:
+            await session.rollback()
+            raise ProviderError(str(exc), 503) from exc
+        row.credential_ciphertext = ciphertext
+        row.credential_nonce = nonce
+        row.credential_hint = crypto.hint(key)
+        row.credential_key_version = int(row.credential_key_version or 1) + 1
+    await session.commit()
+    await session.refresh(row)
+    return provider_to_dict(row)
+
+
+async def delete_provider(session, provider_id: int) -> None:
+    from src.models import InferenceProvider, InferenceRoleBinding  # noqa: PLC0415
+
+    row = await session.get(InferenceProvider, int(provider_id))
+    if row is None:
+        raise ProviderError("Provider 不存在", 404)
+    bound = (
+        await session.execute(
+            select(InferenceRoleBinding.role).where(InferenceRoleBinding.provider_id == row.id)
+        )
+    ).scalars().all()
+    if bound:
+        raise ProviderError(
+            f"该 Provider 正被角色 {'/'.join(bound)} 绑定；先把绑定换到别的 Provider 再删。", 409
+        )
+    await session.delete(row)
+    await session.commit()
+
+
+def probe_models(base_url: str, api_key: Optional[str], extra: Optional[dict] = None, timeout: float = 10.0) -> Dict[str, Any]:
+    """GET {base}/models。返回 {"ok", "latency_ms", "models": [...], "detail"}；不抛网络异常。"""
+    url = (base_url or "").rstrip("/") + "/models"
+    headers = {"Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    for k, v in (dict((extra or {}).get("headers") or {})).items():
+        if isinstance(k, str) and isinstance(v, str) and k.lower() != "authorization":
+            headers[k] = v
+    t0 = time.monotonic()
+    try:
+        with make_http_client(url, read_timeout=timeout) as client:
+            resp = client.get(url, headers=headers)
+        ms = int((time.monotonic() - t0) * 1000)
+        if resp.status_code in (401, 403):
+            return {"ok": False, "latency_ms": ms, "models": [], "detail": f"Provider 拒绝了密钥（HTTP {resp.status_code}）"}
+        if resp.status_code >= 400:
+            return {"ok": False, "latency_ms": ms, "models": [], "detail": f"HTTP {resp.status_code}：{resp.text[:160]}"}
+        body = resp.json()
+        data = body.get("data") if isinstance(body, dict) else body
+        models = []
+        if isinstance(data, list):
+            for item in data:
+                if isinstance(item, dict) and item.get("id"):
+                    models.append(str(item["id"]))
+                elif isinstance(item, str):
+                    models.append(item)
+        return {"ok": True, "latency_ms": ms, "models": sorted(models), "detail": f"{len(models)} 个模型"}
+    except httpx.TimeoutException:
+        return {"ok": False, "latency_ms": int((time.monotonic() - t0) * 1000), "models": [], "detail": "连接超时"}
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "latency_ms": int((time.monotonic() - t0) * 1000),
+            "models": [],
+            "detail": f"{type(exc).__name__}: {str(exc)[:120]}",
+        }
+
+
+def test_connection(row) -> Dict[str, Any]:
+    """只读探活：远程打 GET /models（不产生推理费用）；xinference 复用现有运行清单接口。"""
+    try:
+        key = provider_key(row)
+    except crypto.CryptoUnavailable as exc:
+        return {"ok": False, "latency_ms": 0, "models": [], "detail": str(exc)}
+    if row.kind == XINFERENCE:
+        from . import service as xin_service  # noqa: PLC0415
+
+        t0 = time.monotonic()
+        try:
+            models = xin_service.running_models()
+            return {
+                "ok": True,
+                "latency_ms": int((time.monotonic() - t0) * 1000),
+                "models": [str(m.get("model_uid") or m.get("id") or "") for m in models if m],
+                "detail": f"{len(models)} 个运行中的模型",
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False,
+                "latency_ms": int((time.monotonic() - t0) * 1000),
+                "models": [],
+                "detail": f"{type(exc).__name__}: {str(exc)[:120]}",
+            }
+    base = default_base_url_for(row.kind, row.base_url or "")
+    return probe_models(base, key, row.extra or {})
+
+
+def discover_models(row) -> Dict[str, Any]:
+    return test_connection(row)

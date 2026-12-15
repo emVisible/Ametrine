@@ -132,6 +132,27 @@ bash scripts/setup_inference_env.sh
 | `DOC_ADDR` | 上传原文的落盘目录。相对值按**仓库根**解析（不是按 cwd），启动时创建并检查可写，做不到就拒绝启动 |
 | `REDIS_HOST` / `REDIS_PORT` / `REDIS_DB` / `REDIS_PASSWORD` | 会话引用、并发闸门与登录失败计数都在 Redis 上。这四个键是新加的 —— 之前连接参数写死在代码里，换端口或加密码都得改源码。默认值就是原来那组 |
 
+## 接入远程模型（OpenAI 兼容）
+
+本地 Xinference 之外，可以在管理台「模型推理」页接入任意 OpenAI 兼容的远程服务（OpenAI、DeepSeek、阿里百炼、硅基流动、OpenRouter、vLLM、Ollama、LiteLLM 等），并把 `llm` / `embedding` / `rerank` 三个角色分别绑定过去。
+
+1. 在 `apps/backend/.env` 生成并填写 `PROVIDER_KEY_ENCRYPTION_KEY`（留空 = 远程 Provider 禁用，本地 Xinference 照常）：
+
+   ```bash
+   python -c "import os,base64;print(base64.urlsafe_b64encode(os.urandom(32)).decode())"
+   ```
+
+2. 重启后端，打开 <http://127.0.0.1:8000/admin/inference>。
+3. 「模型 Provider 接入」→ 添加 Provider：填名称、Base URL（如 `https://api.deepseek.com/v1`）、API Key；Base URL 是本机或内网地址时勾选「本地/内网服务」。
+4. 点「测试连接」确认能列出模型（只读，不产生推理费用）。
+5. 在「角色绑定」里把角色换成该 Provider 下的模型（可「拉取模型」或手填模型名），保存即生效。
+
+要点：
+
+- **密钥只写不读**：库里只存 AES-256-GCM 密文（AAD 绑定 provider id）与后 4 位掩码；API 不回显明文。
+- **嵌入换模型是迁移**：已有知识库向量是用旧模型生成的，换 embedding 绑定会被 409 拒绝并列出冲突，直到重建索引。
+- **用量台账**：每次远程推理/嵌入/重排记一条 `inference_usage`（provider、model、token、来源状态、延迟、状态，不存正文）；流式缺 usage 时记 `missing` 而不是 0。原有的按消息估算的 token 配额口径不变。
+
 ## 自检
 
 ```bash

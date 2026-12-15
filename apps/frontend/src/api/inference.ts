@@ -16,6 +16,69 @@ export interface RoleBinding {
   model_name: string;
   /** true = 还在吃 .env 兜底，说明这台机器没在管理台配过绑定 */
   from_settings: boolean;
+  provider_id?: number | null;
+  provider_name?: string;
+  provider_kind?: "xinference" | "openai_compatible";
+  base_url?: string;
+  params?: Record<string, unknown>;
+}
+
+export type ProviderKind = "xinference" | "openai_compatible";
+
+export interface ProviderInfo {
+  id: number;
+  name: string;
+  kind: ProviderKind;
+  base_url: string;
+  enabled: boolean;
+  extra: Record<string, unknown>;
+  credential_hint: string;
+  has_key: boolean;
+  credential_key_version: number;
+  bound_roles: InferenceRole[];
+  tenant_id: number | null;
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  latency_ms: number;
+  models: string[];
+  detail: string;
+}
+
+export interface UsageSummaryItem {
+  role: string;
+  provider_id: number | null;
+  provider_kind: string;
+  model: string;
+  requests: number;
+  errors: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  avg_latency_ms: number | null;
+}
+
+export interface UsageSummary {
+  days: number;
+  items: UsageSummaryItem[];
+}
+
+export interface ProviderBody {
+  name: string;
+  kind: ProviderKind;
+  base_url: string;
+  api_key?: string;
+  extra?: Record<string, unknown>;
+  enabled?: boolean;
+}
+
+export interface BindPayload {
+  provider_id?: number | null;
+  model?: string;
+  model_uid?: string;
+  model_name?: string;
+  params?: Record<string, unknown>;
 }
 
 export interface RunningModel {
@@ -172,6 +235,37 @@ export const inferenceAPI = {
       method: "PUT",
       body: { model_uid, model_name },
     }),
+
+  bindPayload: (role: InferenceRole, body: BindPayload) =>
+    apiClient<{ roles: RoleBinding[] }>(`/inference/bindings/${role}`, {
+      method: "PUT",
+      body,
+    }),
+
+  providers: () =>
+    apiClient<{ providers: ProviderInfo[] }>("/inference/providers"),
+
+  createProvider: (body: ProviderBody) =>
+    apiClient<ProviderInfo>("/inference/providers", { method: "POST", body }),
+
+  updateProvider: (id: number, body: Partial<ProviderBody>) =>
+    apiClient<ProviderInfo>(`/inference/providers/${id}`, { method: "PATCH", body }),
+
+  deleteProvider: (id: number) =>
+    apiClient<{ id: number; deleted: boolean }>(`/inference/providers/${id}`, {
+      method: "DELETE",
+    }),
+
+  testProvider: (id: number) =>
+    apiClient<ProviderTestResult>(`/inference/providers/${id}/test`, {
+      method: "POST",
+    }),
+
+  providerModels: (id: number) =>
+    apiClient<ProviderTestResult>(`/inference/providers/${id}/models`),
+
+  usageSummary: (days = 7) =>
+    apiClient<UsageSummary>(`/inference/usage/summary?days=${days}`),
 
   catalog: (modelType: string, modelName: string) =>
     apiClient<{ engines: Record<string, EngineSpec[]>; versions: CatalogVersion[] }>(

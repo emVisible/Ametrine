@@ -202,11 +202,23 @@ _handle_cache: Dict[str, object] = {}
 
 
 def _bound_handle(role: str, factory):
-    uid = bindings.current(role)
-    key = f"{role}:{uid}"
+    """按当前绑定取句柄。远程 provider 停用/缺少配置时在这里抛 ProviderUnavailable（503）。"""
+    spec = bindings.current_spec(role)
+    if spec is None:
+        uid = bindings.current(role)
+        key = f"{role}:{uid}"
+    else:
+        if not spec.provider_enabled:
+            from .inference.backends import base as _base
+
+            raise _base.ProviderUnavailable(
+                f"Provider「{spec.provider_name}」已停用。到管理台「模型推理」页启用它，"
+                f"或把 {role} 的绑定换到别的 Provider。"
+            )
+        key = spec.cache_key(role)
     handle = _handle_cache.get(key)
     if handle is None:
-        handle = factory(uid)
+        handle = factory(spec, role)
         _handle_cache[key] = handle
     return handle
 
@@ -229,12 +241,39 @@ def invalidate_model_handles() -> None:
 bindings.register_invalidator(invalidate_model_handles)
 
 
+def _make_chat_handle(spec, role):
+    if spec is not None and spec.provider_kind != "xinference":
+        from .inference.backends.openai_compat import OpenAICompatBackend
+
+        return OpenAICompatBackend(spec)
+    uid = spec.model if spec is not None else bindings.current(role)
+    return LazyModelHandle(uid)
+
+
+def _make_embedding_handle(spec, role):
+    if spec is not None and spec.provider_kind != "xinference":
+        from .inference.backends.openai_compat import OpenAICompatBackend
+
+        return OpenAICompatBackend(spec)
+    uid = spec.model if spec is not None else bindings.current(role)
+    return CredentialedEmbeddings(uid)
+
+
+def _make_rerank_handle(spec, role):
+    if spec is not None and spec.provider_kind != "xinference":
+        from .inference.backends.openai_compat import OpenAICompatBackend
+
+        return OpenAICompatBackend(spec)
+    uid = spec.model if spec is not None else bindings.current(role)
+    return LazyModelHandle(uid)
+
+
 def get_llm_model():
-    return _bound_handle("llm", LazyModelHandle)
+    return _bound_handle("llm", _make_chat_handle)
 
 
 def get_rerank_model():
-    return _bound_handle("rerank", LazyModelHandle)
+    return _bound_handle("rerank", _make_rerank_handle)
 
 
 class CredentialedEmbeddings(Embeddings):
@@ -260,7 +299,7 @@ class CredentialedEmbeddings(Embeddings):
 
 
 def get_embedding_model():
-    return _bound_handle("embedding", CredentialedEmbeddings)
+    return _bound_handle("embedding", _make_embedding_handle)
 
 
 class TokenizerUnavailable(Exception):

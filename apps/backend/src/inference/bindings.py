@@ -1,30 +1,34 @@
 """角色 → 模型 的绑定。
 
 这是本系统唯一真正新增的推理配置数据。设计约束（见
-`docs/DESIGN-2026-09-30-inference-model-management.md`）：
+`docs/DESIGN-2026-09-30-inference-model-management.md` 与
+`docs/plans/2026-12-14-remote-llm-blueprint.md`）：
 
-* 只存**指向关系**。模型清单、运行状态、显存、launch 参数、向量维度全部由 xinference
-  的 API 现算，抄一份进库就是第二个事实源 —— `user.*_token_used` 那三个死列
-  （有人读、没人写）就是这么来的。
+* 只存**指向关系**。模型清单、运行状态、显存、launch 参数、向量维度全部由 provider
+  的 API 现算（xinference 的 `/v1/models`、`/status` 等；远程按需调用），抄一份进库就是
+  第二个事实源 —— `user.*_token_used` 那三个死列（有人读、没人写）就是这么来的。
 * **同步路径只读内存**。`get_llm_model()` 这类 getter 是同步的、每条请求都要走，
-  不能在那里等数据库；所以真值在 `refresh()` 时灌进 `_snapshot`，同步侧零 IO。
-* 改绑定必须让句柄缓存失效。`get_rerank_model()` / `get_embedding_model()` 以前带
-  `@lru_cache`，换完绑定不清缓存 = 界面显示已换、请求还在用旧句柄 ——
-  和昨晚修掉的 `crossBase` 依赖数组是同一类「界面撒谎」。
-  失效函数由 `src/client.py` 注册进来（`register_invalidator`），
+  不能在那里等数据库；所以真值在 `refresh()` 时灌进 `_snapshot` / `_specs`，同步侧零 IO。
+* 改绑定必须让句柄缓存失效。失效函数由 `src/client.py` 注册进来（`register_invalidator`），
   而不是让每个调用点自己记得清 —— 那会变成「谁记得谁负责」。
+
+远程接入（2026-12）：角色除了 `model_uid`，还指向 `inference_provider` 的一行
+（kind / base_url / extra / 加密凭据）。`BindingSpec` 是同步侧读到的完整描述；
+`_snapshot` 仍保留 `role -> model_uid` 的旧形状，兼容既有调用方与自检。
 """
 
 from __future__ import annotations
 
 import threading
 import time
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import (
+    embedding_dimension,
     xinference_embedding_model_id,
     xinference_llm_model_id,
     xinference_rerank_model_id,
@@ -32,15 +36,17 @@ from src.config import (
 
 
 def _model():
-    """ORM 类延迟导入。
-
-    模块级 `from src.models import ...` 会形成导入环：
-    `src.client` → 本模块 → `src.models` → `src.client`（而 `Base` 要到
-    `src/client.py:40` 才存在），结果是应用起不来却报一句看不懂的 ImportError。
-    """
+    """ORM 类延迟导入（避免 `src.client → 本模块 → src.models → src.client` 导入环）。"""
     from src.models import InferenceRoleBinding  # noqa: PLC0415
 
     return InferenceRoleBinding
+
+
+def _provider_model():
+    from src.models import InferenceProvider  # noqa: PLC0415
+
+    return InferenceProvider
+
 
 ROLES: tuple[str, ...] = ("llm", "embedding", "rerank")
 
@@ -60,9 +66,36 @@ _SETTINGS_FALLBACK: Dict[str, str] = {
     "rerank": xinference_rerank_model_id,
 }
 
+XINFERENCE_PROVIDER_NAME = "本地 Xinference"
+
+
+@dataclass(frozen=True)
+class BindingSpec:
+    """同步侧看到的「这个角色当前绑到哪」。不包含明文凭据（密文可以带，解密在使用点）。"""
+
+    role: str
+    model: str
+    model_name: str = ""
+    provider_id: Optional[int] = None
+    provider_name: str = XINFERENCE_PROVIDER_NAME
+    provider_kind: str = "xinference"
+    provider_enabled: bool = True
+    base_url: str = ""
+    extra: dict = field(default_factory=dict)
+    params: dict = field(default_factory=dict)
+    cred_rev: int = 1
+    credential_ciphertext: Optional[bytes] = None
+    credential_nonce: Optional[bytes] = None
+
+    def cache_key(self, role: str) -> str:
+        return f"{role}:{self.provider_id}:{self.provider_kind}:{self.model}:{self.cred_rev}:{int(self.provider_enabled)}"
+
+
 _lock = threading.Lock()
-_snapshot: Dict[str, str] = {}          # role -> model_uid
+_snapshot: Dict[str, str] = {}          # role -> model_uid（旧的同步形状，兼容）
 _names: Dict[str, str] = {}             # role -> model_name（只为显示）
+_specs: Dict[str, BindingSpec] = {}     # role -> 完整描述
+_sigs: Dict[str, str] = {}              # role -> 变更签名（provider/凭据/模型）
 _seeded = False                          # 本轮进程里是否已经确认过表非空
 _loaded_at = 0.0                         # 上次灌快照的单调时刻，给 stale() 用
 _invalidators: List[Callable[[], None]] = []
@@ -82,8 +115,27 @@ def _fire_invalidators() -> None:
         fn()
 
 
+def _fallback_spec(role: str) -> Optional[BindingSpec]:
+    uid = _SETTINGS_FALLBACK.get(role)
+    if not uid:
+        return None
+    return BindingSpec(
+        role=role,
+        model=uid,
+        model_name=uid,
+        provider_id=None,
+        provider_name=XINFERENCE_PROVIDER_NAME,
+        provider_kind="xinference",
+        provider_enabled=True,
+        base_url="",
+        extra={},
+        params={},
+        cred_rev=1,
+    )
+
+
 def current(role: str) -> str:
-    """同步读当前绑定的 model_uid。
+    """同步读当前绑定的 model id。
 
     没 refresh 过（进程刚起、或表读失败）时回落到 .env 的值 ——
     这是兼容路径，不是第二事实源：界面上的绑定一律以 `snapshot()` 为准。
@@ -97,25 +149,58 @@ def current(role: str) -> str:
     raise KeyError(f"未知的推理角色：{role}")
 
 
+def current_spec(role: str) -> Optional[BindingSpec]:
+    """同步读当前绑定的完整描述（provider + model + params）。没有绑定返回 None。"""
+    with _lock:
+        spec = _specs.get(role)
+    if spec is not None:
+        return spec
+    return _fallback_spec(role)
+
+
 def snapshot() -> Dict[str, Any]:
     """给界面/就绪面板看的完整视图，并说明每个值是从哪来的。"""
     with _lock:
         rows = dict(_snapshot)
         names = dict(_names)
-    return {
-        "roles": [
+        specs = dict(_specs)
+    roles = []
+    for role in ROLES:
+        spec = specs.get(role) or _fallback_spec(role)
+        uid = rows.get(role) or (spec.model if spec else "") or _SETTINGS_FALLBACK.get(role, "")
+        roles.append(
             {
                 "role": role,
-                "model_uid": rows.get(role) or _SETTINGS_FALLBACK.get(role, ""),
+                "model_uid": uid,
                 # 显示名可能为空（表里只存了 uid）；界面自己按 uid 去运行清单里找名字。
                 "model_name": names.get(role, ""),
                 # from_settings 是**诚实标记**：老 .env 兜底时界面要能显示「来自 .env」，
                 # 而不是让人以为已经在管理台配过了。
                 "from_settings": role not in rows,
+                "provider_id": spec.provider_id if spec else None,
+                "provider_name": spec.provider_name if spec else XINFERENCE_PROVIDER_NAME,
+                "provider_kind": spec.provider_kind if spec else "xinference",
+                "base_url": spec.base_url if spec else "",
+                "params": dict(spec.params) if spec else {},
             }
-            for role in ROLES
-        ]
-    }
+        )
+    return {"roles": roles}
+
+
+async def _ensure_xinference_provider(session: AsyncSession) -> int:
+    Provider = _provider_model()
+    row = (
+        await session.execute(
+            select(Provider).where(Provider.kind == "xinference").order_by(Provider.id).limit(1)
+        )
+    ).scalar_one_or_none()
+    if row is not None:
+        return int(row.id)
+    row = Provider(name=XINFERENCE_PROVIDER_NAME, kind="xinference", base_url="", enabled=True)
+    session.add(row)
+    await session.commit()
+    await session.refresh(row)
+    return int(row.id)
 
 
 async def refresh(session: AsyncSession) -> Dict[str, str]:
@@ -127,11 +212,65 @@ async def refresh(session: AsyncSession) -> Dict[str, str]:
     而且因为回落看起来是好的，没有任何一条报错。是自检第 2 条把它抓出来的
     （`set_binding` 返回了 `{}`，而 DB 行确实已经改了）。
     """
-    global _snapshot, _names, _seeded, _loaded_at
-    rows = (await session.execute(select(_model()))).scalars().all()
+    global _snapshot, _names, _specs, _sigs, _seeded, _loaded_at
+    Binding = _model()
+    Provider = _provider_model()
+    rows = (
+        await session.execute(
+            select(Binding, Provider).outerjoin(Provider, Binding.provider_id == Provider.id)
+        )
+    ).all()
+    snap: Dict[str, str] = {}
+    names: Dict[str, str] = {}
+    specs: Dict[str, BindingSpec] = {}
+    sigs: Dict[str, str] = {}
+    for binding, provider in rows:
+        snap[binding.role] = binding.model_uid
+        names[binding.role] = binding.model_name or ""
+        if provider is None:
+            spec = BindingSpec(
+                role=binding.role,
+                model=binding.model_uid,
+                model_name=binding.model_name or "",
+                provider_id=None,
+                provider_kind="xinference",
+                base_url="",
+                params=dict(binding.params or {}),
+            )
+        else:
+            spec = BindingSpec(
+                role=binding.role,
+                model=binding.model_uid,
+                model_name=binding.model_name or "",
+                provider_id=int(provider.id),
+                provider_name=provider.name or "",
+                provider_kind=provider.kind or "xinference",
+                provider_enabled=bool(provider.enabled),
+                base_url=provider.base_url or "",
+                extra=dict(provider.extra or {}),
+                params=dict(binding.params or {}),
+                cred_rev=int(provider.credential_key_version or 1),
+                credential_ciphertext=(
+                    bytes(provider.credential_ciphertext)
+                    if provider.credential_ciphertext is not None
+                    else None
+                ),
+                credential_nonce=(
+                    bytes(provider.credential_nonce)
+                    if provider.credential_nonce is not None
+                    else None
+                ),
+            )
+        specs[binding.role] = spec
+        sigs[binding.role] = (
+            f"{spec.provider_id}:{spec.provider_kind}:{spec.model}:{spec.cred_rev}:"
+            f"{int(spec.provider_enabled)}:{spec.base_url}"
+        )
     with _lock:
-        _snapshot = {r.role: r.model_uid for r in rows}
-        _names = {r.role: (r.model_name or "") for r in rows}
+        _snapshot = snap
+        _names = names
+        _specs = specs
+        _sigs = sigs
         _seeded = bool(rows)
         _loaded_at = time.monotonic()
     return dict(_snapshot)
@@ -151,6 +290,7 @@ async def bootstrap(session: AsyncSession) -> Dict[str, Any]:
     播种而不是「虚拟显示」：不写进去的话，第一次 `PUT /bindings/{role}` 之前
     表是空的，界面就得靠猜；而猜出来的行正是「看起来有、其实没有」那类缺陷的温床。
     """
+    provider_id = await _ensure_xinference_provider(session)
     existing = (await session.execute(select(_model().role))).scalars().all()
     if not set(existing) >= set(ROLES):
         model = _model()
@@ -158,8 +298,20 @@ async def bootstrap(session: AsyncSession) -> Dict[str, Any]:
             uid = _SETTINGS_FALLBACK.get(role) or ""
             if role in existing or not uid:
                 continue
-            session.add(model(role=role, model_uid=uid, model_name=uid))
+            session.add(
+                model(role=role, model_uid=uid, model_name=uid, provider_id=provider_id)
+            )
         await session.commit()
+    else:
+        # 老库升级：还没有 provider 的绑定指到默认 xinference provider
+        model = _model()
+        rows = (
+            await session.execute(select(model).where(model.provider_id.is_(None)))
+        ).scalars().all()
+        if rows:
+            for row in rows:
+                row.provider_id = provider_id
+            await session.commit()
     return await refresh(session)
 
 
@@ -169,6 +321,8 @@ async def set_binding(
     model_uid: str,
     model_name: str = "",
     user_id: Optional[int] = None,
+    provider_id: Optional[int] = None,
+    params: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, str]:
     """写一条绑定，并**在这里**把缓存失效掉。
 
@@ -177,18 +331,27 @@ async def set_binding(
     """
     if role not in ROLES:
         raise ValueError(f"未知的推理角色：{role}")
+    if provider_id is None:
+        provider_id = await _ensure_xinference_provider(session)
     model = _model()
     row = await session.get(model, role)
     if row is None:
         session.add(
             model(
-                role=role, model_uid=model_uid, model_name=model_name, updated_by=user_id
+                role=role,
+                model_uid=model_uid,
+                model_name=model_name,
+                updated_by=user_id,
+                provider_id=provider_id,
+                params=dict(params or {}),
             )
         )
     else:
         row.model_uid = model_uid
         row.model_name = model_name
         row.updated_by = user_id
+        row.provider_id = provider_id
+        row.params = dict(params or {})
     await session.commit()
     await refresh(session)
     _fire_invalidators()
@@ -211,11 +374,17 @@ async def refresh_if_changed(session: AsyncSession) -> Dict[str, str]:
         return {}
     with _lock:
         before = dict(_snapshot)
+        before_sigs = dict(_sigs)
     await refresh(session)
     with _lock:
         after = dict(_snapshot)
+        after_sigs = dict(_sigs)
     changed = {role: uid for role, uid in after.items() if before.get(role) != uid}
     changed.update({role: "(已解绑)" for role in before if role not in after})
+    for role, sig in after_sigs.items():
+        if before_sigs.get(role) != sig and role not in changed:
+            # provider / 凭据 / 启用状态变了但 model 没变：也要让句柄与缓存失效
+            changed[role] = after.get(role, "")
     if changed:
         _fire_invalidators()
     return changed
@@ -224,3 +393,36 @@ async def refresh_if_changed(session: AsyncSession) -> Dict[str, str]:
 def seeded() -> bool:
     with _lock:
         return _seeded
+
+
+def notify_changed() -> None:
+    """Provider/凭据变更后由管理面调用：让所有依赖句柄缓存的调用方失效。"""
+    _fire_invalidators()
+
+
+def embedding_identity(spec: Optional[BindingSpec] = None) -> str:
+    """当前 embedding 绑定的向量空间标识。
+
+    本地 Xinference 沿用历史写法（直接是 model_uid，与库中已有文档的
+    `embedding_model` 字段一致，避免把老数据判成「不匹配」）；
+    远程 provider 写成 `openai_compatible:<provider_id>:<model>`，与本地模型天然区分。
+    """
+    if spec is None:
+        spec = current_spec("embedding")
+    if spec is None:
+        return xinference_embedding_model_id
+    if spec.provider_kind == "xinference":
+        return spec.model
+    return f"{spec.provider_kind}:{spec.provider_id}:{spec.model}"
+
+
+def embedding_dimension_current(spec: Optional[BindingSpec] = None) -> int:
+    """当前 embedding 绑定的向量维度。绑定参数 > provider extra > .env 兜底。"""
+    if spec is None:
+        spec = current_spec("embedding")
+    if spec is not None:
+        for source in (spec.params or {}, spec.extra or {}):
+            dim = source.get("dimensions")
+            if isinstance(dim, int) and dim > 0:
+                return dim
+    return int(embedding_dimension)

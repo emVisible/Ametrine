@@ -21,11 +21,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.client import get_relation_db
 from src.config import embedding_dimension
-from src.models import Document
+from src.models import Document, InferenceProvider
 from src.user.auth.service import get_admin_user
 
-from . import auth, bindings, liveness, service
-from .dto import MODEL_TYPES, AutostartBody, BindingBody, LaunchBody
+from . import auth, bindings, liveness, providers, service, usage
+from .dto import (
+    MODEL_TYPES,
+    AutostartBody,
+    BindingBody,
+    LaunchBody,
+    ProviderBody,
+    ProviderPatchBody,
+)
 
 route_inference = APIRouter(
     prefix="/inference",
@@ -81,11 +88,11 @@ async def run_liveness(db: AsyncSession = Depends(get_relation_db)) -> Dict[str,
     也刻意不用非 2xx 表达失败：三个角色里有一个不可用是「这个系统的当前状态」，
     把它写成 HTTP 错误会让调用方以为探测本身没跑起来。
     """
-    snapshot = await _fresh_bindings(db)
-    bound = {item["role"]: item["model_uid"] for item in snapshot.get("roles") or []}
+    await _fresh_bindings(db)
+    specs = {role: bindings.current_spec(role) for role in bindings.ROLES}
     # 函数名不能叫 `liveness`：那会在这个模块的命名空间里盖掉 `from . import liveness`，
     # 于是下一行变成「function object has no attribute run」（实测就是这么炸的）。
-    probes = await _call(liveness.run, bound)
+    probes = await _call(liveness.run, specs)
     return {"probes": probes, "all_ok": bool(probes) and all(p["ok"] for p in probes)}
 
 
@@ -220,40 +227,229 @@ async def put_binding(
     if role not in bindings.ROLES:
         raise HTTPException(status_code=422, detail=f"未知的推理角色：{role}")
 
+    model = body.model or body.model_uid or ""
+    params: Dict[str, Any] = dict(body.params or {})
+    if body.provider_id is not None:
+        provider = await providers.get_provider_row(db, body.provider_id)
+        if provider is None:
+            raise HTTPException(status_code=404, detail="Provider 不存在")
+    else:
+        provider = await _default_xinference_provider(db)
+
     if role == "embedding":
-        conflict = await _embedding_guard(db, body.model_uid)
+        candidate = bindings.BindingSpec(
+            role="embedding",
+            model=model,
+            provider_id=int(provider.id),
+            provider_kind=provider.kind,
+            extra=dict(provider.extra or {}),
+            params=params,
+        )
+        new_identity = bindings.embedding_identity(candidate)
+        conflict = await _embedding_guard(db, new_identity)
         if conflict:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=conflict)
+        # 远程嵌入：记下真实维度（集合 schema 建集合时要用），探测失败不阻止保存
+        if provider.kind != "xinference" and not params.get("dimensions"):
+            dims = await _probe_embedding_dimension(db, provider, model, params)
+            if dims:
+                params["dimensions"] = dims
 
     # 记下是谁改的：换模型会让所有回答的口径变掉，出问题时第一个要问的就是这个
     await bindings.set_binding(
-        db, role, body.model_uid, body.model_name or body.model_uid, user_id=current_user.id
+        db,
+        role,
+        model,
+        body.model_name or model,
+        user_id=current_user.id,
+        provider_id=int(provider.id),
+        params=params,
     )
     # 换完立刻把新值回给界面：省一次往返，也让「界面显示的就是库里的」这件事可断言
     return bindings.snapshot()
 
 
-async def _embedding_guard(db: AsyncSession, model_uid: str) -> Optional[str]:
-    """换 embedding 模型 = 已索引集合全部作废。这里只在**真的会坏东西**时拦。
-
-    维度从服务器读（实测 `/v1/models/embedding/{name}/versions` 带 `dimensions`），
-    不要求人手填 —— 那个 `EMBEDDING_DIMENSION` 键本来就是「有人读、没人写」的候选。
-    """
-    indexed = await db.scalar(select(func.count()).select_from(Document))
-    if not indexed:
-        return None  # 库里一篇都没有，谈不上失效
-    try:
-        dims = await _call(service.embedding_dimensions, model_uid)
-    except Exception:  # noqa: BLE001 读不到维度时放行但说明原因，别把用户锁死
-        return None
-    if dims and dims != embedding_dimension:
-        return (
-            f"目标 embedding 模型的维度是 {dims}，而现有索引建在 {embedding_dimension} 维上。"
-            f"换过去之后 {indexed} 篇文档的向量全部失效，而重建需要原文"
-            "（本机现状：已入库文档的原文已丢失，见交接文档 §5.0）。"
-            "先重传原文并重建索引，再回来换绑定。"
+async def _default_xinference_provider(db: AsyncSession):
+    row = (
+        await db.execute(
+            select(InferenceProvider)
+            .where(InferenceProvider.kind == "xinference")
+            .order_by(InferenceProvider.id)
+            .limit(1)
         )
-    return None
+    ).scalar_one_or_none()
+    if row is None:
+        await bindings.bootstrap(db)
+        row = (
+            await db.execute(
+                select(InferenceProvider)
+                .where(InferenceProvider.kind == "xinference")
+                .order_by(InferenceProvider.id)
+                .limit(1)
+            )
+        ).scalar_one()
+    return row
+
+
+async def _embedding_guard(db: AsyncSession, new_identity: str) -> Optional[str]:
+    """换 embedding 模型 = 已索引集合全部作废。不同模型的向量空间不可比（即使维度相同）。
+
+    这里只看「库里已有哪些向量空间标识」：为空（还没入库任何文档）放行；
+    全部就是新标识（比如就是当前绑定）放行；否则拒绝并列出冲突，让人先重建索引或换回原模型。
+    """
+    rows = (
+        await db.execute(
+            select(Document.meta["embedding_model"].as_string().label("model")).distinct()
+        )
+    ).scalars().all()
+    existing = sorted({str(m) for m in rows if m})
+    if not existing:
+        return None
+    if existing == [new_identity]:
+        return None
+    return (
+        "知识库里已有用 " + "、".join(existing) + " 生成的向量，而这次要换的绑定会写成 "
+        f"{new_identity}。不同 embedding 模型的向量空间不可比（维度相同也一样），"
+        "换过去之后旧向量全部失效。先重建索引（或把相关文档重新入库），再回来换绑定。"
+    )
+
+
+async def _probe_embedding_dimension(
+    db: AsyncSession, provider, model: str, params: Dict[str, Any]
+) -> Optional[int]:
+    """向远程 provider 真发一次最小嵌入，量出真实维度。失败返回 None（不阻止保存）。"""
+    from .backends.openai_compat import OpenAICompatBackend
+
+    spec = bindings.BindingSpec(
+        role="embedding",
+        model=model,
+        provider_id=int(provider.id),
+        provider_kind=provider.kind,
+        provider_enabled=True,
+        base_url=provider.base_url or "",
+        extra=dict(provider.extra or {}),
+        params=dict(params or {}),
+        cred_rev=int(provider.credential_key_version or 1),
+        credential_ciphertext=(
+            bytes(provider.credential_ciphertext)
+            if provider.credential_ciphertext is not None
+            else None
+        ),
+        credential_nonce=(
+            bytes(provider.credential_nonce)
+            if provider.credential_nonce is not None
+            else None
+        ),
+    )
+
+    def _probe() -> Optional[int]:
+        try:
+            vec = OpenAICompatBackend(spec).embed_query("维度探测")
+            return len(vec) if vec else None
+        except Exception:  # noqa: BLE001 探测失败不阻止保存，真正入库时还会校验
+            return None
+
+    return await _call(_probe)
+
+
+# ── Provider 管理 ─────────────────────────────────────────────────────────
+
+
+@route_inference.get("/providers", summary="Provider 列表（不含密钥明文）")
+async def list_providers(db: AsyncSession = Depends(get_relation_db)) -> Dict[str, Any]:
+    snap = await _fresh_bindings(db)
+    return {"providers": await providers.list_providers(db, snap)}
+
+
+@route_inference.post("/providers", summary="新增 Provider")
+async def create_provider(
+    body: ProviderBody,
+    db: AsyncSession = Depends(get_relation_db),
+    current_user=Depends(get_admin_user),
+) -> Dict[str, Any]:
+    try:
+        data = await providers.create_provider(
+            db,
+            name=body.name,
+            kind=body.kind,
+            base_url=body.base_url,
+            api_key=body.api_key,
+            extra=body.extra,
+            enabled=body.enabled,
+            user_id=current_user.id,
+        )
+    except providers.ProviderError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    await bindings.refresh(db)
+    bindings.notify_changed()
+    return data
+
+
+@route_inference.patch("/providers/{provider_id}", summary="修改 Provider（api_key 非空即轮换）")
+async def patch_provider(
+    provider_id: int,
+    body: ProviderPatchBody,
+    db: AsyncSession = Depends(get_relation_db),
+) -> Dict[str, Any]:
+    try:
+        data = await providers.update_provider(
+            db,
+            provider_id,
+            name=body.name,
+            base_url=body.base_url,
+            api_key=body.api_key,
+            extra=body.extra,
+            enabled=body.enabled,
+        )
+    except providers.ProviderError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    await bindings.refresh(db)
+    bindings.notify_changed()
+    return data
+
+
+@route_inference.delete("/providers/{provider_id}", summary="删除 Provider（被绑定时 409）")
+async def delete_provider(
+    provider_id: int,
+    db: AsyncSession = Depends(get_relation_db),
+) -> Dict[str, Any]:
+    try:
+        await providers.delete_provider(db, provider_id)
+    except providers.ProviderError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    await bindings.refresh(db)
+    bindings.notify_changed()
+    return {"id": provider_id, "deleted": True}
+
+
+@route_inference.post("/providers/{provider_id}/test", summary="测试连接（只读，不产生推理费用）")
+async def test_provider(
+    provider_id: int,
+    db: AsyncSession = Depends(get_relation_db),
+) -> Dict[str, Any]:
+    row = await providers.get_provider_row(db, provider_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Provider 不存在")
+    return await _call(providers.test_connection, row)
+
+
+@route_inference.get("/providers/{provider_id}/models", summary="发现 Provider 提供的模型")
+async def provider_models(
+    provider_id: int,
+    db: AsyncSession = Depends(get_relation_db),
+) -> Dict[str, Any]:
+    row = await providers.get_provider_row(db, provider_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Provider 不存在")
+    return await _call(providers.discover_models, row)
+
+
+@route_inference.get("/usage/summary", summary="近 N 天推理用量汇总（不含正文）")
+async def usage_summary(
+    days: int = Query(default=7, ge=1, le=90),
+    db: AsyncSession = Depends(get_relation_db),
+) -> Dict[str, Any]:
+    return await usage.summary(db, days=days)
 
 
 @route_inference.post(

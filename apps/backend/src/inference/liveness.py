@@ -115,16 +115,68 @@ def _probe_rerank(uid: str) -> Dict[str, Any]:
 _PROBES = {"llm": _probe_llm, "embedding": _probe_embedding, "rerank": _probe_rerank}
 
 
-def run(bound: Dict[str, str]) -> List[Dict[str, Any]]:
-    """按当前绑定逐个真打一次。`bound` 由调用方给（路由那边已经读过绑定表了）。"""
+def _probe_remote(role: str, spec) -> Dict[str, Any]:
+    """远程 OpenAI 兼容 provider 的活性：同样按「能用」的定义真打一次。"""
+    from .backends.openai_compat import OpenAICompatBackend
+
+    t0 = time.monotonic()
+    uid = spec.model
+    try:
+        backend = OpenAICompatBackend(spec)
+        if role == "llm":
+            content = ""
+            for chunk in backend.chat(
+                messages=[{"role": "user", "content": _LLM_PROMPT}],
+                generate_config={"stream": False, "max_tokens": 16},
+            ):
+                choice = (chunk.get("choices") or [{}])[0]
+                content += ((choice.get("delta") or {}).get("content")) or ""
+            ms = round((time.monotonic() - t0) * 1000)
+            if not content.strip():
+                return _fail(role, uid, "Provider 回了 HTTP 200 但正文为空", ms)
+            return {"role": role, "model_uid": uid, "ok": True, "latency_ms": ms,
+                    "detail": f"回了 {len(content.strip())} 字"}
+        if role == "embedding":
+            vec = backend.embed_query(_PROBE_INPUT)
+            ms = round((time.monotonic() - t0) * 1000)
+            if not vec:
+                return _fail(role, uid, "Provider 回了但没有向量", ms)
+            want = (spec.params or {}).get("dimensions") or (spec.extra or {}).get("dimensions")
+            if isinstance(want, int) and want > 0 and len(vec) != want:
+                return _fail(role, uid, f"维度 {len(vec)} 与绑定声明的 {want} 不一致", ms)
+            return {"role": role, "model_uid": uid, "ok": True, "latency_ms": ms,
+                    "detail": f"维度 {len(vec)}"}
+        if role == "rerank":
+            body = backend.rerank([_PROBE_INPUT, "无关的一句"], _PROBE_INPUT, 2)
+            ms = round((time.monotonic() - t0) * 1000)
+            results = (body or {}).get("results") or []
+            if not results:
+                return _fail(role, uid, "Provider 回了但没有重排结果", ms)
+            scores = [float(r.get("relevance_score") or 0.0) for r in results]
+            return {"role": role, "model_uid": uid, "ok": True, "latency_ms": ms,
+                    "detail": f"{len(results)} 条，分数区间 {min(scores):.4f}~{max(scores):.4f}"}
+    except Exception as exc:  # noqa: BLE001
+        return _fail(role, uid, _reason(exc), round((time.monotonic() - t0) * 1000))
+    return _fail(role, uid, "未知角色")
+
+
+def run(specs: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """按当前绑定逐个真打一次。默认从 bindings 快照取；测试可注入假桩。"""
     out: List[Dict[str, Any]] = []
     for role in bindings.ROLES:
-        uid = (bound or {}).get(role) or ""
-        probe = _PROBES.get(role)
-        if probe is None:
+        spec = (specs or {}).get(role) if specs is not None else bindings.current_spec(role)
+        if spec is None:
+            out.append(_fail(role, "", "这个角色没有绑定模型"))
             continue
+        uid = getattr(spec, "model", "") or ""
         if not uid:
             out.append(_fail(role, uid, "这个角色没有绑定模型"))
+            continue
+        if getattr(spec, "provider_kind", "xinference") != "xinference":
+            out.append(_probe_remote(role, spec))
+            continue
+        probe = _PROBES.get(role)
+        if probe is None:
             continue
         out.append(probe(uid))
     return out

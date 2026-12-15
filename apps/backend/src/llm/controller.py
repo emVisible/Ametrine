@@ -33,6 +33,15 @@ def ref_key(user_id: int, session_id: str) -> str:
     return f"chat_ref:{user_id}:{session_id}"
 
 
+async def _with_usage_scope(stream, *, user_id: int, conversation_id: str | None = None):
+    """给流消费期间挂上用量归属（适配层单点记 usage 时从这里取 user/conversation）。"""
+    from src.inference import usage as _u
+
+    with _u.scope(user_id=user_id, conversation_id=conversation_id):
+        async for item in stream:
+            yield item
+
+
 @route_llm.post("/chat", summary="[LLM] 基础对话")
 @log("Chat")
 async def chat(
@@ -72,7 +81,9 @@ async def chat(
         guard.close()
         raise
     return StreamingResponse(
-        content=guard.stream(service.stream_by_token(res)),
+        content=_with_usage_scope(
+            guard.stream(service.stream_by_token(res)), user_id=current_user.id
+        ),
         media_type="text/event-stream",
         status_code=200,
     )
@@ -205,7 +216,11 @@ async def search(
         guard.close()
         raise
     response = StreamingResponse(
-        content=guard.stream(service.stream_by_token(res)),
+        content=_with_usage_scope(
+            guard.stream(service.stream_by_token(res)),
+            user_id=current_user.id,
+            conversation_id=session_id,
+        ),
         media_type="text/event-stream",
         status_code=200,
     )

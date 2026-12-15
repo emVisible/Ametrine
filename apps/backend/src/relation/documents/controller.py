@@ -17,7 +17,8 @@ from fastapi import (
 )
 from pymilvus import MilvusClient
 from src.client import get_embedding_model, get_milvus_service
-from src.config import doc_addr, max_upload_bytes, xinference_embedding_model_id
+from src.config import doc_addr, max_upload_bytes
+from src.inference import bindings as inference_bindings
 from src.llm.service import LLMService, get_llm_service
 from src.middleware.logger import config_logger
 from src.middleware.tags import ControllerTag
@@ -387,7 +388,7 @@ async def upload_document(
                 "sha256": digest,
                 "size_bytes": written,
                 "index_status": "pending",
-                "embedding_model": xinference_embedding_model_id,
+                "embedding_model": inference_bindings.embedding_identity(),
             },
         )
         document_created = True
@@ -416,7 +417,7 @@ async def upload_document(
             if "source_type" in available_fields:
                 item["source_type"] = "document"
             if "embedding_model" in available_fields:
-                item["embedding_model"] = xinference_embedding_model_id
+                item["embedding_model"] = inference_bindings.embedding_identity()
             if "created_at" in available_fields:
                 item["created_at"] = created_at
 
@@ -616,7 +617,7 @@ async def reindex_document(
             if "source_type" in available_fields:
                 item["source_type"] = "document"
             if "embedding_model" in available_fields:
-                item["embedding_model"] = xinference_embedding_model_id
+                item["embedding_model"] = inference_bindings.embedding_identity()
             if "created_at" in available_fields:
                 item["created_at"] = created_at
             new_rows.append((row, item))
@@ -680,7 +681,7 @@ async def reindex_document(
             "sha256": digest,
             "size_bytes": len(contents),
             "stored_path": relative_stored,
-            "embedding_model": xinference_embedding_model_id,
+            "embedding_model": inference_bindings.embedding_identity(),
             "reindexed_at": created_at,
         },
     )
@@ -690,7 +691,7 @@ async def reindex_document(
         "chunk_count": len(new_rows),
         "retired_chunks": retired,
         "retired_vectors": vector_retired,
-        "embedding_model": xinference_embedding_model_id,
+        "embedding_model": inference_bindings.embedding_identity(),
         # 原文换了内容就明说：这让调用方能区分「只是换了切分参数」与「顺手把新版本收进来了」
         "content_changed": old_digest is not None and old_digest != digest,
     }
@@ -770,7 +771,7 @@ def _vector_item(embedding, doc_id: UUID, chunk_id: int, available_fields: set[s
     if "source_type" in available_fields:
         item["source_type"] = "document"
     if "embedding_model" in available_fields:
-        item["embedding_model"] = xinference_embedding_model_id
+        item["embedding_model"] = inference_bindings.embedding_identity()
     if "created_at" in available_fields:
         item["created_at"] = int(time())
     return item

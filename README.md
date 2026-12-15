@@ -138,6 +138,27 @@ most:
 | `DOC_ADDR` | Where uploaded originals land. A relative value resolves against the **repo root** (not the cwd); it is created and write-checked at startup, and the app refuses to boot otherwise |
 | `REDIS_HOST` / `REDIS_PORT` / `REDIS_DB` / `REDIS_PASSWORD` | Session citations, the per-user concurrency gate and login-failure counters all live in Redis. These keys are new — the parameters used to be hardcoded in `src/client.py`, so changing port or adding a password meant editing source. The defaults are exactly the old hardcoded values |
 
+## Remote models (OpenAI-compatible)
+
+Beyond local Xinference, the admin page (Inference) can connect any OpenAI-compatible remote service (OpenAI, DeepSeek, Alibaba Bailian, SiliconFlow, OpenRouter, vLLM, Ollama, LiteLLM, ...) and bind the `llm` / `embedding` / `rerank` roles to it.
+
+1. Generate `PROVIDER_KEY_ENCRYPTION_KEY` in `apps/backend/.env` (empty = remote providers disabled; local Xinference keeps working):
+
+   ```bash
+   python -c "import os,base64;print(base64.urlsafe_b64encode(os.urandom(32)).decode())"
+   ```
+
+2. Restart the backend and open <http://127.0.0.1:8000/admin/inference>.
+3. Under Providers, add one: name, Base URL (e.g. `https://api.deepseek.com/v1`), API key. Tick "Local / LAN service" when the Base URL points at localhost or a private address.
+4. Use "Test connection" to confirm model discovery (read-only, no inference cost).
+5. Change a role binding to a model on that provider (fetch models or type a name); it takes effect on save.
+
+Notes:
+
+- **Keys are write-only**: the database stores AES-256-GCM ciphertext (AAD bound to the provider id) plus a last-4 hint; the API never returns the secret.
+- **Changing the embedding model is a migration**: rebinding the embedding role while existing documents were indexed with another model is rejected (409) and lists the conflicts until the index is rebuilt.
+- **Usage ledger**: every remote chat/embed/rerank records one `inference_usage` row (provider, model, tokens, source status, latency, status — no prompt content). Missing usage is marked `missing`, never zero. The existing message-derived token quota is unchanged.
+
 ## Checks
 
 ```bash
