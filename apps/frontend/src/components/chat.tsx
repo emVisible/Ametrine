@@ -47,7 +47,7 @@ export function MessageList({
 
   useEffect(() => {
     if (pinned) endRef.current?.scrollIntoView({ block: "end" });
-  }, [messages, pinned]);
+  }, [messages, banner, pinned]);
 
   // 用户向上翻阅时停止自动跟随，回到底部再恢复
   const onScroll = () => {

@@ -506,6 +506,14 @@ export default function BuildPage() {
                 {t("build.artifacts")} · {artifacts.length}
               </button>
             )}
+            <button
+              type="button"
+              className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
+              disabled={create.isPending}
+              onClick={() => create.mutate("creator")}
+            >
+              + {t("build.creator")}
+            </button>
             {activeSession && (
               <button
                 type="button"
