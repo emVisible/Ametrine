@@ -54,7 +54,7 @@ def is_opencode_go_target(kind: str, base_url: str) -> bool:
     parsed = urlparse((base_url or "").strip())
     host = (parsed.hostname or "").lower()
     path = (parsed.path or "").lower().rstrip("/")
-    return host == "opencode.ai" and "/inference/go" in path
+    return host == "opencode.ai" and (path == "/inference/go" or path.startswith("/inference/go/"))
 
 
 def opencode_go_headers(api_key: Optional[str], extra: Optional[dict] = None) -> Dict[str, str]:

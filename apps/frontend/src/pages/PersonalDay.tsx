@@ -28,7 +28,7 @@ export default function PersonalDayPage() {
   });
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="mx-auto flex w-full max-w-[64rem] flex-col gap-4 px-4 py-6 md:px-8">
       <Breadcrumbs items={[{ label: t("page.personal"), to: "/personal" },
                             { label: t("page.day") }]} />
       <PageHeader
@@ -58,7 +58,7 @@ export default function PersonalDayPage() {
         <>
           {day.data.exists ? (
             <>
-              <div className="grid gap-3 sm:grid-cols-5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 {day.data.segments.map((segment) => (
                   <Panel key={segment.key} bodyClass="p-3">
                     <div className="flex items-center gap-2">

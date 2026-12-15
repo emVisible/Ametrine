@@ -36,7 +36,7 @@ export default function PersonalArchivePage() {
   const canNext = offset + PAGE < total;
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="mx-auto flex w-full max-w-[64rem] flex-col gap-4 px-4 py-6 md:px-8">
       <Breadcrumbs items={[{ label: t("page.personal"), to: "/personal" },
                             { label: t("page.archive") }]} />
       <PageHeader
@@ -87,7 +87,7 @@ export default function PersonalArchivePage() {
                 </li>
               ))}
             </ul>
-            <div className="flex items-center justify-between border-t border-line-subtle px-4 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle px-4 py-2">
               <p className="text-[11px] text-ink-subtle tnum">
                 {t("archive.range", {
                   from: offset + 1,

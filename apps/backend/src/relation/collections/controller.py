@@ -5,6 +5,7 @@ from src.middleware.tags import ControllerTag
 from src.user.auth.service import get_admin_user, get_current_user
 from src.user.permissions.service import PermissionService, get_permission_service
 from src.relation.databases.service import DatabaseService, get_database_service
+from src.inference import bindings as inference_bindings
 from src.utils.names import vector_name_error
 from src.vector.collections.service import CollectionService as VectorCollectionService, get_collection_service as get_vector_collection_service
 from .service import CollectionService, get_collection_service
@@ -37,6 +38,10 @@ async def create_collection(
     bad = vector_name_error("集合", name)
     if bad:
         raise HTTPException(status_code=422, detail=bad)
+
+    # 维度必须在写 PG 之前就能确定：远端 embedding 未绑定/未探测时这里直接 503，
+    # 避免 PG 先落一条记录再在 Milvus 阶段被 catch 成笼统的 502。
+    inference_bindings.embedding_dimension_current()
 
     # 2. 先写 PG
     result = await service.collection_create_service(

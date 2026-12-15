@@ -468,29 +468,56 @@ def notify_changed() -> None:
     _fire_invalidators()
 
 
+def _missing_remote_embedding(action: str) -> Exception:
+    from .backends.base import ProviderUnavailable  # noqa: PLC0415
+
+    return ProviderUnavailable(
+        f"当前是远端推理模式，但角色「embedding」还没有绑定可用模型，无法{action}。"
+        "到管理台「模型推理」→ 远端模式 选择 Provider 并绑定 embedding 模型。"
+    )
+
+
 def embedding_identity(spec: Optional[BindingSpec] = None) -> str:
     """当前 embedding 绑定的向量空间标识。
 
     本地 Xinference 沿用历史写法（直接是 model_uid，与库中已有文档的
     `embedding_model` 字段一致，避免把老数据判成「不匹配」）；
-    远程 provider 写成 `openai_compatible:<provider_id>:<model>`，与本地模型天然区分。
+    远程 provider 写成 `<provider_kind>:<provider_id>:<model>`，与本地模型天然区分。
+    远端模式未绑定 embedding 时**不回落到本地 .env**：那会让身份守卫拿错模型比对。
     """
     if spec is None:
         spec = current_spec("embedding")
-    if spec is None:
-        return xinference_embedding_model_id
+        if spec is None:
+            if current_mode() == "remote":
+                raise _missing_remote_embedding("判断向量空间")
+            return xinference_embedding_model_id
     if spec.provider_kind == "xinference":
         return spec.model
     return f"{spec.provider_kind}:{spec.provider_id}:{spec.model}"
 
 
 def embedding_dimension_current(spec: Optional[BindingSpec] = None) -> int:
-    """当前 embedding 绑定的向量维度。绑定参数 > provider extra > .env 兜底。"""
+    """当前 embedding 绑定的向量维度。绑定参数 > provider extra > .env 兜底。
+
+    远端模式要求绑定里已经记下探测到的真实维度；没有就明确失败，绝不拿本地
+    EMBEDDING_DIMENSION 建一个维度不对的集合（之后写入会报 Milvus 维度不符）。
+    """
     if spec is None:
         spec = current_spec("embedding")
+        if spec is None:
+            if current_mode() == "remote":
+                raise _missing_remote_embedding("确定向量维度")
+            return int(embedding_dimension)
     if spec is not None:
         for source in (spec.params or {}, spec.extra or {}):
             dim = source.get("dimensions")
             if isinstance(dim, int) and dim > 0:
                 return dim
+    if current_mode() == "remote":
+        from .backends.base import ProviderUnavailable  # noqa: PLC0415
+
+        raise ProviderUnavailable(
+            f"远端 embedding「{spec.model if spec else ''}」还没有探测到向量维度，"
+            "无法创建/校验集合。到管理台重新绑定该 embedding 模型以触发维度探测。"
+        )
     return int(embedding_dimension)

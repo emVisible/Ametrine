@@ -202,25 +202,35 @@ export default function Dashboard() {
       { key: "embedding", label: t("dash.service.embedding") },
       { key: "rerank", label: t("dash.service.rerank") },
     ];
+    const remoteNotes: Record<string, string> = {
+      not_bound: t("dash.service.notBound"),
+      provider_missing: t("dash.service.providerMissing"),
+      provider_disabled: t("dash.service.providerDisabled"),
+      api_key_missing: t("dash.service.providerKeyMissing"),
+    };
     for (const role of roles) {
       const id = m.expected[role.key];
+      const loaded = m.loaded.find((item) => item.type === role.key);
+      const label = [role.label, loaded?.provider_name, id]
+        .filter(Boolean)
+        .join(" · ");
       if (!m.reachable) {
         items.push({
           key: role.key,
-          label: `${role.label} · ${id}`,
+          label,
           ok: false,
           note: m.detail ?? m.reason ?? t("dash.service.unreachable"),
         });
       } else if (m.missing.includes(role.key)) {
-        // 服务器活着，但没有这个模型：这就是「聊天框转圈没结果」的真实原因
+        // 本地模式是「服务器上没这个模型」；远端模式可能是没绑定 / Provider 停用 / 缺密钥。
         items.push({
           key: role.key,
-          label: `${role.label} · ${id}`,
+          label,
           ok: false,
-          note: t("dash.service.modelMissing"),
+          note: remoteNotes[loaded?.reason ?? ""] ?? t("dash.service.modelMissing"),
         });
       } else {
-        items.push({ key: role.key, label: `${role.label} · ${id}`, ok: true });
+        items.push({ key: role.key, label, ok: true });
       }
     }
     return items;

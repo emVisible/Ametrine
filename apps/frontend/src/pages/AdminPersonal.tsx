@@ -178,7 +178,7 @@ export default function AdminPersonalPage() {
   });
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="mx-auto flex w-full max-w-[68rem] flex-col gap-4 px-4 py-6 md:px-8">
       <Breadcrumbs items={[{ label: t("page.personalAdmin") }]} />
       <PageHeader
         title={t("admin.personal.title")}
@@ -189,7 +189,7 @@ export default function AdminPersonalPage() {
           </button>
         }
       />
-      <Panel bodyClass="p-0">
+      <Panel bodyClass="p-0 overflow-x-auto">
         <DataTable
           columns={columnsFor(t, (row) => setEditing(row))}
           rows={data ?? []}

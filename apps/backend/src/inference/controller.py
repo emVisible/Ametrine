@@ -546,9 +546,12 @@ async def opencode_go_usage(
 @route_inference.get("/usage/summary", summary="近 N 天推理用量汇总（不含正文）")
 async def usage_summary(
     days: int = Query(default=7, ge=1, le=90),
+    mode: Optional[str] = Query(default=None),
     db: AsyncSession = Depends(get_relation_db),
 ) -> Dict[str, Any]:
-    return await usage.summary(db, days=days)
+    if mode is not None and mode not in ("local", "remote"):
+        raise HTTPException(status_code=422, detail="mode 只接受 local 或 remote")
+    return await usage.summary(db, days=days, mode=mode)
 
 
 @route_inference.post(

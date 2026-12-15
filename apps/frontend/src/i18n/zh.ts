@@ -976,6 +976,10 @@ export const zh = {
       rerank: "重排模型",
       unreachable: "模型服务不可达",
       modelMissing: "服务器上没有这个模型",
+      notBound: "尚未绑定模型",
+      providerMissing: "Provider 不存在",
+      providerDisabled: "Provider 已停用",
+      providerKeyMissing: "Provider 未配置 API Key",
     },
     graph: {
       noTenants: "还没有租户",

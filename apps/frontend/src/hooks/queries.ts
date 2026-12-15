@@ -492,8 +492,12 @@ export function useInferenceOverview(launchedUids: string[]) {
     queryKey: qk.inferenceOverview,
     queryFn: () => inferenceAPI.overview(),
     staleTime: 4_000,
-    refetchInterval: (q) =>
-      movingLaunches(launchedUids, q.state.data).length ? 2_500 : false,
+    refetchInterval: (q) => {
+      // 远端模式的 overview 不返回本地运行清单（models=[]），本地在途加载的 uid
+      // 永远判不成「已落定」；不在这里挡住就会每 2.5 秒无限轮询。
+      if (q.state.data?.bindings?.mode === "remote") return false;
+      return movingLaunches(launchedUids, q.state.data).length ? 2_500 : false;
+    },
   });
 }
 
@@ -560,6 +564,7 @@ function useInferenceMutation<TVars>(options: {
       queryClient.invalidateQueries({ queryKey: qk.inferenceRegistrationsAll });
       queryClient.invalidateQueries({ queryKey: qk.inferenceProviders });
       queryClient.invalidateQueries({ queryKey: qk.inferenceUsage });
+      queryClient.invalidateQueries({ queryKey: qk.inferenceGoUsage });
       if (options.successKey) toast(t(options.successKey), "success");
       // 后端把「其实失败了」写在 message 里（例如卸载时服务器报错但模型确实没了）
       const note = (data as { note?: string } | undefined)?.note;
@@ -664,6 +669,9 @@ export function useSetInferenceMode() {
       queryClient.invalidateQueries({ queryKey: qk.inferenceOverview });
       queryClient.invalidateQueries({ queryKey: qk.inferenceProviders });
       queryClient.invalidateQueries({ queryKey: qk.inferenceCatalogAll });
+      queryClient.invalidateQueries({ queryKey: qk.inferenceUsage });
+      // 概览页的就绪度读的是 systemOverview，模式一变它也必须重取。
+      queryClient.invalidateQueries({ queryKey: qk.systemOverview });
       // 聊天页顶部的本地/远端标识读的是 currentUser.inference_mode
       queryClient.invalidateQueries({ queryKey: ["currentUser"] });
       toast(t("admin.inference.modeChanged"), "success");
@@ -698,10 +706,10 @@ export function useOpencodeGoUsage(providerId: number, enabled = true) {
   });
 }
 
-export function useUsageSummary(days = 7) {
+export function useUsageSummary(days = 7, mode?: InferenceMode) {
   return useQuery<UsageSummary>({
-    queryKey: [...qk.inferenceUsage, days] as const,
-    queryFn: () => inferenceAPI.usageSummary(days),
+    queryKey: [...qk.inferenceUsage, days, mode ?? "all"] as const,
+    queryFn: () => inferenceAPI.usageSummary(days, mode),
     staleTime: 30_000,
   });
 }

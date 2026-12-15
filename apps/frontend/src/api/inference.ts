@@ -304,8 +304,10 @@ export const inferenceAPI = {
   opencodeGoUsage: (id: number) =>
     apiClient<GoUsageReport>(`/inference/providers/${id}/opencode-go/usage`),
 
-  usageSummary: (days = 7) =>
-    apiClient<UsageSummary>(`/inference/usage/summary?days=${days}`),
+  usageSummary: (days = 7, mode?: InferenceMode) =>
+    apiClient<UsageSummary>(
+      `/inference/usage/summary?days=${days}${mode ? `&mode=${mode}` : ""}`,
+    ),
 
   catalog: (modelType: string, modelName: string) =>
     apiClient<{ engines: Record<string, EngineSpec[]>; versions: CatalogVersion[] }>(

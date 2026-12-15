@@ -57,13 +57,21 @@ export interface ServiceProbe {
 }
 
 export interface ModelProbe {
+  /** local = 通过本地 Xinference 解析；remote = 只看远端绑定与 Provider 配置 */
+  mode?: "local" | "remote";
   endpoint: string | null;
   reachable: boolean;
   reason?: string;
   detail?: string;
   expected: Record<"llm" | "embedding" | "rerank", string>;
   missing: Array<"llm" | "embedding" | "rerank">;
-  loaded: Array<{ name: string | null; type: string | null; status: string | null }>;
+  loaded: Array<{
+    name: string | null;
+    type: string | null;
+    status: string | null;
+    reason?: string | null;
+    provider_name?: string;
+  }>;
 }
 
 export interface SystemOverview {

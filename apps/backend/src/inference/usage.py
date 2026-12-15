@@ -246,7 +246,7 @@ async def flush_loop(interval: float = 1.0) -> None:
             continue
 
 
-async def summary(session, *, days: int = 7) -> Dict[str, Any]:
+async def summary(session, *, days: int = 7, mode: Optional[str] = None) -> Dict[str, Any]:
     from src.models import InferenceUsage  # noqa: PLC0415
 
     since = datetime.now(timezone.utc) - timedelta(days=max(1, min(int(days), 90)))
@@ -272,6 +272,10 @@ async def summary(session, *, days: int = 7) -> Dict[str, Any]:
         )
         .order_by(func.count().desc())
     )
+    if mode == "local":
+        stmt = stmt.where(InferenceUsage.provider_kind == "xinference")
+    elif mode == "remote":
+        stmt = stmt.where(InferenceUsage.provider_kind != "xinference")
     rows = (await session.execute(stmt)).all()
     items = []
     for row in rows:

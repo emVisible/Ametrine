@@ -1008,6 +1008,10 @@ export const en: Messages = {
       rerank: "Reranker",
       unreachable: "Model service unreachable",
       modelMissing: "Not loaded on the server",
+      notBound: "No model bound yet",
+      providerMissing: "Provider not found",
+      providerDisabled: "Provider is disabled",
+      providerKeyMissing: "Provider has no API key",
     },
     graph: {
       noTenants: "No tenants yet",

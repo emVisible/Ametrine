@@ -1412,9 +1412,11 @@ export default function AdminInference() {
             title={t("admin.inference.modeLocal")}
             description={t("admin.inference.modeLocalDesc")}
             badge={
-              models.length === 1
-                ? t("admin.inference.runningOne")
-                : t("admin.inference.runningCount", { n: models.length })
+              isRemoteMode
+                ? undefined
+                : models.length === 1
+                  ? t("admin.inference.runningOne")
+                  : t("admin.inference.runningCount", { n: models.length })
             }
             disabled={modeMutation.isPending}
             onClick={() => setMode("local")}
@@ -1520,11 +1522,6 @@ export default function AdminInference() {
           })}
         </Panel>
 
-        {/* 远端模式：Provider 管理与用量台账；本地模式下整块不出现，避免混淆 */}
-        {isRemoteMode && <InferenceProviders />}
-
-        {!isRemoteMode && (
-        <>
         {/* 活性探测：这条面板存在的唯一理由是「绑定在表里、注册表里有」都不等于「能出字」。
             本机那次 CUDA sticky 事故里，总览与 /health 全程绿灯，而请求成片回空回答。 */}
         <Panel
@@ -1570,6 +1567,11 @@ export default function AdminInference() {
           )}
         </Panel>
 
+        {/* 远端模式：Provider 管理与用量台账；本地模式下整块不出现，避免混淆 */}
+        {isRemoteMode && <InferenceProviders />}
+
+        {!isRemoteMode && (
+        <>
         <Panel
           title={t("admin.inference.runningTitle")}
           description={t("admin.inference.runningDesc")}

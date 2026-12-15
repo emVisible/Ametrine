@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from src.inference import providers
+from src.inference import bindings, providers
 from src.inference.backends.base import ProviderRateLimited, retry_hint
 from src.inference.backends.openai_compat import OpenAICompatBackend
 from src.inference.bindings import BindingSpec
@@ -87,3 +87,64 @@ def test_provider_errors_are_public_in_stream_and_carry_retry_hint():
     assert "小时" in retry_hint(3754)
     assert "分钟" in retry_hint(180)
     assert "秒" in retry_hint(12)
+
+
+def test_go_target_does_not_match_google_endpoint():
+    assert not providers.is_opencode_go_target(
+        "openai_compatible", "https://opencode.ai/inference/google/v1beta"
+    )
+
+
+def test_remote_models_payload_distinguishes_bind_and_provider_states():
+    from types import SimpleNamespace
+
+    from src.system.service import _remote_models_payload
+
+    roles = {
+        "llm": {"model_uid": "glm-5.3", "provider_id": 10},
+        "embedding": {"model_uid": "", "provider_id": None},
+        "rerank": {"model_uid": "rk", "provider_id": 11},
+    }
+    want = {"llm": "glm-5.3", "embedding": "", "rerank": "rk"}
+    provs = {
+        10: SimpleNamespace(id=10, name="OpenCode Go", kind="opencode_go", enabled=True, credential_ciphertext=b"x"),
+        11: SimpleNamespace(id=11, name="Disabled", kind="openai_compatible", enabled=False, credential_ciphertext=None),
+    }
+    out = _remote_models_payload(roles, want, provs, [], detailed=True)
+    assert out["mode"] == "remote"
+    assert out["reachable"] is True
+    assert out["missing"] == ["embedding", "rerank"]
+    by_role = {item["type"]: item for item in out["loaded"]}
+    assert by_role["llm"]["status"] == "ready"
+    assert by_role["llm"]["provider_name"] == "OpenCode Go"
+    assert by_role["embedding"]["reason"] == "not_bound"
+    assert by_role["rerank"]["reason"] == "provider_disabled"
+
+    provs[10] = SimpleNamespace(id=10, name="OpenCode Go", kind="opencode_go", enabled=True, credential_ciphertext=None)
+    out2 = _remote_models_payload(
+        {"llm": {"model_uid": "glm-5.3", "provider_id": 10}},
+        {"llm": "glm-5.3", "embedding": "", "rerank": ""},
+        provs,
+        [],
+        detailed=True,
+    )
+    by_role2 = {item["type"]: item for item in out2["loaded"]}
+    assert by_role2["llm"]["reason"] == "api_key_missing"
+    assert "llm" in out2["missing"]
+
+
+def test_remote_unbound_embedding_does_not_fall_back_to_local(monkeypatch):
+    import pytest
+
+    from src.inference.backends.base import ProviderUnavailable
+
+    monkeypatch.setattr(bindings, "_mode", "remote")
+    monkeypatch.setattr(bindings, "_specs", {})
+    with pytest.raises(ProviderUnavailable, match="embedding"):
+        bindings.embedding_identity()
+    with pytest.raises(ProviderUnavailable, match="embedding"):
+        bindings.embedding_dimension_current()
+
+    # 本地模式仍保留 .env 兜底（老部署兼容）
+    monkeypatch.setattr(bindings, "_mode", "local")
+    assert bindings.embedding_dimension_current() > 0

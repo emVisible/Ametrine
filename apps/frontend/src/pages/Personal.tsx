@@ -352,7 +352,7 @@ export default function PersonalPage() {
         title={t("personal.title")}
         description={t("personal.desc")}
         actions={
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Link to="/personal/archive" className="a-btn a-btn-ghost">
               {t("page.archive")}
             </Link>
@@ -679,7 +679,7 @@ export default function PersonalPage() {
       <div className="mt-4">
         <Panel title={t("personal.resolve")} description={t("personal.resolveDesc")}>
           <div className="px-4 py-3">
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <SearchInput
                 value={refText}
                 onValueChange={setRefText}
@@ -846,17 +846,17 @@ export default function PersonalPage() {
           ) : ledger.data?.length ? (
             <ul className="divide-y divide-line-subtle">
               {ledger.data.map((row) => (
-                <li key={row.id} className="flex gap-3 px-4 py-2.5">
+                <li key={row.id} className="flex flex-wrap gap-x-3 gap-y-1 px-4 py-2.5 sm:flex-nowrap">
                   <span className="w-20 shrink-0">
                     <EventIdButton id={row.id} onClick={() => openEvent(row.id)} />
                   </span>
-                  <span className="w-14 shrink-0 text-[11px] text-ink-subtle">
+                  <span className="w-14 shrink-0 truncate text-[11px] text-ink-subtle">
                     {row.actor}
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-[--text-sm] text-ink">
+                  <span className="order-last w-full min-w-0 text-[--text-sm] text-ink sm:order-none sm:w-auto sm:flex-1 sm:truncate">
                     {row.text}
                   </span>
-                  <span className="shrink-0 text-[11px] text-ink-subtle">
+                  <span className="ml-auto shrink-0 text-[11px] text-ink-subtle sm:ml-0">
                     {row.occurred_at.slice(0, 10)}
                   </span>
                 </li>

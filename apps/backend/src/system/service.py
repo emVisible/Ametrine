@@ -25,11 +25,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.client import get_milvus_service, get_redis, get_relation_db
 from src.config import xinference_addr, xinference_api_key
 from src.inference import bindings as inference_bindings
+from src.inference import providers as inference_providers
 from src.models import (
     Collection,
     Database,
     Document,
     DocumentChunk,
+    InferenceProvider,
     Tenant,
     TenantMember,
 )
@@ -41,6 +43,61 @@ ACTIVITY_DAYS = 14
 def _brief(err: Exception) -> dict:
     """异常 → 读数。类型名足以定位问题，消息原文可能带连接串与主机名。"""
     return {"ok": False, "reason": type(err).__name__}
+
+
+def _remote_models_payload(
+    roles: dict,
+    want: dict,
+    providers_by_id: dict,
+    from_settings: list,
+    detailed: bool,
+) -> dict:
+    """远端模式的就绪度：只查绑定与 Provider 配置，不拿远端模型名去问 Xinference。
+
+    远端 Provider 的真实可用性由管理台的「活性探测」按需真打一次；概览页只回答
+    「角色有没有绑、Provider 启用没有、OpenCode Go 有没有密钥」这类零网络的事实。
+    """
+    loaded = []
+    missing = []
+    for role in ("llm", "embedding", "rerank"):
+        mid = want.get(role, "")
+        meta = roles.get(role) or {}
+        pid = meta.get("provider_id")
+        provider = providers_by_id.get(int(pid)) if pid is not None else None
+        if not mid:
+            ok, reason, name = False, "not_bound", ""
+        elif provider is None:
+            ok, reason, name = False, "provider_missing", mid
+        elif not bool(getattr(provider, "enabled", True)):
+            ok, reason, name = False, "provider_disabled", mid
+        elif (
+            getattr(provider, "kind", "") == inference_providers.OPENCODE_GO
+            and getattr(provider, "credential_ciphertext", None) is None
+        ):
+            ok, reason, name = False, "api_key_missing", mid
+        else:
+            ok, reason, name = True, None, mid
+        if not ok:
+            missing.append(role)
+        item = {
+            "name": name,
+            "type": role,
+            "status": "ready" if ok else "unavailable",
+            "reason": reason,
+        }
+        if provider is not None:
+            item["provider_name"] = getattr(provider, "name", "") or ""
+        loaded.append(item)
+    return {
+        "mode": "remote",
+        "endpoint": None,
+        "reachable": True,
+        "reason": None,
+        "expected": want,
+        "missing": missing,
+        "from_settings": from_settings,
+        "loaded": loaded,
+    }
 
 
 class SystemService:
@@ -356,14 +413,36 @@ class SystemService:
         读的是一份 `bindings`（角色 → model_uid），不再直接读 .env ——
         否则管理台换了绑定、概览却还在按旧配置判就绪，两处各说一套。
         """
-        roles = {r["role"]: r for r in inference_bindings.snapshot()["roles"]}
+        snap = inference_bindings.snapshot()
+        roles = {r["role"]: r for r in snap["roles"]}
         want = {role: (roles.get(role) or {}).get("model_uid", "") for role in ("llm", "embedding", "rerank")}
         # from_settings 要一路带到界面：还在吃 .env 兜底就说明这台机器没在管理台配过，
         # 那正是「改了 .env 才生效、要重启」的老路，值得提示一下。
         from_settings = [role for role, r in roles.items() if r.get("from_settings")]
+        if snap.get("mode") == "remote":
+            # 远端模式：角色绑定的是远端模型名，不能拿去问本地 Xinference；只查 Provider 配置。
+            provider_ids = {
+                int(r["provider_id"])
+                for r in roles.values()
+                if r.get("provider_id") is not None
+            }
+            rows_by_id = {}
+            if provider_ids:
+                rows = (
+                    await self.relation_db.execute(
+                        select(InferenceProvider).where(
+                            InferenceProvider.id.in_(provider_ids)
+                        )
+                    )
+                ).scalars().all()
+                rows_by_id = {int(row.id): row for row in rows}
+            return _remote_models_payload(
+                roles, want, rows_by_id, from_settings, detailed
+            )
         base = (xinference_addr or "").rstrip("/")
         if not base:
             return {
+                "mode": "local",
                 "endpoint": None,
                 "reachable": False,
                 "reason": "not_configured",
@@ -376,6 +455,7 @@ class SystemService:
             resolved = await anyio.to_thread.run_sync(self._resolve_models, want)
         except Exception as exc:  # noqa: BLE001
             out = {
+                "mode": "local",
                 "endpoint": base if detailed else None,
                 "reachable": False,
                 "reason": type(exc).__name__,
@@ -390,6 +470,7 @@ class SystemService:
 
         missing = [role for role, r in resolved.items() if not r["ok"]]
         return {
+            "mode": "local",
             "endpoint": base if detailed else None,
             "reachable": True,
             "expected": want,

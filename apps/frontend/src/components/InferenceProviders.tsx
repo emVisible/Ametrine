@@ -112,7 +112,8 @@ export function InferenceProviders() {
   const update = useUpdateProvider();
   const remove = useDeleteProvider();
   const syncModels = useSyncProviderModels();
-  const usage = useUsageSummary(7);
+  // 这个面板只在远端模式渲染；只汇总远端 Provider 的台账，不混入本地 Xinference 记录。
+  const usage = useUsageSummary(7, "remote");
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<ProviderInfo | null>(null);
