@@ -72,6 +72,7 @@ import {
   instanceLabel,
   isRunning,
   lenRisk,
+  isRemoteProviderKind,
   modelsForRole,
   openLaunches,
   parseExtra,
@@ -196,6 +197,7 @@ function BindingRow({
   currentUid,
   fromSettings,
   providerName,
+  providerKind,
   providers,
   onPick,
   onPickRemote,
@@ -205,6 +207,7 @@ function BindingRow({
   currentUid: string;
   fromSettings: boolean;
   providerName?: string;
+  providerKind?: string;
   providers: ProviderInfo[];
   onPick: (uid: string, name: string) => void;
   onPickRemote: (providerId: number, model: string) => void;
@@ -222,7 +225,7 @@ function BindingRow({
   const remoteProviders = providers.filter(
     (p) => p.kind !== "xinference" && p.enabled,
   );
-  const isRemote = Boolean(providerName && providerName !== "本地 Xinference");
+  const isRemote = isRemoteProviderKind(providerKind);
 
   const fetchRemoteModels = async (pid: number) => {
     setFetching(true);
@@ -1381,6 +1384,7 @@ export default function AdminInference() {
                 currentUid={b?.model_uid ?? ""}
                 fromSettings={Boolean(b?.from_settings)}
                 providerName={b?.provider_name}
+                providerKind={b?.provider_kind}
                 providers={providers}
                 onPick={(uid, name) => bind.mutate({ role, uid, name })}
                 onPickRemote={(providerId, model) =>

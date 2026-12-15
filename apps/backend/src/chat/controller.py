@@ -56,6 +56,9 @@ async def _stream_llm(
     user_id=None,
 ):
     try:
+        inference_usage.enter(
+            user_id=user_id, conversation_id=getattr(dto, "conversation_id", None)
+        )
         messages = [
             {
                 "role": "system",
@@ -94,6 +97,9 @@ async def _stream_rag(
     user_id=None,
 ):
     try:
+        inference_usage.enter(
+            user_id=user_id, conversation_id=getattr(dto, "conversation_id", None)
+        )
         rag = dto.rag
         database_name = rag.database_name if rag else "default"
         collection_name = rag.collection_name if rag else "default"

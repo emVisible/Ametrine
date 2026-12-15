@@ -348,6 +348,7 @@ export const zh = {
       providerLocal: "本地/内网服务",
       providerLocalHint: "勾选后才允许 Base URL 指向 127.0.0.1 或内网地址。",
       providerEnabled: "启用",
+      providerDisabled: "已停用",
       providerSave: "保存",
       providerCreate: "创建",
       providerCancel: "取消",

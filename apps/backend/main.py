@@ -121,6 +121,11 @@ async def lifespan(app: FastAPI):
     finally:
         refresher.cancel()
         usage_flusher.cancel()
+        # 停机前把队列里剩的用量落一次库：不 await 的话最后 ≤1s 的请求会无声消失
+        try:
+            await inference_usage.flush_once()
+        except Exception:  # noqa: BLE001 收尾失败不阻止关停
+            pass
         # 关连接池不该看 CUDA 的脸色：engine 是无条件建出来的，原来它写在
         # `if is_available()` 里面 —— 没有 GPU 的部署每次关停都漏一个连接池。
         await engine.dispose()

@@ -84,12 +84,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _chat(self, payload: dict, auth: str):
         model = payload.get("model") or ""
-        key = self.headers.get("Authorization") or ""
-        if key == "Bearer sk-secret-should-not-leak":
-            _State.calls[model] = _State.calls.get(model, 0) + 1
-        else:
-            _State.calls[model] = _State.calls.get(model, 0) + 1
-        _State.calls[model] = _State.calls.get(model, 0)  # noqa
+        _State.calls[model] = _State.calls.get(model, 0) + 1
         if model == "fake-auth":
             self._json(401, {"error": {"message": "invalid api key"}})
             return
@@ -331,6 +326,12 @@ def main() -> int:
         check("usage 字段归一正确", llm_rec and llm_rec[0]["input_tokens"] == 10 and llm_rec[0]["output_tokens"] == 2 and llm_rec[0]["cache_read_tokens"] == 4, str(llm_rec[0] if llm_rec else None))
         check("请求带了 stream_options.include_usage", _State.stream_options_seen and _State.stream_options_seen[-1] is True)
 
+        # suppress（探针）：不写用量
+        usage.drain()
+        with usage.suppress():
+            list(OpenAICompatBackend(spec_for("fake-ok")).chat(messages=[{"role": "user", "content": "hi"}], generate_config={"stream": True}))
+        check("suppress 内调用不写用量（探针不污染台账）", usage.drain() == [])
+
         # 消费者在 finish_reason 处就 break：usage 不能丢
         for c in OpenAICompatBackend(spec_for("fake-ok")).chat(messages=[{"role": "user", "content": "hi"}], generate_config={"stream": True}):
             if ((c.get("choices") or [{}])[0]).get("finish_reason") == "stop":
@@ -456,6 +457,41 @@ def main() -> int:
                 except prov_mod.ProviderError as exc:
                     dup_failed = exc.status_code == 409
                 check("同名创建 409", dup_failed)
+
+                # extra 合并：PATCH 只传 local 不抹掉其它键
+                await prov_mod.update_provider(session, created["id"], extra={"rerank_style": "dashscope", "max_batch": 8})
+                merged = await prov_mod.update_provider(session, created["id"], extra={"local": True})
+                check("PATCH extra 是合并而非整包替换",
+                      merged["extra"].get("rerank_style") == "dashscope"
+                      and merged["extra"].get("max_batch") == 8
+                      and merged["extra"].get("local") is True,
+                      str(merged["extra"]))
+
+                # 私网地址 + local：关掉 local 必须重验并被拒
+                priv = await prov_mod.create_provider(
+                    session, name=name + "_priv", kind="openai_compatible",
+                    base_url="http://127.0.0.1:18081/v1", extra={"local": True},
+                )
+                revalidate_failed = False
+                try:
+                    await prov_mod.update_provider(session, priv["id"], extra={"local": False})
+                except prov_mod.ProviderError as exc:
+                    revalidate_failed = exc.status_code == 422
+                check("关掉 local 时旧私网地址被重验拒绝", revalidate_failed)
+                await prov_mod.delete_provider(session, priv["id"])
+
+                # xinference 类型不接受自填 base_url / key
+                xi_rejected = 0
+                for kwargs in (
+                    {"base_url": "http://127.0.0.1:9997", "api_key": ""},
+                    {"base_url": "", "api_key": "sk-xxx"},
+                ):
+                    try:
+                        await prov_mod.create_provider(session, name=name + "_xi", kind="xinference", **kwargs)
+                    except prov_mod.ProviderError as exc:
+                        xi_rejected += exc.status_code == 422
+                check("xinference Provider 拒绝自填 base_url/API Key", xi_rejected == 2)
+
                 await prov_mod.delete_provider(session, created["id"])
                 gone = await prov_mod.get_provider_row(session, created["id"])
                 check("删除后不存在", gone is None)

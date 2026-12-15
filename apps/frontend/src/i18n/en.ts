@@ -356,6 +356,7 @@ export const en: Messages = {
       providerLocal: "Local / LAN service",
       providerLocalHint: "Required for Base URLs pointing at 127.0.0.1 or private addresses.",
       providerEnabled: "Enabled",
+      providerDisabled: "Disabled",
       providerSave: "Save",
       providerCreate: "Create",
       providerCancel: "Cancel",

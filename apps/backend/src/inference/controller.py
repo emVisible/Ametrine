@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.client import get_relation_db
 from src.config import embedding_dimension
+from src.middleware.logger import config_logger
 from src.models import Document, InferenceProvider
 from src.user.auth.service import get_admin_user
 
@@ -265,6 +266,10 @@ async def put_binding(
         provider_id=int(provider.id),
         params=params,
     )
+    config_logger.info(
+        "inference binding changed role=%s provider_id=%s provider_kind=%s model=%s by=%s",
+        role, provider.id, provider.kind, model, current_user.id,
+    )
     # 换完立刻把新值回给界面：省一次往返，也让「界面显示的就是库里的」这件事可断言
     return bindings.snapshot()
 
@@ -344,7 +349,8 @@ async def _probe_embedding_dimension(
 
     def _probe() -> Optional[int]:
         try:
-            vec = OpenAICompatBackend(spec).embed_query("维度探测")
+            with usage.suppress():
+                vec = OpenAICompatBackend(spec).embed_query("维度探测")
             return len(vec) if vec else None
         except Exception:  # noqa: BLE001 探测失败不阻止保存，真正入库时还会校验
             return None
@@ -380,6 +386,10 @@ async def create_provider(
         )
     except providers.ProviderError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    config_logger.info(
+        "inference provider created id=%s name=%s kind=%s has_key=%s",
+        data.get("id"), data.get("name"), data.get("kind"), data.get("has_key"),
+    )
     await bindings.refresh(db)
     bindings.notify_changed()
     return data
@@ -403,6 +413,11 @@ async def patch_provider(
         )
     except providers.ProviderError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    config_logger.info(
+        "inference provider updated id=%s name=%s enabled=%s cred_rev=%s key_rotated=%s",
+        data.get("id"), data.get("name"), data.get("enabled"),
+        data.get("credential_key_version"), bool(body.api_key and body.api_key.strip()),
+    )
     await bindings.refresh(db)
     bindings.notify_changed()
     return data
@@ -417,6 +432,7 @@ async def delete_provider(
         await providers.delete_provider(db, provider_id)
     except providers.ProviderError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    config_logger.info("inference provider deleted id=%s", provider_id)
     await bindings.refresh(db)
     bindings.notify_changed()
     return {"id": provider_id, "deleted": True}

@@ -34,6 +34,7 @@ import {
   useUsageSummary,
 } from "../hooks/queries";
 import { useI18n } from "../i18n/context";
+import { mergeProviderExtra } from "../utils/inferenceFormat";
 import type { MsgKey } from "../i18n";
 
 type FormState = {
@@ -106,7 +107,9 @@ export function InferenceProviders() {
   };
 
   const submit = () => {
-    const extra: Record<string, unknown> = form.local ? { local: true } : {};
+    const extra: Record<string, unknown> = editing
+      ? mergeProviderExtra(editing.extra, form.local)
+      : { local: form.local };
     if (editing) {
       const body: Partial<ProviderBody> = {
         name: form.name,
@@ -188,7 +191,9 @@ export function InferenceProviders() {
                         {kindLabel(p.kind, t)}
                       </StatusBadge>
                       {!p.enabled && (
-                        <StatusBadge tone="warning">{t("admin.inference.providerEnabled")}: —</StatusBadge>
+                        <StatusBadge tone="warning">
+                          {t("admin.inference.providerDisabled")}
+                        </StatusBadge>
                       )}
                     </p>
                     <p className="mt-0.5 truncate text-[11px] text-ink-subtle" title={p.base_url}>

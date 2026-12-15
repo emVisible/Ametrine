@@ -117,12 +117,22 @@ _PROBES = {"llm": _probe_llm, "embedding": _probe_embedding, "rerank": _probe_re
 
 def _probe_remote(role: str, spec) -> Dict[str, Any]:
     """远程 OpenAI 兼容 provider 的活性：同样按「能用」的定义真打一次。"""
+    from . import usage as inference_usage
     from .backends.openai_compat import OpenAICompatBackend
 
     t0 = time.monotonic()
     uid = spec.model
     try:
         backend = OpenAICompatBackend(spec)
+        with inference_usage.suppress():
+            return _probe_remote_inner(role, spec, backend, t0)
+    except Exception as exc:  # noqa: BLE001
+        return _fail(role, uid, _reason(exc), round((time.monotonic() - t0) * 1000))
+
+
+def _probe_remote_inner(role: str, spec, backend, t0: float) -> Dict[str, Any]:
+    uid = spec.model
+    try:
         if role == "llm":
             content = ""
             for chunk in backend.chat(

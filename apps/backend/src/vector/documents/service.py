@@ -6,6 +6,8 @@ from src.client import get_milvus_service
 from src.llm.service import LLMService, get_llm_service
 from src.relation.service import RelationService, get_relation_service
 
+from src.middleware.logger import config_logger
+
 from .fusion import rrf_merge
 
 # 「切库 + 检索」的互斥锁。`MilvusClient.use_database()` 改的是共享实例自己的状态，
@@ -126,8 +128,12 @@ class DocumentService:
                         .distinct()
                     )
                 ).all()
-        except Exception:  # noqa: BLE001 读不到就退回既有行为，不因守卫本身把查询打断
-            return
+        except Exception as exc:  # noqa: BLE001 守卫读不到身份时 fail closed，不静默放行
+            config_logger.error("embedding identity guard failed: %s", type(exc).__name__)
+            raise HTTPException(
+                status_code=503,
+                detail="暂时无法校验知识库的 embedding 模型身份，请稍后重试。",
+            ) from exc
         bad = sorted({
             (db, col, model)
             for db, col, model in rows

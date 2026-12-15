@@ -103,6 +103,9 @@ async def search(
     redis_client=Depends(get_redis),
     perm_service: PermissionService = Depends(get_permission_service),
 ):
+    # 检索与重排发生在这个路由任务里（流式回复另有 _with_usage_scope），
+    # 给它们挂上用户归属，用量台账才不是一片 null。
+    inference_usage.enter(user_id=current_user.id)
     raw_prompt, chat_history, database_name, collection_name = attrgetter(
         "prompt", "chat_history", "database_name", "collection_name"
     )(dto)

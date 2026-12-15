@@ -31,6 +31,8 @@ import {
   uidOf,
   uidProblem,
   versionForSpec,
+  isRemoteProviderKind,
+  mergeProviderExtra,
 } from "../utils/inferenceFormat";
 
 const model = (m: Partial<RunningModel>): RunningModel => m;
@@ -468,5 +470,25 @@ describe("probeCounts / probeToneOf", () => {
     expect(probeToneOf(undefined)).toBe("neutral");
     expect(probeToneOf(probe({ ok: true }))).toBe("success");
     expect(probeToneOf(probe({ ok: false }))).toBe("danger");
+  });
+});
+
+describe("provider helpers", () => {
+  it("远程只按 kind 判，不按显示名（本地 provider 可改名）", () => {
+    expect(isRemoteProviderKind("openai_compatible")).toBe(true);
+    expect(isRemoteProviderKind("xinference")).toBe(false);
+    expect(isRemoteProviderKind(undefined)).toBe(false);
+  });
+
+  it("编辑 Provider 只改 local，不抹掉 extra 里其余键", () => {
+    const merged = mergeProviderExtra(
+      { headers: { "X-Tenant": "a" }, rerank_style: "dashscope", max_batch: 8 },
+      true,
+    );
+    expect(merged.local).toBe(true);
+    expect(merged.headers).toEqual({ "X-Tenant": "a" });
+    expect(merged.rerank_style).toBe("dashscope");
+    expect(merged.max_batch).toBe(8);
+    expect(mergeProviderExtra(undefined, false)).toEqual({ local: false });
   });
 });

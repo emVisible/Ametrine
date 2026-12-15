@@ -19,6 +19,7 @@ from pymilvus import MilvusClient
 from src.client import get_embedding_model, get_milvus_service
 from src.config import doc_addr, max_upload_bytes
 from src.inference import bindings as inference_bindings
+from src.inference import usage as inference_usage
 from src.llm.service import LLMService, get_llm_service
 from src.middleware.logger import config_logger
 from src.middleware.tags import ControllerTag
@@ -289,6 +290,7 @@ async def upload_document(
     embedding_model=Depends(get_embedding_model),
 ):
     await perm_service.require_write_database(current_user.id, database_name)
+    inference_usage.enter(user_id=current_user.id)
 
     # ── 1. 类型白名单：先拒了再说，别把任意字节交给解析器 ──
     safe_filename = Path(file.filename or "upload.bin").name
@@ -530,6 +532,7 @@ async def reindex_document(
     await perm_service.require_write_database(
         current_user.id, located["database_name"]
     )
+    inference_usage.enter(user_id=current_user.id)
 
     stored = _resolve_stored_path(located["stored_path"])
     document_row = await pg_service.document_get_service(document_id=document_id)
@@ -834,6 +837,7 @@ async def update_chunk(
     所以顺序是：先算新向量，再换掉 Milvus 里的那条，最后才落 PG。
     """
     owner = await _require_chunk_write(doc_id, chunk_id, current_user, perm_service, pg_service)
+    inference_usage.enter(user_id=current_user.id)
     new_text = content.strip()
     if not new_text:
         raise HTTPException(status_code=422, detail="分块正文不能为空")

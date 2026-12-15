@@ -346,3 +346,19 @@ export function probeToneOf(
   if (!probe) return "neutral";
   return probe.ok ? "success" : "danger";
 }
+
+/** 绑定的 Provider 是不是远程（按 kind 判，不按显示名 —— 本地 provider 可以改名）。 */
+export function isRemoteProviderKind(kind?: string | null): boolean {
+  return Boolean(kind) && kind !== "xinference";
+}
+
+/**
+ * 编辑 Provider 时合并 extra：只更新 local 开关，保留 headers / rerank_style / max_batch 等。
+ * 以前整包替换 user extra，编辑一次名字就把自定义配置全抹掉了。
+ */
+export function mergeProviderExtra(
+  existing: Record<string, unknown> | undefined,
+  local: boolean,
+): Record<string, unknown> {
+  return { ...(existing ?? {}), local };
+}

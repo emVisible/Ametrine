@@ -28,6 +28,22 @@ from src.middleware.logger import config_logger
 _QUEUE: "queue.Queue[dict]" = queue.Queue(maxsize=10000)
 
 _CTX: contextvars.ContextVar[dict] = contextvars.ContextVar("inference_usage_ctx", default={})
+_SUPPRESS: contextvars.ContextVar[bool] = contextvars.ContextVar("inference_usage_suppress", default=False)
+
+
+def enter(*, user_id: Optional[int] = None, conversation_id: Optional[str] = None) -> None:
+    """在当前请求任务里设定归属（无需 with 包裹整段路由时用；contextvar 随任务结束而失效）。"""
+    _CTX.set({"user_id": user_id, "conversation_id": conversation_id})
+
+
+@contextlib.contextmanager
+def suppress():
+    """探针/维度探测这类非业务调用：不写用量台账（它们不该在统计里冒出来）。"""
+    token = _SUPPRESS.set(True)
+    try:
+        yield
+    finally:
+        _SUPPRESS.reset(token)
 
 
 @contextlib.contextmanager
@@ -147,6 +163,8 @@ def record(
     http_status: Optional[int] = None,
 ) -> None:
     """入队一条用量。调用方不阻塞、不抛异常（记账失败不能打断推理本身）。"""
+    if _SUPPRESS.get():
+        return
     ctx = _CTX.get() or {}
     canonical, source = normalize_usage(raw_usage)
     rec = {
@@ -173,7 +191,12 @@ def record(
     try:
         _QUEUE.put_nowait(rec)
     except queue.Full:
-        config_logger.warning("inference usage queue full, dropping one record")
+        # 丢最旧的一条而不是最新：统计宁可缺旧数据，也别在堆积时永远丢掉刚发生的
+        try:
+            _QUEUE.get_nowait()
+            _QUEUE.put_nowait(rec)
+        except Exception:  # noqa: BLE001
+            config_logger.warning("inference usage queue full, dropping one record")
 
 
 def drain(limit: int = 200) -> list[dict]:

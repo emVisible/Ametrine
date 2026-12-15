@@ -110,15 +110,7 @@ def validate_base_url(url: str, extra: Optional[dict] = None) -> str:
     return text.rstrip("/")
 
 
-def _is_private_host(host: str) -> bool:
-    if host in ("localhost",) or host.endswith(".localhost"):
-        return True
-    if host in ("metadata.google.internal", "metadata"):
-        return True
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return False
+def _ip_is_private(ip) -> bool:
     return bool(
         ip.is_private
         or ip.is_loopback
@@ -127,6 +119,31 @@ def _is_private_host(host: str) -> bool:
         or ip.is_multicast
         or ip.is_unspecified
     )
+
+
+def _is_private_host(host: str) -> bool:
+    if host in ("localhost",) or host.endswith(".localhost"):
+        return True
+    if host in ("metadata.google.internal", "metadata"):
+        return True
+    try:
+        return _ip_is_private(ipaddress.ip_address(host))
+    except ValueError:
+        pass
+    # 域名：解析后任一地址落在内网/环回/链路本地等范围都拒绝（挡住指向内网的域名与 DNS rebinding；
+    # 解析失败不拦，让真正的连接错误在调用时报出来）。
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except Exception:  # noqa: BLE001
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except (ValueError, IndexError, TypeError):
+            continue
+        if _ip_is_private(ip):
+            return True
+    return False
 
 
 def aad_for(provider_id: int) -> bytes:
@@ -199,9 +216,19 @@ async def create_provider(
         raise ProviderError(f"kind 只接受 {' / '.join(PROVIDER_KINDS)}", 422)
     extra = dict(extra or {})
     if kind == XINFERENCE:
-        base_url = (base_url or "").strip().rstrip("/")
-        if base_url:
-            base_url = validate_base_url(base_url, {"local": True})
+        # 本地 Xinference 的地址与凭据由 .env 的 XINFERENCE_* 管；这里存了也不会被用到，
+        # 所以直接拒绝而不是安静地存一个摆设。
+        if (base_url or "").strip():
+            raise ProviderError(
+                "本地 Xinference 的地址由 .env 的 XINFERENCE_MAIN_ADDR 管理，不能在 Provider 里另填 base_url",
+                422,
+            )
+        if (api_key or "").strip():
+            raise ProviderError(
+                "本地 Xinference 的凭据由 .env 的 XINFERENCE_ADMIN_USER / XINFERENCE_ADMIN_PASSWORD 管理，不能在这里填 API Key",
+                422,
+            )
+        base_url = ""
     else:
         base_url = validate_base_url(base_url, extra)
 
@@ -277,23 +304,32 @@ async def update_provider(
 
     merged_extra = dict(row.extra or {})
     if extra is not None:
-        merged_extra = dict(extra)
-    if base_url is not None:
-        url = base_url.strip().rstrip("/")
-        if row.kind == XINFERENCE:
-            if url:
-                url = validate_base_url(url, {"local": True})
-        else:
-            url = validate_base_url(url, merged_extra)
-        row.base_url = url
+        # 合并而不是整包替换：界面只改 local 一个键时不会顺手抹掉 headers / rerank_style 等
+        merged_extra = {**merged_extra, **extra}
+    key = (api_key or "").strip()
+    if row.kind == XINFERENCE:
+        if base_url is not None and base_url.strip():
+            raise ProviderError(
+                "本地 Xinference 的地址由 .env 的 XINFERENCE_MAIN_ADDR 管理，不能在这里改 base_url",
+                422,
+            )
+        if key:
+            raise ProviderError(
+                "本地 Xinference 的凭据由 .env 的 XINFERENCE_ADMIN_USER / XINFERENCE_ADMIN_PASSWORD 管理，不能在这里改 API Key",
+                422,
+            )
+        url = ""
+    else:
+        url = (base_url if base_url is not None else row.base_url or "").strip().rstrip("/")
+        # 无论这次改的是 base_url 还是 extra（例如关掉 local），都用合并后的最终状态重验一次
+        url = validate_base_url(url, merged_extra)
+    row.base_url = url
     if extra is not None:
-        # base_url 指向内网时 extra.local 已经校验过（上面）；这里只落 extra
         row.extra = merged_extra
     if enabled is not None:
         row.enabled = bool(enabled)
 
     # api_key: None 或 "" 表示不变；非空表示轮换（cred_rev +1，旧句柄失效）
-    key = (api_key or "").strip()
     if key:
         try:
             ciphertext, nonce = crypto.encrypt(key, aad=aad_for(row.id))
