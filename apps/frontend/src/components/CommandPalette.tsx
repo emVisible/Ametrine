@@ -9,6 +9,7 @@ import useSessionStore, { type Session } from "../stores/sessionStore";
 import {
   ChatIcon,
   GaugeIcon,
+  LayersIcon,
   LibraryIcon,
   PlusIcon,
   SearchIcon,
@@ -60,6 +61,7 @@ export default function CommandPalette({
     };
     const nav: Command[] = [
       { id: "nav-dashboard", label: t("page.dashboard"), group: t("palette.groupNav"), Icon: GaugeIcon, run: go("/dashboard") },
+      { id: "nav-build", label: t("page.build"), group: t("palette.groupNav"), Icon: LayersIcon, run: go("/build") },
       { id: "nav-vector", label: t("page.vector"), group: t("palette.groupNav"), Icon: LibraryIcon, run: go("/admin/vector") },
       ...(isAdmin
         ? [{ id: "nav-access", label: t("page.access"), group: t("palette.groupNav"), Icon: ShieldIcon, run: go("/admin/access") }]

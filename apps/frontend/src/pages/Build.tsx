@@ -5,7 +5,6 @@ import {
   buildAPI,
   type BuildEvent,
   type BuildInteraction,
-  type BuildSession,
 } from "../api/build";
 import {
   EmptyState,
@@ -226,72 +225,6 @@ function InteractionCard({
   );
 }
 
-function SessionList({
-  sessions,
-  activeId,
-  onCreate,
-  creating,
-}: {
-  sessions: BuildSession[];
-  activeId?: string;
-  onCreate: (kind: "build" | "creator") => void;
-  creating: boolean;
-}) {
-  const { t } = useI18n();
-  return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 gap-1.5 border-b border-line-subtle p-2">
-        <button
-          type="button"
-          className="a-btn a-btn-primary min-w-0 flex-1 !px-2 !py-1 text-[11px]"
-          disabled={creating}
-          onClick={() => onCreate("build")}
-        >
-          + {t("build.newSession")}
-        </button>
-        <button
-          type="button"
-          className="a-btn a-btn-ghost min-w-0 flex-1 !px-2 !py-1 text-[11px]"
-          disabled={creating}
-          onClick={() => onCreate("creator")}
-        >
-          {t("build.creator")}
-        </button>
-      </div>
-      <nav className="min-h-0 flex-1 overflow-y-auto p-1.5">
-        {sessions.length === 0 ? (
-          <p className="px-2 py-3 text-[11px] text-ink-subtle">{t("build.emptyTitle")}</p>
-        ) : (
-          <ul className="space-y-0.5">
-            {sessions.map((session) => (
-              <li key={session.id}>
-                <Link
-                  to={`/build/${session.id}`}
-                  className={`block rounded-[--radius-sm] px-2 py-1.5 text-[11px] transition-colors ${
-                    session.id === activeId
-                      ? "bg-accent-soft text-accent-ink"
-                      : "text-ink-muted hover:bg-surface-hover hover:text-ink"
-                  }`}
-                >
-                  <span className="flex items-center gap-1.5">
-                    <span className="truncate font-medium">{session.title || session.id.slice(0, 8)}</span>
-                    <span className="ml-auto shrink-0 text-[10px] text-ink-subtle">{session.kind}</span>
-                  </span>
-                  {session.last_message && (
-                    <span className="mt-0.5 block truncate text-[10px] text-ink-subtle">
-                      {session.last_message}
-                    </span>
-                  )}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        )}
-      </nav>
-    </div>
-  );
-}
-
 export default function BuildPage() {
   const { t } = useI18n();
   const { sessionId } = useParams();
@@ -465,6 +398,22 @@ export default function BuildPage() {
           description={t("build.desc")}
           actions={
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="a-btn a-btn-primary lg:hidden"
+                disabled={create.isPending}
+                onClick={() => create.mutate("build")}
+              >
+                + {t("build.newSession")}
+              </button>
+              <button
+                type="button"
+                className="a-btn a-btn-ghost lg:hidden"
+                disabled={create.isPending}
+                onClick={() => create.mutate("creator")}
+              >
+                {t("build.creator")}
+              </button>
               {user?.permissions?.includes("admin") && (
                 <Link to="/build/plugins" className="a-btn a-btn-ghost">
                   {t("build.pluginsLink")}
@@ -503,15 +452,6 @@ export default function BuildPage() {
       )}
 
       <div className="mx-auto flex min-h-0 w-full max-w-[86rem] flex-1 gap-3 px-4 pb-4 md:px-8">
-        <aside className="hidden w-56 shrink-0 overflow-hidden rounded-[--radius-md] border border-line-subtle bg-surface lg:block">
-          <SessionList
-            sessions={sessions.data ?? []}
-            activeId={sessionId}
-            onCreate={(kind) => create.mutate(kind)}
-            creating={create.isPending}
-          />
-        </aside>
-
         <section className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-[--radius-md] border border-line-subtle bg-surface">
           {!sessionId ? (
             <EmptyState

@@ -1,5 +1,6 @@
 // src/components/AppLayout.tsx
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import brandIcon from "../assets/icon.png";
 import useAuthStore from "../stores/useAuthStore";
@@ -13,6 +14,7 @@ import { LangSwitcher } from "../i18n/I18nProvider";
 import type { MsgKey } from "../i18n";
 import { applyDocumentTitle, pageTitleForPath } from "../utils/pageTitles";
 import { pageLoaders, preloadRoute } from "../pageLoaders";
+import { buildAPI, type BuildSession } from "../api/build";
 import CommandPalette from "./CommandPalette";
 import {
   ChatIcon,
@@ -36,8 +38,8 @@ import {
 
 // 编译期由 vite 从 package.json 注入（见 vite.config.ts 的 define 与 src/version.d.ts）
 const APP_VERSION = import.meta.env.VITE_APP_VERSION;
-type Mode = "llm" | "rag";
-const MODE_ROUTE: Record<Mode, string> = { llm: "chat", rag: "rag" };
+type Mode = "llm" | "rag" | "build";
+const MODE_ROUTE: Record<Mode, string> = { llm: "chat", rag: "rag", build: "build" };
 
 interface NavEntry {
   to: string;
@@ -53,7 +55,6 @@ interface NavEntry {
 const NAV: NavEntry[] = [
   { to: "/dashboard", labelKey: "page.dashboard", Icon: GaugeIcon, exact: true },
   { to: "/personal", labelKey: "page.personal", Icon: SparkIcon, exact: true, personalOnly: true },
-  { to: "/build", labelKey: "page.build", Icon: LayersIcon },
   { to: "/admin/vector", labelKey: "page.vector", Icon: LibraryIcon },
   // 回答质量队列是管理员的日常入口：先看哪些回答不值得信，再回知识库修它
   { to: "/admin/queue", labelKey: "page.queue", Icon: WarningIcon, exact: true, adminOnly: true },
@@ -206,6 +207,49 @@ function SessionRow({
   );
 }
 
+function BuildSessionRow({
+  session,
+  active,
+  onOpen,
+}: {
+  session: BuildSession;
+  active: boolean;
+  onOpen: () => void;
+}) {
+  const { t } = useI18n();
+  const dot =
+    session.status === "running"
+      ? "bg-accent animate-pulse"
+      : session.status === "waiting"
+        ? "bg-warning"
+        : session.status === "failed"
+          ? "bg-danger"
+          : "bg-line-strong";
+  const preview = session.last_message || session.last_prompt || "—";
+  return (
+    <li className="group relative" data-leaving="false">
+      <button
+        type="button"
+        onClick={onOpen}
+        className={`w-full rounded-[--radius-md] px-2 py-1.5 text-left transition-ui ${
+          active ? "bg-accent-soft" : "hover:bg-surface-hover"
+        }`}
+      >
+        <span className="flex items-center gap-1.5">
+          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} aria-hidden />
+          <span className={`min-w-0 flex-1 truncate text-[12px] ${active ? "font-medium text-accent-ink" : "text-ink"}`}>
+            {session.title || session.id.slice(0, 8)}
+          </span>
+          {session.kind === "creator" && (
+            <span className="shrink-0 text-[10px] text-ink-subtle">{t("build.creator")}</span>
+          )}
+        </span>
+        <span className="mt-0.5 block truncate pl-3 text-[10px] text-ink-subtle">{preview}</span>
+      </button>
+    </li>
+  );
+}
+
 function ConversationZone({
   mode,
   onNavigate,
@@ -220,6 +264,22 @@ function ConversationZone({
   const createSession = useSessionStore((s) => s.createSession);
   const deleteSession = useSessionStore((s) => s.deleteSession);
   const renameSession = useSessionStore((s) => s.renameSession);
+  const location = useLocation();
+  const queryClient = useQueryClient();
+  const buildSessions = useQuery({
+    queryKey: ["build", "sessions"],
+    queryFn: buildAPI.sessions,
+    enabled: mode === "build",
+    staleTime: 10_000,
+  });
+  const createBuild = useMutation({
+    mutationFn: () => buildAPI.createSession("build"),
+    onSuccess: (session) => {
+      queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
+      navigate(`/build/${session.id}`);
+      onNavigate?.();
+    },
+  });
 
   const [query, setQuery] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -263,7 +323,34 @@ function ConversationZone({
     }));
   }, [sessions, mode, query]);
 
-  const total = groups.reduce((n, g) => n + g.items.length, 0);
+  const buildGroups = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    const list = (buildSessions.data ?? [])
+      .filter((session) => {
+        if (!needle) return true;
+        return `${session.title} ${session.last_message} ${session.last_prompt}`
+          .toLowerCase()
+          .includes(needle);
+      })
+      .slice()
+      .sort((a, b) => +new Date(b.updated_at) - +new Date(a.updated_at));
+    const map = new Map<Bucket, BuildSession[]>();
+    for (const session of list) {
+      const key = bucketOf(session.updated_at);
+      if (!map.has(key)) map.set(key, []);
+      map.get(key)!.push(session);
+    }
+    return BUCKETS.filter((key) => map.has(key)).map((key) => ({
+      bucket: key,
+      items: map.get(key)!,
+    }));
+  }, [buildSessions.data, query]);
+
+  const total =
+    mode === "build"
+      ? buildGroups.reduce((n, group) => n + group.items.length, 0)
+      : groups.reduce((n, g) => n + g.items.length, 0);
+  const activeBuildId = /^\/build\/([^/]+)$/.exec(location.pathname)?.[1] ?? null;
 
   const open = (id: string) => {
     useSessionStore.getState().switchSession(id);
@@ -281,6 +368,12 @@ function ConversationZone({
 
   const tabsRef = useRef<HTMLDivElement>(null);
   const switchMode = (m: Mode) => {
+    if (m === mode) return;
+    if (m === "build") {
+      navigate("/build");
+      onNavigate?.();
+      return;
+    }
     const first = sessions
       .filter((s) => s.mode === m)
       .sort((a, b) => +new Date(b.updatedAt) - +new Date(a.updatedAt))[0];
@@ -293,11 +386,16 @@ function ConversationZone({
     onNavigate?.();
   };
   const onTabsKeyDown = useRovingTabs(tabsRef, {
-    index: mode === "rag" ? 1 : 0,
-    onSelect: (i) => switchMode(i === 1 ? "rag" : "llm"),
+    index: mode === "rag" ? 1 : mode === "build" ? 2 : 0,
+    onSelect: (i) => switchMode(i === 1 ? "rag" : i === 2 ? "build" : "llm"),
   });
 
-  const newLabel = mode === "rag" ? t("nav.newRag") : t("nav.newChat");
+  const newLabel =
+    mode === "rag"
+      ? t("nav.newRag")
+      : mode === "build"
+        ? t("nav.newBuild")
+        : t("nav.newChat");
 
   return (
     <section className="flex min-h-0 flex-1 flex-col pt-2">
@@ -318,6 +416,7 @@ function ConversationZone({
             [
               ["llm", t("nav.modeChat"), ChatIcon],
               ["rag", t("nav.modeRag"), SearchIcon],
+              ["build", t("nav.modeBuild"), LayersIcon],
             ] as const
           ).map(([m, label, Icon]) => {
             const selected = mode === m;
@@ -329,26 +428,32 @@ function ConversationZone({
                 tabIndex={selected ? 0 : -1}
                 type="button"
                 onClick={() => switchMode(m)}
-                className={`relative flex flex-1 items-center justify-center gap-1.5 rounded-[--radius-sm] py-1 text-[12px] transition-ui ${
+                title={label}
+                className={`relative flex min-w-0 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[--radius-sm] px-0.5 py-1.5 text-[11px] transition-ui ${
                   selected
                     ? "bg-surface font-medium text-ink shadow-card"
                     : "text-ink-subtle hover:text-ink-muted"
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" />
-                {label}
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{label}</span>
               </button>
             );
           })}
         </div>
         <button
           type="button"
-          onClick={() =>
+          disabled={mode === "build" && createBuild.isPending}
+          onClick={() => {
+            if (mode === "build") {
+              createBuild.mutate();
+              return;
+            }
             createSession(mode).then((id) => {
               navigate(`/${MODE_ROUTE[mode]}/${id}`, { replace: true });
               onNavigate?.();
-            })
-          }
+            });
+          }}
           aria-label={newLabel}
           title={newLabel}
           className="a-btn a-btn-ghost shrink-0 !px-1.5 !py-1"
@@ -363,8 +468,8 @@ function ConversationZone({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={t("nav.searchSessions")}
-            aria-label={t("nav.searchSessions")}
+            placeholder={mode === "build" ? t("nav.searchBuildSessions") : t("nav.searchSessions")}
+            aria-label={mode === "build" ? t("nav.searchBuildSessions") : t("nav.searchSessions")}
             className="a-input !py-1 pl-8 text-[11px]"
           />
         </div>
@@ -373,8 +478,33 @@ function ConversationZone({
       <nav aria-label={t("nav.sessionHistory")} className="min-h-0 flex-1 overflow-y-auto pb-2">
         {total === 0 ? (
           <p className="px-3 py-4 text-center text-[11px] leading-relaxed text-ink-subtle">
-            {query ? t("nav.noMatch") : t("nav.noSessions")}
+            {query
+              ? t("nav.noMatch")
+              : mode === "build"
+                ? t("nav.noBuildSessions")
+                : t("nav.noSessions")}
           </p>
+        ) : mode === "build" ? (
+          buildGroups.map((group) => (
+            <div key={group.bucket} className="mb-0.5">
+              <h3 className="a-section-title pb-1 pt-2 pl-10 pr-3 opacity-70">
+                {t(`nav.buckets.${group.bucket}`)}
+              </h3>
+              <ul className="anim-stagger">
+                {group.items.map((session) => (
+                  <BuildSessionRow
+                    key={session.id}
+                    session={session}
+                    active={activeBuildId === session.id}
+                    onOpen={() => {
+                      navigate(`/build/${session.id}`);
+                      onNavigate?.();
+                    }}
+                  />
+                ))}
+              </ul>
+            </div>
+          ))
         ) : (
           groups.map((g) => (
             <div key={g.bucket} className="mb-0.5">
@@ -601,7 +731,11 @@ export default function AppLayout() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
 
-  const activeMode: Mode = location.pathname.startsWith("/rag") ? "rag" : "llm";
+  const activeMode: Mode = location.pathname.startsWith("/rag")
+    ? "rag"
+    : location.pathname.startsWith("/build")
+      ? "build"
+      : "llm";
   const routeRoot = `/${location.pathname.split("/")[1] ?? ""}`;
   const isAdmin = !!user?.permissions?.includes("admin");
   const isPersonal = user?.tenant_mode === "personal";
