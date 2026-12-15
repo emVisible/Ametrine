@@ -9,6 +9,24 @@ from __future__ import annotations
 from typing import Any, Iterator, Protocol
 
 
+def retry_hint(seconds: float) -> str:
+    """把人话版的等待提示交给界面，而不是让用户猜 Retry-After 的秒数。"""
+    try:
+        total = int(round(float(seconds or 0)))
+    except (TypeError, ValueError):
+        return ""
+    if total <= 0:
+        return ""
+    if total < 60:
+        return f"约 {total} 秒后可重试"
+    minutes = round(total / 60)
+    if minutes < 60:
+        return f"约 {max(1, minutes)} 分钟后可重试"
+    hours, mins = divmod(minutes, 60)
+    tail = f" {mins} 分钟" if mins else ""
+    return f"约 {hours} 小时{tail}后可重试"
+
+
 class ProviderError(Exception):
     """远程 Provider 调用失败的共同基类；`http_status` 是对外的状态码。"""
 

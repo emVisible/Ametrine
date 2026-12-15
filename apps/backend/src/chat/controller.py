@@ -11,7 +11,7 @@ from src.llm.prompt import (
 )
 from src.llm.service import LLMService, get_llm_service
 from src.inference import usage as inference_usage
-from src.llm.streaming import aiter_sync, inference_slot
+from src.llm.streaming import aiter_sync, inference_slot, public_stream_error
 from src.middleware.logger import config_logger
 from src.middleware.tags import ControllerTag
 from src.user.auth.service import get_current_user
@@ -36,6 +36,9 @@ def _error_event(exc: Exception) -> str:
     config_logger.error(
         "chat stream failed: %s: %s", type(exc).__name__, exc, exc_info=True
     )
+    public = public_stream_error(exc)
+    if public:
+        return _event("error", message=public)
     return _event("error", message=f"生成中断：{type(exc).__name__}")
 
 

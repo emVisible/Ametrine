@@ -71,6 +71,53 @@ describe("renameSession", () => {
   });
 });
 
+describe("retryTurn 重试最后一条失败提问", () => {
+  it("空助手气泡被丢弃后：复用用户消息、不重复添加，并返回不含该提问的历史", () => {
+    seed("llm-1");
+    const store = useSessionStore.getState();
+    store.beginTurn("llm-1", "第一句");
+    useSessionStore.getState().appendToken("llm-1", "答1");
+    useSessionStore.getState().beginTurn("llm-1", "失败的问题");
+    // 失败时 Chat 页会先 discardEmptyTurn（只摘掉空助手气泡，用户消息仍在）
+    useSessionStore.getState().discardEmptyTurn("llm-1");
+
+    const retry = useSessionStore.getState().retryTurn("llm-1");
+    expect(retry).toEqual({
+      prompt: "失败的问题",
+      history: [
+        { role: "user", content: "第一句" },
+        { role: "assistant", content: "答1" },
+      ],
+    });
+    const messages = useSessionStore.getState().sessions.find((s) => s.id === "llm-1")!.messages;
+    expect(messages.map((m) => [m.role, m.content])).toEqual([
+      ["user", "第一句"],
+      ["assistant", "答1"],
+      ["user", "失败的问题"],
+      ["assistant", ""],
+    ]);
+  });
+
+  it("半截回答后失败：丢掉半截回答再挂新的空助手气泡，用户消息不重复", () => {
+    seed("llm-2");
+    useSessionStore.getState().beginTurn("llm-2", "讲个故事");
+    useSessionStore.getState().appendToken("llm-2", "从前有");
+
+    const retry = useSessionStore.getState().retryTurn("llm-2");
+    expect(retry).toEqual({ prompt: "讲个故事", history: [] });
+    const messages = useSessionStore.getState().sessions.find((s) => s.id === "llm-2")!.messages;
+    expect(messages.map((m) => [m.role, m.content])).toEqual([
+      ["user", "讲个故事"],
+      ["assistant", ""],
+    ]);
+  });
+
+  it("没有用户消息时返回 null", () => {
+    seed("llm-1");
+    expect(useSessionStore.getState().retryTurn("llm-1")).toBeNull();
+  });
+});
+
 describe("createSession 的空白单例", () => {
   const blank = (id: string, mode: Session["mode"]): Session => ({
     id,

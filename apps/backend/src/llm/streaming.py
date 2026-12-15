@@ -25,8 +25,10 @@ from json import dumps
 from uuid import uuid4
 
 from fastapi import HTTPException, status
-from src.client import TaskType, get_semaphore
+from src.client import TaskType, TokenizerUnavailable, get_semaphore
 from src.config import max_concurrent_streams_per_user, stream_idle_timeout_seconds
+from src.inference.backends.base import ProviderError
+from src.inference.errors import ModelUnavailable, XinferenceUnavailable
 from src.middleware.logger import config_logger
 
 # 计数键的存活时间：进程被 kill 时 finally 不会跑，泄漏的名额靠这个 TTL 自愈。
@@ -58,6 +60,28 @@ async def aiter_sync(source):
         if chunk is sentinel:
             return
         yield chunk
+
+
+_PUBLIC_ERRORS = (
+    ProviderError,
+    XinferenceUnavailable,
+    ModelUnavailable,
+    TokenizerUnavailable,
+)
+
+
+def public_stream_error(exc: Exception) -> str | None:
+    """可以原样给用户看的报错；其余内部异常仍走带追踪编号的兜底文案。
+
+    远端 Provider 的报错是专门写给界面看的（只含 Provider 名字与可行动的话，
+    不含 key / 地址 / 堆栈）；过去它们在流里被统一成「生成中断（错误编号 x）」，
+    用户看不到「额度用完了」「密钥被拒」「模型不存在」这些真正能动手的信息。
+    """
+    if isinstance(exc, _PUBLIC_ERRORS):
+        text = str(exc).strip()
+        if text:
+            return text
+    return None
 
 
 class StreamGuard:
@@ -137,12 +161,17 @@ class StreamGuard:
                     ) + "\n"
                     break
                 except Exception as exc:  # noqa: BLE001
-                    # 错误编号进日志、不进响应：上游原文含 worker 的 ip:port 与 pid。
+                    # 内部异常只给编号（原文可能含 ip:port、仓库路径）；
+                    # 已脱敏的 Provider/绑定类报错则把可行动的原因直接交给界面。
                     ref = uuid4().hex[:8]
                     config_logger.error("stream aborted [%s]: %s", ref, exc)
-                    yield dumps(
-                        {"error": f"生成中断（错误编号 {ref}），这条请求请重试"}
-                    ) + "\n"
+                    public = public_stream_error(exc)
+                    if public:
+                        yield dumps({"error": public}) + "\n"
+                    else:
+                        yield dumps(
+                            {"error": f"生成中断（错误编号 {ref}），这条请求请重试"}
+                        ) + "\n"
                     break
                 yield chunk
         finally:

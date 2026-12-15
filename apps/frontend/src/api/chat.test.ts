@@ -12,8 +12,14 @@ vi.stubGlobal("localStorage", {
   length: 0,
 });
 
-const { describeStatus, buildCrossBaseSources, parseDataLine, readStream } =
-  await import("./chat");
+const {
+  describeStatus,
+  buildCrossBaseSources,
+  parseDataLine,
+  readStream,
+  errorMessageFromPayload,
+} = await import("./chat");
+const { streamChat, streamRAG } = await import("./chat");
 const { setLang, translate } = await import("../i18n");
 import type { MsgKey } from "../i18n";
 
@@ -42,6 +48,101 @@ for (const lang of ["zh-CN", "en"] as const) {
 it("未知状态码至少带上状态码本身", () => {
   setLang("zh-CN");
   expect(describeStatus(418)).toContain("418");
+});
+
+describe("后端错误文案透出", () => {
+  it("从标准信封 / detail / 嵌套 error 里取 message", () => {
+    expect(
+      errorMessageFromPayload({
+        code: 503,
+        message: "当前是远端推理模式，但角色「llm」还没有绑定模型。",
+        data: null,
+      }),
+    ).toContain("角色「llm」还没有绑定模型");
+    expect(errorMessageFromPayload({ detail: "该会话不属于当前用户" })).toBe(
+      "该会话不属于当前用户",
+    );
+    expect(errorMessageFromPayload({ error: { message: "rate limited" } })).toBe(
+      "rate limited",
+    );
+    expect(errorMessageFromPayload({ message: "  " })).toBeNull();
+    expect(errorMessageFromPayload(null)).toBeNull();
+  });
+
+  function failedResponse(status: number, body: unknown): Response {
+    return {
+      ok: false,
+      status,
+      text: async () => (typeof body === "string" ? body : JSON.stringify(body)),
+    } as unknown as Response;
+  }
+
+  it("streamChat 非 2xx 时优先展示后端给的可行动原因，而不是通用不可用提示", async () => {
+    setLang("zh-CN");
+    const underlying = globalThis.fetch;
+    const reason =
+      "Provider「Opencode」限流或额度不足（HTTP 429）；约 1 小时后可重试：FreeUsageLimitError";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => failedResponse(429, { code: 429, message: reason, data: null })),
+    );
+    let failure = "";
+    try {
+      await streamChat(
+        { prompt: "hi", chat_history: [] },
+        () => {},
+        () => {},
+        (e) => {
+          failure = e.message;
+        },
+      );
+    } finally {
+      vi.stubGlobal("fetch", underlying);
+    }
+    expect(failure).toBe(reason);
+    expect(failure).not.toBe(translate("zh-CN", "errors.unavailable"));
+  });
+
+  it("streamRAG 同样透出 503 的后端说明；没有 body 时才退回状态码文案", async () => {
+    setLang("zh-CN");
+    const underlying = globalThis.fetch;
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          failedResponse(503, {
+            code: 503,
+            message: "当前是远端推理模式，但角色「embedding」还没有绑定模型。",
+            data: null,
+          }),
+        ),
+      );
+      let failure = "";
+      await streamRAG(
+        { prompt: "hi", chat_history: [], database_name: "d", collection_name: "c" },
+        () => {},
+        () => {},
+        (e) => {
+          failure = e.message;
+        },
+      );
+      expect(failure).toContain("角色「embedding」还没有绑定模型");
+
+      vi.stubGlobal("fetch", vi.fn(async () => failedResponse(502, "<html>bad gateway</html>")));
+      let fallback = "";
+      await streamRAG(
+        { prompt: "hi", chat_history: [], database_name: "d", collection_name: "c" },
+        () => {},
+        () => {},
+        (e) => {
+          fallback = e.message;
+        },
+      );
+      expect(fallback).toBe(translate("zh-CN", "errors.unavailable"));
+    } finally {
+      vi.stubGlobal("fetch", underlying);
+    }
+  });
 });
 
 // 跨库检索的 sources 是「用户可读的库 × 它们的集合」摊平结果。

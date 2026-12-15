@@ -118,10 +118,13 @@ class OpenAICompatBackend:
                 "到管理台「模型推理」页更新该 Provider 的 API Key。"
             )
         if status == 429:
+            retry_after = _retry_after_seconds(headers)
+            wait = base.retry_hint(retry_after)
             raise base.ProviderRateLimited(
                 f"Provider「{self.spec.provider_name}」限流或额度不足（HTTP 429）"
+                + (f"；{wait}" if wait else "")
                 + (f"：{snippet}" if snippet else ""),
-                retry_after=_retry_after_seconds(headers),
+                retry_after=retry_after,
             )
         if status == 404:
             raise base.ProviderModelMissing(
@@ -138,10 +141,13 @@ class OpenAICompatBackend:
                 + (f"：{snippet}" if snippet else "")
             )
         if status in _RETRYABLE or status >= 500:
+            retry_after = _retry_after_seconds(headers)
+            wait = base.retry_hint(retry_after)
             raise base.ProviderUnavailable(
                 f"Provider「{self.spec.provider_name}」服务端错误（HTTP {status}）"
+                + (f"；{wait}" if wait else "")
                 + (f"：{snippet}" if snippet else ""),
-                retry_after=_retry_after_seconds(headers),
+                retry_after=retry_after,
             )
         raise base.ProviderBadRequest(
             f"Provider「{self.spec.provider_name}」返回意外状态 HTTP {status}"
@@ -305,6 +311,7 @@ class OpenAICompatBackend:
                     if (
                         not started
                         and not retried
+                        and float(getattr(exc, "retry_after", 0.0) or 0.0) <= 10
                         and (
                             isinstance(exc, base.ProviderUnavailable)
                             or isinstance(exc, base.ProviderRateLimited)
@@ -430,9 +437,13 @@ class OpenAICompatBackend:
                 self._record(role, raw_usage, t0)
                 return body
             except base.ProviderError as exc:
-                if not retried and (
-                    isinstance(exc, base.ProviderUnavailable)
-                    or isinstance(exc, base.ProviderRateLimited)
+                if (
+                    not retried
+                    and float(getattr(exc, "retry_after", 0.0) or 0.0) <= 10
+                    and (
+                        isinstance(exc, base.ProviderUnavailable)
+                        or isinstance(exc, base.ProviderRateLimited)
+                    )
                 ):
                     retried = True
                     time.sleep(min(2.0, exc.retry_after or 0.5))

@@ -15,6 +15,7 @@ export function InferenceModeBadge() {
     : t("chat.localModelBadge");
   const model = llm?.model || t("chat.modelUnbound");
   const provider = llm?.provider_name || "";
+  const unbound = !llm?.model;
   const title = [t("chat.modelSource"), label, provider, model]
     .filter(Boolean)
     .join(" · ");
@@ -23,7 +24,7 @@ export function InferenceModeBadge() {
       className="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-ink-subtle"
       title={title}
     >
-      <StatusBadge tone={remote ? "accent" : "neutral"} dot>
+      <StatusBadge tone={unbound ? "warning" : remote ? "accent" : "neutral"} dot>
         {label}
       </StatusBadge>
       <span className="truncate text-ink-muted">

@@ -167,6 +167,14 @@ function NoReferenceNote() {
   );
 }
 
+interface RagScope {
+  databaseName: string;
+  collectionName: string;
+  sources?: { database_name: string; collection_name: string }[];
+  rerank: boolean;
+  topK: number;
+}
+
 export default function RAGChatPage() {
   const { t } = useI18n();
   const [input, setInput] = useState("");
@@ -254,9 +262,26 @@ export default function RAGChatPage() {
     stopStream(sessionId);
   }, [sessionId]);
 
-  const handleSubmit = useCallback(async () => {
-    const prompt = input.trim();
-    if (!prompt || streaming || !selectedDb || !selectedCol) return;
+  // 记住最近一次发出的检索范围：失败后点「重试」沿用同一范围，
+  // 不会因用户改了选择器或输入框已清空而发不出去/发错范围。
+  const lastScope = useRef<RagScope | null>(null);
+
+  const runTurn = useCallback(async (inputPrompt: string, retryScope?: RagScope) => {
+    const retry = retryScope !== undefined;
+    let scopeToUse: RagScope;
+    if (retry) {
+      scopeToUse = retryScope;
+    } else {
+      if (!selectedDb || !selectedCol) return;
+      scopeToUse = {
+        databaseName: selectedDb.name,
+        collectionName: selectedCol.name,
+        // 跨库时后端按 sources 走多路召回；没勾选就是 undefined → 走原来的单库标量路径
+        sources: crossBase ? activeSources : undefined,
+        rerank: enableRerank,
+        topK,
+      };
+    }
 
     // 与 Chat 页一致：会话在发送这一刻才建，访问 /rag 不再凭空写库
     const id = await ensureSession();
@@ -265,25 +290,36 @@ export default function RAGChatPage() {
     const controller = beginStream(id);
     if (!controller) return;
 
-    const history = useSessionStore.getState().beginTurn(id, prompt);
-    setInput("");
+    let prompt = inputPrompt;
+    let history: HistoryMessage[];
+    if (retry) {
+      const turn = useSessionStore.getState().retryTurn(id);
+      if (!turn) {
+        endStream(id);
+        return;
+      }
+      prompt = turn.prompt;
+      history = turn.history;
+    } else {
+      history = useSessionStore.getState().beginTurn(id, prompt);
+      setInput("");
+      // 检索对话原来完全不落库：只有 /chat 那条路径会 addMessage。
+      // 于是「最重要的那个模式」在服务器上没有记录，换设备就是一片空白，
+      // 引用更是只活在 Redis 的 600 秒里。
+      conversationAPI.addMessage(id, "user", prompt).catch(() => {});
+    }
+    lastScope.current = scopeToUse;
     clearError();
-
-    // 检索对话原来完全不落库：只有 /chat 那条路径会 addMessage。
-    // 于是「最重要的那个模式」在服务器上没有记录，换设备就是一片空白，
-    // 引用更是只活在 Redis 的 600 秒里。
-    conversationAPI.addMessage(id, "user", prompt).catch(() => {});
 
     void streamRAG(
       {
         prompt,
         chat_history: history,
-        database_name: selectedDb.name,
-        collection_name: selectedCol.name,
-        // 跨库时后端按 sources 走多路召回；没勾选就是 undefined → 走原来的单库标量路径
-        sources: crossBase ? activeSources : undefined,
-        rerank: enableRerank,
-        top_k: topK,
+        database_name: scopeToUse.databaseName,
+        collection_name: scopeToUse.collectionName,
+        sources: scopeToUse.sources,
+        rerank: scopeToUse.rerank,
+        top_k: scopeToUse.topK,
       },
       (token) => useSessionStore.getState().appendToken(id, token),
       (refs, retrievalSession) => {
@@ -305,8 +341,8 @@ export default function RAGChatPage() {
               last.content,
               {
                 references,
-                database_name: selectedDb.name,
-                collection_name: selectedCol.name,
+                database_name: scopeToUse.databaseName,
+                collection_name: scopeToUse.collectionName,
               },
               retrievalSession,
             )
@@ -328,8 +364,8 @@ export default function RAGChatPage() {
           .addMessage(id, "assistant", "", {
             error: err?.name || "StreamError",
             references: [],
-            database_name: selectedDb.name,
-            collection_name: selectedCol.name,
+            database_name: scopeToUse.databaseName,
+            collection_name: scopeToUse.collectionName,
           })
           .catch(() => {});
         failStream(id, err.message);
@@ -337,8 +373,6 @@ export default function RAGChatPage() {
       controller.signal,
     );
   }, [
-    input,
-    streaming,
     selectedDb,
     selectedCol,
     activeSources,
@@ -355,6 +389,19 @@ export default function RAGChatPage() {
     // 请求体里根本没有 sources 字段，而复选框 checked=true。
     crossBase,
   ]);
+
+  const handleSubmit = useCallback(() => {
+    if (streaming) return;
+    const prompt = input.trim();
+    if (!prompt) return;
+    void runTurn(prompt);
+  }, [input, streaming, runTurn]);
+
+  const handleRetry = useCallback(() => {
+    const scope = lastScope.current;
+    if (!scope) return;
+    void runTurn("", scope);
+  }, [runTurn]);
 
   const view: ChatMessage[] = messages.map((m, i) => {
     const isStreaming =
@@ -383,7 +430,7 @@ export default function RAGChatPage() {
       <MessageList
         messages={view}
         banner={
-          error ? <ErrorNotice message={error} onRetry={handleSubmit} /> : undefined
+          error ? <ErrorNotice message={error} onRetry={handleRetry} /> : undefined
         }
         empty={
           <EmptyState

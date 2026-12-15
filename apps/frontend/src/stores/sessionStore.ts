@@ -50,6 +50,8 @@ interface SessionState {
   patchLast: (id: string, patch: Record<string, unknown>) => void
   /** 失败时丢弃空的助手气泡，避免留下空气泡与污染后续历史。 */
   discardEmptyTurn: (id: string) => void
+  /** 重试最后一条失败提问：不重复插入用户消息，返回原提问与不含它的历史。 */
+  retryTurn: (id: string) => { prompt: string; history: HistoryMessage[] } | null
   setMessages: (id: string, messages: HistoryMessage[]) => void
 
   getCurrentSession: () => Session | null
@@ -210,6 +212,34 @@ const useSessionStore = create<SessionState>()(
             return { ...s, messages: s.messages.slice(0, -1), updatedAt: nowIso() }
           }),
         })),
+
+      retryTurn: (id) => {
+        const session = get().sessions.find((s) => s.id === id)
+        if (!session) return null
+        // 上一轮失败可能留下空助手气泡（已被 discardEmptyTurn 丢掉）或半截回答；
+        // 两者都先摘掉助手消息，保留用户提问本身，重试时只重挂一个新的空助手气泡。
+        const messages = session.messages.slice()
+        const last = messages[messages.length - 1]
+        if (last?.role === 'assistant') messages.pop()
+        const user = messages[messages.length - 1]
+        if (!user || user.role !== 'user') return null
+        const history = messages
+          .slice(0, -1)
+          .filter((m) => m.content)
+          .map((m) => ({ role: m.role, content: m.content }))
+        const now = nowIso()
+        set((state) => ({
+          sessions: editSession(state.sessions, id, (s) => ({
+            ...s,
+            messages: [
+              ...messages,
+              { role: 'assistant', content: '', date: now },
+            ],
+            updatedAt: now,
+          })),
+        }))
+        return { prompt: user.content, history }
+      },
 
       setMessages: (id, messages) =>
         set((state) => ({

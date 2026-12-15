@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional
 from src.config import embedding_dimension
 
 from . import bindings, service
+from .backends.base import ProviderError
 
 # 探测用的输入刻意保持最短：这条路的目的是证明「模型能出东西」，不是测质量。
 _PROBE_INPUT = "体检"
@@ -35,6 +36,10 @@ def _reason(exc: BaseException) -> str:
     对操作人有用的是「HTTP 404 / 模型没加载」，不是这台机器的监听地址与 pid。
     """
     text = str(exc).strip().replace("\n", " ")
+    if isinstance(exc, ProviderError):
+        # 远端 Provider 的报错本来就是给人看的（不含 key，上游原文截到 160 字），
+        # 截成「类名（HTTP 429）」会把最该看见的「额度用完了/密钥被拒」丢掉。
+        return f"{type(exc).__name__}: {text[:240]}"
     code = re.search(r"HTTP (\d{3})", text)
     kind = type(exc).__name__
     return f"{kind}（HTTP {code.group(1)}）" if code else f"{kind}: {text[:80]}"

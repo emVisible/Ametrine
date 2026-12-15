@@ -19,19 +19,46 @@ from .prompt import user_prompt
 
 
 class LLMService:
+    """按角色惰性解析模型句柄。
+
+    纯 LLM 对话只用到 `llm_model`，但旧构造函数要求 embedding / rerank / tokenizer
+    在依赖注入阶段就全部就绪：远端模式下只绑了 llm（还没绑 embedding / rerank）时，
+    `/api/llm/chat` 会因为「角色 embedding 没有绑定」直接 503；本地模式下分词器不可用
+    也会把根本不需要分词器的纯对话拦在门外。这里把三者改成用到才解析（属性访问时
+    现取当前绑定），普通对话就只依赖 llm_model 一条。
+    """
+
     def __init__(
         self,
         llm_model,
-        embedding_model,
-        rerank_model,
-        relation_service: RelationService,
-        tokenizer: Qwen2Tokenizer,
+        embedding_model=None,
+        rerank_model=None,
+        relation_service: RelationService | None = None,
+        tokenizer: Qwen2Tokenizer | None = None,
     ):
         self.llm_model = llm_model
-        self.embedding_model = embedding_model
-        self.rerank_model = rerank_model
+        self._embedding_model = embedding_model
+        self._rerank_model = rerank_model
         self.relation_service = relation_service
-        self.tokenizer = tokenizer
+        self._tokenizer = tokenizer
+
+    @property
+    def embedding_model(self):
+        if self._embedding_model is None:
+            self._embedding_model = get_embedding_model()
+        return self._embedding_model
+
+    @property
+    def rerank_model(self):
+        if self._rerank_model is None:
+            self._rerank_model = get_rerank_model()
+        return self._rerank_model
+
+    @property
+    def tokenizer(self):
+        if self._tokenizer is None:
+            self._tokenizer = get_tokenizer()
+        return self._tokenizer
 
     async def stream_by_token(self, res):
         # aiter_sync 而不是 `for chunk in res`：res 是**同步**生成器，直接在协程里迭代
@@ -266,15 +293,8 @@ class LLMService:
 
 def get_llm_service(
     llm_model=Depends(get_llm_model),
-    embedding_model=Depends(get_embedding_model),
-    rerank_model=Depends(get_rerank_model),
     relation_service=Depends(get_relation_service),
-    tokenizer=Depends(get_tokenizer),
 ) -> LLMService:
-    return LLMService(
-        llm_model=llm_model,
-        embedding_model=embedding_model,
-        rerank_model=rerank_model,
-        relation_service=relation_service,
-        tokenizer=tokenizer,
-    )
+    # 不再把 embedding / rerank / tokenizer 挂进 FastAPI Depends：依赖解析阶段的异常
+    # 会绕过路由自己的错误提示（而且纯对话根本不需要它们）。需要时由属性惰性解析。
+    return LLMService(llm_model=llm_model, relation_service=relation_service)

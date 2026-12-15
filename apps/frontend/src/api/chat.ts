@@ -49,6 +49,51 @@ export function describeStatus(status: number): string {
   }
 }
 
+const ERROR_KEYS = ["message", "detail", "error"] as const;
+
+/**
+ * 从后端错误信封里取可行动的文案。
+ *
+ * 后端对聊天失败的说明（远端角色未绑定、Provider 限流/额度不足/密钥被拒、
+ * 并发上限、embedding 模型混库守卫……）本来就写在 `message` 里；旧实现只对
+ * 403/409 透出，其余状态一律换成「后端或模型服务暂时不可用」，把最该看的原因丢了。
+ */
+export function errorMessageFromPayload(payload: unknown): string | null {
+  if (!payload || typeof payload !== "object") return null;
+  const obj = payload as Record<string, unknown>;
+  for (const key of ERROR_KEYS) {
+    const value = obj[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+    if (value && typeof value === "object") {
+      const nested = (value as Record<string, unknown>).message;
+      if (typeof nested === "string" && nested.trim()) return nested.trim();
+    }
+  }
+  return null;
+}
+
+/** 读一次失败响应体；不是 JSON（如代理回的错误页）或没有可用文案时返回 null。 */
+export async function readErrorMessage(response: Response): Promise<string | null> {
+  try {
+    const text = await response.text();
+    if (!text) return null;
+    try {
+      return errorMessageFromPayload(JSON.parse(text));
+    } catch {
+      const trimmed = text.trim();
+      if (!trimmed || trimmed.startsWith("<")) return null;
+      return trimmed.slice(0, 300);
+    }
+  } catch {
+    return null;
+  }
+}
+
+async function failureError(response: Response): Promise<Error> {
+  const detail = await readErrorMessage(response);
+  return new Error(detail || describeStatus(response.status));
+}
+
 function authHeaders(): Record<string, string> {
   const token = useAuthStore.getState().token;
   return token ? { Authorization: `Bearer ${token}` } : {};
@@ -181,7 +226,7 @@ export async function streamChat(
 
   if (response.status === 401) onUnauthorized();
   if (!response.ok) {
-    onError(new Error(describeStatus(response.status)));
+    onError(await failureError(response));
     return;
   }
 
@@ -230,22 +275,10 @@ export async function streamRAG(
   }
 
   if (response.status === 401) onUnauthorized();
-  // 403（没权限）与 409（这些库的 embedding 模型不一致，跨库混排没有意义）
-  // 都是后端**刻意为之**的拒绝，它的 message 就是给人看的可执行说明，
-  // 所以直接把服务端文案透出，而不是套一层通用错误。
-  if (response.status === 403 || response.status === 409) {
-    const detail = await response.json().catch(() => ({ message: "" }));
-    onError(
-      new Error(
-        detail.message ||
-          detail.detail ||
-          (response.status === 403 ? t("errors.forbidden") : t("errors.conflict")),
-      ),
-    );
-    return;
-  }
+  // 403（没权限）、409（embedding 模型不一致）、503（远端角色未绑定/Provider 拒绝）
+  // 都是后端刻意写好的可执行说明，统一透出 message，没有 message 才退回状态码文案。
   if (!response.ok) {
-    onError(new Error(describeStatus(response.status)));
+    onError(await failureError(response));
     return;
   }
 

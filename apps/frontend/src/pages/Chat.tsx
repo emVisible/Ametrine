@@ -76,48 +76,72 @@ export default function ChatPage() {
     stopStream(sessionId);
   }, [sessionId]);
 
-  const handleSubmit = useCallback(async () => {
+  const runTurn = useCallback(
+    async (inputPrompt: string, retry: boolean) => {
+      // 会话在按下发送这一刻才创建：以前裸 /chat 一进来就写库，
+      // 于是「看一眼对话页」会留下一条永远删不掉的空 Conversation。
+      const id = await ensureSession();
+      if (!id) return;
+
+      // 这一轮流式属于会话 id，而不是这个组件实例：控制器放进会话级注册表，
+      // 切会话导致本组件卸载时不会 abort，回来还能看见它在继续生成。
+      const controller = beginStream(id);
+      if (!controller) return;
+
+      let prompt = inputPrompt;
+      let history: HistoryMessage[];
+      if (retry) {
+        // 重试复用最后一条用户消息，不重复追加用户气泡，也不把这条提问塞进历史两次
+        const turn = useSessionStore.getState().retryTurn(id);
+        if (!turn) {
+          endStream(id);
+          return;
+        }
+        prompt = turn.prompt;
+        history = turn.history;
+      } else {
+        history = useSessionStore.getState().beginTurn(id, prompt);
+        setInput("");
+        conversationAPI.addMessage(id, "user", prompt).catch(() => {});
+      }
+      clearError();
+
+      // 故意不 await：await 会把这轮流的生命周期绑回组件的渲染时机上，
+      // 卸载时的清理就会打断它。
+      void streamChat(
+        { prompt, chat_history: history },
+        (token) => useSessionStore.getState().appendToken(id, token),
+        () => {
+          const last = useSessionStore
+            .getState()
+            .sessions.find((s) => s.id === id)
+            ?.messages.at(-1);
+          if (last?.role === "assistant" && last.content) {
+            conversationAPI.addMessage(id, "assistant", last.content).catch(() => {});
+          }
+          endStream(id);
+        },
+        (err) => {
+          useSessionStore.getState().discardEmptyTurn(id);
+          failStream(id, err.message);
+        },
+        controller.signal,
+      );
+    },
+    [ensureSession, clearError],
+  );
+
+  const handleSubmit = useCallback(() => {
     const prompt = input.trim();
     if (!prompt) return;
+    void runTurn(prompt, false);
+  }, [input, runTurn]);
 
-    // 会话在按下发送这一刻才创建：以前裸 /chat 一进来就写库，
-    // 于是「看一眼对话页」会留下一条永远删不掉的空 Conversation。
-    const id = await ensureSession();
-    if (!id) return;
-
-    // 这一轮流式属于会话 id，而不是这个组件实例：控制器放进会话级注册表，
-    // 切会话导致本组件卸载时不会 abort，回来还能看见它在继续生成。
-    const controller = beginStream(id);
-    if (!controller) return;
-
-    const history = useSessionStore.getState().beginTurn(id, prompt);
-    setInput("");
-    clearError();
-
-    conversationAPI.addMessage(id, "user", prompt).catch(() => {});
-
-    // 故意不 await：await 会把这轮流的生命周期绑回组件的渲染时机上，
-    // 卸载时的清理就会打断它。
-    void streamChat(
-      { prompt, chat_history: history },
-      (token) => useSessionStore.getState().appendToken(id, token),
-      () => {
-        const last = useSessionStore
-          .getState()
-          .sessions.find((s) => s.id === id)
-          ?.messages.at(-1);
-        if (last?.role === "assistant" && last.content) {
-          conversationAPI.addMessage(id, "assistant", last.content).catch(() => {});
-        }
-        endStream(id);
-      },
-      (err) => {
-        useSessionStore.getState().discardEmptyTurn(id);
-        failStream(id, err.message);
-      },
-      controller.signal,
-    );
-  }, [input, ensureSession, clearError]);
+  // 失败时输入框已清空、用户气泡仍在；旧实现把 onRetry 指向 handleSubmit，
+  // 于是点「重试」只会因为 prompt 为空而直接 return —— 重试按钮实际是坏的。
+  const handleRetry = useCallback(() => {
+    void runTurn("", true);
+  }, [runTurn]);
 
   const view: ChatMessage[] = messages.map((m, i) => ({
     role: m.role,
@@ -133,7 +157,7 @@ export default function ChatPage() {
         messages={view}
         banner={
           error ? (
-            <ErrorNotice message={error} onRetry={handleSubmit} />
+            <ErrorNotice message={error} onRetry={handleRetry} />
           ) : undefined
         }
         empty={
