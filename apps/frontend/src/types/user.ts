@@ -25,9 +25,15 @@ export interface CurrentUser {
   id: number
   name: string
   email: string
+  tenant_id?: number | null
+  tenant_mode?: string | null
   permissions: string[]
   daily_token_used: number
   daily_token_limit: number
+  monthly_token_used: number
+  monthly_token_limit: number
+  daily_unlimited: boolean
+  monthly_unlimited: boolean
 }
 
 export interface UserListResponse {

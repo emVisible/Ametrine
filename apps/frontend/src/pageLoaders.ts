@@ -11,6 +11,7 @@ import { lazy, type ComponentType } from "react";
  * 钻取子路由时页面不会被重建。
  */
 export const loadDashboard = () => import("./pages/Dashboard");
+export const loadPersonal = () => import("./pages/Personal");
 export const loadProfile = () => import("./pages/Profile");
 export const loadSettings = () => import("./pages/Settings");
 export const loadChat = () => import("./pages/Chat");
@@ -18,6 +19,10 @@ export const loadRagChat = () => import("./pages/RAGChat");
 export const loadVectorPage = () => import("./pages/AdminVector");
 export const loadAccessPage = () => import("./pages/AdminAccess");
 export const loadQueuePage = () => import("./pages/AdminQueue");
+export const loadPersonalAdminPage = () => import("./pages/AdminPersonal");
+export const loadPersonalHousePage = () => import("./pages/PersonalHouse");
+export const loadPersonalDayPage = () => import("./pages/PersonalDay");
+export const loadPersonalArchivePage = () => import("./pages/PersonalArchive");
 export const loadTenantDetailPage = () => import("./pages/AdminTenantDetail");
 export const loadInferencePage = () => import("./pages/AdminInference");
 export const loadForbidden = () => import("./pages/Forbidden");
@@ -27,6 +32,7 @@ export type PageLoader = () => Promise<{ default: ComponentType }>;
 /** 登录后可达的全部页面：空闲时预取一遍，跳转就不再需要等网络 */
 export const pageLoaders: PageLoader[] = [
   loadDashboard,
+  loadPersonal,
   loadProfile,
   loadSettings,
   loadChat,
@@ -34,6 +40,10 @@ export const pageLoaders: PageLoader[] = [
   loadVectorPage,
   loadAccessPage,
   loadQueuePage,
+  loadPersonalAdminPage,
+  loadPersonalHousePage,
+  loadPersonalDayPage,
+  loadPersonalArchivePage,
   loadTenantDetailPage,
   loadInferencePage,
   loadForbidden,

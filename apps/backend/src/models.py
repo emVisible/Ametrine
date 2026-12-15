@@ -13,6 +13,7 @@ from sqlalchemy import (
     Text,
     BigInteger,
     UniqueConstraint,
+    Index,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -81,6 +82,9 @@ class Tenant(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, unique=True, index=True)
+    # C 端与 B 端共用一个租户模型；差别在业务入口与数据范围，不在能力。
+    mode = Column(String(16), nullable=False, server_default="knowledge",
+                  default="knowledge")
 
     database_id = Column(Integer, ForeignKey("database.id"), unique=True, nullable=True)
     database = relationship("Database", back_populates="tenant", cascade="all, delete")
@@ -134,6 +138,11 @@ class Document(Base):
 
 class DocumentChunk(Base):
     __tablename__ = "document_chunk"
+
+    __table_args__ = (
+        Index("ix_document_chunk_content_trgm", "content",
+              postgresql_using="gin", postgresql_ops={"content": "gin_trgm_ops"}),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     content = Column(Text)
@@ -402,3 +411,74 @@ class InferenceUsage(Base):
         Index("ix_inference_usage_user_created", "user_id", "created_at"),
         Index("ix_inference_usage_provider_created", "provider_id", "created_at"),
     )
+
+
+
+
+class PersonalLedger(Base):
+    """Append-only personal truth. One chain per tenant; `payload` is the row."""
+
+    __tablename__ = "personal_ledger"
+
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), primary_key=True
+    )
+    seq = Column(BigInteger, primary_key=True)
+    id = Column(String(32), nullable=False)
+    prev = Column(String(64), nullable=False)
+    hash = Column(String(64), nullable=False)
+    occurred_at = Column(DateTime(timezone=True), nullable=False)
+    recorded_at = Column(DateTime(timezone=True), nullable=False)
+    actor = Column(String(64), nullable=False)
+    source = Column(String(32), nullable=False)
+    kind = Column(String(16), nullable=False)
+    text = Column(Text, nullable=False)
+    valid_from = Column(DateTime(timezone=True), nullable=False)
+    valid_until = Column(DateTime(timezone=True), nullable=True)
+    provenance = Column(JSONB, nullable=False, default=dict)
+    payload = Column(JSONB, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(),
+                        nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_personal_ledger_tenant_id"),
+        Index("ix_personal_ledger_tenant_time", "tenant_id", "occurred_at"),
+        Index("ix_personal_ledger_tenant_kind", "tenant_id", "kind"),
+        Index("ix_personal_ledger_text_trgm", "text",
+              postgresql_using="gin", postgresql_ops={"text": "gin_trgm_ops"}),
+    )
+
+
+class PersonalHouse(Base):
+    """Read-only snapshot of the old house truth (cards/crystals/rooms).
+
+    Isla's house API never wrote through HTTP; keeping one JSON snapshot is
+    honest about that boundary and avoids pretending six write models exist.
+    """
+    __tablename__ = "personal_house"
+
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("tenant.id"), nullable=False,
+                       unique=True, index=True)
+    source = Column(String(255), nullable=False, default="house/truth.db")
+    imported_at = Column(DateTime(timezone=True), server_default=func.now())
+    data = Column(JSONB, nullable=False, default=dict)
+
+
+class PersonalJob(Base):
+    """One explicit batch/ingest operation. Synchronous today, but recorded.
+
+    There is no hidden queue: the request either finishes the batch or marks it
+    failed. The row exists so operators can see what was attempted and why.
+    """
+    __tablename__ = "personal_job"
+
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("tenant.id"), nullable=False, index=True)
+    kind = Column(String(16), nullable=False)
+    status = Column(String(16), nullable=False, default="running")
+    requested_at = Column(DateTime(timezone=True), server_default=func.now())
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+    rows = Column(Integer, nullable=False, default=0)
+    error = Column(String(500), nullable=True)
+    meta = Column(JSONB, nullable=False, default=dict)

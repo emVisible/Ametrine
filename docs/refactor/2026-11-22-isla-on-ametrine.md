@@ -10,8 +10,8 @@
 Isla 不再维护第二套地基。Ametrine 作为唯一底座，Isla 作为 Ametrine 的 Personal Agent 能力层。
 
 - **UI 全部用 Ametrine。** Isla 的界面只作交互参考，不迁组件、不保留视觉体系。
-- **能力只有一层。** C 端与 B 端共用账号、租户、文档、检索、引用、会话、模型、配额、审计。差别只在业务入口、默认助手、数据范围与调用策略。
-- **Isla 的账本与记忆是 Ametrine 缺的能力，不是外挂。** 以 `personal_*` 模块进入 Ametrine 内核，默认助手就是 Isla。
+- **能力只有一层。** C 端与 B 端共用账号、租户、文档、检索、引用、会话、模型、配额、审计。差别只在业务入口、数据范围与调用策略。
+- **Isla 的账本与记忆是 Ametrine 缺的能力，不是外挂。** 以 `personal_*` 模块进入 Ametrine 内核；Isla 就是系统本身，不是可选人格。
 - **技能库独立。** 书房/skill 不再属于 Ametrine 或 Isla，迁到 `~/Code/Skillshelf`，以后用文件系统、HTTP 或 MCP 组合。
 
 一句话：**Ametrine 是知识库版本的 Hermes；Isla 是它的个人 Agent 模式。**
@@ -39,7 +39,7 @@ Isla 不再维护第二套地基。Ametrine 作为唯一底座，Isla 作为 Ame
 
 ### 2.2 合并原则
 
-1. **一个能力层，不做 C/B 两套后端。** 用 `mode`、`assistant`、`scope` 区分业务，不用分叉代码。
+1. **一个能力层，不做 C/B 两套后端。** 用 `mode`、`scope` 区分业务，不用分叉代码。
 2. **Ametrine 的 UI 是唯一 UI。** Isla 页面按 Ametrine 的组件、主题、i18n、路由重写。
 3. **复用优先，删除优先。** 能删的 Isla 基础设施一律删，不搬。
 4. **账本是真相，其余可重建。** 记忆、本体、周期、决定、别名都是派生；删了能重算。
@@ -56,24 +56,23 @@ Isla 不再维护第二套地基。Ametrine 作为唯一底座，Isla 作为 Ame
 ```text
 Tenant
   ├── mode = knowledge   B 端知识库
-  │     default_assistant = rag
   │     scope = documents + collections
   └── mode = personal    C 端个人 Agent
-        default_assistant = isla
         scope = personal_ledger + documents(optional)
 ```
 
 - 同一个 `user`、同一个 `tenant` 表、同一套 JWT/权限/配额。
-- `tenant.mode` 决定默认入口、默认助手、可见导航。
+- `tenant.mode` 决定默认入口、数据范围与可见导航。
 - B 端可以打开 personal 能力（私有记忆），C 端可以挂知识库（个人文档）。
 - 不建两套账号，不建两套文档，不建两套模型配置。
 
-### 3.2 默认助手
+### 3.2 系统身份
 
-- personal 租户：`/` 与 `/chat` 默认进入 Isla。
-- knowledge 租户：默认进入现有 RAG Chat。
-- 同一个 `/api/chat`，请求带 `assistant: "isla" | "rag" | "llm"`；缺省按租户 `default_assistant`。
-- Isla 的回答仍走证据门：只引用 `ev-*` 或 `passage:*`，引用必须可点开。
+- Isla 是系统级身份，不是请求参数，也不是可选人格。没有 `assistant` 字段。
+- personal 租户：`/` 与 `/chat` 默认落在个人空间；knowledge 租户落在知识库。
+- 同一个 `/api/chat`：context 由租户数据范围、权限与当前会话自动组装；客户端不能指定「用哪个助手」。
+- 个人原话与文档可以同时进上下文，但引用类型分开：`ev-*` 与 `passage:*`。
+- 回答仍走证据门：只引用本轮提供的来源；引用必须可点开。
 
 ## 4. 模块边界
 
@@ -208,7 +207,7 @@ personal_memory_trace (
 
 聊天：
 
-- `POST /api/chat` 增加 `assistant` 字段；personal 租户缺省 `isla`。
+- `POST /api/chat` 不增加 `assistant` 字段；personal 租户自动带个人 context，knowledge 租户自动带文档 context。
 - SSE 事件沿用 Ametrine：`token`、`reference`、`done`、`error`。
 - `reference` 同时支持 `{type: "event", id: "ev-..."}` 与 `{type: "passage", id: "..."}`。
 - 写操作仍走独立 action endpoint，不在聊天里直接执行。
@@ -220,7 +219,7 @@ personal_memory_trace (
 ```text
 /                     personal -> /personal/chat; knowledge -> /chat
 /chat                 B 端知识库对话
-/personal/chat        Isla 对话（默认助手）
+/personal/chat        Isla 对话（系统默认入口）
 /personal/memory      记忆
 /personal/search      个人原话检索
 /personal/resolve     指代
@@ -237,7 +236,7 @@ personal_memory_trace (
 - `/personal/chat` 复用 Ametrine 的 SSE/消息组件，替换 prompt 组装与引用渲染。
 - 书房入口改为外链/嵌入式 Skillshelf；不在 Ametrine 内实现 skill 浏览。
 
-### 7.2 默认助手与导航
+### 7.2 入口与导航
 
 - `tenant.mode = personal` 时，登录后落在 `/personal/chat`，导航显示：对话、记忆、检索、指代、决定、卷、偏好、文档、设置。
 - `tenant.mode = knowledge` 时，保持现有 Dashboard/知识库/管理台导航，额外显示「个人」入口（如果用户有权限）。
@@ -333,7 +332,7 @@ InferenceProvider
 ### P3：前端（1 周）
 
 - Ametrine 壳子里加 `/personal/*` 页面。
-- 默认助手、导航、租户 mode。
+- 入口、导航、租户 mode。
 - 文档页复用；书房外链 Skillshelf。
 - 验收：personal 登录落 `/personal/chat`；knowledge 租户行为不变；移动端可读。
 
@@ -363,7 +362,7 @@ InferenceProvider
   5. 周期：计数与 Isla 一致；详情目录与 events 一致。
   6. 双 scope：文档引用与个人引用不混。
   7. B 端回归：现有 RAG 上传/检索/引用/配额不受影响。
-- 前端：personal 路由、默认助手、引用点击、三态、移动端。
+- 前端：personal 路由、入口、引用点击、三态、移动端。
 - 性能门：307 行导入 < 2s；10k 原话 context < 1s；memory survey < 500ms；文档检索回归不超过现有基线 20%。
 
 ## 12. 风险与取舍
@@ -394,7 +393,84 @@ InferenceProvider
 1. 建 `personal` 分支；建 `~/Code/Skillshelf` 并跑通 list/search。
 2. `personal_ledger` 表 + Alembic 迁移 + 307 行导入脚本。
 3. `personal.memory` 最小服务：survey counts/holding/meter。
-4. `/api/personal/memory` + `/api/chat?assistant=isla` 垂直切片。
+4. `/api/personal/memory` + `/api/chat` 自动个人 context 的垂直切片。
 5. 一条真实问题的回答：带 `ev-*` 引用，引用可点开。
 6. 记录切片数据：导入耗时、survey 耗时、chat 首 token/总耗时。
 7. 切片通过后，再开 P2；不通过就停，不硬推。
+
+## 15. 执行记录
+
+### 2026-11-22 P1 垂直切片（分支 `personal`）
+
+已落：
+
+- `Tenant.mode`；迁移 `d1a7c3e9f2b4`；`default_assistant` 已由 `e7c5b2a9d431` 删除。
+- `personal_ledger`（append-only、每租户一条链、payload 保存原始行）。
+- `src/personal/`：canonical、memory、service、DTO、`/api/personal/*`。
+- 导入脚本：`scripts/import_personal_ledger.py`；自检：`scripts/selfcheck_personal.py`。
+- 旧账本 307 行 + 54 条 legacy label 导入本地 Postgres；`ledger_ok`，361 行。
+- 记忆 survey 与 Isla 同口径：`barred 293 / labile 7 / stable 0 / dormant 7 / retired 0`，holding 7。
+- API 实测：`/api/personal/memory`、`/ledger`、`/ledger/verify`、`/ledger` 追加、`/ledger/export`、重复导入拒绝。
+- 前端新增 `/personal` 记忆页与 `personalOnly` 导航；`knowledge` 租户不显示该入口，B 端界面不变。
+- `/api/current` 增加 `tenant_mode`；136 个前端测试通过。
+
+已落（P2 第一刀）：
+
+- 删除 `Tenant.default_assistant`（`e7c5b2a9d431`）；`/api/chat` 不设 `assistant` 参数，Isla 是系统身份。
+- personal 租户自动注入个人 context；knowledge 租户不注入；两边共用同一个 `/api/chat`。
+- 流式/非流式助手消息的 `meta` 记录 `personal_event_ids`，供引用回溯。
+- 个人原话检索：`GET /api/personal/search`，Postgres `pg_trgm` GIN 索引（`f2b8c6d0e514`）。
+- 个人周期：`GET /api/personal/periods?level=week|month|quarter|year` 与详情；周键按 ISO 周。
+- 个人页加入检索框与最近 8 周计数；账本列表默认隐藏 label/retract/expiry/day/diary/pref。
+- 别名：`GET /api/personal/aliases`，从「叫我/我是老二/我们是 A/B/C」里抽，不写死。
+- 指代：`POST /api/personal/resolve`，只解析账本登记过的日期、上次、人物与群体；没依据明确拒绝。
+- 个人页加入「指代」面板；说话人名字本身也作为可解析词（比旧实现多一步）。
+- 本体：`GET /api/personal/ontology`，从 speech 行现算 actor/channel/session/date/kind/term 与 mentions；不写第二份图文件。
+- 个人页加入本体摘要（实体/关系/状态/原话计数与实体标签）。
+- 原话可点开：`GET /api/personal/ledger/{event_id}` + 个人页弹层，显示全文、说话人、日期、kind。
+- 周卡片可点开：`GET /api/personal/periods/week/{key}` + 弹层列出该周原话，可继续点回单条。
+- 撤回/失效：`POST /api/personal/retract|expire`，必须写理由；只追加 trace，不改旧行。
+- 事件弹层：原话全文 + 撤回/失效动作；撤回后目标进入 `barred`，失效后进入 `retired`，原文仍可读。
+- 个人设置：`GET/PATCH /api/personal/settings`，称呼与时区存 `user.preferences.personal`，不另建表。
+- 个人空间开户：`POST /api/personal/bootstrap`；无租户用户可从个人页创建 `personal-{id}`，不动注册主流程。
+- 导出：个人页直接下载完整 JSONL（含机器留痕）。
+- API 集成测试：`tests/test_personal_api.py`，每个用例建独立 schema，覆盖 memory/append/retract/search/periods/settings/bootstrap；不依赖本地开发库。
+- CI：`.github/workflows/checks.yml`，后端 Postgres service + pytest，前端 pnpm check。
+- 双 scope 词法检索：`GET /api/personal/scope-search`，同时返回个人原话与可读文档分块（`passage:*`），按数据库权限过滤。
+- 文档分块 `pg_trgm` 索引（`a3d9e1f7c620`）；向量检索仍等 embedding，词法检索先顶。
+- 个人页检索加「原话 / 原话 + 文档」切换；文档结果按库/集合展示。
+- 权限收口：所有 `/api/personal/*` 业务端点要求租户 `mode=personal`；知识库租户调用返回 403，已有集成测试。
+- 登录落地：personal 租户默认进 `/personal`，knowledge 租户仍进 `/dashboard`；`/` 由 `HomeRedirect` 决定。
+- C 端运营面：`GET /api/personal/admin/overview`（管理员），列出 personal 租户、原话/总行、最近活动与日/月配额；配额复用 `usage_by_user`，不读死列。
+- 管理页 `/admin/personal` 与导航「C 端运营」；仅管理员可见。
+- C 端个人页显示今日/本月 token 配额；无限制时明确标「无限制」。
+- 管理员配额写入口：`PATCH /api/personal/admin/quotas/{user_id}`；只允许改 personal 租户，0 = 无限制，管理页弹层直接改。
+- 文档向量检索通路：`GET /api/personal/vector-search`；按可读库/集合构造 sources，embedding + Milvus 检索，RRF 融合，回表水合正文，停用分块丢弃。
+- 向量失败不伪装成空结果：返回 `degraded=true` + 原因（timeout / 模型或 Milvus 异常）；个人页「向量文档」模式直接显示降级原因。
+- 向量检索集成测试用 fake `documents_query_multi_service` 验证水合与 `passage:*`，不依赖模型；真实 embedding/Milvus 仍未在本机验收。
+- 操作留痕：`GET /api/personal/traces`，把 retract/expiry/pref/label 的 trace 列出来，目标原话可点回；个人页「操作留痕」。
+- 手动写入：个人页「写一句」直接走 `POST /api/personal/ledger`，不经过模型；写入后按正常记忆门计算。
+
+未落（P2/P3）：
+
+- 个人引用在聊天 UI 的可点击渲染；ontology 的持久化/缓存（当前按请求现算）。
+- 个人前端路由与导航；文档 + 个人双 scope 检索。
+- 周期/指代/决定/ ontology 的 async 移植。
+
+## 16. 暂缓：Chat / 推理（2026-11-22）
+
+Ametrine 是本地优先；当前没有接远端 API，这台机器也带不动 LLM / embedding / rerank。Chat 相关模块先冻结，不拿假数据或空壳接口充数。
+
+暂缓范围：
+
+- `/api/chat` 的生成、RAG 回答、SSE 的端到端验收。
+- LLM / embedding / rerank 的加载、绑定、tokenizer、推理性能。
+- 聊天页的个人引用可点击渲染、对话中的 `ev-*` 回溯。
+- 依赖 embedding 的文档入库与真实向量召回（解析、pg_trgm 检索、个人向量检索通路已可用，模型侧未验收）。
+
+已经落但不依赖模型：
+
+- `/api/chat` 的个人 context 自动组装；`knowledge` 租户不注入。已用依赖替换验证 prompt，未做真实生成。
+- 账本、记忆门、原话检索（pg_trgm）、周期、决定线索、留下/保留。
+
+恢复条件：本机有可用模型运行时，或接上远端 OpenAI 兼容端点。恢复时直接接现有 `/api/chat`，不新增 `assistant` 参数，不做第二套对话栈。

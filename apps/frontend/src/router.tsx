@@ -5,14 +5,20 @@ import { ProtectedRoute } from "./components/ProtectedRoute";
 import LoginPage from "./pages/Login";
 import RegisterPage from "./pages/Register";
 import { pageView } from "./pageView";
+import HomeRedirect from "./components/HomeRedirect";
 import {
   loadAccessPage,
   loadChat,
   loadDashboard,
   loadForbidden,
+  loadPersonal,
   loadInferencePage,
   loadProfile,
   loadQueuePage,
+  loadPersonalAdminPage,
+  loadPersonalHousePage,
+  loadPersonalDayPage,
+  loadPersonalArchivePage,
   loadRagChat,
   loadSettings,
   loadTenantDetailPage,
@@ -30,8 +36,12 @@ export const router = createBrowserRouter([
       {
         element: <AppLayout />,
         children: [
-          { index: true, element: <Navigate to="/dashboard" replace /> },
+          { index: true, element: <HomeRedirect /> },
           { path: "/dashboard", element: pageView(loadDashboard) },
+          { path: "/personal", element: pageView(loadPersonal) },
+          { path: "/personal/house", element: pageView(loadPersonalHousePage) },
+          { path: "/personal/day", element: pageView(loadPersonalDayPage) },
+          { path: "/personal/archive", element: pageView(loadPersonalArchivePage) },
           { path: "/profile", element: pageView(loadProfile) },
           { path: "/settings", element: pageView(loadSettings) },
           { path: "/chat/:convId?", element: pageView(loadChat) },
@@ -47,6 +57,7 @@ export const router = createBrowserRouter([
               { path: "/admin/access", element: pageView(loadAccessPage) },
               // 回答质量队列：管理员在这里看到「哪些回答不值得信」并跳去修库。
               { path: "/admin/queue", element: pageView(loadQueuePage) },
+              { path: "/admin/personal", element: pageView(loadPersonalAdminPage) },
               // 模型推理：用哪个模型答题不再靠改 .env + 重启，也不再有「点了没反应」的加载。
               { path: "/admin/inference", element: pageView(loadInferencePage) },
               // 租户子页面：成员归属、该租户知识库的授权都在这里管，
