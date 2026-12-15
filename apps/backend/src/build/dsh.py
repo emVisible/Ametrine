@@ -872,9 +872,13 @@ class EngineSupervisor:
             entry = self._entries.pop(sid, None)
         if entry is None:
             async with async_session() as db:
-                session = await BuildService(db).get_session(user, sid)
-                if session.status == "idle":
-                    return {"ok": True, "cancelled": False}
+                service = BuildService(db)
+                session = await service.get_session(user, sid)
+                if session.status in ("running", "waiting"):
+                    fixed = await service.recover_interrupted(
+                        sid, "构建运行已中断（runtime 进程不在了）；可以重新发送任务"
+                    )
+                    return {"ok": True, "cancelled": fixed}
             return {"ok": True, "cancelled": False}
         entry.closing = True
         if entry.idle_task is not None and not entry.idle_task.done():

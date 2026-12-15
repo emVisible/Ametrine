@@ -24,6 +24,8 @@
 - **输入升级**：支持附件（TXT/Markdown/CSV/JSON/PDF/DOCX/PPTX/XLSX 及 PNG/JPEG/WebP/GIF 图片，
   文本单文件 12k/总计 30k 字符、图片 8 MB 上限）、拖入/粘贴文件、附件-only 发送与消息内附件 chips；
   输入法组合期间按 Enter 不再误发送。
+- **构建自愈**：后端重启后，没有活 runtime 的 running/waiting 会话会在启动时收尾为失败并写明原因；
+  「取消」遇到 runtime 已消失的会话也能把状态清掉，不再永久卡在运行中。
 - 迁移：`apps/backend/alembic/versions/f7a1c2d3e4b5_build_activity.py`。
 - 门禁：`scripts/selfcheck_dsh.py`（真实 bundle、控制桥、SDK、取消/resume、Creator preset）。
 

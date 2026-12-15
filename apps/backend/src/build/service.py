@@ -238,6 +238,52 @@ class BuildService:
             "pending": [serialize_interaction(row) for row in pending],
         }
 
+    async def recover_interrupted(self, session_id: str, reason: str) -> bool:
+        """把一个没有活 runtime 的 running/waiting 会话收尾。
+
+        典型场景是后端重启：子进程随父进程消失，而数据库里的 run 还写着 running。
+        不主动收尾，界面就会永远停在「运行中」，用户连输入框都点不了。
+        """
+        try:
+            sid = UUID(str(session_id))
+        except ValueError:
+            return False
+        session = await self.relation_db.get(BuildSession, sid)
+        if session is None:
+            return False
+        runs = (
+            await self.relation_db.execute(
+                select(BuildRun).where(
+                    BuildRun.session_id == sid, BuildRun.status == "running"
+                )
+            )
+        ).scalars().all()
+        pending = (
+            await self.relation_db.execute(
+                select(BuildInteraction).where(
+                    BuildInteraction.session_id == sid,
+                    BuildInteraction.status == "pending",
+                )
+            )
+        ).scalars().all()
+        if session.status not in ("running", "waiting") and not runs and not pending:
+            return False
+        for run in runs:
+            run.status = "failed"
+            run.finished_at = _now()
+            run.error = reason
+        for interaction in pending:
+            interaction.status = "cancelled"
+            interaction.answered_at = _now()
+        session.status = "failed"
+        session.updated_at = _now()
+        session.meta = {**(session.meta or {}), "last_error": reason}
+        await self.relation_db.commit()
+        await self.append_event(
+            sid, None, "ametrine/error", {"message": reason}
+        )
+        return True
+
     async def delete_session(self, user: User, session_id: str) -> None:
         row = await self.get_session(user, session_id)
         title = row.title
@@ -583,6 +629,35 @@ def serialize_run(row: BuildRun) -> dict:
         "error": row.error,
         "usage": row.usage or {},
     }
+
+
+async def reconcile_orphaned_build_state(reason: str) -> int:
+    """启动时收尾所有没有活 runtime 的构建会话；返回处理数量。"""
+    from src.client import async_session  # noqa: PLC0415
+
+    async with async_session() as db:
+        service = BuildService(db)
+        session_ids = set(
+            (
+                await db.execute(
+                    select(BuildSession.id).where(
+                        BuildSession.status.in_(("running", "waiting"))
+                    )
+                )
+            ).scalars().all()
+        )
+        session_ids.update(
+            (
+                await db.execute(
+                    select(BuildRun.session_id).where(BuildRun.status == "running")
+                )
+            ).scalars().all()
+        )
+        fixed = 0
+        for sid in session_ids:
+            if await service.recover_interrupted(str(sid), reason):
+                fixed += 1
+        return fixed
 
 
 def get_build_service(relation_db: AsyncSession) -> BuildService:

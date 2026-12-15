@@ -26,6 +26,7 @@ from src.build.controller import route_build
 from src.build.control import get_control
 from src.build.dsh import get_supervisor
 from src.build.gateway import route_gateway
+from src.build.service import reconcile_orphaned_build_state
 from src.build.plugin_controller import route_plugins
 from src.chat.controller import route_chat
 from src.client import (
@@ -128,6 +129,16 @@ async def lifespan(app: FastAPI):
     else:
         config_logger.critical("CUDA not available. Proceeding without GPU.")
     await create_all()
+    # 上一进程留下的 running/waiting 构建会话没有活 runtime 了；先收尾再对外服务，
+    # 否则界面会永久停在「运行中」，输入框也一直不可用。
+    try:
+        fixed = await reconcile_orphaned_build_state(
+            "Ametrine 服务重启，构建运行已中断；可以重新发送任务"
+        )
+        if fixed:
+            config_logger.warning("reconciled %s interrupted build session(s)", fixed)
+    except Exception as exc:  # noqa: BLE001
+        config_logger.warning("build state reconciliation failed: %s", exc)
     await bootstrap_inference()
     refresher = asyncio.create_task(keep_bindings_fresh())
     usage_flusher = asyncio.create_task(inference_usage.flush_loop())
