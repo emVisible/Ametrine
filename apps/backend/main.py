@@ -136,7 +136,7 @@ async def lifespan(app: FastAPI):
         # dsh profile 初始化会跑一次 pnpm；放到后台，别让 /health 等它。
         try:
             await get_supervisor().ensure_profiles()
-            config_logger.critical("dsh build profiles ready (%s)", get_supervisor()._profiles_ready)
+            config_logger.critical("dsh build profiles ready")
         except Exception as exc:  # noqa: BLE001
             config_logger.warning("dsh build profiles not ready: %s", exc)
 

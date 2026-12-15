@@ -159,10 +159,33 @@ Notes:
 - **Changing the embedding model is a migration**: rebinding the embedding role while existing documents were indexed with another model is rejected (409) and lists the conflicts until the index is rebuilt.
 - **Usage ledger**: every remote chat/embed/rerank records one `inference_usage` row (provider, model, tokens, source status, latency, status — no prompt content). Missing usage is marked `missing`, never zero. The existing message-derived token quota is unchanged.
 
+## Build (DeepSeek Harness)
+
+The **Build** entry runs a pinned `@deepseek-ai/dsh` runtime as a separate process and keeps
+Ametrine in charge of accounts, workspaces, personal context, KB/RAG, the model gateway and artifacts.
+
+```bash
+# 1. install the exact runtime named by config/dsh-lock.json (idempotent)
+apps/backend/.venv/bin/python scripts/install_dsh.py
+
+# 2. contract gate: real out-of-tree bundle, control bridge, SDK turn, approvals, cancel/resume,
+#    Creator preset. Uses a temporary DSH_HOME and a fake OpenAI-compatible gateway.
+apps/backend/.venv/bin/python scripts/selfcheck_dsh.py
+```
+
+- dsh never receives Provider keys or Ametrine's database secrets; model calls go through the
+  loopback gateway `/api/build/gateway/v1` with a per-runtime short-lived token.
+- The active profile is `ametrine-build` (standard preset); **Plugin studio** uses
+  `ametrine-build-dev` with the `cordis` Creator preset. Installing/toggling plugins in the active
+  profile is admin-only, snapshots the five profile control files first, and keeps an audit row.
+- Ametrine's dsh integration is an out-of-tree bundle at `apps/dsh-bundle`; the dsh installation is
+  never edited. See `docs/compat/DSH_INTEGRATION.md` for the verified contract, known upstream
+  limits and upgrade/rollback procedure.
+
 ## Checks
 
 ```bash
-cd apps/frontend && pnpm check     # tsc -b + eslint --max-warnings=0 + 131 unit tests
+cd apps/frontend && pnpm check     # tsc -b + eslint --max-warnings=0 + 154 unit tests
 # Migrations now read POSTGRE_ADDR from .env (the hardcoded url in alembic.ini is emptied):
 cd apps/backend && .venv/bin/alembic current && .venv/bin/alembic upgrade head
 # On an empty database do NOT run upgrade head — use scripts/init_db.py (Quick start step 4)
@@ -177,6 +200,8 @@ apps/backend/.venv/bin/python scripts/selfcheck_knowledge_base.py
 # The chunker: `chunk_size` is a hard cap, and a structurally normal document
 # issues zero embedding requests just to be split:
 apps/backend/.venv/bin/python scripts/selfcheck_splitter.py
+# dsh Build contract (runtime, bundle, control bridge, SDK, Creator):
+apps/backend/.venv/bin/python scripts/selfcheck_dsh.py
 # Upload cancellation cleanup (a fake upload raises CancelledError on the second read()):
 apps/backend/.venv/bin/python scripts/selfcheck_upload_cancel.py
 # The admin console against a running backend + Xinference — creates a throwaway admin

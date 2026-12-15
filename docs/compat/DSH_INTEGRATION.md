@@ -160,7 +160,7 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
 ## 8. 升级流程
 
 1. 改 `config/dsh-lock.json` 的 `version` 与 `runtime.dir`（新目录）。
-2. 安装：`npm install --prefix ~/.ametrine/dsh/runtimes/<version> @deepseek-ai/dsh@<version>`。
+2. 安装：`apps/backend/.venv/bin/python scripts/install_dsh.py`（读锁文件，幂等；换版本时先改 `runtime.root` 或直接改版本）。
 3. 跑 `scripts/selfcheck_dsh.py`；任何一项失败就停，不改指针。
 4. 通过后重启后端；`/api/build/status` 应报告新版本与 `ready`。
 5. 保留旧运行时目录至少一个版本，回滚 = 改锁文件 + 重启。
