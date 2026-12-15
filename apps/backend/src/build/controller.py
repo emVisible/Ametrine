@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, model_validator
@@ -13,7 +13,7 @@ from src.models import User
 from src.personal.service import PersonalService
 from src.user.auth.service import get_current_user, is_admin
 
-from . import gateway
+from . import gateway, live
 from .dsh import EngineSupervisor, get_supervisor
 from .service import BuildService
 
@@ -44,6 +44,13 @@ class PromptIn(BaseModel):
 
 class InteractionRespondIn(BaseModel):
     response: dict
+
+
+class BuildStreamIn(BaseModel):
+    session_id: str = Field(..., min_length=1, max_length=64)
+    text: str = Field("", max_length=8000)
+    reasoning: str = Field("", max_length=8000)
+    run_id: Optional[str] = Field(None, max_length=64)
 
 
 @route_build.get("/status", summary="[Build] 引擎状态")
@@ -122,6 +129,37 @@ async def build_session_detail(
     service: BuildService = Depends(get_build_service),
 ):
     return await service.detail(user, session_id, after_seq=after_seq)
+
+
+@route_build.get("/sessions/{session_id}/live", summary="[Build] 会话流式增量")
+async def build_session_live(
+    session_id: str,
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+):
+    await service.get_session(user, session_id)
+    return live.snapshot(session_id)
+
+
+@route_build.post("/stream", summary="[Build] 流式回调（runtime token 鉴权）")
+async def build_stream(
+    body: BuildStreamIn,
+    request: Request,
+):
+    raw = request.headers.get("authorization") or ""
+    token = raw[7:].strip() if raw.lower().startswith("bearer ") else None
+    grant = gateway.grant_for(token)
+    if grant is None or not grant.session_id:
+        raise HTTPException(status_code=401, detail="构建流 token 无效")
+    if grant.session_id != body.session_id:
+        raise HTTPException(status_code=403, detail="构建流 token 与会话不匹配")
+    live.append(
+        body.session_id,
+        text=body.text,
+        reasoning=body.reasoning,
+        run_id=body.run_id,
+    )
+    return {"ok": True}
 
 
 @route_build.get("/sessions/{session_id}/events", summary="[Build] 会话事件轮询")

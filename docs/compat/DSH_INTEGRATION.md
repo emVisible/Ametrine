@@ -110,6 +110,7 @@ manifest 使用 `dsh.bundle.patch`，只通过 profile 安装，不写进 dsh �
 |---|---|
 | `ametrine-context` | 注册 `ametrine_context` 工具，向 Ametrine 后端读取个人 brief / 今日活动 |
 | `ametrine-control` | 回环控制桥：把 `pluginManager` / `pluginMarket` 暴露给 Ametrine 后端（仅 127.0.0.1 + 每进程 token） |
+| `ametrine-stream` | 订阅 `agent/assistant-stream`，把 token/推理增量批量回传 `/api/build/stream`；只做显示，不落库 |
 | `llm-pi-ai-ametrine` | 由 launch patch 注入的 pi-ai provider 行（不在 bundle 内写死地址） |
 
 控制桥协议（仅后端内部使用）：
@@ -134,6 +135,9 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
 - 每个活跃 Build 会话一个 dsh runtime 进程（`EngineSupervisor`）。这样取消一个会话不会影响其他会话。
 - 进程启动 → `initialize` → 如果会话已存在则 `session/resume` → `session/prompt`。
 - `session.event` 归一化后写 `build_event`；`assistant/message` 同时更新会话最后回复。
+- `ametrine-stream` 把 token 级 `text-delta` / `reasoning-delta` 每 80ms 批量 POST 到后端内存缓冲；
+  前端每 250ms 读取 `/api/build/sessions/{id}/live`。最终以 `assistant/message` 事件为准，
+  增量缓冲在段结束、取消、失败和启动新 turn 时清空。重启不会留下半截正文。
 - `approval/request` / `user-question/ask` 落 `build_interaction` 并暂停等待用户；用户回答通过 API 回传。
 - 取消：杀进程、标记 run `cancelled`、保留已产生的部分事件；下次提示自动 resume。
 - 进程退出/崩溃：保留会话与事件，状态置 `failed`，下一次提示重新启动并 resume。
@@ -149,11 +153,13 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
 6. 插件市场需要显式配置索引；默认没有索引，不训练模型去猜。
 7. `pluginManager` 修改的是 profile 全局状态，不存在“按用户隔离”的插件安装。
 8. OpenCode Go 的原生工具调用历史无法回放（见 §4），网关做了有损文字降级。
-9. Ametrine Build 页面用事件轮询（1.5 s）而不是 token 级 SSE；dsh 的 session.event
-   在 step 级聚合，token 级流式留给后续版本。
+9. Ametrine Build 页面的 token 级增量走内存轮询（250ms），最终消息仍来自 step 级
+   `session.event`；断线/刷新时只显示已完成的消息。
 10. 控制桥每次操作会启动一个真实 dsh runtime；`pluginManager` 的 HMR 应用结果
     与 `application: restart-required` 都以 dsh 返回值为准，Ametrine 不重新解释。
-11. Build 的 gateway token、runtime 进程表与审批 Future 都在后端进程内存里。
+11. 后端重启后，没有活 runtime 的 `running/waiting` 会话会在启动时收尾为失败并附原因；
+    前端不会再永久停在「运行中」。
+12. Build 的 gateway token、runtime 进程表、审批 Future 与 token 级增量都在后端进程内存里。
     多 worker 部署时必须让同一 Build 会话粘到同一个 worker（或后续换成共享 token/队列）；
     当前默认的单 worker 本地部署不受影响。
 

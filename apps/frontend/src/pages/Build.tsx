@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -300,6 +300,24 @@ export default function BuildPage() {
     },
   });
 
+  const busyNow =
+    detail.data?.session.status === "running" || detail.data?.session.status === "waiting";
+  const live = useQuery({
+    queryKey: ["build", "live", sessionId],
+    queryFn: () => buildAPI.live(sessionId!),
+    enabled: !!sessionId && !isPlugins,
+    refetchInterval: busyNow ? 250 : false,
+  });
+
+  const lastLiveText = useRef("");
+  useEffect(() => {
+    const text = live.data?.text ?? "";
+    // live 是内存增量，最终内容在 build_event。后端清空 live 时立刻补拉详情，
+    // 避免「增量消失 → 1.5 秒后才看到最终消息」的空窗。
+    if (lastLiveText.current && !text) void detail.refetch();
+    lastLiveText.current = text;
+  }, [detail, live.data]);
+
   const create = useMutation({
     mutationFn: (kind: "build" | "creator") => buildAPI.createSession(kind),
     onSuccess: (session) => {
@@ -330,6 +348,7 @@ export default function BuildPage() {
   const cancel = useMutation({
     mutationFn: () => buildAPI.cancel(sessionId!),
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["build", "live", sessionId] });
       queryClient.invalidateQueries({ queryKey: ["build", "session", sessionId] });
       queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
     },
@@ -420,8 +439,25 @@ export default function BuildPage() {
         }
       }
     }
+    const liveText = live.data?.text ?? "";
+    const liveReasoning = live.data?.reasoning ?? "";
+    if (liveText || liveReasoning) {
+      messages.push({
+        role: "assistant",
+        content: liveText,
+        streaming: true,
+        footer: liveReasoning ? (
+          <details className="mt-2 rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-3 py-2 text-[11px] text-ink-muted">
+            <summary className="cursor-pointer">{t("build.reasoning")}</summary>
+            <pre className="mt-1.5 whitespace-pre-wrap break-words font-sans text-[11px] text-ink-subtle">
+              {liveReasoning}
+            </pre>
+          </details>
+        ) : undefined,
+      });
+    }
     return messages;
-  }, [events, t]);
+  }, [events, live.data, t]);
 
   if (isPlugins) {
     return <PluginStudio />;

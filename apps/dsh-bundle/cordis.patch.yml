@@ -4,5 +4,7 @@
 - insert:
     - id: ametrine-context
       name: '@ametrine/dsh-bundle/context'
+    - id: ametrine-stream
+      name: '@ametrine/dsh-bundle/stream'
     - id: ametrine-control
       name: '@ametrine/dsh-bundle/control'

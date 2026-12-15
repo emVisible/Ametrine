@@ -105,6 +105,10 @@ export const buildAPI = {
   bootstrap: () => apiClient<BuildStatus>("/build/bootstrap", { method: "POST" }),
   sessions: () => apiClient<BuildSession[]>("/build/sessions"),
   session: (id: string) => apiClient<BuildDetail>(`/build/sessions/${id}`),
+  live: (id: string) =>
+    apiClient<{ text: string; reasoning: string; updated_at: string | null }>(
+      `/build/sessions/${id}/live`,
+    ),
   deleteSession: (id: string) =>
     apiClient<{ ok: boolean }>(`/build/sessions/${id}`, { method: "DELETE" }),
   createSession: (kind: "build" | "creator", title = "") =>

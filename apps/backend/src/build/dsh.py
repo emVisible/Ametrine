@@ -25,7 +25,7 @@ from src.inference import bindings
 from src.middleware.logger import config_logger
 from src.models import BuildSession, BuildWorkspace, User
 
-from . import lock
+from . import live, lock
 from .gateway import GatewayGrant, issue_grant, revoke_grant
 from .service import BuildService, reason_of
 
@@ -538,6 +538,7 @@ class EngineSupervisor:
         if origin.endswith("/api/build/gateway/v1"):
             origin = origin[: -len("/api/build/gateway/v1")]
         env["AMETRINE_CONTEXT_URL"] = origin + "/api/build/context"
+        env["AMETRINE_STREAM_URL"] = origin + "/api/build/stream"
         if control_info is not None and control_token is not None:
             env["AMETRINE_CONTROL_INFO"] = str(control_info)
             env["AMETRINE_CONTROL_TOKEN"] = control_token
@@ -561,14 +562,19 @@ class EngineSupervisor:
         await self.ensure_profiles()
         sid = str(_session_uuid(session_id))
         async with self._lock:
-            live = self._entries.get(sid)
-            if live is not None and live.runtime.proc is not None and live.runtime.proc.returncode is None:
-                if live.run_id is not None:
-                    raise RuntimeError("该构建会话正在运行，请先等待或取消当前任务")
+            existing = self._entries.get(sid)
+            if (
+                existing is not None
+                and existing.runtime.proc is not None
+                and existing.runtime.proc.returncode is None
+                and existing.run_id is not None
+            ):
+                raise RuntimeError("该构建会话正在运行，请先等待或取消当前任务")
 
         async with async_session() as db:
             service = BuildService(db)
             session = await service.get_session(user, sid)
+            live.clear(sid)
             run = await service.begin_run(session, prompt, attachments)
             run_id = run.id
             workspace_row = await db.get(BuildWorkspace, session.workspace_id)
@@ -724,6 +730,7 @@ class EngineSupervisor:
                 except Exception:  # noqa: BLE001
                     pass
         finally:
+            live.clear(sid)
             entry.run_id = None
             # 空闲一段时间后释放 runtime 进程；下次提示会自动 resume。
             # 会话已被删除/取消时不要再留一个 reaper 任务。
@@ -759,6 +766,8 @@ class EngineSupervisor:
                 data = {"text": text}
             if event_type == "assistant/message":
                 data = _assistant_payload(data)
+            if event_type == "assistant/message":
+                live.clear(session_id)
             async with self._event_lock:
                 async with async_session() as db:
                     await BuildService(db).append_event(UUID(session_id), run_id, event_type, {"data": data})
@@ -870,6 +879,7 @@ class EngineSupervisor:
         sid = str(_session_uuid(session_id))
         async with self._lock:
             entry = self._entries.pop(sid, None)
+        live.clear(sid)
         if entry is None:
             async with async_session() as db:
                 service = BuildService(db)
@@ -911,6 +921,7 @@ class EngineSupervisor:
     async def drop_session(self, user: User, session_id: str) -> bool:
         """删除会话前先放掉 runtime；不写 run/event，因为调用方随后会删掉整行。"""
         sid = str(_session_uuid(session_id))
+        live.clear(sid)
         async with self._lock:
             entry = self._entries.pop(sid, None)
         if entry is None:
