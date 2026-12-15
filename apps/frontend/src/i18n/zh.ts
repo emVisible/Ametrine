@@ -487,9 +487,21 @@ export const zh = {
       roleLlm: "对话模型",
       roleEmbedding: "向量化模型",
       roleRerank: "重排模型",
+      modeLabel: "推理模式",
+      modeLocal: "本地模式",
+      modeLocalDesc:
+        "本地优先：使用本机 Xinference，模型加载、显存与运行状态都在这里管理，不经过外网。",
+      modeRemote: "远端模式",
+      modeRemoteDesc:
+        "OpenAI 兼容的远程服务；只有绑定到远端 Provider 的角色才会发出网络请求。",
+      modeProviderCount: "{n} 个 Provider",
       bindingTitle: "角色绑定",
       bindingDesc:
         "换对话与重排模型立即生效；换向量化模型会牵动已有索引，系统会先检查维度是否一致。",
+      bindingDescLocal:
+        "本地绑定：候选只列本机 Xinference 正在运行且类型匹配的模型。",
+      bindingDescRemote:
+        "远端绑定：候选来自已启用的远程 Provider；只有绑到远端的角色才走网络。",
       change: "换模型",
       pickTitle: "选择{role}",
       pickDesc: "只列出服务器上正在运行、且类型匹配的模型。先加载，再绑定。",
@@ -503,9 +515,9 @@ export const zh = {
       notBound: "尚未绑定",
       bound: "绑定已更新",
       bindFailed: "绑定没生效：{msg}",
-      providerTitle: "模型 Provider 接入",
+      providerTitle: "远端 Provider",
       providerDesc:
-        "本地 Xinference 之外，可以把 OpenAI 兼容的远程服务接成 Provider，并把三个角色绑过去；密钥只写不读，只在后端保存密文与后 4 位。",
+        "OpenAI 兼容的远程服务。密钥只写不读：后端只保存密文与后 4 位；Base URL 指向本机/内网时需勾选「本地/内网服务」。",
       providerAdd: "添加 Provider",
       providerEmpty: "还没有 Provider",
       providerEmptyDesc: "添加一个 OpenAI 兼容的远程服务，或保留本地 Xinference。",
@@ -549,6 +561,8 @@ export const zh = {
       remoteFetchModels: "拉取模型",
       remoteModelPlaceholder: "例如 deepseek-chat",
       remoteBind: "绑定为{role}",
+      remoteNoProviders: "还没有可用的远端 Provider",
+      remoteNoProvidersDesc: "先在这个模式的「远端 Provider」面板里添加一个，再回来绑定角色。",
       usageTitle: "近 7 天用量",
       usageDesc: "按角色与模型汇总的请求数、token 与平均延迟（只记计量，不存正文）。",
       usageEmpty: "还没有用量记录",

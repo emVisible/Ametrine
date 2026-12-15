@@ -10,6 +10,7 @@
 //  2) 不显示编出来的数：进度拿不到就写「未知」，显存除不开就画「—」，不画 0%。
 //  3) 页面文件只导出组件（纯函数在 utils/inferenceFormat.ts），否则整个模块失去 fast refresh。
 import { useMemo, useState, type ReactNode } from "react";
+import { useSearchParams } from "react-router";
 import type {
   CachedWeight,
   EngineSpec,
@@ -23,6 +24,7 @@ import {
   CheckIcon,
   DatabaseIcon,
   DownloadIcon,
+  KeyIcon,
   LayersIcon,
   RefreshIcon,
   TrashIcon,
@@ -72,9 +74,11 @@ import {
   instanceLabel,
   isRunning,
   lenRisk,
+  defaultInferenceMode,
   isRemoteProviderKind,
   modelsForRole,
   openLaunches,
+  type InferenceMode,
   parseExtra,
   percentOf,
   probeCounts,
@@ -110,6 +114,51 @@ const TYPE_LABEL_KEY: Record<CatalogType, MsgKey> = {
 // 于是把它们放进 useMemo 依赖等于没有 memo。
 const NO_MODELS: RunningModel[] = [];
 const NO_LAUNCH_ERRORS: InferenceOverview["launch_errors"] = {};
+
+/** 模式选择卡：本地优先 vs 远端接入，两种模式的管理面差别很大，先选模式再看内容。 */
+function ModeCard({
+  active,
+  title,
+  description,
+  badge,
+  onClick,
+}: {
+  active: boolean;
+  title: string;
+  description: string;
+  badge?: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      onClick={onClick}
+      className={`flex items-start gap-3 rounded-[--radius-md] border px-4 py-3 text-left transition-ui ${
+        active
+          ? "border-accent-border bg-accent-soft text-ink"
+          : "border-line bg-surface hover:bg-surface-hover"
+      }`}
+    >
+      <span
+        aria-hidden
+        className={`mt-0.5 inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border ${
+          active ? "border-accent" : "border-line-strong"
+        }`}
+      >
+        {active && <span className="h-1.5 w-1.5 rounded-full bg-accent" />}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="flex flex-wrap items-center gap-2 text-[--text-sm] font-medium">
+          {title}
+          {badge && <StatusBadge tone={active ? "accent" : "neutral"}>{badge}</StatusBadge>}
+        </span>
+        <span className="mt-0.5 block text-[11px] text-ink-subtle">{description}</span>
+      </span>
+    </button>
+  );
+}
 
 /** 顶部状态格：一格一个事实，不做卡片套卡片。 */
 function StatCell({
@@ -199,6 +248,7 @@ function BindingRow({
   providerName,
   providerKind,
   providers,
+  mode,
   onPick,
   onPickRemote,
 }: {
@@ -209,6 +259,7 @@ function BindingRow({
   providerName?: string;
   providerKind?: string;
   providers: ProviderInfo[];
+  mode: InferenceMode;
   onPick: (uid: string, name: string) => void;
   onPickRemote: (providerId: number, model: string) => void;
 }) {
@@ -226,6 +277,7 @@ function BindingRow({
     (p) => p.kind !== "xinference" && p.enabled,
   );
   const isRemote = isRemoteProviderKind(providerKind);
+  const isRemoteMode = mode === "remote";
 
   const fetchRemoteModels = async (pid: number) => {
     setFetching(true);
@@ -287,10 +339,12 @@ function BindingRow({
         open={picking}
         onClose={() => setPicking(false)}
         title={t("admin.inference.pickTitle", { role: t(ROLE_LABEL_KEY[role]) })}
-        description={t("admin.inference.pickDesc")}
+        description={t(
+          isRemoteMode ? "admin.inference.remoteDesc" : "admin.inference.pickDesc",
+        )}
         width="max-w-lg"
       >
-        {candidates.length ? (
+        {!isRemoteMode && (candidates.length ? (
           <ul className="flex flex-col gap-1.5">
             {candidates.map((m) => {
               const uid = uidOf(m);
@@ -333,17 +387,11 @@ function BindingRow({
             title={t("admin.inference.noCandidate")}
             description={t("admin.inference.noCandidateDesc")}
           />
-        )}
+        ))}
 
-        {remoteProviders.length > 0 && (
-          <div className="mt-4 border-t border-line-subtle pt-3">
-            <p className="text-[--text-sm] font-medium text-ink">
-              {t("admin.inference.remoteTitle")}
-            </p>
-            <p className="mt-0.5 text-[11px] text-ink-subtle">
-              {t("admin.inference.remoteDesc")}
-            </p>
-            <div className="mt-2 flex flex-wrap items-end gap-2">
+        {isRemoteMode && (remoteProviders.length > 0 ? (
+          <div>
+            <div className="flex flex-wrap items-end gap-2">
               <div className="min-w-[10rem] flex-1">
                 <Select
                   label={t("admin.inference.remotePickProvider")}
@@ -412,7 +460,13 @@ function BindingRow({
               </p>
             )}
           </div>
-        )}
+        ) : (
+          <EmptyState
+            icon={KeyIcon}
+            title={t("admin.inference.remoteNoProviders")}
+            description={t("admin.inference.remoteNoProvidersDesc")}
+          />
+        ))}
       </Modal>
     </>
   );
@@ -1050,6 +1104,7 @@ function CatalogLoader({
 export default function AdminInference() {
   const { t } = useI18n();
   const confirm = useConfirm();
+  const [searchParams, setSearchParams] = useSearchParams();
   // 只记「我提交过哪些加载」，落定与否每次渲染现算（见 openLaunches / movingLaunches）。
   const [launched, setLaunched] = useState<string[]>([]);
   const forgetLaunch = (uid: string) =>
@@ -1065,6 +1120,17 @@ export default function AdminInference() {
   const data = overview.data;
   const models = data?.models ?? NO_MODELS;
   const bindings = data?.bindings?.roles ?? [];
+  const modeParam = searchParams.get("mode");
+  const mode: InferenceMode =
+    modeParam === "remote" || modeParam === "local"
+      ? modeParam
+      : defaultInferenceMode(bindings);
+  const isRemoteMode = mode === "remote";
+  const setMode = (next: InferenceMode) => {
+    const params = new URLSearchParams(searchParams);
+    params.set("mode", next);
+    setSearchParams(params, { replace: true });
+  };
   const gpus = data?.gpu?.gpus ?? [];
   const launchErrors = data?.launch_errors ?? NO_LAUNCH_ERRORS;
 
@@ -1300,20 +1366,51 @@ export default function AdminInference() {
                 />
                 {t("admin.inference.refresh")}
               </button>
-              <button
-                type="button"
-                className="a-btn a-btn-outline"
-                onClick={() => relogin.mutate()}
-                disabled={relogin.isPending}
-                title={t("admin.inference.reloginHint")}
-              >
-                {t("admin.inference.relogin")}
-              </button>
+              {!isRemoteMode && (
+                <button
+                  type="button"
+                  className="a-btn a-btn-outline"
+                  onClick={() => relogin.mutate()}
+                  disabled={relogin.isPending}
+                  title={t("admin.inference.reloginHint")}
+                >
+                  {t("admin.inference.relogin")}
+                </button>
+              )}
             </>
           }
         />
 
-        {/* 状态条：一眼回答「这套东西通不通」 */}
+        {/* 推理模式：本地优先；本地与远端的管理面差别很大，先选模式再看内容 */}
+        <div
+          role="tablist"
+          aria-label={t("admin.inference.modeLabel")}
+          className="a-card grid gap-2 p-2 sm:grid-cols-2"
+        >
+          <ModeCard
+            active={!isRemoteMode}
+            title={t("admin.inference.modeLocal")}
+            description={t("admin.inference.modeLocalDesc")}
+            badge={
+              models.length === 1
+                ? t("admin.inference.runningOne")
+                : t("admin.inference.runningCount", { n: models.length })
+            }
+            onClick={() => setMode("local")}
+          />
+          <ModeCard
+            active={isRemoteMode}
+            title={t("admin.inference.modeRemote")}
+            description={t("admin.inference.modeRemoteDesc")}
+            badge={t("admin.inference.modeProviderCount", {
+              n: providers.filter((p) => p.kind !== "xinference").length,
+            })}
+            onClick={() => setMode("remote")}
+          />
+        </div>
+
+        {/* 本地状态条：一眼回答「本机这套东西通不通」（只在本地模式显示） */}
+        {!isRemoteMode && (
         <div className="a-card flex flex-wrap divide-x divide-line-subtle">
           <StatCell
             label={t("admin.inference.server")}
@@ -1367,11 +1464,16 @@ export default function AdminInference() {
             </div>
           ))}
         </div>
+        )}
 
-        {/* 角色绑定：这页真正会改变系统行为的地方 */}
+        {/* 角色绑定：这页真正会改变系统行为的地方（两种模式共用，候选按模式收窄） */}
         <Panel
           title={t("admin.inference.bindingTitle")}
-          description={t("admin.inference.bindingDesc")}
+          description={t(
+            isRemoteMode
+              ? "admin.inference.bindingDescRemote"
+              : "admin.inference.bindingDescLocal",
+          )}
           bodyClass="divide-y divide-line-subtle"
         >
           {ROLES.map((role) => {
@@ -1386,6 +1488,7 @@ export default function AdminInference() {
                 providerName={b?.provider_name}
                 providerKind={b?.provider_kind}
                 providers={providers}
+                mode={mode}
                 onPick={(uid, name) => bind.mutate({ role, uid, name })}
                 onPickRemote={(providerId, model) =>
                   bind.mutate({ role, provider_id: providerId, model })
@@ -1395,9 +1498,11 @@ export default function AdminInference() {
           })}
         </Panel>
 
-        {/* 远程 Provider 接入：添加/编辑/测试连接 + 近 7 天用量 */}
-        <InferenceProviders />
+        {/* 远端模式：Provider 管理与用量台账；本地模式下整块不出现，避免混淆 */}
+        {isRemoteMode && <InferenceProviders />}
 
+        {!isRemoteMode && (
+        <>
         {/* 活性探测：这条面板存在的唯一理由是「绑定在表里、注册表里有」都不等于「能出字」。
             本机那次 CUDA sticky 事故里，总览与 /health 全程绿灯，而请求成片回空回答。 */}
         <Panel
@@ -1527,6 +1632,8 @@ export default function AdminInference() {
             <WarningIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
             {t("admin.inference.unreachable", { endpoint: data.endpoint ?? "—" })}
           </p>
+        )}
+        </>
         )}
       </div>
     </div>

@@ -493,9 +493,21 @@ export const en: Messages = {
       roleLlm: "Chat model",
       roleEmbedding: "Embedding model",
       roleRerank: "Rerank model",
+      modeLabel: "Inference mode",
+      modeLocal: "Local mode",
+      modeLocalDesc:
+        "Local-first: uses the local Xinference server. Model loading, VRAM and runtime state are managed here; no external network.",
+      modeRemote: "Remote mode",
+      modeRemoteDesc:
+        "OpenAI-compatible remote services. Only roles bound to a remote provider send network requests.",
+      modeProviderCount: "{n} providers",
       bindingTitle: "Role bindings",
       bindingDesc:
         "Switching the chat or rerank model takes effect immediately; switching the embedding model touches existing indexes, so the dimension is checked first.",
+      bindingDescLocal:
+        "Local bindings: candidates are running models on local Xinference matching each role.",
+      bindingDescRemote:
+        "Remote bindings: candidates come from enabled remote providers; only roles bound remotely go over the network.",
       change: "Change model",
       pickTitle: "Choose the {role}",
       pickDesc:
@@ -511,9 +523,9 @@ export const en: Messages = {
       notBound: "Not bound yet",
       bound: "Binding updated",
       bindFailed: "Binding did not apply: {msg}",
-      providerTitle: "Model providers",
+      providerTitle: "Remote providers",
       providerDesc:
-        "Beyond local Xinference, connect OpenAI-compatible remote services as providers and bind roles to them. Keys are write-only: only ciphertext and the last 4 characters are stored.",
+        "OpenAI-compatible remote services. Keys are write-only: only ciphertext and the last 4 characters are stored. Tick “Local / LAN service” when the Base URL points at localhost or a private address.",
       providerAdd: "Add provider",
       providerEmpty: "No providers yet",
       providerEmptyDesc: "Add an OpenAI-compatible service, or keep using local Xinference.",
@@ -557,6 +569,8 @@ export const en: Messages = {
       remoteFetchModels: "Fetch models",
       remoteModelPlaceholder: "e.g. deepseek-chat",
       remoteBind: "Bind as {role}",
+      remoteNoProviders: "No remote providers yet",
+      remoteNoProvidersDesc: "Add one in the Remote providers panel in this mode, then come back to bind roles.",
       usageTitle: "Usage · last 7 days",
       usageDesc: "Requests, tokens and average latency by role and model (metering only, no content).",
       usageEmpty: "No usage recorded yet",

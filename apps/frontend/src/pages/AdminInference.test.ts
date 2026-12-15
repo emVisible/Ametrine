@@ -33,6 +33,7 @@ import {
   versionForSpec,
   isRemoteProviderKind,
   mergeProviderExtra,
+  defaultInferenceMode,
 } from "../utils/inferenceFormat";
 
 const model = (m: Partial<RunningModel>): RunningModel => m;
@@ -490,5 +491,27 @@ describe("provider helpers", () => {
     expect(merged.rerank_style).toBe("dashscope");
     expect(merged.max_batch).toBe(8);
     expect(mergeProviderExtra(undefined, false)).toEqual({ local: false });
+  });
+});
+
+describe("defaultInferenceMode", () => {
+  it("全部本地绑定（或没有绑定）时默认本地模式", () => {
+    expect(defaultInferenceMode([])).toBe("local");
+    expect(
+      defaultInferenceMode([
+        { provider_kind: "xinference" },
+        { provider_kind: "xinference" },
+      ]),
+    ).toBe("local");
+    expect(defaultInferenceMode([{}])).toBe("local");
+  });
+
+  it("任一角色绑到远端 Provider 就默认远端模式", () => {
+    expect(
+      defaultInferenceMode([
+        { provider_kind: "xinference" },
+        { provider_kind: "openai_compatible" },
+      ]),
+    ).toBe("remote");
   });
 });

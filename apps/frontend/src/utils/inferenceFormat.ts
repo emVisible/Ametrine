@@ -362,3 +362,12 @@ export function mergeProviderExtra(
 ): Record<string, unknown> {
   return { ...(existing ?? {}), local };
 }
+
+export type InferenceMode = "local" | "remote";
+
+/** 默认进入哪种模式：本地优先 —— 只有存在绑定到远端 Provider 的角色时才默认远端。 */
+export function defaultInferenceMode(
+  roles: { provider_kind?: string | null }[] = [],
+): InferenceMode {
+  return roles.some((r) => isRemoteProviderKind(r.provider_kind)) ? "remote" : "local";
+}
