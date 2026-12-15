@@ -21,8 +21,8 @@
 - **聊天统一入口**：日常对话改走 `/api/chat`，服务端负责个人上下文注入与消息持久化。
 - **对话并入检索页**：侧栏只保留「检索 / 构建」两个入口；检索输入框上方用「检索知识库」开关
   切换对话模式（关）与 RAG 模式（开）。旧 `/chat` 链接重定向到 `/rag`，旧 llm 会话迁移为 rag。
-- **输入升级**：支持附件（TXT/Markdown/CSV/JSON/PDF/DOCX/PPTX/XLSX 等，上传时提取文本、
-  单文件 12k 字符/总计 30k 字符上限）、拖入/粘贴文件、附件-only 发送与消息内附件 chips；
+- **输入升级**：支持附件（TXT/Markdown/CSV/JSON/PDF/DOCX/PPTX/XLSX 及 PNG/JPEG/WebP/GIF 图片，
+  文本单文件 12k/总计 30k 字符、图片 8 MB 上限）、拖入/粘贴文件、附件-only 发送与消息内附件 chips；
   输入法组合期间按 Enter 不再误发送。
 - 迁移：`apps/backend/alembic/versions/f7a1c2d3e4b5_build_activity.py`。
 - 门禁：`scripts/selfcheck_dsh.py`（真实 bundle、控制桥、SDK、取消/resume、Creator preset）。

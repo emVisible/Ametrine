@@ -250,7 +250,7 @@ export function Composer({
                 ref={fileRef}
                 type="file"
                 multiple
-                accept=".txt,.md,.markdown,.csv,.json,.log,.yaml,.yml,.toml,.ini,.py,.ts,.tsx,.js,.jsx,.html,.htm,.xml,.css,.sql,.sh,.pdf,.doc,.docx,.ppt,.pptx,.xlsx,.epub,.eml,.odt"
+                accept=".txt,.md,.markdown,.csv,.json,.log,.yaml,.yml,.toml,.ini,.py,.ts,.tsx,.js,.jsx,.html,.htm,.xml,.css,.sql,.sh,.pdf,.doc,.docx,.ppt,.pptx,.xlsx,.epub,.eml,.odt,.png,.jpg,.jpeg,.webp,.gif"
                 className="hidden"
                 onChange={(event) => {
                   addFiles(event.target.files);

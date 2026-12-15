@@ -348,8 +348,10 @@ export default function RAGChatPage() {
       history = useSessionStore.getState().beginTurn(
         id,
         prompt,
-        attachmentsToUse.map(({ name, size, truncated, text }) => ({
+        attachmentsToUse.map(({ name, kind, mime_type, size, truncated, text }) => ({
           name,
+          kind,
+          mime_type,
           size,
           truncated,
           text,

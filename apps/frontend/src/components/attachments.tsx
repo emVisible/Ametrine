@@ -30,7 +30,15 @@ export function AttachmentChips({
           className="inline-flex max-w-full items-center gap-1.5 rounded-[--radius-sm] border border-line-subtle bg-surface-sunken px-2 py-1 text-[11px] text-ink-muted"
           title={`${item.name}${item.truncated ? ` · ${t("chat.attachmentTruncated")}` : ""}`}
         >
-          <FileIcon className="h-3.5 w-3.5 shrink-0 text-ink-subtle" />
+          {item.kind === "image" && "data" in item && item.data ? (
+            <img
+              src={`data:${item.mime_type || "image/png"};base64,${item.data}`}
+              alt=""
+              className="h-6 w-6 shrink-0 rounded object-cover"
+            />
+          ) : (
+            <FileIcon className="h-3.5 w-3.5 shrink-0 text-ink-subtle" />
+          )}
           <span className="min-w-0 max-w-[14rem] truncate">{item.name}</span>
           {formatBytes(item.size) && (
             <span className="shrink-0 text-[10px] text-ink-subtle">{formatBytes(item.size)}</span>

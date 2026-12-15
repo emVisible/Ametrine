@@ -288,13 +288,22 @@ class DshRuntime:
     async def resume(self, session_id: str) -> Any:
         return await self.request("session/resume", {"sessionId": session_id}, timeout=60)
 
-    async def prompt(self, session_id: str, text: str) -> Any:
+    async def prompt(
+        self, session_id: str, text: str, images: list[dict] | None = None
+    ) -> Any:
+        blocks: list[dict] = [{"type": "text", "text": text}]
+        for image in images or []:
+            blocks.append(
+                {
+                    "type": "image",
+                    "data": image.get("data"),
+                    "mimeType": image.get("mime_type") or image.get("mimeType"),
+                    **({"name": image.get("name")} if image.get("name") else {}),
+                }
+            )
         return await self.request(
             "session/prompt",
-            {
-                "sessionId": session_id,
-                "contentBlocks": [{"type": "text", "text": text}],
-            },
+            {"sessionId": session_id, "contentBlocks": blocks},
             timeout=60,
         )
 
@@ -481,6 +490,7 @@ class EngineSupervisor:
             "            contextWindow: 131072",
             "            maxTokens: 8192",
             "            reasoning: true",
+            "            input: [text, image]",
         ]
         if kind == "creator":
             lines += [
@@ -572,6 +582,12 @@ class EngineSupervisor:
         attachment_text = attachment_context(attachments or [])
         if attachment_text:
             model_prompt = f"{prompt}\n\n{attachment_text}"
+        images = [
+            item.model_dump() if hasattr(item, "model_dump") else dict(item)
+            for item in (attachments or [])
+            if str(getattr(item, "kind", "text")) == "image"
+            and getattr(item, "data", None)
+        ]
 
         entry = self._entries.get(sid)
         if entry is not None and entry.runtime.proc is not None and entry.runtime.proc.returncode is None:
@@ -582,7 +598,7 @@ class EngineSupervisor:
             entry.prompt = prompt
             entry.attachments = attachment_metadata(attachments or [])
             try:
-                await entry.runtime.prompt(sid, model_prompt)
+                await entry.runtime.prompt(sid, model_prompt, images)
             except Exception as exc:  # noqa: BLE001
                 self._entries.pop(sid, None)
                 await entry.runtime.kill()
@@ -643,7 +659,7 @@ class EngineSupervisor:
                     await runtime.resume(sid)
                 except Exception as exc:  # noqa: BLE001
                     config_logger.warning("dsh resume failed for %s: %s", sid, exc)
-            await runtime.prompt(sid, model_prompt)
+            await runtime.prompt(sid, model_prompt, images)
             async with async_session() as db:
                 session = await db.get(BuildSession, UUID(sid))
                 if session is not None:

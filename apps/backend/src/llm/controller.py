@@ -7,7 +7,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from src.activity import service as activity
-from src.attachments import compose_user_content, validate_attachment_budget
+from src.attachments import chat_user_content, validate_attachment_budget
 from src.client import TaskType, get_llm_model, get_redis
 from src.config import max_model_len
 from src.inference import usage as inference_usage
@@ -118,7 +118,7 @@ async def chat(
         }
     ]
     messages.extend(chat_history)
-    messages.append({"role": "user", "content": compose_user_content(prompt, dto.attachments)})
+    messages.append({"role": "user", "content": chat_user_content(prompt, dto.attachments)})
     # 名额必须活到流结束（见 src/llm/streaming.py 顶部那段）：原来这里是
     # `async with get_semaphore(...)` 包住「创建流对象」，所以 SEMAPHORE 限的是开流瞬间。
     guard = await StreamGuard.open(TaskType.LLM, redis_client, current_user.id)
@@ -236,9 +236,6 @@ async def search(
                 item["database_name"] = found["database_name"]
                 item["collection_name"] = found["collection_name"]
     prompt = service.create_user_prompt(question=raw_prompt, context=output)
-    attachment_text = compose_user_content("", dto.attachments)
-    if attachment_text:
-        prompt = f"{prompt}\n\n{attachment_text}"
     references = await service.parse_references(output)
     session_id = str(uuid4())
     # 键里带 user_id：引用内容含知识库文档标题与来源，只有发起检索的人能取回。
@@ -272,7 +269,7 @@ async def search(
                     ),
                 },
                 *chat_history,
-                {"role": "user", "content": prompt},
+                {"role": "user", "content": chat_user_content(prompt, dto.attachments)},
             ],
             generate_config={
                 "stream": True,

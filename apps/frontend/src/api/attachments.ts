@@ -7,6 +7,9 @@ export interface UploadedAttachment {
   name: string;
   size: number;
   ext: string;
+  kind: "text" | "image";
+  mime_type: string;
+  data: string;
   text: string;
   chars: number;
   truncated: boolean;
@@ -14,6 +17,8 @@ export interface UploadedAttachment {
 
 export interface AttachmentMeta {
   name: string;
+  kind?: "text" | "image";
+  mime_type?: string;
   size?: number | null;
   truncated?: boolean;
 }
@@ -61,6 +66,8 @@ export async function uploadChatAttachment(file: File): Promise<UploadedAttachme
 export function attachmentMeta(items: UploadedAttachment[]): AttachmentMeta[] {
   return items.map((item) => ({
     name: item.name,
+    kind: item.kind,
+    mime_type: item.mime_type,
     size: item.size,
     truncated: item.truncated,
   }));

@@ -3,7 +3,7 @@ from json import dumps, loads
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import StreamingResponse
 from src.activity import service as activity
-from src.attachments import (attachment_metadata, compose_user_content,
+from src.attachments import (attachment_metadata, chat_user_content,
                               extract_attachment, validate_attachment_budget)
 from src.client import TaskType, get_redis
 from src.config import max_model_len
@@ -80,7 +80,7 @@ async def _stream_llm(
                 "content": compose_system_prompt(system_prompt_llm, personal_prompt),
             },
             *dto.chat_history,
-            {"role": "user", "content": compose_user_content(dto.message, dto.attachments)},
+            {"role": "user", "content": chat_user_content(dto.message, dto.attachments)},
         ]
         # 名额覆盖整个消费循环（这条路径原本就是对的）；换成 inference_slot 是为了
         # 让「全局并发 + 单用户并发」只有一份实现，而不是两条路由各写一套语义。
@@ -133,9 +133,6 @@ async def _stream_rag(
             collection_name=collection_name,
         )
         prompt = service.create_user_prompt(question=dto.message, context=output)
-        attachment_text = compose_user_content("", dto.attachments)
-        if attachment_text:
-            prompt = f"{prompt}\n\n{attachment_text}"
         references = await service.parse_references(output)
         yield _event("reference", data=references)
 
@@ -145,7 +142,7 @@ async def _stream_rag(
                 "content": compose_system_prompt(system_prompt_rag, personal_prompt),
             },
             *dto.chat_history,
-            {"role": "user", "content": prompt},
+            {"role": "user", "content": chat_user_content(prompt, dto.attachments)},
         ]
         async with inference_slot(TaskType.RAG, redis_client, user_id):
             with inference_usage.scope(

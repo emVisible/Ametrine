@@ -10,7 +10,10 @@ export interface StreamMessage {
 
 export interface AttachmentPayload {
   name: string;
-  text: string;
+  kind?: "text" | "image";
+  text?: string;
+  data?: string;
+  mime_type?: string;
   size?: number | null;
   truncated?: boolean;
 }

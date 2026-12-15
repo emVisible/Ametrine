@@ -11,7 +11,15 @@ import { useToast } from "./useToast";
 export const MAX_CHAT_ATTACHMENTS = 6;
 
 export function attachmentPayload(items: UploadedAttachment[]): AttachmentPayload[] {
-  return items.map(({ name, text, size, truncated }) => ({ name, text, size, truncated }));
+  return items.map(({ name, kind, text, data, mime_type, size, truncated }) => ({
+    name,
+    kind,
+    text,
+    data,
+    mime_type,
+    size,
+    truncated,
+  }));
 }
 
 /** 附件上传状态与错误处理；正文只留在当前页面，不写进会话历史。 */

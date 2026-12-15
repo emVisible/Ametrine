@@ -18,7 +18,14 @@ export interface HistoryMessage {
   /** 服务端推导的回答状态：done / no_reference / failed */
   status?: string
   /** 用户消息附带的文件元数据；正文只用于当次请求，不复制进历史。 */
-  attachments?: { name: string; size?: number | null; truncated?: boolean; text?: string }[]
+  attachments?: {
+    name: string
+    kind?: 'text' | 'image'
+    mime_type?: string
+    size?: number | null
+    truncated?: boolean
+    text?: string
+  }[]
 }
 
 export interface Session {
@@ -48,7 +55,14 @@ interface SessionState {
   beginTurn: (
     id: string,
     prompt: string,
-    attachments?: { name: string; size?: number | null; truncated?: boolean; text?: string }[],
+    attachments?: {
+      name: string
+      kind?: 'text' | 'image'
+      mime_type?: string
+      size?: number | null
+      truncated?: boolean
+      text?: string
+    }[],
   ) => HistoryMessage[]
   /** 把 token 追加到该会话最后一条助手消息；没有就补一个气泡（重连/回填场景）。 */
   appendToken: (id: string, token: string) => void
