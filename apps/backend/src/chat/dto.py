@@ -3,6 +3,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field
 from src.config import max_history_messages, max_prompt_chars
 from src.llm.dto.chat import ChatMessage
+from src.attachments import AttachmentIn, MAX_ATTACHMENTS
 
 
 class ChatRAGOptions(BaseModel):
@@ -25,6 +26,9 @@ class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=max_prompt_chars)
     chat_history: list[ChatMessage] = Field(
         default_factory=list, max_length=max_history_messages
+    )
+    attachments: list[AttachmentIn] = Field(
+        default_factory=list, max_length=MAX_ATTACHMENTS
     )
     # system_prompt 这个字段已删：路由从来只认库里那个账号写好的偏好，
     # 客户端自带的同名字段故意不采信（那是防注入的一条边界）。

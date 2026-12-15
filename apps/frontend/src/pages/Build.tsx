@@ -16,6 +16,8 @@ import {
 import { ErrorState, Loading, Modal, StatusBadge } from "../components/ui";
 import { InferenceModeBar } from "../components/InferenceModeBadge";
 import PluginStudio from "../components/build/PluginStudio";
+import { AttachmentChips } from "../components/attachments";
+import { attachmentPayload, useChatAttachments } from "../hooks/useChatAttachments";
 import { LayersIcon, RefreshIcon, TrashIcon, WarningIcon } from "../components/icons";
 import { useCurrentUser } from "../hooks/useAuth";
 import { useConfirm } from "../hooks/useConfirm";
@@ -267,6 +269,13 @@ export default function BuildPage() {
   const [input, setInput] = useState("");
   const [respondingId, setRespondingId] = useState<string | null>(null);
   const [artifactsOpen, setArtifactsOpen] = useState(false);
+  const {
+    attachments,
+    uploading,
+    addFiles,
+    removeAttachment,
+    clearAttachments,
+  } = useChatAttachments();
   const isPlugins = location.pathname === "/build/plugins";
 
   const status = useQuery({
@@ -308,9 +317,11 @@ export default function BuildPage() {
   });
 
   const send = useMutation({
-    mutationFn: (text: string) => buildAPI.send(sessionId!, text),
+    mutationFn: (text: string) =>
+      buildAPI.send(sessionId!, text, attachmentPayload(attachments)),
     onSuccess: () => {
       setInput("");
+      clearAttachments();
       queryClient.invalidateQueries({ queryKey: ["build", "session", sessionId] });
       queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
     },
@@ -358,7 +369,14 @@ export default function BuildPage() {
     const messages: ChatMessage[] = [];
     for (const event of events) {
       if (event.type === "ametrine/prompt") {
-        messages.push({ role: "user", content: eventText(event) });
+        const meta = Array.isArray(event.data.attachments)
+          ? (event.data.attachments as { name: string; size?: number | null; truncated?: boolean }[])
+          : [];
+        messages.push({
+          role: "user",
+          content: eventText(event),
+          footer: meta.length ? <AttachmentChips items={meta} compact /> : undefined,
+        });
       } else if (event.type === "assistant/message") {
         const text = eventText(event);
         if (!text.trim()) continue;
@@ -489,11 +507,25 @@ export default function BuildPage() {
       <Composer
         value={input}
         onChange={setInput}
-        onSubmit={() => send.mutate(input.trim())}
+        onSubmit={() =>
+          send.mutate(
+            input.trim() || (attachments.length ? t("chat.attachmentOnlyPrompt") : ""),
+          )
+        }
         onStop={busy ? () => cancel.mutate() : undefined}
         busy={!!busy}
         disabled={!activeSession}
         placeholder={activeSession ? t("build.composerPlaceholder") : t("build.needSession")}
+        attachments={
+          <AttachmentChips
+            items={attachments}
+            uploading={uploading}
+            onRemove={removeAttachment}
+          />
+        }
+        attachmentsReady={attachments.length > 0}
+        onAttachFiles={(files) => void addFiles(files)}
+        attachBusy={uploading > 0}
         context={
           <>
             {activeSession && (

@@ -1,7 +1,8 @@
 // src/pages/RAGChat.tsx
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { buildCrossBaseSources, streamRAG, streamUnifiedChat } from "../api/chat";
+import { buildCrossBaseSources, streamChat, streamRAG } from "../api/chat";
 import { conversationAPI, type StoredMessage } from "../api/converstion";
+import { attachmentMeta, type UploadedAttachment } from "../api/attachments";
 import { type HistoryMessage } from "../stores/sessionStore";
 import useSessionStore from "../stores/sessionStore";
 import {
@@ -16,6 +17,8 @@ import { useAllCollections, useDatabases } from "../hooks/queries";
 import { useI18n } from "../i18n/context";
 import { useCurrentUser } from "../hooks/useAuth";
 import VoiceInput from "../components/VoiceInput";
+import { AttachmentChips } from "../components/attachments";
+import { attachmentPayload, useChatAttachments } from "../hooks/useChatAttachments";
 import {
   EmptyState,
   ErrorNotice,
@@ -180,7 +183,9 @@ interface RagScope {
 interface LastRun {
   retrieval: boolean;
   scope: RagScope | null;
+  attachments: UploadedAttachment[];
 }
+
 
 const RETRIEVAL_PREF = "ametrine.retrieval-enabled";
 
@@ -196,6 +201,13 @@ export default function RAGChatPage() {
       return true;
     }
   });
+  const {
+    attachments,
+    uploading,
+    addFiles,
+    removeAttachment,
+    clearAttachments,
+  } = useChatAttachments();
   const setRetrieval = useCallback((value: boolean) => {
     setRetrievalEnabled(value);
     try {
@@ -204,9 +216,6 @@ export default function RAGChatPage() {
       // 隐私模式下 localStorage 会抛；开关本身仍然生效
     }
   }, []);
-  // 检索参数原来只能改 .env 重启；后端把它们接进请求体之后，这里才是真的在调参。
-  // 用户没手动改过时跟随当前绑定：远端只绑了对话/向量模型（如 OpenCode Go 没有 rerank）
-  // 默认关掉重排走向量排序，否则 RAG 第一次提问就会因为「角色 rerank 未绑定」失败。
   const [rerankChoice, setRerankChoice] = useState<boolean | null>(null);
   const { data: currentUser } = useCurrentUser();
   const rerankBound = Boolean(currentUser?.inference_models?.rerank?.model);
@@ -283,6 +292,7 @@ export default function RAGChatPage() {
         content: m.content,
         date: m.created_at,
         references: (m.meta?.references as Reference[]) ?? undefined,
+        attachments: m.meta?.attachments ?? undefined,
       })),
     );
   }, [remoteMessages, messages.length, sessionId, setMessages]);
@@ -299,6 +309,7 @@ export default function RAGChatPage() {
 
   const runTurn = useCallback(async (inputPrompt: string, retryRun?: LastRun) => {
     const retrieval = retryRun ? retryRun.retrieval : retrievalEnabled;
+    const attachmentsToUse = retryRun ? retryRun.attachments : attachments;
     let scopeToUse: RagScope | null = null;
     if (retrieval) {
       if (retryRun?.scope) {
@@ -334,20 +345,57 @@ export default function RAGChatPage() {
       prompt = turn.prompt;
       history = turn.history;
     } else {
-      history = useSessionStore.getState().beginTurn(id, prompt);
+      history = useSessionStore.getState().beginTurn(
+        id,
+        prompt,
+        attachmentsToUse.map(({ name, size, truncated, text }) => ({
+          name,
+          size,
+          truncated,
+          text,
+        })),
+      );
       setInput("");
+      clearAttachments();
     }
-    lastRun.current = { retrieval, scope: scopeToUse };
+    lastRun.current = { retrieval, scope: scopeToUse, attachments: attachmentsToUse };
     clearError();
 
-    // 对话模式：/api/chat 服务端负责个人上下文与消息落库，前端不再补写一份。
+    // 对话模式：仍走 /llm/chat。它不需要 Milvus，附件和普通消息都能用；
+    // 检索模式的引用/检索会话号落库逻辑保留在下面各自的路径里。
     if (!retrieval) {
-      void streamUnifiedChat(
-        { message: prompt, chat_history: history, conversation_id: id },
+      if (!retryRun) {
+        conversationAPI
+          .addMessage(id, "user", prompt, {
+            ...(attachmentsToUse.length
+              ? { attachments: attachmentMeta(attachmentsToUse) }
+              : {}),
+          })
+          .catch(() => {});
+      }
+      void streamChat(
+        {
+          prompt,
+          chat_history: history,
+          session_id: id,
+          attachments: attachmentPayload(attachmentsToUse),
+        },
         (token) => useSessionStore.getState().appendToken(id, token),
-        () => endStream(id),
+        () => {
+          const last = useSessionStore
+            .getState()
+            .sessions.find((session) => session.id === id)
+            ?.messages.at(-1);
+          if (last?.role === "assistant" && last.content) {
+            conversationAPI.addMessage(id, "assistant", last.content).catch(() => {});
+          }
+          endStream(id);
+        },
         (err) => {
           useSessionStore.getState().discardEmptyTurn(id);
+          conversationAPI
+            .addMessage(id, "assistant", "", { error: err.name || "StreamError" })
+            .catch(() => {});
           failStream(id, err.message);
         },
         controller.signal,
@@ -358,7 +406,13 @@ export default function RAGChatPage() {
     const scope = scopeToUse as RagScope;
     if (!retryRun) {
       // 检索模式仍走 /llm/rag：引用与检索会话号要跟着消息落库。
-      conversationAPI.addMessage(id, "user", prompt).catch(() => {});
+      conversationAPI
+        .addMessage(id, "user", prompt, {
+          ...(attachmentsToUse.length
+            ? { attachments: attachmentMeta(attachmentsToUse) }
+            : {}),
+        })
+        .catch(() => {});
     }
 
     void streamRAG(
@@ -371,6 +425,7 @@ export default function RAGChatPage() {
         sources: scope.sources,
         rerank: scope.rerank,
         top_k: scope.topK,
+        attachments: attachmentPayload(attachmentsToUse),
       },
       (token) => useSessionStore.getState().appendToken(id, token),
       (refs, retrievalSession) => {
@@ -429,14 +484,16 @@ export default function RAGChatPage() {
     enableRerank,
     topK,
     crossBase,
+    attachments,
+    clearAttachments,
   ]);
 
   const handleSubmit = useCallback(() => {
     if (streaming) return;
-    const prompt = input.trim();
+    const prompt = input.trim() || (attachments.length ? t("chat.attachmentOnlyPrompt") : "");
     if (!prompt) return;
     void runTurn(prompt);
-  }, [input, streaming, runTurn]);
+  }, [attachments.length, input, streaming, runTurn, t]);
 
   const handleRetry = useCallback(() => {
     const run = lastRun.current;
@@ -451,15 +508,17 @@ export default function RAGChatPage() {
       role: m.role,
       content: m.content,
       streaming: isStreaming,
-      // 只有生成结束才判定「有没有引用」：流式途中 references 还是 undefined
+      // 用户消息的附件 chips 与 assistant 的引用面板都挂在同一条消息栅格下。
       footer:
-        m.role === "assistant" && !isStreaming
-          ? m.references?.length
-            ? <ReferencePanel refs={m.references} />
-            : Array.isArray(m.references)
-              ? <NoReferenceNote />
-              : undefined
-          : undefined,
+        m.role === "user" && m.attachments?.length
+          ? <AttachmentChips items={m.attachments} compact />
+          : m.role === "assistant" && !isStreaming
+            ? m.references?.length
+              ? <ReferencePanel refs={m.references} />
+              : Array.isArray(m.references)
+                ? <NoReferenceNote />
+                : undefined
+            : undefined,
     };
   });
 
@@ -502,6 +561,16 @@ export default function RAGChatPage() {
         onStop={stop}
         busy={streaming}
         disabled={retrievalEnabled && !scopeReady}
+        attachments={
+          <AttachmentChips
+            items={attachments}
+            uploading={uploading}
+            onRemove={removeAttachment}
+          />
+        }
+        attachmentsReady={attachments.length > 0}
+        onAttachFiles={(files) => void addFiles(files)}
+        attachBusy={uploading > 0}
         placeholder={
           !retrievalEnabled
             ? t("chat.placeholder")

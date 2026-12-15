@@ -8,11 +8,19 @@ export interface StreamMessage {
   content: string;
 }
 
+export interface AttachmentPayload {
+  name: string;
+  text: string;
+  size?: number | null;
+  truncated?: boolean;
+}
+
 export interface ChatRequest {
   prompt: string;
   chat_history: StreamMessage[];
   /** 会话 id：远端 Provider（OpenCode Go 的 x-opencode-session）据此保持会话稳定 */
   session_id?: string;
+  attachments?: AttachmentPayload[];
 }
 
 export interface RAGRequest extends ChatRequest {
@@ -323,6 +331,7 @@ export async function streamUnifiedChat(
     message: string;
     chat_history: StreamMessage[];
     conversation_id?: string;
+    attachments?: AttachmentPayload[];
   },
   onToken: (token: string) => void,
   onComplete: (conversationId?: string) => void,
@@ -339,6 +348,7 @@ export async function streamUnifiedChat(
         message: dto.message,
         chat_history: dto.chat_history,
         conversation_id: dto.conversation_id,
+        attachments: dto.attachments ?? [],
         options: { stream: true },
       }),
       signal,

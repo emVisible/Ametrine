@@ -19,6 +19,7 @@ from uuid import UUID
 import httpx
 
 from src.activity import service as activity
+from src.attachments import attachment_context, attachment_metadata
 from src.client import async_session
 from src.inference import bindings
 from src.middleware.logger import config_logger
@@ -90,6 +91,7 @@ class RuntimeEntry:
     monitor_task: asyncio.Task | None = None
     idle_task: asyncio.Task | None = None
     prompt: str = ""
+    attachments: list[dict] = field(default_factory=list)
     closing: bool = False
 
 
@@ -537,7 +539,13 @@ class EngineSupervisor:
 
     # ── 会话 turn ───────────────────────────────────────────────────────
 
-    async def start_turn(self, user: User, session_id: str, prompt: str) -> dict:
+    async def start_turn(
+        self,
+        user: User,
+        session_id: str,
+        prompt: str,
+        attachments: list | None = None,
+    ) -> dict:
         if self._closed:
             raise RuntimeError("构建引擎正在关闭")
         await self.ensure_profiles()
@@ -551,7 +559,7 @@ class EngineSupervisor:
         async with async_session() as db:
             service = BuildService(db)
             session = await service.get_session(user, sid)
-            run = await service.begin_run(session, prompt)
+            run = await service.begin_run(session, prompt, attachments)
             run_id = run.id
             workspace_row = await db.get(BuildWorkspace, session.workspace_id)
             if workspace_row is None:
@@ -560,6 +568,11 @@ class EngineSupervisor:
             kind = session.kind
             previously_started = bool((session.meta or {}).get("dsh_started"))
 
+        model_prompt = prompt
+        attachment_text = attachment_context(attachments or [])
+        if attachment_text:
+            model_prompt = f"{prompt}\n\n{attachment_text}"
+
         entry = self._entries.get(sid)
         if entry is not None and entry.runtime.proc is not None and entry.runtime.proc.returncode is None:
             # 复用已存在的 runtime：同进程内继续同一个 dsh 会话，省掉重启与 resume。
@@ -567,8 +580,9 @@ class EngineSupervisor:
                 entry.idle_task.cancel()
             entry.run_id = run_id
             entry.prompt = prompt
+            entry.attachments = attachment_metadata(attachments or [])
             try:
-                await entry.runtime.prompt(sid, prompt)
+                await entry.runtime.prompt(sid, model_prompt)
             except Exception as exc:  # noqa: BLE001
                 self._entries.pop(sid, None)
                 await entry.runtime.kill()
@@ -618,6 +632,7 @@ class EngineSupervisor:
             runtime=runtime,
             run_id=run_id,
             prompt=prompt,
+            attachments=attachment_metadata(attachments or []),
         )
         self._entries[sid] = entry
         try:
@@ -628,7 +643,7 @@ class EngineSupervisor:
                     await runtime.resume(sid)
                 except Exception as exc:  # noqa: BLE001
                     config_logger.warning("dsh resume failed for %s: %s", sid, exc)
-            await runtime.prompt(sid, prompt)
+            await runtime.prompt(sid, model_prompt)
             async with async_session() as db:
                 session = await db.get(BuildSession, UUID(sid))
                 if session is not None:
@@ -672,6 +687,7 @@ class EngineSupervisor:
                         "action": "turn",
                         "kind": entry.kind,
                         "artifacts": len(created),
+                        "attachments": len(entry.attachments),
                         "profile": entry.profile,
                     },
                 )

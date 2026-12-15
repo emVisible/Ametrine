@@ -19,6 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.activity import service as activity
+from src.attachments import attachment_metadata
 from src.client import async_session
 from src.inference import bindings
 from src.models import (Artifact, BuildEvent, BuildInteraction, BuildRun,
@@ -252,7 +253,9 @@ class BuildService:
 
     # ── 事件与运行 ──────────────────────────────────────────────────────
 
-    async def begin_run(self, session: BuildSession, prompt: str) -> BuildRun:
+    async def begin_run(
+        self, session: BuildSession, prompt: str, attachments: list | None = None
+    ) -> BuildRun:
         run = BuildRun(session_id=session.id, status="running")
         session.status = "running"
         session.meta = {**(session.meta or {}), "last_prompt": prompt[:400]}
@@ -263,7 +266,10 @@ class BuildService:
             session.id,
             None,
             "ametrine/prompt",
-            {"text": prompt},
+            {
+                "text": prompt,
+                **({"attachments": attachment_metadata(attachments)} if attachments else {}),
+            },
         )
         return run
 

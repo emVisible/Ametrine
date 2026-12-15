@@ -7,7 +7,8 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from src.activity import service as activity
-from src.client import TaskType, get_redis
+from src.attachments import compose_user_content, validate_attachment_budget
+from src.client import TaskType, get_llm_model, get_redis
 from src.config import max_model_len
 from src.inference import usage as inference_usage
 from src.llm.dto.chat import RAGChat
@@ -98,10 +99,14 @@ async def chat(
     # 「没登录」的请求就看不到 401（实测踩过）。enforce_quota 自带 current_user 依赖，
     # 所以把它放在最前同时满足了这两条。
     _quota=Depends(enforce_quota),
-    service: LLMService = Depends(get_llm_service),
+    # 纯对话不注入 LLMService：它的 relation_service 依赖会连带解析 Milvus，
+    # 让「检索关了只想聊天」在向量库不可用时也 500。这里只需要 llm 句柄。
+    llm_model=Depends(get_llm_model),
     current_user=Depends(get_current_user),
     redis_client=Depends(get_redis),
 ):
+    service = LLMService(llm_model=llm_model)
+    validate_attachment_budget(dto.attachments)
     prompt, chat_history = attrgetter("prompt", "chat_history")(dto)
 
     messages = [
@@ -113,7 +118,7 @@ async def chat(
         }
     ]
     messages.extend(chat_history)
-    messages.append({"role": "user", "content": prompt})
+    messages.append({"role": "user", "content": compose_user_content(prompt, dto.attachments)})
     # 名额必须活到流结束（见 src/llm/streaming.py 顶部那段）：原来这里是
     # `async with get_semaphore(...)` 包住「创建流对象」，所以 SEMAPHORE 限的是开流瞬间。
     guard = await StreamGuard.open(TaskType.LLM, redis_client, current_user.id)
@@ -161,6 +166,7 @@ async def search(
     # 检索与重排发生在这个路由任务里（流式回复另有 _with_usage_scope），
     # 给它们挂上用户归属，用量台账才不是一片 null。
     inference_usage.enter(user_id=current_user.id)
+    validate_attachment_budget(dto.attachments)
     raw_prompt, chat_history, database_name, collection_name = attrgetter(
         "prompt", "chat_history", "database_name", "collection_name"
     )(dto)
@@ -230,6 +236,9 @@ async def search(
                 item["database_name"] = found["database_name"]
                 item["collection_name"] = found["collection_name"]
     prompt = service.create_user_prompt(question=raw_prompt, context=output)
+    attachment_text = compose_user_content("", dto.attachments)
+    if attachment_text:
+        prompt = f"{prompt}\n\n{attachment_text}"
     references = await service.parse_references(output)
     session_id = str(uuid4())
     # 键里带 user_id：引用内容含知识库文档标题与来源，只有发起检索的人能取回。

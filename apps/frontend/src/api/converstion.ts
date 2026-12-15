@@ -12,7 +12,10 @@ export interface StoredMessage {
   feedback?: { verdict: 'up' | 'down'; note?: string | null; user_id: number } | null
   /** 引用等附随数据。RAG 的答案离了引用就没有可核对的部分，
    *  原来它只活在 Redis 的 600 秒里，服务器对「这句引了哪些分块」毫无记录。 */
-  meta?: { references?: unknown[] } | null
+  meta?: {
+    references?: unknown[]
+    attachments?: { name: string; size?: number | null; truncated?: boolean }[]
+  } | null
 }
 
 export const conversationAPI = {

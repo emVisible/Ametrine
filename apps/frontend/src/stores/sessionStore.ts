@@ -17,6 +17,8 @@ export interface HistoryMessage {
   serverId?: string
   /** 服务端推导的回答状态：done / no_reference / failed */
   status?: string
+  /** 用户消息附带的文件元数据；正文只用于当次请求，不复制进历史。 */
+  attachments?: { name: string; size?: number | null; truncated?: boolean; text?: string }[]
 }
 
 export interface Session {
@@ -43,7 +45,11 @@ interface SessionState {
   renameSession: (id: string, title: string) => void
 
   /** 追加一轮「用户提问 + 空的助手气泡」，返回发起前的历史快照（送给模型当上下文）。 */
-  beginTurn: (id: string, prompt: string) => HistoryMessage[]
+  beginTurn: (
+    id: string,
+    prompt: string,
+    attachments?: { name: string; size?: number | null; truncated?: boolean; text?: string }[],
+  ) => HistoryMessage[]
   /** 把 token 追加到该会话最后一条助手消息；没有就补一个气泡（重连/回填场景）。 */
   appendToken: (id: string, token: string) => void
   /** 收尾补丁：给最后一条助手消息补元数据（如引用来源）。 */
@@ -148,11 +154,20 @@ const useSessionStore = create<SessionState>()(
         conversationAPI.rename(id, title).catch(() => {})
       },
 
-      beginTurn: (id, prompt) => {
+      beginTurn: (id, prompt, attachments) => {
         const session = get().sessions.find((s) => s.id === id)
         const history = (session?.messages ?? [])
           .filter((m) => m.content)
-          .map((m) => ({ role: m.role, content: m.content }))
+          .map((m) => {
+            const attachmentText = (m.attachments ?? [])
+              .filter((item) => item.text)
+              .map((item) => `--- 附件：${item.name} ---\n${item.text}`)
+              .join("\n\n")
+            return {
+              role: m.role,
+              content: attachmentText ? `${m.content}\n\n${attachmentText}` : m.content,
+            }
+          })
         const now = nowIso()
         const named = !session?.title
         const title = (session?.title || prompt).slice(0, 40)
@@ -164,7 +179,12 @@ const useSessionStore = create<SessionState>()(
             title: s.title || prompt.slice(0, 40),
             messages: [
               ...s.messages,
-              { role: 'user', content: prompt, date: now },
+              {
+                role: 'user',
+                content: prompt,
+                date: now,
+                ...(attachments?.length ? { attachments } : {}),
+              },
               { role: 'assistant', content: '' },
             ],
             updatedAt: now,

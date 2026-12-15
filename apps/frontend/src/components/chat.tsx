@@ -7,9 +7,11 @@ import { useI18n } from "../i18n/context";
 import {
   CheckIcon,
   CopyIcon,
+  PaperclipIcon,
   RefreshIcon,
   SendIcon,
   SparkIcon,
+  Spinner,
   StopIcon,
   WarningIcon,
 } from "./icons";
@@ -162,6 +164,10 @@ export function Composer({
   placeholder,
   context,
   right,
+  attachments,
+  attachmentsReady,
+  onAttachFiles,
+  attachBusy,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -174,9 +180,20 @@ export function Composer({
   context?: ReactNode;
   /** 输入框右侧、发送按钮之前的控件（如语音输入；默认不渲染） */
   right?: ReactNode;
+  /** 输入框上方的附件 chips */
+  attachments?: ReactNode;
+  /** 只有附件、没有文字时也可以发送 */
+  attachmentsReady?: boolean;
+  /** 选择/拖入/粘贴文件时调用 */
+  onAttachFiles?: (files: File[]) => void;
+  attachBusy?: boolean;
 }) {
   const { t } = useI18n();
   const ref = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const composingRef = useRef(false);
+  const compositionEndedAt = useRef(0);
+  const [dragging, setDragging] = useState(false);
   const hint = t("chat.enterHint");
 
   useEffect(() => {
@@ -186,7 +203,14 @@ export function Composer({
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [value]);
 
-  const canSend = !!value.trim() && !busy && !disabled;
+  const canSend = (!!value.trim() || !!attachmentsReady) && !busy && !disabled && !attachBusy;
+  const canAttach = !!onAttachFiles && !busy && !disabled && !attachBusy;
+
+  const addFiles = (files: FileList | File[] | null) => {
+    if (!files || !onAttachFiles) return;
+    const list = Array.from(files);
+    if (list.length) onAttachFiles(list);
+  };
 
   return (
     <div className="shrink-0 border-t border-line bg-surface">
@@ -194,13 +218,57 @@ export function Composer({
       <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {busy ? t("chat.liveRegion") : ""}
       </span>
-      <div className={`${COLUMN} pb-3 pt-2`}>
+      <div
+        className={`${COLUMN} pb-3 pt-2`}
+        onDragOver={(event) => {
+          if (!canAttach) return;
+          event.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(event) => {
+          if (!canAttach) return;
+          event.preventDefault();
+          setDragging(false);
+          addFiles(event.dataTransfer.files);
+        }}
+      >
         {context && (
           <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
             {context}
           </div>
         )}
-        <div className="flex items-end gap-1.5 rounded-[--radius-lg] border border-line bg-surface px-2 py-1.5 shadow-card transition-colors focus-within:border-accent">
+        {attachments}
+        <div
+          className={`flex items-end gap-1.5 rounded-[--radius-lg] border bg-surface px-2 py-1.5 shadow-card transition-colors focus-within:border-accent ${
+            dragging ? "border-accent ring-2 ring-accent/20" : "border-line"
+          }`}
+        >
+          {onAttachFiles && (
+            <>
+              <input
+                ref={fileRef}
+                type="file"
+                multiple
+                accept=".txt,.md,.markdown,.csv,.json,.log,.yaml,.yml,.toml,.ini,.py,.ts,.tsx,.js,.jsx,.html,.htm,.xml,.css,.sql,.sh,.pdf,.doc,.docx,.ppt,.pptx,.xlsx,.epub,.eml,.odt"
+                className="hidden"
+                onChange={(event) => {
+                  addFiles(event.target.files);
+                  event.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                disabled={!canAttach}
+                title={t("chat.attachFile")}
+                aria-label={t("chat.attachFile")}
+                className="a-btn a-btn-ghost !h-8 !w-8 shrink-0 !px-0 !py-0 disabled:opacity-40"
+              >
+                {attachBusy ? <Spinner className="h-4 w-4" /> : <PaperclipIcon className="h-4 w-4" />}
+              </button>
+            </>
+          )}
           <textarea
             ref={ref}
             id="chat-composer"
@@ -211,11 +279,36 @@ export function Composer({
             title={hint}
             aria-describedby="chat-composer-hint"
             onChange={(e) => onChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                if (canSend) onSubmit();
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+              compositionEndedAt.current = Date.now();
+            }}
+            onPaste={(event) => {
+              if (!canAttach) return;
+              const files = event.clipboardData?.files;
+              if (files && files.length) {
+                event.preventDefault();
+                addFiles(files);
               }
+            }}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" || e.shiftKey) return;
+              const composing =
+                composingRef.current ||
+                e.nativeEvent.isComposing ||
+                e.keyCode === 229 ||
+                Date.now() - compositionEndedAt.current < 80;
+              if (composing) {
+                // 中文输入法确认候选词也会发 Enter；这里既不能提交，
+                // 也不能让它再插一个换行（compositionend 后紧跟 keydown 的时序）。
+                e.preventDefault();
+                return;
+              }
+              e.preventDefault();
+              if (canSend) onSubmit();
             }}
             className="min-h-[26px] min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[--text-sm] leading-relaxed text-ink outline-none placeholder:text-ink-subtle disabled:cursor-not-allowed disabled:text-ink-subtle"
           />
@@ -233,7 +326,10 @@ export function Composer({
           ) : (
             <button
               type="button"
-              onClick={onSubmit}
+              onClick={() => {
+                onSubmit();
+                ref.current?.focus();
+              }}
               disabled={!canSend}
               title={t("chat.send")}
               aria-label={t("chat.send")}

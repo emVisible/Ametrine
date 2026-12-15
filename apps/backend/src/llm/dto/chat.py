@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 from typing_extensions import NotRequired, TypedDict
 
 from src.config import max_history_messages, max_prompt_chars, max_top_k
+from src.attachments import AttachmentIn, MAX_ATTACHMENTS
 
 
 class ChatMessage(TypedDict):
@@ -26,6 +27,10 @@ class LLMChat(BaseModel):
     # 会话标识只用于给远端 Provider（如 OpenCode Go 的 x-opencode-session）传稳定会话 ID，
     # 不参与鉴权也不落库；客户端不传时适配层会自己生成一个。
     session_id: Optional[str] = Field(default=None, max_length=128)
+    # 随消息发送的附件文本；上传接口已经提取并截断，这里只做总预算校验。
+    attachments: List[AttachmentIn] = Field(
+        default_factory=list, max_length=MAX_ATTACHMENTS
+    )
 
 
 class RAGSource(BaseModel):

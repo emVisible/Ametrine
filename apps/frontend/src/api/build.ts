@@ -1,4 +1,5 @@
 import { apiClient } from "./client";
+import type { AttachmentPayload } from "./chat";
 
 export interface BuildSession {
   id: string;
@@ -111,10 +112,10 @@ export const buildAPI = {
       method: "POST",
       body: { kind, title },
     }),
-  send: (id: string, text: string) =>
+  send: (id: string, text: string, attachments: AttachmentPayload[] = []) =>
     apiClient<{ run_id: string; session_id: string }>(
       `/build/sessions/${id}/messages`,
-      { method: "POST", body: { text } },
+      { method: "POST", body: { text, attachments } },
     ),
   cancel: (id: string) =>
     apiClient<{ ok: boolean; cancelled: boolean }>(

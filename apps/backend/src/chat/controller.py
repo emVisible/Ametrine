@@ -1,8 +1,10 @@
 from json import dumps, loads
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import StreamingResponse
 from src.activity import service as activity
+from src.attachments import (attachment_metadata, compose_user_content,
+                              extract_attachment, validate_attachment_budget)
 from src.client import TaskType, get_redis
 from src.config import max_model_len
 from src.llm.prompt import (
@@ -25,6 +27,14 @@ from .dto import ChatRequest, ChatResponse
 from .history import ChatHistoryService, get_chat_history_service
 
 route_chat = APIRouter(prefix="/chat", tags=[ControllerTag.chat])
+
+
+@route_chat.post("/attachments", summary="[Chat] 上传并提取附件文本")
+async def chat_attachment(
+    file: UploadFile = File(...),
+    current_user=Depends(get_current_user),
+):
+    return await extract_attachment(file)
 
 
 def _error_event(exc: Exception) -> str:
@@ -70,7 +80,7 @@ async def _stream_llm(
                 "content": compose_system_prompt(system_prompt_llm, personal_prompt),
             },
             *dto.chat_history,
-            {"role": "user", "content": dto.message},
+            {"role": "user", "content": compose_user_content(dto.message, dto.attachments)},
         ]
         # 名额覆盖整个消费循环（这条路径原本就是对的）；换成 inference_slot 是为了
         # 让「全局并发 + 单用户并发」只有一份实现，而不是两条路由各写一套语义。
@@ -123,6 +133,9 @@ async def _stream_rag(
             collection_name=collection_name,
         )
         prompt = service.create_user_prompt(question=dto.message, context=output)
+        attachment_text = compose_user_content("", dto.attachments)
+        if attachment_text:
+            prompt = f"{prompt}\n\n{attachment_text}"
         references = await service.parse_references(output)
         yield _event("reference", data=references)
 
@@ -261,6 +274,7 @@ async def chat(
             current_user.id, rag.database_name if rag else "default"
         )
 
+    validate_attachment_budget(dto.attachments)
     personal = await personal_service.context_for(current_user)
     personal_prompt = "\n\n".join(
         part for part in (current_user.system_prompt, personal["prompt"]) if part
@@ -283,7 +297,10 @@ async def chat(
         conversation_id=conversation.id,
         role="user",
         content=dto.message,
-        meta={"mode": dto.mode},
+        meta={
+            "mode": dto.mode,
+            **({"attachments": attachment_metadata(dto.attachments)} if dto.attachments else {}),
+        },
     )
 
     # 只认「库里这个账号写好的偏好」。请求体里的 system_prompt 字段已从 DTO 删除：

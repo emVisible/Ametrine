@@ -1,10 +1,12 @@
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.activity.service import ActivityService
+from src.attachments import (AttachmentIn, MAX_ATTACHMENTS,
+                              validate_attachment_budget)
 from src.client import get_relation_db
 from src.middleware.tags import ControllerTag
 from src.models import User
@@ -28,7 +30,16 @@ class SessionCreateIn(BaseModel):
 
 
 class PromptIn(BaseModel):
-    text: str = Field(..., min_length=1, max_length=40000)
+    text: str = Field("", max_length=40000)
+    attachments: list[AttachmentIn] = Field(
+        default_factory=list, max_length=MAX_ATTACHMENTS
+    )
+
+    @model_validator(mode="after")
+    def _needs_content(self):
+        if not self.text.strip() and not self.attachments:
+            raise ValueError("消息或附件至少要有一个")
+        return self
 
 
 class InteractionRespondIn(BaseModel):
@@ -133,8 +144,10 @@ async def build_session_message(
 ):
     # 先做所有权与存在性检查，再启动 runtime
     await service.get_session(user, session_id)
+    validate_attachment_budget(body.attachments)
+    text = body.text.strip() or "请阅读附件"
     try:
-        result = await supervisor.start_turn(user, session_id, body.text)
+        result = await supervisor.start_turn(user, session_id, text, body.attachments)
     except RuntimeError as exc:
         message = str(exc)
         status = 409 if "正在运行" in message else 503
