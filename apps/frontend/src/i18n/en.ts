@@ -37,7 +37,7 @@ export const en: Messages = {
     forbidden: "Access denied",
     queue: "Answer quality",
     inference: "Inference",
-    personalAdmin: "Personal ops",
+    personalAdmin: "Personal tenants",
   },
   archive: {
     title: "Archive",
@@ -520,7 +520,7 @@ export const en: Messages = {
   },
   admin: {
     personal: {
-      title: "Personal ops",
+      title: "Personal tenant operations",
       desc: "Ledger size, last activity and quota usage for personal tenants. Quota is computed from messages, not dead columns.",
       refresh: "Reload",
       user: "User",

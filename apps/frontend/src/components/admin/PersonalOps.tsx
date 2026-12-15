@@ -1,20 +1,18 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { personalAPI, type PersonalAdminRow } from "../api/personal";
-import { intlLocale } from "../i18n";
-import { useI18n } from "../i18n/context";
-import { useToast } from "../hooks/useToast";
+import { personalAPI, type PersonalAdminRow } from "../../api/personal";
+import { intlLocale } from "../../i18n";
+import { useI18n } from "../../i18n/context";
+import { useToast } from "../../hooks/useToast";
 import {
-  Breadcrumbs,
   DataTable,
   EmptyState,
   Modal,
-  PageHeader,
   Panel,
   StatusBadge,
   TextInput,
   type Column,
-} from "../components/ui";
+} from "../ui";
 
 type Translate = ReturnType<typeof useI18n>["t"];
 
@@ -156,7 +154,7 @@ function QuotaEditor({
   );
 }
 
-export default function AdminPersonalPage() {
+export function PersonalOpsPanel() {
   const { t } = useI18n();
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -178,9 +176,8 @@ export default function AdminPersonalPage() {
   });
 
   return (
-    <div className="mx-auto flex w-full max-w-[68rem] flex-col gap-4 px-4 py-6 md:px-8">
-      <Breadcrumbs items={[{ label: t("page.personalAdmin") }]} />
-      <PageHeader
+    <div className="space-y-4">
+      <Panel
         title={t("admin.personal.title")}
         description={t("admin.personal.desc")}
         actions={
@@ -188,8 +185,8 @@ export default function AdminPersonalPage() {
             {t("admin.personal.refresh")}
           </button>
         }
-      />
-      <Panel bodyClass="p-0 overflow-x-auto">
+        bodyClass="p-0 overflow-x-auto"
+      >
         <DataTable
           columns={columnsFor(t, (row) => setEditing(row))}
           rows={data ?? []}

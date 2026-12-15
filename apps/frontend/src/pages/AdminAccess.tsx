@@ -49,6 +49,7 @@ import {
 } from "../components/icons";
 import type { TenantOverview, TenantOverviewUser } from "../types/knowledge";
 import { QuotaEditor } from "./adminAccessShared";
+import { PersonalOpsPanel } from "../components/admin/PersonalOps";
 import { roleKeyOf, roleTone } from "../utils/roles";
 
 function useOrphanDbIds(overview: TenantOverview | undefined) {
@@ -543,7 +544,12 @@ export default function AdminAccessPage() {
   const { t } = useI18n();
   const isAdmin = useIsAdmin();
   const [params, setParams] = useSearchParams();
-  const tab = params.get("tab") === "tenants" ? "tenants" : "members";
+  const tab =
+    params.get("tab") === "tenants"
+      ? "tenants"
+      : params.get("tab") === "personal"
+        ? "personal"
+        : "members";
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const { data: overview, isLoading, error, refetch } = useTenantOverview(isAdmin);
@@ -596,6 +602,10 @@ export default function AdminAccessPage() {
             label: t("common.tenants"),
             badge: overview?.tenants.length ?? 0,
           },
+          {
+            key: "personal",
+            label: t("page.personalAdmin"),
+          },
         ]}
       />
 
@@ -611,6 +621,7 @@ export default function AdminAccessPage() {
           {tab === "tenants" && (
             <TenantsPanel overview={overview} onCreate={() => setCreating(true)} />
           )}
+          {tab === "personal" && <PersonalOpsPanel />}
         </>
       )}
 

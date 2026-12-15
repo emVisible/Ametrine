@@ -19,7 +19,6 @@ export const loadRagChat = () => import("./pages/RAGChat");
 export const loadVectorPage = () => import("./pages/AdminVector");
 export const loadAccessPage = () => import("./pages/AdminAccess");
 export const loadQueuePage = () => import("./pages/AdminQueue");
-export const loadPersonalAdminPage = () => import("./pages/AdminPersonal");
 export const loadPersonalHousePage = () => import("./pages/PersonalHouse");
 export const loadPersonalDayPage = () => import("./pages/PersonalDay");
 export const loadPersonalArchivePage = () => import("./pages/PersonalArchive");
@@ -40,7 +39,6 @@ export const pageLoaders: PageLoader[] = [
   loadVectorPage,
   loadAccessPage,
   loadQueuePage,
-  loadPersonalAdminPage,
   loadPersonalHousePage,
   loadPersonalDayPage,
   loadPersonalArchivePage,

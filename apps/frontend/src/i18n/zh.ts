@@ -34,7 +34,7 @@ export const zh = {
     forbidden: "无权访问",
     queue: "回答质量",
     inference: "模型推理",
-    personalAdmin: "C 端运营",
+    personalAdmin: "个人租户",
   },
   archive: {
     title: "档案",
@@ -516,7 +516,7 @@ export const zh = {
   },
   admin: {
     personal: {
-      title: "C 端运营",
+      title: "个人租户运营",
       desc: "个人租户的账本规模、最近活动与配额用量。配额按 message 现算，不读死列。",
       refresh: "重新读取",
       user: "用户",
