@@ -102,6 +102,8 @@ async def build_session_delete(
     await service.delete_session(user, session_id)
     return {"ok": True}
 
+
+@route_build.get("/sessions/{session_id}", summary="[Build] 会话详情")
 async def build_session_detail(
     session_id: str,
     after_seq: int = Query(0, ge=0),
