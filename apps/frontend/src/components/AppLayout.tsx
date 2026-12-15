@@ -38,8 +38,8 @@ import {
 
 // 编译期由 vite 从 package.json 注入（见 vite.config.ts 的 define 与 src/version.d.ts）
 const APP_VERSION = import.meta.env.VITE_APP_VERSION;
-type Mode = "llm" | "rag" | "build";
-const MODE_ROUTE: Record<Mode, string> = { llm: "chat", rag: "rag", build: "build" };
+type Mode = "rag" | "build";
+const MODE_ROUTE: Record<Mode, string> = { rag: "rag", build: "build" };
 
 interface NavEntry {
   to: string;
@@ -306,7 +306,8 @@ function ConversationZone({
   const groups = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const list = sessions
-      .filter((s) => s.mode === mode)
+      // 对话与检索已经合并：检索页签列出全部普通会话（含迁移前的 llm）。
+      .filter(() => mode !== "build")
       .filter((s) => !needle || s.title.toLowerCase().includes(needle))
       .slice()
       .sort((a, b) => +new Date(b.updatedAt) - +new Date(a.updatedAt));
@@ -375,27 +376,22 @@ function ConversationZone({
       return;
     }
     const first = sessions
-      .filter((s) => s.mode === m)
+      .slice()
       .sort((a, b) => +new Date(b.updatedAt) - +new Date(a.updatedAt))[0];
     if (first) {
       useSessionStore.getState().switchSession(first.id);
-      navigate(`/${MODE_ROUTE[m]}/${first.id}`);
+      navigate(`/rag/${first.id}`);
     } else {
-      navigate(`/${MODE_ROUTE[m]}`);
+      navigate("/rag");
     }
     onNavigate?.();
   };
   const onTabsKeyDown = useRovingTabs(tabsRef, {
-    index: mode === "rag" ? 1 : mode === "build" ? 2 : 0,
-    onSelect: (i) => switchMode(i === 1 ? "rag" : i === 2 ? "build" : "llm"),
+    index: mode === "build" ? 1 : 0,
+    onSelect: (i) => switchMode(i === 1 ? "build" : "rag"),
   });
 
-  const newLabel =
-    mode === "rag"
-      ? t("nav.newRag")
-      : mode === "build"
-        ? t("nav.newBuild")
-        : t("nav.newChat");
+  const newLabel = mode === "build" ? t("nav.newBuild") : t("nav.newRag");
 
   return (
     <section className="flex min-h-0 flex-1 flex-col pt-2">
@@ -414,7 +410,6 @@ function ConversationZone({
         >
           {(
             [
-              ["llm", t("nav.modeChat"), ChatIcon],
               ["rag", t("nav.modeRag"), SearchIcon],
               ["build", t("nav.modeBuild"), LayersIcon],
             ] as const
@@ -449,8 +444,8 @@ function ConversationZone({
               createBuild.mutate();
               return;
             }
-            createSession(mode).then((id) => {
-              navigate(`/${MODE_ROUTE[mode]}/${id}`, { replace: true });
+            createSession("rag").then((id) => {
+              navigate(`/rag/${id}`, { replace: true });
               onNavigate?.();
             });
           }}
@@ -731,11 +726,7 @@ export default function AppLayout() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
 
-  const activeMode: Mode = location.pathname.startsWith("/rag")
-    ? "rag"
-    : location.pathname.startsWith("/build")
-      ? "build"
-      : "llm";
+  const activeMode: Mode = location.pathname.startsWith("/build") ? "build" : "rag";
   const routeRoot = `/${location.pathname.split("/")[1] ?? ""}`;
   const isAdmin = !!user?.permissions?.includes("admin");
   const isPersonal = user?.tenant_mode === "personal";

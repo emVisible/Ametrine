@@ -27,7 +27,7 @@ interface Command {
   run: () => void;
 }
 
-const MODE_ROUTE = { llm: "chat", rag: "rag" } as const;
+const MODE_ROUTE = { rag: "rag", build: "build" } as const;
 
 export default function CommandPalette({
   onClose,
@@ -72,18 +72,9 @@ export default function CommandPalette({
 
     const actions: Command[] = [
       {
-        id: "act-chat",
-        label: t("nav.newChat"),
-        group: t("palette.groupActions"),
-        Icon: PlusIcon,
-        run: () => {
-          createSession("llm").then((id) => navigate(`/chat/${id}`, { replace: true }));
-          onClose();
-        },
-      },
-      {
         id: "act-rag",
-        label: t("nav.newRag"),
+        // 对话与检索共用一个页面；这里只负责建一个新会话，检索开关在输入框上方。
+        label: t("nav.newChat"),
         group: t("palette.groupActions"),
         Icon: PlusIcon,
         run: () => {
@@ -114,7 +105,7 @@ export default function CommandPalette({
         Icon: s.mode === "rag" ? SearchIcon : ChatIcon,
         run: () => {
           useSessionStore.getState().switchSession(s.id);
-          navigate(`/${MODE_ROUTE[s.mode === "rag" ? "rag" : "llm"]}/${s.id}`);
+          navigate(`/${MODE_ROUTE.rag}/${s.id}`);
           onClose();
         },
       }));

@@ -1,6 +1,6 @@
 // src/pages/RAGChat.tsx
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { buildCrossBaseSources, streamRAG } from "../api/chat";
+import { buildCrossBaseSources, streamRAG, streamUnifiedChat } from "../api/chat";
 import { conversationAPI, type StoredMessage } from "../api/converstion";
 import { type HistoryMessage } from "../stores/sessionStore";
 import useSessionStore from "../stores/sessionStore";
@@ -28,6 +28,7 @@ import { InferenceModeBar } from "../components/InferenceModeBadge";
 import ScopePicker from "../components/ScopePicker";
 import type { KbCollection } from "../types/knowledge";
 import {
+  ChatIcon,
   FileIcon,
   InfoIcon,
   QuoteIcon,
@@ -176,9 +177,33 @@ interface RagScope {
   topK: number;
 }
 
+interface LastRun {
+  retrieval: boolean;
+  scope: RagScope | null;
+}
+
+const RETRIEVAL_PREF = "ametrine.retrieval-enabled";
+
 export default function RAGChatPage() {
   const { t } = useI18n();
   const [input, setInput] = useState("");
+  // 对话与检索合并后的唯一开关：关掉就是不检索知识库的普通对话。
+  // 记住上次选择，避免每次进入页面都要重新拨一次。
+  const [retrievalEnabled, setRetrievalEnabled] = useState(() => {
+    try {
+      return window.localStorage.getItem(RETRIEVAL_PREF) !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const setRetrieval = useCallback((value: boolean) => {
+    setRetrievalEnabled(value);
+    try {
+      window.localStorage.setItem(RETRIEVAL_PREF, value ? "1" : "0");
+    } catch {
+      // 隐私模式下 localStorage 会抛；开关本身仍然生效
+    }
+  }, []);
   // 检索参数原来只能改 .env 重启；后端把它们接进请求体之后，这里才是真的在调参。
   // 用户没手动改过时跟随当前绑定：远端只绑了对话/向量模型（如 OpenCode Go 没有 rerank）
   // 默认关掉重排走向量排序，否则 RAG 第一次提问就会因为「角色 rerank 未绑定」失败。
@@ -268,25 +293,27 @@ export default function RAGChatPage() {
     stopStream(sessionId);
   }, [sessionId]);
 
-  // 记住最近一次发出的检索范围：失败后点「重试」沿用同一范围，
-  // 不会因用户改了选择器或输入框已清空而发不出去/发错范围。
-  const lastScope = useRef<RagScope | null>(null);
+  // 记住最近一次发出的模式与范围：失败后点「重试」沿用同一条路径，
+  // 不会因为用户此刻拨了检索开关或改了选择器而发到另一个模式。
+  const lastRun = useRef<LastRun | null>(null);
 
-  const runTurn = useCallback(async (inputPrompt: string, retryScope?: RagScope) => {
-    const retry = retryScope !== undefined;
-    let scopeToUse: RagScope;
-    if (retry) {
-      scopeToUse = retryScope;
-    } else {
-      if (!selectedDb || !selectedCol) return;
-      scopeToUse = {
-        databaseName: selectedDb.name,
-        collectionName: selectedCol.name,
-        // 跨库时后端按 sources 走多路召回；没勾选就是 undefined → 走原来的单库标量路径
-        sources: crossBase ? activeSources : undefined,
-        rerank: enableRerank,
-        topK,
-      };
+  const runTurn = useCallback(async (inputPrompt: string, retryRun?: LastRun) => {
+    const retrieval = retryRun ? retryRun.retrieval : retrievalEnabled;
+    let scopeToUse: RagScope | null = null;
+    if (retrieval) {
+      if (retryRun?.scope) {
+        scopeToUse = retryRun.scope;
+      } else {
+        if (!selectedDb || !selectedCol) return;
+        scopeToUse = {
+          databaseName: selectedDb.name,
+          collectionName: selectedCol.name,
+          // 跨库时后端按 sources 走多路召回；没勾选就是 undefined → 走原来的单库标量路径
+          sources: crossBase ? activeSources : undefined,
+          rerank: enableRerank,
+          topK,
+        };
+      }
     }
 
     // 与 Chat 页一致：会话在发送这一刻才建，访问 /rag 不再凭空写库
@@ -298,7 +325,7 @@ export default function RAGChatPage() {
 
     let prompt = inputPrompt;
     let history: HistoryMessage[];
-    if (retry) {
+    if (retryRun) {
       const turn = useSessionStore.getState().retryTurn(id);
       if (!turn) {
         endStream(id);
@@ -309,24 +336,41 @@ export default function RAGChatPage() {
     } else {
       history = useSessionStore.getState().beginTurn(id, prompt);
       setInput("");
-      // 检索对话原来完全不落库：只有 /chat 那条路径会 addMessage。
-      // 于是「最重要的那个模式」在服务器上没有记录，换设备就是一片空白，
-      // 引用更是只活在 Redis 的 600 秒里。
+    }
+    lastRun.current = { retrieval, scope: scopeToUse };
+    clearError();
+
+    // 对话模式：/api/chat 服务端负责个人上下文与消息落库，前端不再补写一份。
+    if (!retrieval) {
+      void streamUnifiedChat(
+        { message: prompt, chat_history: history, conversation_id: id },
+        (token) => useSessionStore.getState().appendToken(id, token),
+        () => endStream(id),
+        (err) => {
+          useSessionStore.getState().discardEmptyTurn(id);
+          failStream(id, err.message);
+        },
+        controller.signal,
+      );
+      return;
+    }
+
+    const scope = scopeToUse as RagScope;
+    if (!retryRun) {
+      // 检索模式仍走 /llm/rag：引用与检索会话号要跟着消息落库。
       conversationAPI.addMessage(id, "user", prompt).catch(() => {});
     }
-    lastScope.current = scopeToUse;
-    clearError();
 
     void streamRAG(
       {
         prompt,
         chat_history: history,
         session_id: id,
-        database_name: scopeToUse.databaseName,
-        collection_name: scopeToUse.collectionName,
-        sources: scopeToUse.sources,
-        rerank: scopeToUse.rerank,
-        top_k: scopeToUse.topK,
+        database_name: scope.databaseName,
+        collection_name: scope.collectionName,
+        sources: scope.sources,
+        rerank: scope.rerank,
+        top_k: scope.topK,
       },
       (token) => useSessionStore.getState().appendToken(id, token),
       (refs, retrievalSession) => {
@@ -339,8 +383,6 @@ export default function RAGChatPage() {
         if (last?.role === "assistant" && last.content) {
           // 引用写进 message.meta：答案的可核对部分从此跟着消息走，
           // 不再受 Redis TTL 与浏览器缓存的摆布。
-          // 服务端会据此推导 status（引用为空数组 = no_reference），
-          // 这里把返回的 message id 留在本地消息上，反馈才有落脚的地方。
           conversationAPI
             .addMessage(
               id,
@@ -348,8 +390,8 @@ export default function RAGChatPage() {
               last.content,
               {
                 references,
-                database_name: scopeToUse.databaseName,
-                collection_name: scopeToUse.collectionName,
+                database_name: scope.databaseName,
+                collection_name: scope.collectionName,
               },
               retrievalSession,
             )
@@ -364,15 +406,13 @@ export default function RAGChatPage() {
       },
       (err) => {
         useSessionStore.getState().discardEmptyTurn(id);
-        // 失败也要留痕：原来这条路径失败后服务器上什么都没有，
-        // 于是「这个库答不上来」这件事连事后的证据都不存在（R2）。
-        // 正文为空 + meta.error 会让服务端把它记成 status='failed'。
+        // 失败也要留痕：正文为空 + meta.error 会让服务端把它记成 status='failed'。
         conversationAPI
           .addMessage(id, "assistant", "", {
             error: err?.name || "StreamError",
             references: [],
-            database_name: scopeToUse.databaseName,
-            collection_name: scopeToUse.collectionName,
+            database_name: scope.databaseName,
+            collection_name: scope.collectionName,
           })
           .catch(() => {});
         failStream(id, err.message);
@@ -380,20 +420,14 @@ export default function RAGChatPage() {
       controller.signal,
     );
   }, [
+    retrievalEnabled,
     selectedDb,
     selectedCol,
     activeSources,
     ensureSession,
     clearError,
-    // 漏了这两个的话：切了重排开关、改了召回条数，下一次仍会按上一次的值发请求
-    // （useCallback 没重建，body 里封的是旧闭包），而界面上看着已经改过了。
     enableRerank,
     topK,
-    // crossBase 同一条道理，而且后果更坏：它是这条链路上唯一「界面已经改了、请求没改」的开关。
-    // 可达序列是 先打完问题 → 再勾跨库 → 直接回车：回车前没有任何依赖变过，useCallback 不重建，
-    // body 里封的还是 crossBase=false，于是发出去的是单库请求，而界面上那个开关明明是开着的。
-    // A/B 实测（交接文档 §11.3）：带上这行 → 请求体 sources 有 2 条；撤掉这行 → 同一序列下
-    // 请求体里根本没有 sources 字段，而复选框 checked=true。
     crossBase,
   ]);
 
@@ -405,9 +439,9 @@ export default function RAGChatPage() {
   }, [input, streaming, runTurn]);
 
   const handleRetry = useCallback(() => {
-    const scope = lastScope.current;
-    if (!scope) return;
-    void runTurn("", scope);
+    const run = lastRun.current;
+    if (!run) return;
+    void runTurn("", run);
   }, [runTurn]);
 
   const view: ChatMessage[] = messages.map((m, i) => {
@@ -429,7 +463,7 @@ export default function RAGChatPage() {
     };
   });
 
-  const scopeReady = !!selectedDb && !!selectedCol;
+  const scopeReady = !retrievalEnabled || (!!selectedDb && !!selectedCol);
 
   return (
     <div className="flex h-full flex-col bg-canvas">
@@ -441,14 +475,16 @@ export default function RAGChatPage() {
         }
         empty={
           <EmptyState
-            icon={SearchIcon}
-            title={t("chat.emptyRagTitle")}
+            icon={retrievalEnabled ? SearchIcon : ChatIcon}
+            title={retrievalEnabled ? t("chat.emptyRagTitle") : t("chat.emptyChatTitle")}
             description={
-              !selectedDbId
-                ? t("chat.emptyRagDesc")
-                : !selectedColId
-                  ? t("chat.emptyRagCol")
-                  : t("rag.emptyReady")
+              !retrievalEnabled
+                ? t("chat.emptyChatDesc")
+                : !selectedDbId
+                  ? t("chat.emptyRagDesc")
+                  : !selectedColId
+                    ? t("chat.emptyRagCol")
+                    : t("rag.emptyReady")
             }
             aside={
               <p className="text-[11px] text-ink-subtle">{t("chat.enterHint")}</p>
@@ -465,49 +501,64 @@ export default function RAGChatPage() {
         onSubmit={handleSubmit}
         onStop={stop}
         busy={streaming}
-        disabled={!scopeReady}
+        disabled={retrievalEnabled && !scopeReady}
         placeholder={
-          scopeReady ? t("chat.ragPlaceholder") : t("chat.needScope")
+          !retrievalEnabled
+            ? t("chat.placeholder")
+            : scopeReady
+              ? t("chat.ragPlaceholder")
+              : t("chat.needScope")
         }
         context={
           <>
-            {/* 级联选择：hover 到知识库就在右列展开它的集合，点集合一次完成选择。
-                原来的两个下拉把这件事拆成点开→看→再点开→再看四步。 */}
-            <ScopePicker
-              databases={databases ?? []}
-              collectionsByDb={collectionsByDb}
-              dbId={selectedDbId}
-              colId={selectedColId}
-              loading={collectionsLoading}
-              onChange={(dbId, colId) => {
-                setSelectedDbId(dbId);
-                // 换库必然使已选集合失效；点集合时才会带上 colId
-                setSelectedColId(colId);
-              }}
+            {/* 对话/检索合并后的唯一模式开关：关掉就不检索知识库。 */}
+            <Toggle
+              checked={retrievalEnabled}
+              onChange={setRetrieval}
+              label={t("chat.retrievalToggle")}
             />
-            <span className="hidden items-center gap-2 xl:flex">
-              {/* 开关的可见性由「有没有第二路可选」决定：只有一路时它是装饰，而装饰就是谎话 */}
-              {crossBaseAvailable && (
-                <Toggle
-                  checked={crossBase}
-                  onChange={setCrossBase}
-                  label={t("chat.crossBase")}
+            {retrievalEnabled ? (
+              <>
+                {/* 级联选择：hover 到知识库就在右列展开它的集合，点集合一次完成选择。 */}
+                <ScopePicker
+                  databases={databases ?? []}
+                  collectionsByDb={collectionsByDb}
+                  dbId={selectedDbId}
+                  colId={selectedColId}
+                  loading={collectionsLoading}
+                  onChange={(dbId, colId) => {
+                    setSelectedDbId(dbId);
+                    // 换库必然使已选集合失效；点集合时才会带上 colId
+                    setSelectedColId(colId);
+                  }}
                 />
-              )}
-              <Toggle
-                checked={enableRerank}
-                onChange={setRerankChoice}
-                label={t("chat.rerank")}
-              />
-              <Select
-                aria-label={t("chat.topK")}
-                value={topK}
-                onChange={(v) => setTopK(Number(v))}
-                className="!w-auto !py-1 text-[11px]"
-                panelClassName="w-32"
-                options={[5, 10, 20, 30].map((n) => ({ value: n, label: String(n) }))}
-              />
-            </span>
+                <span className="hidden items-center gap-2 xl:flex">
+                  {/* 开关的可见性由「有没有第二路可选」决定：只有一路时它是装饰，而装饰就是谎话 */}
+                  {crossBaseAvailable && (
+                    <Toggle
+                      checked={crossBase}
+                      onChange={setCrossBase}
+                      label={t("chat.crossBase")}
+                    />
+                  )}
+                  <Toggle
+                    checked={enableRerank}
+                    onChange={setRerankChoice}
+                    label={t("chat.rerank")}
+                  />
+                  <Select
+                    aria-label={t("chat.topK")}
+                    value={topK}
+                    onChange={(v) => setTopK(Number(v))}
+                    className="!w-auto !py-1 text-[11px]"
+                    panelClassName="w-32"
+                    options={[5, 10, 20, 30].map((n) => ({ value: n, label: String(n) }))}
+                  />
+                </span>
+              </>
+            ) : (
+              <span className="text-[11px] text-ink-subtle">{t("chat.chatModeHint")}</span>
+            )}
           </>
         }
         right={

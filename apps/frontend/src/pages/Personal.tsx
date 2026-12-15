@@ -160,7 +160,7 @@ function ActivityRow({ item }: { item: ActivityItem }) {
   const target = item.session_id
     ? `/build/${item.session_id}`
     : item.conversation_id
-      ? `/chat/${item.conversation_id}`
+      ? `/rag/${item.conversation_id}`
       : null;
   const time = item.occurred_at
     ? new Date(item.occurred_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })

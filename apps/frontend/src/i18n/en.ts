@@ -433,6 +433,8 @@ export const en: Messages = {
   chat: {
     rerank: "Rerank",
     crossBase: "Cross-base",
+    retrievalToggle: "Use knowledge base",
+    chatModeHint: "Chat mode: the answer comes from the model only, with no retrieval",
     topK: "Recall depth",
     placeholder: "Message…",
     enterHint: "Enter to send · Shift + Enter for a new line",

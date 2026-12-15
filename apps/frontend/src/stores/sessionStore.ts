@@ -265,16 +265,21 @@ const useSessionStore = create<SessionState>()(
     }),
     {
       name: 'chat-sessions',
-      // 旧版本把默认标题写死成中文字面量，双语之后它必须是「未命名」这个语义空位
-      version: 1,
-      migrate: (persisted) => {
+      // v1：旧版本把默认标题写死成中文字面量，双语之后它必须是「未命名」这个语义空位。
+      // v2：对话与检索合并成同一个“检索”页（输入框上方切换是否检索），
+      //     旧的 llm 会话迁到 rag 模式，否则它们会从侧栏消失。
+      version: 2,
+      migrate: (persisted, version) => {
         const state = persisted as { sessions?: Session[] } | undefined
         if (!state?.sessions) return state as SessionState
         return {
           ...state,
-          sessions: state.sessions.map((s) =>
-            s.title === '新对话' ? { ...s, title: '' } : s,
-          ),
+          sessions: state.sessions.map((s) => {
+            const titled = s.title === '新对话' ? { ...s, title: '' } : s
+            return version < 2 && titled.mode === 'llm'
+              ? { ...titled, mode: 'rag' as const }
+              : titled
+          }),
         }
       },
       partialize: (state) => ({

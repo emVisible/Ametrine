@@ -431,6 +431,8 @@ export const zh = {
   chat: {
     rerank: "重排序",
     crossBase: "跨知识库",
+    retrievalToggle: "检索知识库",
+    chatModeHint: "对话模式：回答只来自模型本身，不检索知识库",
     topK: "召回条数",
     placeholder: "输入消息…",
     enterHint: "Enter 发送 · Shift + Enter 换行",

@@ -6,10 +6,10 @@ import LoginPage from "./pages/Login";
 import RegisterPage from "./pages/Register";
 import { pageView } from "./pageView";
 import HomeRedirect from "./components/HomeRedirect";
+import LegacyChatRedirect from "./components/LegacyChatRedirect";
 import {
   loadAccessPage,
   loadBuildPage,
-  loadChat,
   loadDashboard,
   loadForbidden,
   loadPersonal,
@@ -45,7 +45,7 @@ export const router = createBrowserRouter([
           { path: "/personal/archive", element: pageView(loadPersonalArchivePage) },
           { path: "/profile", element: pageView(loadProfile) },
           { path: "/settings", element: pageView(loadSettings) },
-          { path: "/chat/:convId?", element: pageView(loadChat) },
+          { path: "/chat/:convId?", element: <LegacyChatRedirect /> },
           { path: "/rag/:convId?", element: pageView(loadRagChat) },
           // 构建页复用同一个 loader：/build、会话子路径与插件工坊是同一份分片。
           { path: "/build", element: pageView(loadBuildPage) },

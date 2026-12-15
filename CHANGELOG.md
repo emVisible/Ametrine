@@ -19,6 +19,8 @@
 - **活动脊**：聊天、检索、构建、产物、插件操作自动记入 `activity_event`，个人页显示今日活动；
   个人账本仍保持独立、需人工确认的追加链。
 - **聊天统一入口**：日常对话改走 `/api/chat`，服务端负责个人上下文注入与消息持久化。
+- **对话并入检索页**：侧栏只保留「检索 / 构建」两个入口；检索输入框上方用「检索知识库」开关
+  切换对话模式（关）与 RAG 模式（开）。旧 `/chat` 链接重定向到 `/rag`，旧 llm 会话迁移为 rag。
 - 迁移：`apps/backend/alembic/versions/f7a1c2d3e4b5_build_activity.py`。
 - 门禁：`scripts/selfcheck_dsh.py`（真实 bundle、控制桥、SDK、取消/resume、Creator preset）。
 
