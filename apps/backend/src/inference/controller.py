@@ -30,6 +30,7 @@ from .dto import (
     MODEL_TYPES,
     AutostartBody,
     BindingBody,
+    InferenceModeBody,
     LaunchBody,
     ProviderBody,
     ProviderPatchBody,
@@ -218,6 +219,24 @@ async def clear_autostart(model_uid: str) -> Dict[str, Any]:
     return {"model_uid": model_uid, "enabled": False}
 
 
+@route_inference.get("/mode", summary="当前推理模式（local / remote）")
+async def get_inference_mode(db: AsyncSession = Depends(get_relation_db)) -> Dict[str, Any]:
+    return {"mode": bindings.current_mode(), "snapshot": await _fresh_bindings(db)}
+
+
+@route_inference.put("/mode", summary="切换推理模式：local 本地优先 / remote 远端 Provider")
+async def put_inference_mode(
+    body: InferenceModeBody,
+    db: AsyncSession = Depends(get_relation_db),
+    current_user=Depends(get_admin_user),
+) -> Dict[str, Any]:
+    snap = await bindings.set_mode(db, body.mode, user_id=current_user.id)
+    config_logger.info(
+        "inference mode changed mode=%s by=%s", body.mode, current_user.id
+    )
+    return snap
+
+
 @route_inference.put("/bindings/{role}", summary="把某个角色绑到指定模型上")
 async def put_binding(
     role: str,
@@ -230,12 +249,28 @@ async def put_binding(
 
     model = body.model or body.model_uid or ""
     params: Dict[str, Any] = dict(body.params or {})
+    mode = bindings.current_mode()
     if body.provider_id is not None:
         provider = await providers.get_provider_row(db, body.provider_id)
         if provider is None:
             raise HTTPException(status_code=404, detail="Provider 不存在")
-    else:
+    elif mode == "local":
         provider = await _default_xinference_provider(db)
+    else:
+        raise HTTPException(
+            status_code=422,
+            detail="远端模式下请选择 Provider 和模型（不能只给 model_uid）。",
+        )
+    if mode == "local" and provider.kind != "xinference":
+        raise HTTPException(
+            status_code=422,
+            detail="本地模式只能绑定本地 Xinference；要使用远端 Provider 请先切到远端模式。",
+        )
+    if mode == "remote" and provider.kind == "xinference":
+        raise HTTPException(
+            status_code=422,
+            detail="远端模式只能绑定 OpenAI 兼容的远端 Provider；本地 Xinference 请在本地模式下使用。",
+        )
 
     if role == "embedding":
         candidate = bindings.BindingSpec(
@@ -267,8 +302,8 @@ async def put_binding(
         params=params,
     )
     config_logger.info(
-        "inference binding changed role=%s provider_id=%s provider_kind=%s model=%s by=%s",
-        role, provider.id, provider.kind, model, current_user.id,
+        "inference binding changed mode=%s role=%s provider_id=%s provider_kind=%s model=%s by=%s",
+        mode, role, provider.id, provider.kind, model, current_user.id,
     )
     # 换完立刻把新值回给界面：省一次往返，也让「界面显示的就是库里的」这件事可断言
     return bindings.snapshot()
@@ -458,6 +493,36 @@ async def provider_models(
     if row is None:
         raise HTTPException(status_code=404, detail="Provider 不存在")
     return await _call(providers.discover_models, row)
+
+
+@route_inference.post(
+    "/providers/{provider_id}/sync-models",
+    summary="测试连接并拉取模型清单、保存到 Provider（失败不报错，按结果返回）",
+)
+async def sync_provider_models(
+    provider_id: int,
+    db: AsyncSession = Depends(get_relation_db),
+) -> Dict[str, Any]:
+    row = await providers.get_provider_row(db, provider_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Provider 不存在")
+    result = await _call(providers.test_connection, row)
+    if result.get("ok") and row.kind != "xinference":
+        models = list(result.get("models") or [])
+        merged = dict(row.extra or {})
+        merged["models"] = models
+        defaults = dict(merged.get("defaults") or {})
+        defaults = {k: v for k, v in defaults.items() if v in models}
+        merged["defaults"] = defaults
+        row.extra = merged
+        await db.commit()
+        await db.refresh(row)
+        await bindings.refresh(db)
+        bindings.notify_changed()
+        config_logger.info(
+            "inference provider models synced id=%s count=%s", provider_id, len(models)
+        )
+    return {"provider": providers.provider_to_dict(row), "result": result}
 
 
 @route_inference.get("/usage/summary", summary="近 N 天推理用量汇总（不含正文）")

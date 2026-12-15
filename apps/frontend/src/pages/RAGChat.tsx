@@ -23,6 +23,7 @@ import {
   type ChatMessage,
 } from "../components/chat";
 import { Select, StatusBadge, Toggle } from "../components/ui";
+import { InferenceModeBar } from "../components/InferenceModeBadge";
 import ScopePicker from "../components/ScopePicker";
 import type { KbCollection } from "../types/knowledge";
 import {
@@ -378,6 +379,7 @@ export default function RAGChatPage() {
 
   return (
     <div className="flex h-full flex-col bg-canvas">
+      <InferenceModeBar />
       <MessageList
         messages={view}
         banner={

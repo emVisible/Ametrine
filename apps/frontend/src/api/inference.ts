@@ -24,6 +24,12 @@ export interface RoleBinding {
 }
 
 export type ProviderKind = "xinference" | "openai_compatible";
+export type InferenceMode = "local" | "remote";
+
+export interface BindingSnapshot {
+  mode: InferenceMode;
+  roles: RoleBinding[];
+}
 
 export interface ProviderInfo {
   id: number;
@@ -169,7 +175,7 @@ export interface InferenceOverview {
   gpu: { uptime?: number; gpus: GpuReading[] };
   downloads: DownloadTask[];
   cached: CachedWeight[];
-  bindings: { roles: RoleBinding[] };
+  bindings: { mode: InferenceMode; roles: RoleBinding[] };
   auth: {
     auth_required: boolean | null;
     has_token: boolean;
@@ -227,17 +233,21 @@ export interface RegisteredModel {
 export const inferenceAPI = {
   overview: () => apiClient<InferenceOverview>("/inference/overview"),
 
-  bindings: () => apiClient<{ roles: RoleBinding[] }>("/inference/bindings"),
+  bindings: () => apiClient<BindingSnapshot>("/inference/bindings"),
+
+  /** 切换系统推理模式：local 本地优先 / remote 远端 Provider。两套绑定各自保留。 */
+  setMode: (mode: InferenceMode) =>
+    apiClient<BindingSnapshot>("/inference/mode", { method: "PUT", body: { mode } }),
 
   /** 换绑。失败时后端会给出「维度对不上 / 要重建」这类成句的解释，直接透出。 */
   bind: (role: InferenceRole, model_uid: string, model_name: string) =>
-    apiClient<{ roles: RoleBinding[] }>(`/inference/bindings/${role}`, {
+    apiClient<BindingSnapshot>(`/inference/bindings/${role}`, {
       method: "PUT",
       body: { model_uid, model_name },
     }),
 
   bindPayload: (role: InferenceRole, body: BindPayload) =>
-    apiClient<{ roles: RoleBinding[] }>(`/inference/bindings/${role}`, {
+    apiClient<BindingSnapshot>(`/inference/bindings/${role}`, {
       method: "PUT",
       body,
     }),
@@ -263,6 +273,13 @@ export const inferenceAPI = {
 
   providerModels: (id: number) =>
     apiClient<ProviderTestResult>(`/inference/providers/${id}/models`),
+
+  /** 测试连接并把模型清单保存到 Provider（失败不报错，按 result.ok 判）。 */
+  syncProviderModels: (id: number) =>
+    apiClient<{ provider: ProviderInfo; result: ProviderTestResult }>(
+      `/inference/providers/${id}/sync-models`,
+      { method: "POST" },
+    ),
 
   usageSummary: (days = 7) =>
     apiClient<UsageSummary>(`/inference/usage/summary?days=${days}`),

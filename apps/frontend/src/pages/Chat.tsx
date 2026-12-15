@@ -11,6 +11,7 @@ import {
   type ChatMessage,
 } from "../components/chat";
 import VoiceInput from "../components/VoiceInput";
+import { InferenceModeBar } from "../components/InferenceModeBadge";
 import { ChatIcon } from "../components/icons";
 import { useI18n } from "../i18n/context";
 import { useSessionMessages } from "../hooks/useSessionMessages";
@@ -127,6 +128,7 @@ export default function ChatPage() {
 
   return (
     <div className="flex h-full flex-col bg-canvas">
+      <InferenceModeBar />
       <MessageList
         messages={view}
         banner={

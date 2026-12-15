@@ -10,7 +10,6 @@
 //  2) 不显示编出来的数：进度拿不到就写「未知」，显存除不开就画「—」，不画 0%。
 //  3) 页面文件只导出组件（纯函数在 utils/inferenceFormat.ts），否则整个模块失去 fast refresh。
 import { useMemo, useState, type ReactNode } from "react";
-import { useSearchParams } from "react-router";
 import type {
   CachedWeight,
   EngineSpec,
@@ -58,6 +57,8 @@ import {
   useInferenceProviders,
   useInferenceRegistrations,
   useInferenceRelogin,
+  useSetInferenceMode,
+  useSyncProviderModels,
   useLaunchModel,
   useLaunchProgress,
   useSetAutostart,
@@ -65,7 +66,7 @@ import {
 } from "../hooks/queries";
 import { useI18n } from "../i18n/context";
 import { InferenceProviders } from "../components/InferenceProviders";
-import { inferenceAPI, type ProviderInfo } from "../api/inference";
+import type { ProviderInfo } from "../api/inference";
 import type { MsgKey } from "../i18n";
 import { useConfirm } from "../hooks/useConfirm";
 import {
@@ -74,10 +75,11 @@ import {
   instanceLabel,
   isRunning,
   lenRisk,
-  defaultInferenceMode,
   isRemoteProviderKind,
   modelsForRole,
   openLaunches,
+  providerDefaults,
+  providerModels,
   type InferenceMode,
   parseExtra,
   percentOf,
@@ -121,12 +123,14 @@ function ModeCard({
   title,
   description,
   badge,
+  disabled,
   onClick,
 }: {
   active: boolean;
   title: string;
   description: string;
   badge?: string;
+  disabled?: boolean;
   onClick: () => void;
 }) {
   return (
@@ -134,8 +138,9 @@ function ModeCard({
       type="button"
       role="tab"
       aria-selected={active}
+      disabled={disabled}
       onClick={onClick}
-      className={`flex items-start gap-3 rounded-[--radius-md] border px-4 py-3 text-left transition-ui ${
+      className={`flex items-start gap-3 rounded-[--radius-md] border px-4 py-3 text-left transition-ui disabled:cursor-wait disabled:opacity-60 ${
         active
           ? "border-accent-border bg-accent-soft text-ink"
           : "border-line bg-surface hover:bg-surface-hover"
@@ -279,18 +284,48 @@ function BindingRow({
   const isRemote = isRemoteProviderKind(providerKind);
   const isRemoteMode = mode === "remote";
 
+  const syncModels = useSyncProviderModels();
+
   const fetchRemoteModels = async (pid: number) => {
     setFetching(true);
     setRemoteErr("");
-    setRemoteModels([]);
     try {
-      const res = await inferenceAPI.providerModels(pid);
-      if (res.ok) setRemoteModels(res.models);
-      else setRemoteErr(res.detail);
+      const res = await syncModels.mutateAsync(pid);
+      const models = providerModels(res.provider);
+      setRemoteModels(models);
+      if (!res.result.ok) {
+        setRemoteErr(res.result.detail);
+      } else {
+        const preferred = providerDefaults(res.provider)[role];
+        setRemoteModel(
+          preferred && models.includes(preferred)
+            ? preferred
+            : models.length === 1
+              ? (models[0] ?? "")
+              : "",
+        );
+      }
     } catch (err) {
       setRemoteErr(err instanceof Error ? err.message : String(err));
     } finally {
       setFetching(false);
+    }
+  };
+
+  const pickRemoteProvider = (pid: string) => {
+    setRemoteId(pid);
+    setRemoteModels([]);
+    setRemoteErr("");
+    setRemoteModel("");
+    if (!pid) return;
+    const provider = remoteProviders.find((p) => String(p.id) === pid);
+    const models = providerModels(provider);
+    if (models.length > 0) {
+      setRemoteModels(models);
+      const preferred = providerDefaults(provider)[role];
+      setRemoteModel(preferred && models.includes(preferred) ? preferred : "");
+    } else {
+      void fetchRemoteModels(Number(pid));
     }
   };
 
@@ -401,28 +436,18 @@ function BindingRow({
                     value: String(p.id),
                     label: p.name,
                   }))}
-                  onChange={(v) => {
-                    const id = String(v ?? "");
-                    setRemoteId(id);
-                    setRemoteModels([]);
-                    setRemoteErr("");
-                    if (id) void fetchRemoteModels(Number(id));
-                  }}
+                  onChange={(v) => pickRemoteProvider(String(v ?? ""))}
                 />
               </div>
               <div className="min-w-[10rem] flex-1">
-                <TextInput
+                <Select
                   label={t("admin.inference.remotePickModel")}
-                  value={remoteModel}
+                  value={remoteModel || null}
                   placeholder={t("admin.inference.remoteModelPlaceholder")}
-                  list={`remote-models-${role}`}
-                  onChange={(e) => setRemoteModel(e.target.value)}
+                  options={remoteModels.map((m) => ({ value: m, label: m }))}
+                  disabled={remoteModels.length === 0}
+                  onChange={(v) => setRemoteModel(String(v ?? ""))}
                 />
-                <datalist id={`remote-models-${role}`}>
-                  {remoteModels.map((m) => (
-                    <option key={m} value={m} />
-                  ))}
-                </datalist>
               </div>
               <button
                 type="button"
@@ -1104,7 +1129,6 @@ function CatalogLoader({
 export default function AdminInference() {
   const { t } = useI18n();
   const confirm = useConfirm();
-  const [searchParams, setSearchParams] = useSearchParams();
   // 只记「我提交过哪些加载」，落定与否每次渲染现算（见 openLaunches / movingLaunches）。
   const [launched, setLaunched] = useState<string[]>([]);
   const forgetLaunch = (uid: string) =>
@@ -1120,16 +1144,12 @@ export default function AdminInference() {
   const data = overview.data;
   const models = data?.models ?? NO_MODELS;
   const bindings = data?.bindings?.roles ?? [];
-  const modeParam = searchParams.get("mode");
-  const mode: InferenceMode =
-    modeParam === "remote" || modeParam === "local"
-      ? modeParam
-      : defaultInferenceMode(bindings);
+  // 模式以服务端为准（切换会写入数据库并改变系统实际使用的推理来源）
+  const mode: InferenceMode = data?.bindings?.mode === "remote" ? "remote" : "local";
   const isRemoteMode = mode === "remote";
+  const modeMutation = useSetInferenceMode();
   const setMode = (next: InferenceMode) => {
-    const params = new URLSearchParams(searchParams);
-    params.set("mode", next);
-    setSearchParams(params, { replace: true });
+    if (next !== mode && !modeMutation.isPending) modeMutation.mutate(next);
   };
   const gpus = data?.gpu?.gpus ?? [];
   const launchErrors = data?.launch_errors ?? NO_LAUNCH_ERRORS;
@@ -1396,6 +1416,7 @@ export default function AdminInference() {
                 ? t("admin.inference.runningOne")
                 : t("admin.inference.runningCount", { n: models.length })
             }
+            disabled={modeMutation.isPending}
             onClick={() => setMode("local")}
           />
           <ModeCard
@@ -1405,6 +1426,7 @@ export default function AdminInference() {
             badge={t("admin.inference.modeProviderCount", {
               n: providers.filter((p) => p.kind !== "xinference").length,
             })}
+            disabled={modeMutation.isPending}
             onClick={() => setMode("remote")}
           />
         </div>

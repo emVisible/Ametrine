@@ -110,6 +110,9 @@ async def current_user(
     # 设置页要据此决定画进度条还是写「无限制」，不该自己再判一次 limit<=0。
     tenant = (await quota_db.get(Tenant, current_user.tenant_id)
               if current_user.tenant_id else None)
+    from src.inference import bindings as inference_bindings
+
+    snap = inference_bindings.snapshot()
     return {
         "id": current_user.id,
         "name": current_user.name,
@@ -117,5 +120,15 @@ async def current_user(
         "tenant_id": current_user.tenant_id,
         "tenant_mode": tenant.mode if tenant else None,
         "permissions": permission_map(current_user.role_id),
+        # 聊天页顶部要显示「本地 / 远端」标识：直接带上当前模式与角色模型摘要（同步快照，零 IO）。
+        "inference_mode": snap.get("mode", "local"),
+        "inference_models": {
+            item["role"]: {
+                "model": item.get("model_uid", ""),
+                "provider_name": item.get("provider_name", ""),
+                "provider_kind": item.get("provider_kind", ""),
+            }
+            for item in (snap.get("roles") or [])
+        },
         **(await usage_snapshot(quota_db, current_user)),
     }

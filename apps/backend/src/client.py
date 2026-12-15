@@ -205,6 +205,13 @@ def _bound_handle(role: str, factory):
     """按当前绑定取句柄。远程 provider 停用/缺少配置时在这里抛 ProviderUnavailable（503）。"""
     spec = bindings.current_spec(role)
     if spec is None:
+        from .inference.backends import base as _base
+
+        if bindings.current_mode() == "remote":
+            raise _base.ProviderUnavailable(
+                f"当前是远端推理模式，但角色「{role}」还没有绑定模型。"
+                "到管理台「模型推理」→ 远端模式 选择 Provider 并绑定模型。"
+            )
         uid = bindings.current(role)
         key = f"{role}:{uid}"
     else:

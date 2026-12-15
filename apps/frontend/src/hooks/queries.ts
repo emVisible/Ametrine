@@ -16,6 +16,7 @@ import {
   type InferenceRole,
   type LaunchBody,
   type LaunchProgress,
+  type InferenceMode,
   type ProviderBody,
   type ProviderInfo,
   type ProviderTestResult,
@@ -648,6 +649,40 @@ export function useDeleteProvider() {
 export function useTestProvider() {
   return useMutation<ProviderTestResult, Error, number>({
     mutationFn: (id: number) => inferenceAPI.testProvider(id),
+  });
+}
+
+export function useSetInferenceMode() {
+  const queryClient = useQueryClient();
+  const { t } = useI18n();
+  const { toast } = useToast();
+  return useMutation({
+    mutationFn: (mode: InferenceMode) => inferenceAPI.setMode(mode),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: qk.inferenceOverview });
+      queryClient.invalidateQueries({ queryKey: qk.inferenceProviders });
+      queryClient.invalidateQueries({ queryKey: qk.inferenceCatalogAll });
+      // 聊天页顶部的本地/远端标识读的是 currentUser.inference_mode
+      queryClient.invalidateQueries({ queryKey: ["currentUser"] });
+      toast(t("admin.inference.modeChanged"), "success");
+    },
+    onError: (error: Error) =>
+      toast(t("admin.inference.modeFailed", { msg: error.message }), "error"),
+  });
+}
+
+export function useSyncProviderModels() {
+  const queryClient = useQueryClient();
+  return useMutation<
+    { provider: ProviderInfo; result: ProviderTestResult },
+    Error,
+    number
+  >({
+    mutationFn: (id: number) => inferenceAPI.syncProviderModels(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: qk.inferenceProviders });
+      queryClient.invalidateQueries({ queryKey: qk.inferenceOverview });
+    },
   });
 }
 

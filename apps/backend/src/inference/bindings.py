@@ -48,7 +48,14 @@ def _provider_model():
     return InferenceProvider
 
 
+def _setting_model():
+    from src.models import InferenceSetting  # noqa: PLC0415
+
+    return InferenceSetting
+
+
 ROLES: tuple[str, ...] = ("llm", "embedding", "rerank")
+MODES: tuple[str, ...] = ("local", "remote")
 
 # 快照多久算旧。
 #
@@ -97,6 +104,7 @@ _names: Dict[str, str] = {}             # role -> model_name（只为显示）
 _specs: Dict[str, BindingSpec] = {}     # role -> 完整描述
 _sigs: Dict[str, str] = {}              # role -> 变更签名（provider/凭据/模型）
 _seeded = False                          # 本轮进程里是否已经确认过表非空
+_mode = "local"                          # 当前生效的推理模式：local（本地优先）/ remote
 _loaded_at = 0.0                         # 上次灌快照的单调时刻，给 stale() 用
 _invalidators: List[Callable[[], None]] = []
 
@@ -134,27 +142,36 @@ def _fallback_spec(role: str) -> Optional[BindingSpec]:
     )
 
 
-def current(role: str) -> str:
-    """同步读当前绑定的 model id。
+def current_mode() -> str:
+    with _lock:
+        return _mode
 
-    没 refresh 过（进程刚起、或表读失败）时回落到 .env 的值 ——
-    这是兼容路径，不是第二事实源：界面上的绑定一律以 `snapshot()` 为准。
+
+def current(role: str) -> str:
+    """同步读当前模式、当前角色绑定的 model id。
+
+    本地模式没 refresh 过时回落到 .env 的值 —— 兼容路径，不是第二事实源。
+    远端模式下没有 env 兜底：未绑定就是未绑定。
     """
     with _lock:
         uid = _snapshot.get(role)
+        mode = _mode
     if uid:
         return uid
-    if role in _SETTINGS_FALLBACK:
+    if mode == "local" and role in _SETTINGS_FALLBACK:
         return _SETTINGS_FALLBACK[role]
-    raise KeyError(f"未知的推理角色：{role}")
+    raise KeyError(f"远端模式下角色 {role} 尚未绑定模型" if mode == "remote" else f"未知的推理角色：{role}")
 
 
 def current_spec(role: str) -> Optional[BindingSpec]:
-    """同步读当前绑定的完整描述（provider + model + params）。没有绑定返回 None。"""
+    """同步读当前模式、当前角色绑定的完整描述（provider + model + params）。"""
     with _lock:
         spec = _specs.get(role)
+        mode = _mode
     if spec is not None:
         return spec
+    if mode == "remote":
+        return None
     return _fallback_spec(role)
 
 
@@ -164,10 +181,13 @@ def snapshot() -> Dict[str, Any]:
         rows = dict(_snapshot)
         names = dict(_names)
         specs = dict(_specs)
+        mode = _mode
     roles = []
     for role in ROLES:
-        spec = specs.get(role) or _fallback_spec(role)
-        uid = rows.get(role) or (spec.model if spec else "") or _SETTINGS_FALLBACK.get(role, "")
+        spec = specs.get(role)
+        if spec is None and mode == "local":
+            spec = _fallback_spec(role)
+        uid = rows.get(role) or (spec.model if spec else "")
         roles.append(
             {
                 "role": role,
@@ -175,16 +195,16 @@ def snapshot() -> Dict[str, Any]:
                 # 显示名可能为空（表里只存了 uid）；界面自己按 uid 去运行清单里找名字。
                 "model_name": names.get(role, ""),
                 # from_settings 是**诚实标记**：老 .env 兜底时界面要能显示「来自 .env」，
-                # 而不是让人以为已经在管理台配过了。
-                "from_settings": role not in rows,
+                # 而不是让人以为已经在管理台配过了。远端模式没有 env 兜底。
+                "from_settings": (role not in rows) and mode == "local",
                 "provider_id": spec.provider_id if spec else None,
-                "provider_name": spec.provider_name if spec else XINFERENCE_PROVIDER_NAME,
-                "provider_kind": spec.provider_kind if spec else "xinference",
+                "provider_name": spec.provider_name if spec else (XINFERENCE_PROVIDER_NAME if mode == "local" else ""),
+                "provider_kind": spec.provider_kind if spec else ("xinference" if mode == "local" else ""),
                 "base_url": spec.base_url if spec else "",
                 "params": dict(spec.params) if spec else {},
             }
         )
-    return {"roles": roles}
+    return {"mode": mode, "roles": roles}
 
 
 async def _ensure_xinference_provider(session: AsyncSession) -> int:
@@ -212,12 +232,21 @@ async def refresh(session: AsyncSession) -> Dict[str, str]:
     而且因为回落看起来是好的，没有任何一条报错。是自检第 2 条把它抓出来的
     （`set_binding` 返回了 `{}`，而 DB 行确实已经改了）。
     """
-    global _snapshot, _names, _specs, _sigs, _seeded, _loaded_at
+    global _snapshot, _names, _specs, _sigs, _seeded, _loaded_at, _mode
     Binding = _model()
     Provider = _provider_model()
+    mode = "local"
+    try:
+        setting = await session.get(_setting_model(), 1)
+        if setting is not None and setting.mode in MODES:
+            mode = setting.mode
+    except Exception:  # noqa: BLE001 读不到设置就按本地优先
+        mode = "local"
     rows = (
         await session.execute(
-            select(Binding, Provider).outerjoin(Provider, Binding.provider_id == Provider.id)
+            select(Binding, Provider)
+            .outerjoin(Provider, Binding.provider_id == Provider.id)
+            .where(Binding.mode == mode)
         )
     ).all()
     snap: Dict[str, str] = {}
@@ -271,6 +300,7 @@ async def refresh(session: AsyncSession) -> Dict[str, str]:
         _names = names
         _specs = specs
         _sigs = sigs
+        _mode = mode
         _seeded = bool(rows)
         _loaded_at = time.monotonic()
     return dict(_snapshot)
@@ -291,23 +321,33 @@ async def bootstrap(session: AsyncSession) -> Dict[str, Any]:
     表是空的，界面就得靠猜；而猜出来的行正是「看起来有、其实没有」那类缺陷的温床。
     """
     provider_id = await _ensure_xinference_provider(session)
-    existing = (await session.execute(select(_model().role))).scalars().all()
-    if not set(existing) >= set(ROLES):
-        model = _model()
+    Setting = _setting_model()
+    if await session.get(Setting, 1) is None:
+        session.add(Setting(id=1, mode="local"))
+        await session.commit()
+    model = _model()
+    existing_rows = (
+        await session.execute(select(model).where(model.mode == "local"))
+    ).scalars().all()
+    existing = {r.role for r in existing_rows}
+    if not existing >= set(ROLES):
         for role in ROLES:
             uid = _SETTINGS_FALLBACK.get(role) or ""
             if role in existing or not uid:
                 continue
             session.add(
-                model(role=role, model_uid=uid, model_name=uid, provider_id=provider_id)
+                model(
+                    role=role,
+                    mode="local",
+                    model_uid=uid,
+                    model_name=uid,
+                    provider_id=provider_id,
+                )
             )
         await session.commit()
     else:
-        # 老库升级：还没有 provider 的绑定指到默认 xinference provider
-        model = _model()
-        rows = (
-            await session.execute(select(model).where(model.provider_id.is_(None)))
-        ).scalars().all()
+        # 老库升级：还没有 provider 的本地绑定指到默认 xinference provider
+        rows = [r for r in existing_rows if r.provider_id is None]
         if rows:
             for row in rows:
                 row.provider_id = provider_id
@@ -323,22 +363,28 @@ async def set_binding(
     user_id: Optional[int] = None,
     provider_id: Optional[int] = None,
     params: Optional[Dict[str, Any]] = None,
+    mode: Optional[str] = None,
 ) -> Dict[str, str]:
-    """写一条绑定，并**在这里**把缓存失效掉。
+    """写一条绑定（默认写当前生效的模式），并**在这里**把缓存失效掉。
 
     失效放在写函数内部而不是路由里，是因为漏掉它的后果（界面显示新模型、
     实际还在用旧句柄）比多调一次的成本大得多。
     """
     if role not in ROLES:
         raise ValueError(f"未知的推理角色：{role}")
+    if mode is None:
+        mode = current_mode()
+    if mode not in MODES:
+        raise ValueError(f"未知的推理模式：{mode}")
     if provider_id is None:
         provider_id = await _ensure_xinference_provider(session)
     model = _model()
-    row = await session.get(model, role)
+    row = await session.get(model, (role, mode))
     if row is None:
         session.add(
             model(
                 role=role,
+                mode=mode,
                 model_uid=model_uid,
                 model_name=model_name,
                 updated_by=user_id,
@@ -358,6 +404,24 @@ async def set_binding(
     return dict(_snapshot)
 
 
+async def set_mode(session: AsyncSession, mode: str, user_id: Optional[int] = None) -> Dict[str, Any]:
+    """切换全局推理模式。两套绑定各自保留，切回来原样生效。"""
+    if mode not in MODES:
+        raise ValueError(f"未知的推理模式：{mode}")
+    Setting = _setting_model()
+    row = await session.get(Setting, 1)
+    if row is None:
+        row = Setting(id=1, mode=mode, updated_by=user_id)
+        session.add(row)
+    else:
+        row.mode = mode
+        row.updated_by = user_id
+    await session.commit()
+    await refresh(session)
+    _fire_invalidators()
+    return snapshot()
+
+
 async def refresh_if_changed(session: AsyncSession) -> Dict[str, str]:
     """快照旧了就重读一次；**只有真的变了**才失效句柄缓存。返回变化项（空 = 没变）。
 
@@ -375,12 +439,16 @@ async def refresh_if_changed(session: AsyncSession) -> Dict[str, str]:
     with _lock:
         before = dict(_snapshot)
         before_sigs = dict(_sigs)
+        before_mode = _mode
     await refresh(session)
     with _lock:
         after = dict(_snapshot)
         after_sigs = dict(_sigs)
+        after_mode = _mode
     changed = {role: uid for role, uid in after.items() if before.get(role) != uid}
     changed.update({role: "(已解绑)" for role in before if role not in after})
+    if before_mode != after_mode:
+        changed["mode"] = after_mode
     for role, sig in after_sigs.items():
         if before_sigs.get(role) != sig and role not in changed:
             # provider / 凭据 / 启用状态变了但 model 没变：也要让句柄与缓存失效

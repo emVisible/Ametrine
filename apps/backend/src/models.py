@@ -335,6 +335,8 @@ class InferenceRoleBinding(Base):
     __tablename__ = "inference_role_binding"
 
     role = Column(String(16), primary_key=True)
+    # 本地模式与远端模式各保存一套绑定，切换模式不丢另一套；主键 (role, mode)。
+    mode = Column(String(16), primary_key=True, default="local", server_default="local")
     model_uid = Column(String(128), nullable=False)
     # 只为界面显示与审计；真相仍以 model_uid 在服务端查到的为准。
     model_name = Column(String(128), nullable=False, default="")
@@ -482,3 +484,16 @@ class PersonalJob(Base):
     rows = Column(Integer, nullable=False, default=0)
     error = Column(String(500), nullable=True)
     meta = Column(JSONB, nullable=False, default=dict)
+
+
+class InferenceSetting(Base):
+    """全局推理模式：local（本地优先，默认）或 remote（OpenAI 兼容远程 Provider）。"""
+
+    __tablename__ = "inference_setting"
+
+    id = Column(Integer, primary_key=True)
+    mode = Column(String(16), nullable=False, default="local", server_default="local")
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    updated_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)

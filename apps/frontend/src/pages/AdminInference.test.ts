@@ -34,6 +34,8 @@ import {
   isRemoteProviderKind,
   mergeProviderExtra,
   defaultInferenceMode,
+  providerModels,
+  providerDefaults,
 } from "../utils/inferenceFormat";
 
 const model = (m: Partial<RunningModel>): RunningModel => m;
@@ -513,5 +515,24 @@ describe("defaultInferenceMode", () => {
         { provider_kind: "openai_compatible" },
       ]),
     ).toBe("remote");
+  });
+});
+
+describe("provider model helpers", () => {
+  it("只取字符串数组里的模型名，缺省给空数组", () => {
+    expect(providerModels(undefined)).toEqual([]);
+    expect(providerModels({ extra: {} })).toEqual([]);
+    expect(
+      providerModels({ extra: { models: ["a", 1, "", "b"] } }),
+    ).toEqual(["a", "b"]);
+  });
+
+  it("默认模型只认三个角色键", () => {
+    expect(
+      providerDefaults({
+        extra: { defaults: { llm: "chat-1", embedding: "emb-1", rerank: "rk-1", other: "x" } },
+      }),
+    ).toEqual({ llm: "chat-1", embedding: "emb-1", rerank: "rk-1" });
+    expect(providerDefaults({ extra: { defaults: { llm: 3 } } })).toEqual({});
   });
 });

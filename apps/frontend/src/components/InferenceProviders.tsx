@@ -29,12 +29,16 @@ import {
   useCreateProvider,
   useDeleteProvider,
   useInferenceProviders,
-  useTestProvider,
+  useSyncProviderModels,
   useUpdateProvider,
   useUsageSummary,
 } from "../hooks/queries";
 import { useI18n } from "../i18n/context";
-import { mergeProviderExtra } from "../utils/inferenceFormat";
+import {
+  mergeProviderExtra,
+  providerDefaults,
+  providerModels,
+} from "../utils/inferenceFormat";
 import type { MsgKey } from "../i18n";
 
 type FormState = {
@@ -74,22 +78,28 @@ export function InferenceProviders() {
   const create = useCreateProvider();
   const update = useUpdateProvider();
   const remove = useDeleteProvider();
-  const test = useTestProvider();
+  const syncModels = useSyncProviderModels();
   const usage = useUsageSummary(7);
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<ProviderInfo | null>(null);
   const [form, setForm] = useState<FormState>(EMPTY);
+  const [defaults, setDefaults] = useState({ llm: "", embedding: "", rerank: "" });
   const [results, setResults] = useState<
     Record<number, ProviderTestResult | Error | "loading">
   >({});
 
   const rows = providers.data ?? [];
   const saving = create.isPending || update.isPending;
+  const liveEditing = editing
+    ? (rows.find((p) => p.id === editing.id) ?? editing)
+    : null;
+  const modalModels = providerModels(liveEditing);
 
   const openCreate = () => {
     setEditing(null);
     setForm(EMPTY);
+    setDefaults({ llm: "", embedding: "", rerank: "" });
     setFormOpen(true);
   };
 
@@ -103,14 +113,26 @@ export function InferenceProviders() {
       local: Boolean(p.extra?.local),
       enabled: p.enabled,
     });
+    const d = providerDefaults(p);
+    setDefaults({
+      llm: d.llm ?? "",
+      embedding: d.embedding ?? "",
+      rerank: d.rerank ?? "",
+    });
     setFormOpen(true);
   };
 
   const submit = () => {
-    const extra: Record<string, unknown> = editing
-      ? mergeProviderExtra(editing.extra, form.local)
-      : { local: form.local };
     if (editing) {
+      const currentExtra = liveEditing?.extra ?? editing.extra;
+      const extra: Record<string, unknown> = {
+        ...mergeProviderExtra(currentExtra, form.local),
+        defaults: {
+          llm: defaults.llm,
+          embedding: defaults.embedding,
+          rerank: defaults.rerank,
+        },
+      };
       const body: Partial<ProviderBody> = {
         name: form.name,
         base_url: form.kind === "xinference" ? "" : form.base_url,
@@ -128,19 +150,28 @@ export function InferenceProviders() {
         kind: form.kind,
         base_url: form.kind === "xinference" ? "" : form.base_url,
         api_key: form.api_key.trim(),
-        extra,
+        extra: { local: form.local },
         enabled: form.enabled,
       };
-      create.mutate(body, { onSuccess: () => setFormOpen(false) });
+      create.mutate(body, {
+        onSuccess: (data: unknown) => {
+          setFormOpen(false);
+          const created = data as ProviderInfo | undefined;
+          if (created && created.kind === "openai_compatible") {
+            // 新建成功后立刻测试连接并拉取模型保存，省掉让用户手写模型名
+            void runTest(created.id);
+          }
+        },
+      });
     }
   };
 
   const runTest = (id: number) => {
     setResults((prev) => ({ ...prev, [id]: "loading" }));
-    test.mutate(id, {
-      onSuccess: (res) => setResults((prev) => ({ ...prev, [id]: res })),
-      onError: (err) => setResults((prev) => ({ ...prev, [id]: err })),
-    });
+    syncModels
+      .mutateAsync(id)
+      .then((res) => setResults((prev) => ({ ...prev, [id]: res.result })))
+      .catch((err) => setResults((prev) => ({ ...prev, [id]: err })));
   };
 
   const askDelete = async (p: ProviderInfo) => {
@@ -201,6 +232,11 @@ export function InferenceProviders() {
                       {p.has_key
                         ? t("admin.inference.providerKeySet", { hint: p.credential_hint || "…" })
                         : t("admin.inference.providerKeyNone")}
+                      {providerModels(p).length > 0
+                        ? ` · ${t("admin.inference.providerModelsSaved", {
+                            n: providerModels(p).length,
+                          })}`
+                        : ""}
                       {p.bound_roles.length > 0
                         ? ` · ${t("admin.inference.providerBoundTo", {
                             roles: p.bound_roles.map((r) => ROLE_TEXT[r] ?? r).join(" / "),
@@ -311,6 +347,7 @@ export function InferenceProviders() {
         open={formOpen}
         onClose={() => setFormOpen(false)}
         title={editing ? t("admin.inference.providerEdit") : t("admin.inference.providerAdd")}
+        width="max-w-lg"
         footer={
           <div className="flex justify-end gap-2">
             <button
@@ -370,6 +407,66 @@ export function InferenceProviders() {
                 value={form.api_key}
                 onChange={(e) => setForm((f) => ({ ...f, api_key: e.target.value }))}
               />
+              {editing && liveEditing && (
+                <div className="rounded-[--radius-md] border border-line-subtle p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[--text-sm] font-medium text-ink">
+                      {t("admin.inference.providerModelsSaved", { n: modalModels.length })}
+                    </p>
+                    <button
+                      type="button"
+                      className="a-btn a-btn-outline !py-1"
+                      disabled={results[editing.id] === "loading"}
+                      onClick={() => runTest(editing.id)}
+                    >
+                      <RefreshIcon className="h-3.5 w-3.5" aria-hidden />
+                      {results[editing.id] === "loading"
+                        ? t("admin.inference.providerTesting")
+                        : t("admin.inference.providerSync")}
+                    </button>
+                  </div>
+                  {modalModels.length === 0 ? (
+                    <p className="mt-1 text-[11px] text-ink-subtle">
+                      {t("admin.inference.providerNoModels")}
+                    </p>
+                  ) : (
+                    <>
+                      <p className="mt-2 text-[11px] text-ink-subtle">
+                        {t("admin.inference.providerDefaultTitle")}
+                      </p>
+                      <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                        <Select
+                          label={t("admin.inference.providerDefaultLlm")}
+                          value={defaults.llm || null}
+                          placeholder={t("admin.inference.providerDefaultUnset")}
+                          options={modalModels.map((m) => ({ value: m, label: m }))}
+                          onChange={(v) =>
+                            setDefaults((d) => ({ ...d, llm: String(v ?? "") }))
+                          }
+                        />
+                        <Select
+                          label={t("admin.inference.providerDefaultEmbedding")}
+                          value={defaults.embedding || null}
+                          placeholder={t("admin.inference.providerDefaultUnset")}
+                          options={modalModels.map((m) => ({ value: m, label: m }))}
+                          onChange={(v) =>
+                            setDefaults((d) => ({ ...d, embedding: String(v ?? "") }))
+                          }
+                        />
+                        <Select
+                          label={t("admin.inference.providerDefaultRerank")}
+                          value={defaults.rerank || null}
+                          placeholder={t("admin.inference.providerDefaultUnset")}
+                          options={modalModels.map((m) => ({ value: m, label: m }))}
+                          onChange={(v) =>
+                            setDefaults((d) => ({ ...d, rerank: String(v ?? "") }))
+                          }
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
               <label className="flex items-start gap-2 text-[11px] text-ink-subtle">
                 <input
                   type="checkbox"

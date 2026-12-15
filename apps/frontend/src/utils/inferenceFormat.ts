@@ -365,6 +365,28 @@ export function mergeProviderExtra(
 
 export type InferenceMode = "local" | "remote";
 
+export type InferenceRoleName = "llm" | "embedding" | "rerank";
+export type ProviderDefaults = Partial<Record<InferenceRoleName, string>>;
+
+/** Provider 已保存的模型清单（测试连接成功并拉取后写进 extra.models）。 */
+export function providerModels(provider?: { extra?: Record<string, unknown> } | null): string[] {
+  const raw = provider?.extra?.models;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((v): v is string => typeof v === "string" && v.length > 0);
+}
+
+/** Provider 设置的默认模型（extra.defaults：llm / embedding / rerank）。 */
+export function providerDefaults(provider?: { extra?: Record<string, unknown> } | null): ProviderDefaults {
+  const raw = provider?.extra?.defaults;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: ProviderDefaults = {};
+  for (const role of ["llm", "embedding", "rerank"] as const) {
+    const value = (raw as Record<string, unknown>)[role];
+    if (typeof value === "string" && value) out[role] = value;
+  }
+  return out;
+}
+
 /** 默认进入哪种模式：本地优先 —— 只有存在绑定到远端 Provider 的角色时才默认远端。 */
 export function defaultInferenceMode(
   roles: { provider_kind?: string | null }[] = [],

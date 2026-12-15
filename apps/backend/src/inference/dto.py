@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -98,6 +98,10 @@ class LaunchBody(BaseModel):
 
     def autostart_entry(self) -> Dict[str, Any]:
         return {"enabled": True, "launch": self.to_launch_payload()}
+
+
+class InferenceModeBody(BaseModel):
+    mode: Literal["local", "remote"]
 
 
 class ProviderBody(BaseModel):

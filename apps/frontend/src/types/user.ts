@@ -28,6 +28,14 @@ export interface CurrentUser {
   tenant_id?: number | null
   tenant_mode?: string | null
   permissions: string[]
+  /** 当前系统推理模式；聊天页顶部要显示本地 / 远端标识 */
+  inference_mode?: "local" | "remote" | null
+  inference_models?: Partial<
+    Record<
+      "llm" | "embedding" | "rerank",
+      { model: string; provider_name?: string; provider_kind?: string }
+    >
+  >
   daily_token_used: number
   daily_token_limit: number
   monthly_token_used: number

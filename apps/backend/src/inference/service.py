@@ -359,6 +359,30 @@ def overview(bindings: Dict[str, Any]) -> Dict[str, Any]:
     共享的 `RESTfulClient` 也顺手报一下它拿没拿到凭据 —— 排查「后端能不能推理」时
     这是第一个要看的事实，而它以前完全不可见。
     """
+    mode = (bindings or {}).get("mode", "local")
+    if mode == "remote":
+        # 远端模式不碰 Xinference：既没必要，也避免本机没起推理服务时管理页等超时。
+        return {
+            "endpoint": auth.base_url(),
+            "version": None,
+            "reachable": False,
+            "models_error": None,
+            "models": [],
+            "autostart": [],
+            "gpu": {"gpus": []},
+            "downloads": [],
+            "cached": [],
+            "bindings": bindings,
+            "auth": auth.state(),
+            "launch_errors": launch_errors(),
+            "client_has_credential": auth.has_credential(),
+            "app": {
+                "max_model_len": max_model_len,
+                "top_k": k,
+                "context_size": p,
+                "embedding_dimension": embedding_dimension,
+            },
+        }
     try:
         models = running_models()
     except Exception as exc:  # noqa: BLE001
