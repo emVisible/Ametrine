@@ -127,6 +127,9 @@ export function parseDataLine(line: string): StreamEvent | null {
       if (typeof parsed.error === "string" && parsed.error) {
         return { kind: "error", message: parsed.error };
       }
+      if (parsed.type === "error" && typeof parsed.message === "string" && parsed.message) {
+        return { kind: "error", message: parsed.message };
+      }
       if (typeof parsed.content === "string") return { kind: "token", text: parsed.content };
       if (typeof parsed.token === "string") return { kind: "token", text: parsed.token };
       if (typeof parsed.delta === "string") return { kind: "token", text: parsed.delta };
@@ -306,4 +309,114 @@ export async function streamRAG(
     () => onComplete(references, sessionId || undefined),
     onError,
   );
+}
+
+
+/**
+ * 统一对话入口 `/api/chat` 的流式读取。
+ *
+ * 它与 `/llm/chat` 的区别不是协议，而是责任：服务端负责个人上下文注入、
+ * 会话与消息持久化、引用落库；前端不再自己补写消息，避免两边各写一份历史。
+ */
+export async function streamUnifiedChat(
+  dto: {
+    message: string;
+    chat_history: StreamMessage[];
+    conversation_id?: string;
+  },
+  onToken: (token: string) => void,
+  onComplete: (conversationId?: string) => void,
+  onError: (error: Error) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      body: JSON.stringify({
+        mode: "llm",
+        message: dto.message,
+        chat_history: dto.chat_history,
+        conversation_id: dto.conversation_id,
+        options: { stream: true },
+      }),
+      signal,
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      onComplete();
+      return;
+    }
+    onError(error instanceof Error ? error : new Error(t("errors.requestFailed")));
+    return;
+  }
+  if (response.status === 401) onUnauthorized();
+  if (!response.ok) {
+    onError(await failureError(response));
+    return;
+  }
+
+  const reader = response.body?.getReader();
+  if (!reader) {
+    onError(new Error(t("errors.noStream")));
+    return;
+  }
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let sawToken = false;
+  let streamError: string | null = null;
+  let conversationId: string | undefined;
+
+  const consume = (line: string): void => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("data:")) return;
+    const payload = trimmed.slice(5).trim();
+    if (!payload || payload === "[DONE]") return;
+    try {
+      const parsed = JSON.parse(payload) as Record<string, unknown>;
+      if (parsed.type === "done" && typeof parsed.conversation_id === "string") {
+        conversationId = parsed.conversation_id;
+        return;
+      }
+      if (parsed.type === "error" && typeof parsed.message === "string") {
+        streamError = parsed.message;
+        return;
+      }
+      if (typeof parsed.content === "string") {
+        sawToken = true;
+        onToken(parsed.content);
+      }
+    } catch {
+      // 非 JSON 帧不参与渲染，交给上层按空流/错误处理
+    }
+  };
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) consume(line);
+    }
+    consume(buffer);
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      onComplete(conversationId);
+      return;
+    }
+    onError(error instanceof Error ? error : new Error(t("errors.readFailed")));
+    return;
+  }
+  if (streamError) {
+    onError(new Error(streamError));
+    return;
+  }
+  if (!sawToken) {
+    onError(new Error(t("errors.emptyStream")));
+    return;
+  }
+  onComplete(conversationId);
 }

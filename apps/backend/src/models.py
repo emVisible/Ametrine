@@ -497,3 +497,253 @@ class InferenceSetting(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
     updated_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+
+
+class ActivityEvent(Base):
+    """自动采集的活动脊：聊天、检索、构建、产物、插件操作的统一时间线。
+
+    刻意不写进 `personal_ledger`：账本是人工确认过的追加链，这里只是系统观察到的事实。
+    两者通过 `ref_id` / `payload` 互链，不互相冒充。
+    """
+
+    __tablename__ = "activity_event"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind = Column(String(32), nullable=False, index=True)
+    actor = Column(String(64), nullable=False, default="")
+    summary = Column(Text, nullable=False, default="")
+    conversation_id = Column(String(64), nullable=True, index=True)
+    session_id = Column(String(64), nullable=True, index=True)
+    ref_id = Column(String(64), nullable=True, index=True)
+    payload = Column(JSONB, nullable=False, default=dict,
+                     server_default=text("'{}'::jsonb"))
+    occurred_at = Column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    created_at = Column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index("ix_activity_event_user_time", "user_id", "occurred_at"),
+        Index("ix_activity_event_tenant_time", "tenant_id", "occurred_at"),
+        Index("ix_activity_event_session", "session_id", "occurred_at"),
+    )
+
+
+class BuildWorkspace(Base):
+    """一个构建工作区：dsh runtime 的 cwd 与产物的根目录。"""
+
+    __tablename__ = "build_workspace"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name = Column(String(120), nullable=False, default="Build")
+    path = Column(String(1024), nullable=False)
+    status = Column(String(16), nullable=False, default="active")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    meta = Column(JSONB, nullable=False, default=dict,
+                  server_default=text("'{}'::jsonb"))
+
+
+class BuildSession(Base):
+    """一次构建对话。id 同时是 dsh 侧 sessionId（dsh 的会话日志归 dsh 所有）。"""
+
+    __tablename__ = "build_session"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("build_workspace.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title = Column(String(200), nullable=False, default="Build session")
+    # build = 正式 build profile；creator = 插件开发（cordis preset，dev profile）
+    kind = Column(String(16), nullable=False, default="build")
+    preset = Column(String(32), nullable=False, default="standard")
+    status = Column(String(16), nullable=False, default="idle")
+    model = Column(String(160), nullable=False, default="")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    meta = Column(JSONB, nullable=False, default=dict,
+                  server_default=text("'{}'::jsonb"))
+
+
+class BuildRun(Base):
+    """一轮用户提示。取消 = 终止 runtime 进程，所以中断也要留下可解释的状态。"""
+
+    __tablename__ = "build_run"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    session_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("build_session.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    status = Column(String(16), nullable=False, default="running")
+    started_at = Column(DateTime(timezone=True), server_default=func.now())
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+    error = Column(Text, nullable=True)
+    usage = Column(JSONB, nullable=False, default=dict,
+                   server_default=text("'{}'::jsonb"))
+    meta = Column(JSONB, nullable=False, default=dict,
+                  server_default=text("'{}'::jsonb"))
+
+
+class BuildEvent(Base):
+    """归一化后的 dsh session 事件。dsh 的 JSONL 是原始事实，这里是对外可读的投影。"""
+
+    __tablename__ = "build_event"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    session_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("build_session.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    run_id = Column(
+        UUID(as_uuid=True), ForeignKey("build_run.id", ondelete="SET NULL"),
+        nullable=True, index=True,
+    )
+    seq = Column(BigInteger, nullable=False)
+    type = Column(String(64), nullable=False, index=True)
+    payload = Column(JSONB, nullable=False, default=dict,
+                     server_default=text("'{}'::jsonb"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("session_id", "seq", name="uq_build_event_session_seq"),
+    )
+
+
+class BuildInteraction(Base):
+    """dsh 向人发起的请求：审批与提问。回答前 runtime 会一直等。"""
+
+    __tablename__ = "build_interaction"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    session_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("build_session.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    run_id = Column(
+        UUID(as_uuid=True), ForeignKey("build_run.id", ondelete="SET NULL"),
+        nullable=True, index=True,
+    )
+    kind = Column(String(16), nullable=False)
+    request_id = Column(String(128), nullable=False)
+    payload = Column(JSONB, nullable=False, default=dict,
+                     server_default=text("'{}'::jsonb"))
+    status = Column(String(16), nullable=False, default="pending", index=True)
+    response = Column(JSONB, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    answered_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("session_id", "request_id", name="uq_build_interaction_request"),
+    )
+
+
+class Artifact(Base):
+    """构建产物索引。只登记路径与指纹，正文留在 workspace。"""
+
+    __tablename__ = "artifact"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    session_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("build_session.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("build_workspace.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    path = Column(String(1024), nullable=False)
+    title = Column(String(255), nullable=False, default="")
+    kind = Column(String(32), nullable=False, default="file")
+    size = Column(BigInteger, nullable=False, default=0)
+    sha256 = Column(String(64), nullable=False, default="")
+    meta = Column(JSONB, nullable=False, default=dict,
+                  server_default=text("'{}'::jsonb"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("session_id", "path", name="uq_artifact_session_path"),
+    )
+
+
+class PluginAudit(Base):
+    """插件/配置变更审计。高风险动作必须能回放是谁、改了什么、结果如何。"""
+
+    __tablename__ = "plugin_audit"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    profile = Column(String(64), nullable=False, default="")
+    action = Column(String(64), nullable=False, default="")
+    target = Column(String(255), nullable=False, default="")
+    status = Column(String(16), nullable=False, default="ok")
+    detail = Column(JSONB, nullable=False, default=dict,
+                    server_default=text("'{}'::jsonb"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class ProfileSnapshot(Base):
+    """dsh profile 的可回滚快照：五个控制文件 + 校验和。"""
+
+    __tablename__ = "profile_snapshot"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    profile = Column(String(64), nullable=False, index=True)
+    label = Column(String(120), nullable=False, default="")
+    path = Column(String(1024), nullable=False)
+    files = Column(JSONB, nullable=False, default=dict,
+                   server_default=text("'{}'::jsonb"))
+    created_by = Column(
+        Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    meta = Column(JSONB, nullable=False, default=dict,
+                  server_default=text("'{}'::jsonb"))

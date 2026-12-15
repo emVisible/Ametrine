@@ -13,6 +13,8 @@ class ControllerTag(Enum):
     agent = "Agent"
     arbor = "Arborist"
     personal = "Personal"
+    activity = "Activity"
+    build = "Build"
 
 
 class LoggerTag(Enum):

@@ -30,6 +30,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -624,6 +625,13 @@ def main() -> int:
         section("2) out-of-tree bundle 安装与 profile 合成")
         add = run_dsh(home, "plugin", "--profile", "ametrine-build-spike", "add", str(bundle_dir))
         check("dsh plugin add 本地 bundle 成功", add.returncode == 0, (add.stderr or add.stdout)[-160:])
+        real_bundle = ROOT / "apps" / "dsh-bundle"
+        add_real = run_dsh(home, "plugin", "--profile", "ametrine-build-spike", "add", str(real_bundle))
+        check(
+            "安装 Ametrine 真实 bundle 成功",
+            add_real.returncode == 0,
+            (add_real.stderr or add_real.stdout)[-160:],
+        )
         dump = run_dsh(
             home,
             "--profile",
@@ -634,6 +642,10 @@ def main() -> int:
         )
         check("profile 合成包含 Ametrine bundle 行", dump.returncode == 0 and "id: ametrine-spike" in dump.stdout)
         check("profile 合成包含 Ametrine pi-ai provider 行", "id: llm-pi-ai-ametrine" in dump.stdout)
+        check(
+            "profile 合成包含 @ametrine/dsh-bundle 的 context/control 行",
+            "id: ametrine-context" in dump.stdout and "id: ametrine-control" in dump.stdout,
+        )
         # 已知上游限制：--dump-config-schema 对 sdk-preset 的 insert 行会报
         # "unrecognized Loader tree carrier" 并以 1 退出（0.3.0-rc.2 实测）。
         # 这里只确认命令可执行并记录，不作为集成失败项。
@@ -677,6 +689,7 @@ def main() -> int:
         check("纯文本回答来自假网关模型", "pong from fake model" in event_texts(turn1["events"]), event_texts(turn1["events"])[:80])
         first_tools = {t.get("function", {}).get("name") for t in (gateway.requests[0]["payload"].get("tools") or [])}
         check("out-of-tree bundle 注册的 ametrine_ping 进入工具清单", "ametrine_ping" in first_tools)
+        check("Ametrine context 插件注册 ametrine_context 工具", "ametrine_context" in first_tools)
 
         # pluginManager 由 out-of-tree 插件在 apply 内调用
         wait_deadline = time.time() + 10
@@ -782,7 +795,96 @@ def main() -> int:
         )
         rt5.shutdown()
 
-        section("7) 发现汇总")
+        section("7) Ametrine 控制桥（真实 bundle）")
+        probe_profile = "ametrine-bundle-probe"
+        init_bundle = run_dsh(home, "--profile", probe_profile, "--from-default-profile", "sdk-preset", "--dump-config")
+        add_probe = run_dsh(home, "plugin", "--profile", probe_profile, "add", str(real_bundle))
+        check(
+            "真实 bundle 可在独立 profile 安装",
+            init_bundle.returncode == 0 and add_probe.returncode == 0,
+            (add_probe.stderr or add_probe.stdout)[-160:],
+        )
+        probe_overlay = tmp_root / "bundle-overlay.yml"
+        probe_overlay.write_text(
+            "- insert:\n"
+            "    - id: plugin-market\n"
+            "      name: '@deepseek-ai/dsh-plugin-market'\n"
+            "- id: agent-preset-registry\n"
+            "  config:\n"
+            "    default: cordis\n",
+            encoding="utf-8",
+        )
+        probe_info = tmp_root / "bundle-control.json"
+        probe_token = "bundle-probe-token"
+        probe_workspace = tmp_root / "bundle-workspace"
+        probe_workspace.mkdir(parents=True, exist_ok=True)
+        probe_env = os.environ.copy()
+        probe_env.update(
+            {
+                "DSH_HOME": str(home),
+                "AMETRINE_CONTROL_INFO": str(probe_info),
+                "AMETRINE_CONTROL_TOKEN": probe_token,
+            }
+        )
+        probe_proc = subprocess.Popen(
+            [str(RUNTIME_BIN), "--profile", probe_profile, "--patch", str(probe_overlay)],
+            cwd=str(probe_workspace),
+            env=probe_env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            deadline = time.time() + 40
+            control_data = None
+            while time.time() < deadline:
+                if probe_proc.poll() is not None:
+                    break
+                if probe_info.exists():
+                    try:
+                        control_data = json.loads(probe_info.read_text())
+                        break
+                    except Exception:
+                        pass
+                time.sleep(0.2)
+            check("控制插件写出 127.0.0.1 端口文件", bool(control_data and control_data.get("port")), str(control_data))
+            if control_data:
+                def control_call(method: str, args: list) -> dict:
+                    payload = json.dumps({"method": method, "args": args}).encode()
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{control_data['port']}/call",
+                        data=payload,
+                        headers={
+                            "Authorization": f"Bearer {probe_token}",
+                            "Content-Type": "application/json",
+                        },
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=30) as resp:
+                        return json.loads(resp.read())
+
+                probe_bundles = control_call("pluginManager.listBundles", [{}])
+                names = {row.get("name") for row in (probe_bundles.get("result") or [])}
+                check(
+                    "控制桥可调用 pluginManager.listBundles",
+                    probe_bundles.get("ok") is True and "@ametrine/dsh-bundle" in names,
+                    str(sorted(names)[:6]),
+                )
+                probe_indexes = control_call("pluginMarket.listIndexes", [])
+                check(
+                    "控制桥可调用 pluginMarket.listIndexes",
+                    probe_indexes.get("ok") is True and isinstance(probe_indexes.get("result"), list),
+                    str(probe_indexes)[:160],
+                )
+        finally:
+            probe_proc.terminate()
+            try:
+                probe_proc.wait(timeout=10)
+            except Exception:  # noqa: BLE001
+                probe_proc.kill()
+
+        section("8) 发现汇总")
         print(
             "  · SDK serverInfo:",
             json.dumps(init_res, ensure_ascii=False),

@@ -1,0 +1,8 @@
+# Ametrine Build 的 out-of-tree bundle。
+# 这里只放与部署无关的行：模型网关地址由 launch patch 注入；
+# 控制桥仅在控制 runtime 里启用（会话 runtime 会在 overlay 中禁用 ametrine-control）。
+- insert:
+    - id: ametrine-context
+      name: '@ametrine/dsh-bundle/context'
+    - id: ametrine-control
+      name: '@ametrine/dsh-bundle/control'

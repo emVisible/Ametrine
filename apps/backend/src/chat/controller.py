@@ -2,6 +2,7 @@ from json import dumps, loads
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
+from src.activity import service as activity
 from src.client import TaskType, get_redis
 from src.config import max_model_len
 from src.llm.prompt import (
@@ -182,6 +183,7 @@ async def _persisting_stream(
     dto: ChatRequest,
     conversation_id,
     personal_ids: list[str] | None = None,
+    user=None,
 ):
     content = ""
     references = None
@@ -207,13 +209,14 @@ async def _persisting_stream(
                 )
         yield raw
 
+    saved = None
     if content or failed:
         meta = {"mode": dto.mode}
         if references is not None:
             meta["references"] = references
         if personal_ids:
             meta["personal_event_ids"] = personal_ids
-        await history_service.create_message(
+        saved = await history_service.create_message(
             conversation_id=conversation_id,
             role="assistant",
             content=content,
@@ -221,6 +224,15 @@ async def _persisting_stream(
             status="failed" if failed else None,
             meta=meta,
         )
+    await activity.record_chat(
+        user=user,
+        mode=dto.mode,
+        prompt=dto.message,
+        conversation_id=str(conversation_id),
+        message_id=str(saved.id) if saved is not None else None,
+        references=references or [],
+        status="failed" if failed else ("done" if content else "empty"),
+    )
 
 
 @route_chat.post("", summary="[Chat] 统一对话入口")
@@ -300,11 +312,19 @@ async def chat(
         meta = {"mode": dto.mode}
         if dto.mode == "rag":
             meta["references"] = response.references
-        await history_service.create_message(
+        saved = await history_service.create_message(
             conversation_id=conversation.id,
             role="assistant",
             content=response.content,
             meta=meta,
+        )
+        await activity.record_chat(
+            user=current_user,
+            mode=dto.mode,
+            prompt=dto.message,
+            conversation_id=str(conversation.id),
+            message_id=str(saved.id),
+            references=response.references,
         )
         return response
 
@@ -315,6 +335,7 @@ async def chat(
             dto=dto,
             conversation_id=conversation.id,
             personal_ids=personal["event_ids"],
+            user=current_user,
         ),
         media_type="text/event-stream",
         status_code=200,

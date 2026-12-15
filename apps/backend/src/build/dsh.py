@@ -1,0 +1,908 @@
+"""EngineSupervisor：管理 dsh runtime 进程与 SDK JSON-RPC 会话。
+
+一个活跃 Build 会话一个 runtime 进程。原因见 docs/compat/DSH_INTEGRATION.md：
+SDK 没有 cancel / session-close RPC，取消只能终止进程，之后用 session/resume 恢复。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import secrets
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Coroutine, Optional
+from uuid import UUID
+
+import httpx
+
+from src.activity import service as activity
+from src.client import async_session
+from src.inference import bindings
+from src.middleware.logger import config_logger
+from src.models import BuildSession, BuildWorkspace, User
+
+from . import lock
+from .gateway import GatewayGrant, issue_grant, revoke_grant
+from .service import BuildService, reason_of
+
+KEEP_EVENTS = {
+    "turn/start",
+    "turn/end",
+    "step/start",
+    "step/end",
+    "assistant/message",
+    "tool/call",
+    "tool/result",
+    "user/message",
+    "status",
+}
+
+
+def _session_uuid(value: UUID | str) -> UUID:
+    return value if isinstance(value, UUID) else UUID(str(value))
+
+
+@dataclass
+class RuntimeEntry:
+    session_id: str
+    user_id: int
+    tenant_id: int | None
+    workspace: Path
+    profile: str
+    kind: str
+    runtime: "DshRuntime"
+    run_id: UUID | None = None
+    monitor_task: asyncio.Task | None = None
+    idle_task: asyncio.Task | None = None
+    prompt: str = ""
+    closing: bool = False
+
+
+class DshRuntime:
+    """单个 dsh runtime 进程的 JSON-RPC 客户端。"""
+
+    def __init__(
+        self,
+        *,
+        profile: str,
+        overlay: Path,
+        workspace: Path,
+        env: dict[str, str],
+        grant: GatewayGrant,
+        on_notification: Callable[[dict], Coroutine[Any, Any, None]],
+        on_server_request: Callable[[dict], Coroutine[Any, Any, Any]],
+        label: str,
+    ) -> None:
+        self.profile = profile
+        self.overlay = overlay
+        self.workspace = workspace
+        self.env = env
+        self.grant = grant
+        self.on_notification = on_notification
+        self.on_server_request = on_server_request
+        self.label = label
+        self.proc: asyncio.subprocess.Process | None = None
+        self._pending: dict[int, asyncio.Future] = {}
+        self._next_id = 0
+        self._reader_task: asyncio.Task | None = None
+        self._stderr_task: asyncio.Task | None = None
+        self._event_task: asyncio.Task | None = None
+        self._handler_tasks: set[asyncio.Task] = set()
+        self._events: asyncio.Queue[dict] = asyncio.Queue()
+        self._closed = False
+        self.stderr_tail: deque[str] = deque(maxlen=60)
+
+    async def start(self) -> None:
+        binary = lock.runtime_bin()
+        if not binary.exists():
+            raise RuntimeError(f"dsh runtime 不存在：{binary}（先按 docs/compat/DSH_INTEGRATION.md 安装锁定版本）")
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        self.proc = await asyncio.create_subprocess_exec(
+            str(binary),
+            "--profile",
+            self.profile,
+            "--patch",
+            str(self.overlay),
+            cwd=str(self.workspace),
+            env=self.env,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            limit=8 * 1024 * 1024,
+        )
+        self._event_task = asyncio.create_task(self._event_loop())
+        self._reader_task = asyncio.create_task(self._read_loop())
+        self._stderr_task = asyncio.create_task(self._drain_stderr())
+
+    async def _drain_stderr(self) -> None:
+        assert self.proc is not None and self.proc.stderr is not None
+        try:
+            while True:
+                line = await self.proc.stderr.readline()
+                if not line:
+                    return
+                text = line.decode("utf-8", "replace").rstrip()
+                if text:
+                    self.stderr_tail.append(text)
+                    if len(self.stderr_tail) <= 3:
+                        config_logger.debug("[dsh %s] %s", self.label, text[:300])
+        except asyncio.CancelledError:
+            raise
+
+    async def _read_loop(self) -> None:
+        assert self.proc is not None and self.proc.stdout is not None
+        try:
+            while True:
+                raw = await self.proc.stdout.readline()
+                if not raw:
+                    break
+                line = raw.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except Exception:
+                    config_logger.debug("[dsh %s] non-json stdout: %s", self.label, line[:200])
+                    continue
+                if "method" in msg and "id" in msg:
+                    task = asyncio.create_task(self._handle_server_request(msg))
+                    self._handler_tasks.add(task)
+                    task.add_done_callback(self._handler_tasks.discard)
+                elif "method" in msg:
+                    try:
+                        self._events.put_nowait(msg)
+                    except asyncio.QueueFull:
+                        pass
+                elif "id" in msg:
+                    future = self._pending.pop(msg["id"], None)
+                    if future is not None and not future.done():
+                        if "error" in msg:
+                            err = msg["error"]
+                            future.set_exception(
+                                RuntimeError(f"{err.get('message', 'rpc error')} (code {err.get('code')})")
+                            )
+                        else:
+                            future.set_result(msg.get("result"))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            config_logger.warning("[dsh %s] reader stopped: %s", self.label, exc)
+        finally:
+            self._fail_pending(RuntimeError(self._exit_reason()))
+
+    def _exit_reason(self) -> str:
+        tail = " | ".join(list(self.stderr_tail)[-5:])
+        rc = self.proc.returncode if self.proc is not None else None
+        return f"dsh runtime 已退出（rc={rc}）" + (f"：{tail[:500]}" if tail else "")
+
+    def _fail_pending(self, exc: BaseException) -> None:
+        for future in list(self._pending.values()):
+            if not future.done():
+                future.set_exception(exc)
+        self._pending.clear()
+
+    async def _event_loop(self) -> None:
+        try:
+            while True:
+                msg = await self._events.get()
+                try:
+                    await self.on_notification(msg)
+                except Exception as exc:  # noqa: BLE001
+                    config_logger.warning("[dsh %s] notification handler failed: %s", self.label, exc)
+        except asyncio.CancelledError:
+            raise
+
+    async def _handle_server_request(self, msg: dict) -> None:
+        try:
+            result = await self.on_server_request(msg)
+            await self.send({"jsonrpc": "2.0", "id": msg["id"], "result": result})
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:  # noqa: BLE001
+            config_logger.warning("[dsh %s] server request %s failed: %s", self.label, msg.get("method"), exc)
+            try:
+                await self.send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": msg.get("id"),
+                        "error": {"code": -32000, "message": str(exc)[:300]},
+                    }
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def send(self, obj: dict) -> None:
+        proc = self.proc
+        if proc is None or proc.stdin is None or proc.returncode is not None:
+            raise RuntimeError(self._exit_reason())
+        proc.stdin.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+        await proc.stdin.drain()
+
+    async def request(self, method: str, params: dict | None = None, *, timeout: float = 60.0) -> Any:
+        if self.proc is None or self.proc.returncode is not None:
+            raise RuntimeError(self._exit_reason())
+        self._next_id += 1
+        rid = self._next_id
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future = loop.create_future()
+        self._pending[rid] = future
+        msg: dict[str, Any] = {"jsonrpc": "2.0", "id": rid, "method": method}
+        if params is not None:
+            msg["params"] = params
+        await self.send(msg)
+        try:
+            return await asyncio.wait_for(future, timeout=timeout)
+        finally:
+            self._pending.pop(rid, None)
+
+    async def initialize(self) -> dict:
+        return await self.request(
+            "initialize",
+            {
+                "cwd": str(self.workspace),
+                "provider": "ametrine",
+                "model": "ametrine-build",
+                "approvalRequests": True,
+                "capabilities": {"userQuestions": True},
+            },
+            timeout=60,
+        )
+
+    async def resume(self, session_id: str) -> Any:
+        return await self.request("session/resume", {"sessionId": session_id}, timeout=60)
+
+    async def prompt(self, session_id: str, text: str) -> Any:
+        return await self.request(
+            "session/prompt",
+            {
+                "sessionId": session_id,
+                "contentBlocks": [{"type": "text", "text": text}],
+            },
+            timeout=60,
+        )
+
+    async def wait_idle(self, session_id: str, *, timeout: float = 3600.0) -> Any:
+        return await self.request("session/wait", {"sessionId": session_id}, timeout=timeout)
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        proc = self.proc
+        try:
+            if proc is not None and proc.returncode is None:
+                try:
+                    await asyncio.wait_for(self.request("shutdown", timeout=10), timeout=12)
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=8)
+                except Exception:  # noqa: BLE001
+                    proc.kill()
+                    await proc.wait()
+        finally:
+            self._cancel_tasks()
+            revoke_grant(self.grant.token)
+
+    async def kill(self) -> None:
+        self._closed = True
+        proc = self.proc
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=8)
+            except Exception:  # noqa: BLE001
+                pass
+        self._cancel_tasks()
+        revoke_grant(self.grant.token)
+
+    def _cancel_tasks(self) -> None:
+        self._fail_pending(RuntimeError("dsh runtime 已关闭"))
+        for task in (self._reader_task, self._stderr_task, self._event_task, *self._handler_tasks):
+            if task is not None and not task.done():
+                task.cancel()
+
+
+class EngineSupervisor:
+    def __init__(self) -> None:
+        self._entries: dict[str, RuntimeEntry] = {}
+        self._lock = asyncio.Lock()
+        self._interactions: dict[tuple[str, str], asyncio.Future] = {}
+        self._profiles_ready = False
+        self._profile_error: str | None = None
+        self._profile_lock = asyncio.Lock()
+        self._event_lock = asyncio.Lock()
+        self._closed = False
+
+    # ── profile 与状态 ──────────────────────────────────────────────────
+
+    async def _run_dsh(self, *args: str, timeout: float = 180.0) -> tuple[int, str, str]:
+        env = os.environ.copy()
+        env["DSH_HOME"] = str(lock.home())
+        proc = await asyncio.create_subprocess_exec(
+            str(lock.runtime_bin()),
+            *args,
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise RuntimeError(f"dsh {' '.join(args[:3])} 超时")
+        return proc.returncode or 0, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+    async def ensure_profiles(self) -> None:
+        if self._profiles_ready:
+            return
+        async with self._profile_lock:
+            if self._profiles_ready:
+                return
+            binary = lock.runtime_bin()
+            if not binary.exists():
+                self._profile_error = f"缺少 dsh runtime：{binary}"
+                raise RuntimeError(self._profile_error)
+            bundle = lock.bundle_dir()
+            if not bundle.exists():
+                self._profile_error = f"缺少 Ametrine dsh bundle：{bundle}"
+                raise RuntimeError(self._profile_error)
+            for profile in (lock.profile_active(), lock.profile_dev()):
+                pdir = lock.profile_dir(profile)
+                if not (pdir / "package.json").exists():
+                    code, _out, err = await self._run_dsh(
+                        "--profile", profile, "--from-default-profile", "sdk-preset", "--dump-config"
+                    )
+                    if code != 0:
+                        self._profile_error = f"初始化 profile {profile} 失败：{err[-300:]}"
+                        raise RuntimeError(self._profile_error)
+                manifest_path = pdir / "package.json"
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                deps = manifest.get("dependencies") or {}
+                if lock.bundle_name() not in deps:
+                    code, out, err = await self._run_dsh(
+                        "plugin", "--profile", profile, "add", str(bundle)
+                    )
+                    if code != 0:
+                        self._profile_error = (
+                            f"向 profile {profile} 安装 {lock.bundle_name()} 失败：{(err or out)[-300:]}"
+                        )
+                        raise RuntimeError(self._profile_error)
+            # 为 Creator 会话写好固定工作区里的插件指南（启动时幂等）
+            self._profiles_ready = True
+            self._profile_error = None
+
+    async def status(self) -> dict:
+        binary = lock.runtime_bin()
+        installed_version = None
+        pkg = binary.parent.parent / "@deepseek-ai" / "dsh" / "package.json"
+        try:
+            installed_version = json.loads(pkg.read_text(encoding="utf-8")).get("version")
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            llm = bindings.current("llm")
+        except KeyError:
+            llm = ""
+        profiles = {}
+        for key, name in (("active", lock.profile_active()), ("dev", lock.profile_dev())):
+            pdir = lock.profile_dir(name)
+            manifest_path = pdir / "package.json"
+            has_bundle = False
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                has_bundle = lock.bundle_name() in (manifest.get("dependencies") or {})
+            except Exception:  # noqa: BLE001
+                pass
+            profiles[key] = {
+                "name": name,
+                "initialized": manifest_path.exists(),
+                "bundle_installed": has_bundle,
+            }
+        return {
+            "ready": bool(binary.exists() and self._profiles_ready and self._profile_error is None),
+            "version": lock.version(),
+            "installed_version": installed_version,
+            "runtime": str(binary),
+            "runtime_present": binary.exists(),
+            "home": str(lock.home()),
+            "profiles": profiles,
+            "profiles_ready": self._profiles_ready,
+            "profile_error": self._profile_error,
+            "llm_bound": bool(llm),
+            "llm_model": llm,
+            "gateway": lock.gateway_base(),
+            "active_runtimes": sorted(self._entries.keys()),
+            "bundle_dir": str(lock.bundle_dir()),
+        }
+
+    # ── overlay ─────────────────────────────────────────────────────────
+
+    def _overlay_path(self, name: str) -> Path:
+        path = lock.runtimes_root() / name
+        path.mkdir(parents=True, exist_ok=True)
+        return path / "overlay.yml"
+
+    def _write_overlay(self, path: Path, *, kind: str, control: bool) -> None:
+        lines = [
+            "- insert:",
+            "    - id: llm-pi-ai-ametrine",
+            "      name: '@deepseek-ai/dsh-llm-pi-ai/provider'",
+            "      config:",
+            "        provider: ametrine",
+            "        displayName: Ametrine Build",
+            "        apiKeyEnv: AMETRINE_BUILD_TOKEN",
+            "        api: openai-completions",
+            f"        baseURL: {json.dumps(lock.gateway_base())}",
+            "        models:",
+            "          - id: ametrine-build",
+            "            name: Ametrine Build",
+            "            contextWindow: 131072",
+            "            maxTokens: 8192",
+            "            reasoning: true",
+        ]
+        if kind == "creator":
+            lines += [
+                "- id: agent-preset-registry",
+                "  config:",
+                "    default: cordis",
+            ]
+            try:
+                indexes = json.loads(lock.market_file().read_text(encoding="utf-8")).get("indexes") or []
+            except Exception:  # noqa: BLE001
+                indexes = []
+            lines += [
+                "- insert:",
+                "    - id: plugin-market",
+                "      name: '@deepseek-ai/dsh-plugin-market'",
+                "      config:",
+                f"        indexes: {json.dumps(indexes)}",
+            ]
+        else:
+            lines += [
+                "- id: agent-preset-registry",
+                "  config:",
+                "    default: standard",
+            ]
+        if not control:
+            lines += ["- id: ametrine-control", "  disabled: true"]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def _session_overlay(self, session_id: str, kind: str) -> Path:
+        path = self._overlay_path(f"session-{session_id}")
+        self._write_overlay(path, kind=kind, control=False)
+        return path
+
+    def control_overlay(self, profile_key: str) -> Path:
+        path = self._overlay_path(f"control-{profile_key}")
+        self._write_overlay(path, kind="creator", control=True)
+        return path
+
+    def _runtime_env(self, grant: GatewayGrant, control_info: Path | None, control_token: str | None) -> dict[str, str]:
+        env = os.environ.copy()
+        env["DSH_HOME"] = str(lock.home())
+        env["AMETRINE_BUILD_TOKEN"] = grant.token
+        env["AMETRINE_GATEWAY_URL"] = lock.gateway_base()
+        origin = lock.gateway_base()
+        if origin.endswith("/api/build/gateway/v1"):
+            origin = origin[: -len("/api/build/gateway/v1")]
+        env["AMETRINE_CONTEXT_URL"] = origin + "/api/build/context"
+        if control_info is not None and control_token is not None:
+            env["AMETRINE_CONTROL_INFO"] = str(control_info)
+            env["AMETRINE_CONTROL_TOKEN"] = control_token
+        else:
+            env["AMETRINE_CONTROL_INFO"] = ""
+            env["AMETRINE_CONTROL_TOKEN"] = ""
+        env.setdefault("PATH", os.environ.get("PATH", ""))
+        return env
+
+    # ── 会话 turn ───────────────────────────────────────────────────────
+
+    async def start_turn(self, user: User, session_id: str, prompt: str) -> dict:
+        if self._closed:
+            raise RuntimeError("构建引擎正在关闭")
+        await self.ensure_profiles()
+        sid = str(_session_uuid(session_id))
+        async with self._lock:
+            live = self._entries.get(sid)
+            if live is not None and live.runtime.proc is not None and live.runtime.proc.returncode is None:
+                if live.run_id is not None:
+                    raise RuntimeError("该构建会话正在运行，请先等待或取消当前任务")
+
+        async with async_session() as db:
+            service = BuildService(db)
+            session = await service.get_session(user, sid)
+            run = await service.begin_run(session, prompt)
+            run_id = run.id
+            workspace_row = await db.get(BuildWorkspace, session.workspace_id)
+            if workspace_row is None:
+                raise RuntimeError("构建工作区不存在")
+            workspace_path = Path(workspace_row.path)
+            kind = session.kind
+            previously_started = bool((session.meta or {}).get("dsh_started"))
+
+        entry = self._entries.get(sid)
+        if entry is not None and entry.runtime.proc is not None and entry.runtime.proc.returncode is None:
+            # 复用已存在的 runtime：同进程内继续同一个 dsh 会话，省掉重启与 resume。
+            if entry.idle_task is not None and not entry.idle_task.done():
+                entry.idle_task.cancel()
+            entry.run_id = run_id
+            entry.prompt = prompt
+            try:
+                await entry.runtime.prompt(sid, prompt)
+            except Exception as exc:  # noqa: BLE001
+                self._entries.pop(sid, None)
+                await entry.runtime.kill()
+                async with async_session() as db2:
+                    await BuildService(db2).finish_run(run_id, status="failed", error=reason_of(exc))
+                    async with self._event_lock:
+                        await BuildService(db2).append_event(
+                            UUID(sid), run_id, "ametrine/error", {"message": reason_of(exc)}
+                        )
+                raise RuntimeError(f"发送构建提示失败：{exc}") from exc
+            entry.monitor_task = asyncio.create_task(self._monitor_turn(entry))
+            return {"run_id": str(run_id), "session_id": sid}
+
+        if entry is not None:
+            self._entries.pop(sid, None)
+            await entry.runtime.kill()
+
+        profile = lock.profile_dev() if kind == "creator" else lock.profile_active()
+        grant = issue_grant(user_id=user.id, tenant_id=user.tenant_id, session_id=sid)
+        overlay = self._session_overlay(sid, kind)
+        control_token = secrets.token_urlsafe(24)
+        control_info = lock.runtimes_root() / f"session-{sid}" / "control.json"
+
+        async def on_notification(msg: dict) -> None:
+            await self._handle_notification(sid, msg)
+
+        async def on_server_request(msg: dict) -> Any:
+            return await self._handle_server_request(sid, msg)
+
+        runtime = DshRuntime(
+            profile=profile,
+            overlay=overlay,
+            workspace=workspace_path,
+            env=self._runtime_env(grant, control_info, control_token),
+            grant=grant,
+            on_notification=on_notification,
+            on_server_request=on_server_request,
+            label=f"session-{sid[:8]}",
+        )
+        entry = RuntimeEntry(
+            session_id=sid,
+            user_id=user.id,
+            tenant_id=user.tenant_id,
+            workspace=workspace_path,
+            profile=profile,
+            kind=kind,
+            runtime=runtime,
+            run_id=run_id,
+            prompt=prompt,
+        )
+        self._entries[sid] = entry
+        try:
+            await runtime.start()
+            await runtime.initialize()
+            if previously_started:
+                try:
+                    await runtime.resume(sid)
+                except Exception as exc:  # noqa: BLE001
+                    config_logger.warning("dsh resume failed for %s: %s", sid, exc)
+            await runtime.prompt(sid, prompt)
+            async with async_session() as db:
+                session = await db.get(BuildSession, UUID(sid))
+                if session is not None:
+                    session.meta = {**(session.meta or {}), "dsh_started": True}
+                    await db.commit()
+        except Exception as exc:  # noqa: BLE001
+            self._entries.pop(sid, None)
+            await runtime.kill()
+            async with async_session() as db2:
+                await BuildService(db2).finish_run(run_id, status="failed", error=reason_of(exc))
+                async with self._event_lock:
+                    await BuildService(db2).append_event(
+                        UUID(sid), run_id, "ametrine/error", {"message": reason_of(exc)}
+                    )
+            raise RuntimeError(f"启动构建运行失败：{exc}") from exc
+
+        entry.monitor_task = asyncio.create_task(self._monitor_turn(entry))
+        return {"run_id": str(run_id), "session_id": sid}
+
+    async def _monitor_turn(self, entry: RuntimeEntry) -> None:
+        sid = entry.session_id
+        run_id = entry.run_id
+        assert run_id is not None
+        try:
+            await entry.runtime.wait_idle(sid, timeout=3600.0)
+            async with async_session() as db:
+                session = await db.get(BuildSession, UUID(sid))
+                user = await db.get(User, entry.user_id)
+                created = []
+                if session is not None and user is not None:
+                    created = await BuildService(db).sync_artifacts(session, user)
+                await BuildService(db).finish_run(run_id, status="done")
+            if user is not None:
+                await activity.record(
+                    user=user,
+                    kind="build",
+                    summary=entry.prompt,
+                    session_id=sid,
+                    ref_id=str(run_id),
+                    payload={
+                        "action": "turn",
+                        "kind": entry.kind,
+                        "artifacts": len(created),
+                        "profile": entry.profile,
+                    },
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            config_logger.warning("build turn failed for %s: %s", sid, exc)
+            async with async_session() as db:
+                await BuildService(db).finish_run(run_id, status="failed", error=reason_of(exc))
+                # 进程/模型失败时挂在等待里的审批或提问不能永远 pending；否则界面会
+                # 一直显示一个已经没有人等的按钮。
+                await BuildService(db).cancel_interactions(UUID(sid))
+                try:
+                    async with self._event_lock:
+                        await BuildService(db).append_event(
+                            UUID(sid), run_id, "ametrine/error", {"message": reason_of(exc)}
+                        )
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            entry.run_id = None
+            # 空闲一段时间后释放 runtime 进程；下次提示会自动 resume。
+            entry.idle_task = asyncio.create_task(self._reap_idle(entry))
+
+    async def _reap_idle(self, entry: RuntimeEntry) -> None:
+        try:
+            await asyncio.sleep(600)
+        except asyncio.CancelledError:
+            return
+        async with self._lock:
+            if entry.run_id is not None or self._entries.get(entry.session_id) is not entry:
+                return
+            self._entries.pop(entry.session_id, None)
+        await entry.runtime.close()
+
+    async def _handle_notification(self, session_id: str, msg: dict) -> None:
+        method = msg.get("method")
+        params = msg.get("params") or {}
+        entry = self._entries.get(session_id)
+        run_id = entry.run_id if entry else None
+        if method == "session.event":
+            event = params.get("event") or {}
+            event_type = str(event.get("type") or "")
+            data = event.get("data") if isinstance(event.get("data"), dict) else {}
+            if event_type not in KEEP_EVENTS:
+                return
+            if event_type == "user/message":
+                text = _user_message_text(data)
+                if not text or text.lstrip().startswith("<system-reminder>"):
+                    return
+                data = {"text": text}
+            if event_type == "assistant/message":
+                data = _assistant_payload(data)
+            async with self._event_lock:
+                async with async_session() as db:
+                    await BuildService(db).append_event(UUID(session_id), run_id, event_type, {"data": data})
+        elif method == "session.status":
+            status = params.get("status")
+            async with self._event_lock:
+                async with async_session() as db:
+                    await BuildService(db).append_event(
+                        UUID(session_id), run_id, "status", {"status": status}
+                    )
+
+    async def _handle_server_request(self, session_id: str, msg: dict) -> Any:
+        method = msg.get("method")
+        params = msg.get("params") or {}
+        request_id = str(msg.get("id"))
+        entry = self._entries.get(session_id)
+        run_id = entry.run_id if entry else None
+        if method == "approval/request":
+            kind = "approval"
+            payload = {
+                "toolName": params.get("toolName"),
+                "sessionId": params.get("sessionId"),
+                "raw": params,
+            }
+        elif method == "user-question/ask":
+            kind = "question"
+            payload = {"questions": params.get("questions") or [], "raw": params}
+        else:
+            raise RuntimeError(f"不支持的 server request: {method}")
+
+        async with async_session() as db:
+            interaction = await BuildService(db).create_interaction(
+                UUID(session_id), run_id, kind=kind, request_id=request_id, payload=payload
+            )
+        async with self._event_lock:
+            async with async_session() as db:
+                await BuildService(db).append_event(
+                    UUID(session_id),
+                    run_id,
+                    "interaction/request",
+                    {
+                        "data": {
+                            "interaction_id": str(interaction.id),
+                            "kind": kind,
+                            "request_id": request_id,
+                            "payload": payload,
+                        }
+                    },
+                )
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future = loop.create_future()
+        key = (session_id, request_id)
+        self._interactions[key] = future
+        try:
+            response = await asyncio.wait_for(future, timeout=1800)
+            return _interaction_result(kind, response)
+        except asyncio.TimeoutError:
+            async with async_session() as db:
+                row = await db.get(type(interaction), interaction.id)
+                if row is not None and row.status == "pending":
+                    await BuildService(db).answer_interaction(row, {"timeout": True})
+            return {"outcome": "cancelled"} if kind == "approval" else {"cancelled": True}
+        except asyncio.CancelledError:
+            raise
+        finally:
+            self._interactions.pop(key, None)
+
+    async def respond_interaction(self, user: User, session_id: str, interaction_id: str, response: dict) -> dict:
+        async with async_session() as db:
+            service = BuildService(db)
+            session, row = await service.get_interaction(user, session_id, interaction_id)
+            if row.status != "pending":
+                raise RuntimeError("该审批/提问已经处理过")
+            key = (str(session.id), row.request_id)
+            future = self._interactions.get(key)
+            if future is None or future.done():
+                raise RuntimeError("对应的构建运行已不在等待这个请求（可能已取消或退出）")
+            if row.kind == "approval":
+                outcome = response.get("outcome")
+                if outcome not in ("allowed-once", "rejected", "cancelled"):
+                    raise ValueError("审批结果只能是 allowed-once / rejected / cancelled")
+                normalized = {"outcome": outcome}
+            else:
+                if response.get("cancelled") is True:
+                    normalized = {"cancelled": True}
+                else:
+                    answers = response.get("answers")
+                    if not isinstance(answers, list):
+                        raise ValueError("提问回答需要 answers 数组")
+                    normalized = {"answers": answers}
+            await service.answer_interaction(row, normalized)
+            async with self._event_lock:
+                await service.append_event(
+                    session.id,
+                    row.run_id,
+                    "interaction/answered",
+                    {
+                        "data": {
+                            "interaction_id": str(row.id),
+                            "kind": row.kind,
+                            "response": normalized,
+                        }
+                    },
+                )
+        future.set_result(normalized)
+        return {"ok": True, "response": normalized}
+
+    async def cancel_session(self, user: User, session_id: str) -> dict:
+        sid = str(_session_uuid(session_id))
+        async with self._lock:
+            entry = self._entries.pop(sid, None)
+        if entry is None:
+            async with async_session() as db:
+                session = await BuildService(db).get_session(user, sid)
+                if session.status == "idle":
+                    return {"ok": True, "cancelled": False}
+            return {"ok": True, "cancelled": False}
+        if entry.idle_task is not None and not entry.idle_task.done():
+            entry.idle_task.cancel()
+        if entry.monitor_task is not None and not entry.monitor_task.done():
+            entry.monitor_task.cancel()
+        run_id = entry.run_id
+        # 让等待中的审批/提问 futures 立刻失败，避免挂起的 handler 任务
+        for key in [k for k in self._interactions if k[0] == sid]:
+            fut = self._interactions.pop(key)
+            if not fut.done():
+                fut.cancel()
+        await entry.runtime.kill()
+        async with async_session() as db:
+            service = BuildService(db)
+            await service.cancel_interactions(UUID(sid))
+            if run_id is not None:
+                await service.finish_run(run_id, status="cancelled", error="用户取消")
+            async with self._event_lock:
+                await service.append_event(UUID(sid), run_id, "ametrine/cancelled", {"data": {}})
+        await activity.record(
+            user=user,
+            kind="build",
+            summary=entry.prompt or "取消构建",
+            session_id=sid,
+            payload={"action": "cancelled", "run_id": str(run_id) if run_id else None},
+        )
+        return {"ok": True, "cancelled": True}
+
+    async def stop_profile_sessions(self, profile: str) -> int:
+        """插件/profile 变更前停掉该 profile 的会话进程；下次提示会自动 resume。"""
+        entries = [e for e in self._entries.values() if e.profile == profile]
+        for entry in entries:
+            self._entries.pop(entry.session_id, None)
+            if entry.idle_task is not None and not entry.idle_task.done():
+                entry.idle_task.cancel()
+            if entry.monitor_task is not None and not entry.monitor_task.done():
+                entry.monitor_task.cancel()
+            await entry.runtime.kill()
+        return len(entries)
+
+    async def close(self) -> None:
+        self._closed = True
+        entries = list(self._entries.values())
+        self._entries.clear()
+        for entry in entries:
+            if entry.idle_task is not None and not entry.idle_task.done():
+                entry.idle_task.cancel()
+            if entry.monitor_task is not None and not entry.monitor_task.done():
+                entry.monitor_task.cancel()
+            await entry.runtime.kill()
+
+
+def _interaction_result(kind: str, response: dict) -> dict:
+    if kind == "approval":
+        outcome = response.get("outcome")
+        return {"outcome": outcome if outcome in ("allowed-once", "rejected", "cancelled") else "rejected"}
+    if response.get("cancelled") is True:
+        return {"cancelled": True}
+    return {"answers": response.get("answers") or []}
+
+
+def _user_message_text(data: dict) -> str:
+    content = data.get("content") if isinstance(data, dict) else None
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            str(block.get("text") or "")
+            for block in content
+            if isinstance(block, dict) and block.get("type") == "text"
+        )
+    return ""
+
+
+def _assistant_payload(data: dict) -> dict:
+    message = data.get("message") if isinstance(data, dict) else None
+    text = ""
+    reasoning = ""
+    if isinstance(message, dict):
+        for block in message.get("content") or []:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "text":
+                text += str(block.get("text") or "")
+            elif block.get("type") in ("reasoning", "thinking"):
+                reasoning += str(block.get("text") or block.get("thinking") or "")
+    return {"text": text, "reasoning": reasoning, "message": message or {}}
+
+
+_supervisor: EngineSupervisor | None = None
+
+
+def get_supervisor() -> EngineSupervisor:
+    global _supervisor
+    if _supervisor is None:
+        _supervisor = EngineSupervisor()
+    return _supervisor

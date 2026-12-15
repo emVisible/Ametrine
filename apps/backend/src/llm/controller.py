@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+from src.activity import service as activity
 from src.client import TaskType, get_redis
 from src.config import max_model_len
 from src.inference import usage as inference_usage
@@ -32,6 +33,49 @@ route_llm = APIRouter(prefix="/llm", tags=[ControllerTag.llm])
 
 def ref_key(user_id: int, session_id: str) -> str:
     return f"chat_ref:{user_id}:{session_id}"
+
+
+async def _activity_stream(
+    stream,
+    *,
+    user,
+    mode: str,
+    prompt: str,
+    conversation_id: str | None,
+    references: list | None = None,
+    extra: dict | None = None,
+):
+    """把生成流原样透传，同时把这一轮活动记到活动脊。
+
+    活动记录放在 finally：客户端断开也要留下「发生过这次生成」，
+    正文不落活动表，只留提示词摘要与引用数量。
+    """
+    text: list[str] = []
+    failed = False
+    try:
+        async for item in stream:
+            try:
+                parsed = loads(item.strip())
+                if isinstance(parsed, str):
+                    text.append(parsed)
+                elif isinstance(parsed, dict):
+                    if parsed.get("type") == "text":
+                        text.append(str(parsed.get("content") or ""))
+                    elif parsed.get("type") == "error":
+                        failed = True
+            except Exception:  # noqa: BLE001 非 JSON 行照旧透传，不参与摘要
+                pass
+            yield item
+    finally:
+        await activity.record_chat(
+            user=user,
+            mode=mode,
+            prompt=prompt,
+            conversation_id=conversation_id,
+            references=references or [],
+            status="failed" if failed else "done",
+            extra=extra,
+        )
 
 
 async def _with_usage_scope(stream, *, user_id: int, conversation_id: str | None = None):
@@ -86,8 +130,14 @@ async def chat(
         guard.close()
         raise
     return StreamingResponse(
-        content=_with_usage_scope(
-            guard.stream(service.stream_by_token(res)), user_id=current_user.id
+        content=_activity_stream(
+            _with_usage_scope(
+                guard.stream(service.stream_by_token(res)), user_id=current_user.id
+            ),
+            user=current_user,
+            mode="llm",
+            prompt=prompt,
+            conversation_id=dto.session_id,
         ),
         media_type="text/event-stream",
         status_code=200,
@@ -225,10 +275,18 @@ async def search(
         guard.close()
         raise
     response = StreamingResponse(
-        content=_with_usage_scope(
-            guard.stream(service.stream_by_token(res)),
-            user_id=current_user.id,
-            conversation_id=session_id,
+        content=_activity_stream(
+            _with_usage_scope(
+                guard.stream(service.stream_by_token(res)),
+                user_id=current_user.id,
+                conversation_id=session_id,
+            ),
+            user=current_user,
+            mode="rag",
+            prompt=raw_prompt,
+            conversation_id=dto.session_id,
+            references=references,
+            extra={"retrieval_session": session_id, "sources": len(sources)},
         ),
         media_type="text/event-stream",
         status_code=200,

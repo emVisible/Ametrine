@@ -2,9 +2,11 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { personalAPI } from "../api/personal";
+import { activityAPI, type ActivityItem } from "../api/activity";
 import { useCurrentUser } from "../hooks/useAuth";
 import { useToast } from "../hooks/useToast";
 import { useI18n } from "../i18n/context";
+import type { MsgKey } from "../i18n";
 import {
   EmptyState,
   ErrorState,
@@ -134,6 +136,47 @@ function Stat({ label, value }: { label: string; value: number }) {
       <p className="text-[11px] text-ink-subtle">{label}</p>
       <p className="mt-0.5 text-[--text-xl] font-semibold text-ink tnum">{value}</p>
     </div>
+  );
+}
+
+function activityKindLabel(kind: string, t: (key: MsgKey) => string): string {
+  const key =
+    kind === "chat"
+      ? "activity.chat"
+      : kind === "retrieval"
+        ? "activity.retrieval"
+        : kind === "build"
+          ? "activity.build"
+          : kind === "artifact"
+            ? "activity.artifact"
+            : kind === "plugin"
+              ? "activity.plugin"
+              : "activity.today";
+  return t(key as MsgKey);
+}
+
+function ActivityRow({ item }: { item: ActivityItem }) {
+  const { t } = useI18n();
+  const target = item.session_id
+    ? `/build/${item.session_id}`
+    : item.conversation_id
+      ? `/chat/${item.conversation_id}`
+      : null;
+  const time = item.occurred_at
+    ? new Date(item.occurred_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : "";
+  return (
+    <li className="flex items-start gap-2 text-[11px]">
+      <span className="mt-0.5 w-14 shrink-0 text-ink-subtle">{time}</span>
+      <span className="w-16 shrink-0 text-ink-subtle">{activityKindLabel(item.kind, t)}</span>
+      {target ? (
+        <Link to={target} className="min-w-0 flex-1 truncate text-ink hover:text-accent-ink hover:underline">
+          {item.summary}
+        </Link>
+      ) : (
+        <span className="min-w-0 flex-1 truncate text-ink">{item.summary}</span>
+      )}
+    </li>
   );
 }
 
@@ -316,6 +359,12 @@ export default function PersonalPage() {
     queryFn: personalAPI.decisions,
     enabled: personal,
   });
+  const today = useQuery({
+    queryKey: ["activity", "today"],
+    queryFn: activityAPI.today,
+    enabled: personal,
+    refetchInterval: 60_000,
+  });
 
   if (!personal) {
     return (
@@ -377,6 +426,33 @@ export default function PersonalPage() {
             <Stat label={t("personal.labile")} value={memory.data?.counts.labile ?? 0} />
             <Stat label={t("personal.stable")} value={memory.data?.counts.stable ?? 0} />
             <Stat label={t("personal.barred")} value={memory.data?.counts.barred ?? 0} />
+          </div>
+
+          <div className="mt-4">
+            <Panel title={t("activity.today")} description={t("activity.todayDesc")}>
+              {today.isLoading ? (
+                <Loading />
+              ) : today.isError ? (
+                <ErrorState error={today.error} onRetry={() => today.refetch()} />
+              ) : (today.data?.items.length ?? 0) === 0 ? (
+                <EmptyState title={t("activity.empty")} />
+              ) : (
+                <div className="px-4 py-3">
+                  <div className="flex flex-wrap gap-2 border-b border-line-subtle pb-2">
+                    {Object.entries(today.data?.counts ?? {}).map(([kind, count]) => (
+                      <StatusBadge key={kind} tone="neutral">
+                        {activityKindLabel(kind, t)} · {count}
+                      </StatusBadge>
+                    ))}
+                  </div>
+                  <ul className="mt-2 space-y-1.5">
+                    {today.data?.items.slice(0, 12).map((item) => (
+                      <ActivityRow key={item.id} item={item} />
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </Panel>
           </div>
 
           <div className="mt-4">

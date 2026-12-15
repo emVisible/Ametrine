@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { conversationAPI } from "../api/converstion";
-import { streamChat } from "../api/chat";
+import { streamUnifiedChat } from "../api/chat";
 import {
   Composer,
   EmptyState,
@@ -102,23 +102,17 @@ export default function ChatPage() {
       } else {
         history = useSessionStore.getState().beginTurn(id, prompt);
         setInput("");
-        conversationAPI.addMessage(id, "user", prompt).catch(() => {});
       }
       clearError();
 
       // 故意不 await：await 会把这轮流的生命周期绑回组件的渲染时机上，
       // 卸载时的清理就会打断它。
-      void streamChat(
-        { prompt, chat_history: history, session_id: id },
+      void streamUnifiedChat(
+        { message: prompt, chat_history: history, conversation_id: id },
         (token) => useSessionStore.getState().appendToken(id, token),
         () => {
-          const last = useSessionStore
-            .getState()
-            .sessions.find((s) => s.id === id)
-            ?.messages.at(-1);
-          if (last?.role === "assistant" && last.content) {
-            conversationAPI.addMessage(id, "assistant", last.content).catch(() => {});
-          }
+          // 服务端在 /api/chat 里已经持久化了 user/assistant 消息；
+          // 前端再 addMessage 一次会变成两份历史。
           endStream(id);
         },
         (err) => {

@@ -1,0 +1,509 @@
+"""Ametrine Build 的本地 OpenAI 兼容网关。
+
+dsh 只看到 `http://127.0.0.1:<port>/api/build/gateway/v1` 与一个短期 token；
+真正的 Provider 地址、密钥、OpenCode Go 请求头与用量归属都留在 Ametrine 进程内。
+
+这里故意不套 `OpenAICompatBackend.chat`：它只保留少量生成参数，会把 dsh 必需的
+`tools` / `tool_choice` / `response_format` 丢掉。转发层直接复制白名单字段，
+并复用 providers 的出站连接/请求头规则和 usage 台账。
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any, Optional
+
+import anyio
+import httpx
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from src.client import async_session
+from src.inference import auth as inference_auth
+from src.inference import bindings, crypto, providers
+from src.inference import usage as inference_usage
+from src.inference.backends import base as provider_base
+from src.middleware.logger import config_logger
+from src.models import User
+
+route_gateway = APIRouter(prefix="/build/gateway/v1")
+
+
+@dataclass(frozen=True)
+class GatewayGrant:
+    token: str
+    user_id: int
+    tenant_id: Optional[int]
+    session_id: Optional[str]
+
+
+_GRANTS: dict[str, GatewayGrant] = {}
+_GRANTS_LOCK = threading.Lock()
+
+
+def issue_grant(
+    *, user_id: int, tenant_id: Optional[int] = None, session_id: Optional[str] = None
+) -> GatewayGrant:
+    grant = GatewayGrant(
+        token="ametrine-build-" + secrets.token_urlsafe(32),
+        user_id=int(user_id),
+        tenant_id=tenant_id,
+        session_id=session_id,
+    )
+    with _GRANTS_LOCK:
+        _GRANTS[grant.token] = grant
+    return grant
+
+
+def revoke_grant(token: str | None) -> None:
+    if not token:
+        return
+    with _GRANTS_LOCK:
+        _GRANTS.pop(token, None)
+
+
+def grant_for(token: str | None) -> GatewayGrant | None:
+    if not token:
+        return None
+    with _GRANTS_LOCK:
+        return _GRANTS.get(token)
+
+
+def _bearer(request: Request) -> str | None:
+    raw = request.headers.get("authorization") or ""
+    if raw.lower().startswith("bearer "):
+        return raw[7:].strip() or None
+    return request.headers.get("x-ametrine-build-token")
+
+
+def _openai_error(status: int, message: str, *, kind: str = "invalid_request_error") -> JSONResponse:
+    return JSONResponse(
+        status_code=status,
+        content={"error": {"message": message, "type": kind, "code": None}},
+    )
+
+
+async def _upstream_headers(spec: bindings.BindingSpec, grant: GatewayGrant) -> tuple[str, dict[str, str]]:
+    base = providers.default_base_url_for(spec.provider_kind, spec.base_url or "")
+    base = (base or "").strip().rstrip("/")
+    if not base:
+        raise provider_base.ProviderUnavailable(
+            f"Provider「{spec.provider_name}」没有配置 base_url"
+        )
+    headers: dict[str, str] = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "User-Agent": providers.app_user_agent(),
+    }
+    if spec.provider_kind == providers.XINFERENCE:
+        token = await anyio.to_thread.run_sync(inference_auth.bearer)
+        headers["Authorization"] = f"Bearer {token}"
+    else:
+        if spec.credential_ciphertext is not None and spec.provider_id is not None:
+            key = crypto.decrypt(
+                spec.credential_ciphertext,
+                spec.credential_nonce,  # type: ignore[arg-type]
+                aad=crypto.aad_for(spec.provider_id),
+            )
+            headers["Authorization"] = f"Bearer {key}"
+        for key, value in dict((spec.extra or {}).get("headers") or {}).items():
+            if isinstance(key, str) and isinstance(value, str) and key.lower() != "authorization":
+                headers[key] = value
+        if providers.is_opencode_go_target(spec.provider_kind, spec.base_url or ""):
+            headers.setdefault("User-Agent", providers.app_user_agent())
+            headers[providers.OPENCODE_GO_SESSION_HEADER] = (
+                grant.session_id or f"ametrine-build-{grant.user_id}"
+            )
+    return base, headers
+
+
+async def _assert_user(user_id: int) -> User | None:
+    async with async_session() as session:
+        return await session.get(User, user_id)
+
+
+# dsh / pi-ai 会发这些字段；不在白名单里的（stream_options 之外）一律不透传，
+# 避免把客户端自造的字段原样打到上游。
+_FORWARD_FIELDS = (
+    "messages",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+    "temperature",
+    "top_p",
+    "max_tokens",
+    "max_completion_tokens",
+    "stop",
+    "presence_penalty",
+    "frequency_penalty",
+    "seed",
+    "response_format",
+    "reasoning_effort",
+    "stream",
+    "stream_options",
+    "user",
+)
+
+
+def _text_of(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict):
+                if isinstance(part.get("text"), str):
+                    parts.append(part["text"])
+                elif part.get("type") == "input_text" and isinstance(part.get("text"), str):
+                    parts.append(part["text"])
+        return "\n".join(parts)
+    if content is None:
+        return ""
+    return json.dumps(content, ensure_ascii=False)
+
+
+def _normalize_messages(messages: list) -> list:
+    """把 dsh/pi-ai 的通用消息形状收成 OpenAI 兼容上游能接受的形状。
+
+    实测 OpenCode Go 会拒绝 `content: null` 的 assistant 工具调用消息
+    （Responses 风格校验：input/7/output 必须是 string/array/schema）。
+    A 端只在这里做无损的文字归一；带图片的多段内容保持数组并补 type。
+    """
+    out: list = []
+    for raw in messages:
+        if not isinstance(raw, dict):
+            continue
+        msg = dict(raw)
+        role = msg.get("role")
+        content = msg.get("content")
+        if role == "assistant" and msg.get("tool_calls") is not None and not content:
+            msg["content"] = ""
+        elif role in ("tool", "function"):
+            msg["content"] = _text_of(content)
+        elif isinstance(content, list):
+            normalized = []
+            typed = True
+            for part in content:
+                if not isinstance(part, dict):
+                    typed = False
+                    break
+                piece = dict(part)
+                if "type" not in piece:
+                    piece["type"] = "text"
+                    typed = True
+                normalized.append(piece)
+            msg["content"] = normalized if typed and any(p.get("type") != "text" for p in normalized) else _text_of(content)
+        out.append(msg)
+    return out
+
+
+def _flatten_tool_history(messages: list) -> list:
+    """把原生工具调用历史改写成纯文本，供无法回放工具调用的上游使用。
+
+    实测 OpenCode Go 的 Chat Completions 在历史里出现 assistant.tool_calls 后，
+    下一次请求会被上游以 `input/N/output must be string` 拒绝（工具结果有没有都失败）；
+    `reasoning_details` 也会因缺少 provider_metadata 被拒。
+    这里做的是有损但可继续的降级：工具调用与结果变成普通文字，当前轮仍可继续对话。
+    """
+    names: dict[str, str] = {}
+    out: list = []
+    for raw in messages:
+        if not isinstance(raw, dict):
+            continue
+        msg = dict(raw)
+        role = msg.get("role")
+        msg.pop("reasoning_details", None)
+        msg.pop("provider_metadata", None)
+        if role == "assistant":
+            calls = msg.get("tool_calls") or []
+            if calls:
+                lines = [_text_of(msg.get("content"))]
+                for call in calls:
+                    if not isinstance(call, dict):
+                        continue
+                    fn = call.get("function") or {}
+                    name = str(fn.get("name") or "tool")
+                    if call.get("id"):
+                        names[str(call["id"])] = name
+                    lines.append(f"[tool call {name}] {fn.get('arguments') or '{}'}")
+                msg["content"] = "\n".join(line for line in lines if line)
+                msg.pop("tool_calls", None)
+            if msg.get("content") is None:
+                msg["content"] = ""
+        elif role in ("tool", "function"):
+            name = names.get(str(msg.get("tool_call_id") or "")) or msg.get("name") or "tool"
+            text = _text_of(msg.get("content"))
+            out.append(
+                {
+                    "role": "user",
+                    "content": f"[tool result {name}]\n{text[:20000]}",
+                }
+            )
+            continue
+        out.append(msg)
+    return out
+
+
+def _upstream_payload(body: dict, spec: bindings.BindingSpec) -> dict:
+    payload = {k: body[k] for k in _FORWARD_FIELDS if k in body}
+    messages = _normalize_messages(body.get("messages") or [])
+    if providers.is_opencode_go_target(spec.provider_kind, spec.base_url or ""):
+        messages = _normalize_messages(_flatten_tool_history(messages))
+    payload["messages"] = messages
+    payload["model"] = spec.model
+    payload.setdefault("stream", False)
+    if payload.get("stream"):
+        payload.setdefault("stream_options", {"include_usage": True})
+    return payload
+
+
+def _client(url: str) -> httpx.AsyncClient:
+    proxy = providers.proxy_for_url(url)
+    timeout = httpx.Timeout(connect=10.0, read=600.0, write=30.0, pool=10.0)
+    if proxy:
+        return httpx.AsyncClient(timeout=timeout, proxy=proxy, trust_env=False)
+    return httpx.AsyncClient(timeout=timeout, trust_env=False)
+
+
+def _usage_record(
+    spec: bindings.BindingSpec,
+    raw_usage: Any,
+    t0: float,
+    *,
+    status: str = "ok",
+    error_class: str | None = None,
+    http_status: int | None = None,
+) -> None:
+    inference_usage.record(
+        role="llm",
+        model=spec.model,
+        provider_kind=spec.provider_kind,
+        provider_id=spec.provider_id,
+        raw_usage=raw_usage,
+        latency_ms=int((time.monotonic() - t0) * 1000),
+        status=status,
+        error_class=error_class,
+        http_status=http_status,
+    )
+
+
+@route_gateway.get("/models")
+async def models(request: Request):
+    grant = grant_for(_bearer(request))
+    if grant is None:
+        return _openai_error(401, "Build gateway token 无效", kind="authentication_error")
+    return {
+        "object": "list",
+        "data": [
+            {
+                "id": "ametrine-build",
+                "object": "model",
+                "owned_by": "ametrine",
+            }
+        ],
+    }
+
+
+@route_gateway.post("/chat/completions")
+async def chat_completions(request: Request):
+    grant = grant_for(_bearer(request))
+    if grant is None:
+        return _openai_error(401, "Build gateway token 无效", kind="authentication_error")
+    user = await _assert_user(grant.user_id)
+    if user is None or not user.is_active:
+        return _openai_error(403, "构建账号不可用", kind="permission_error")
+
+    try:
+        body = await request.json()
+    except Exception:
+        return _openai_error(400, "请求体不是合法 JSON")
+    if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
+        return _openai_error(400, "chat/completions 需要 messages 数组")
+
+    spec = bindings.current_spec("llm")
+    if spec is None:
+        return _openai_error(
+            503,
+            "远端模式下角色 llm 尚未绑定模型；到管理台「模型推理」绑定后再试。",
+            kind="service_unavailable",
+        )
+    if not spec.provider_enabled:
+        return _openai_error(
+            503,
+            f"Provider「{spec.provider_name}」已停用，构建无法调用模型。",
+            kind="service_unavailable",
+        )
+
+    try:
+        base, headers = await _upstream_headers(spec, grant)
+    except provider_base.ProviderError as exc:
+        return _openai_error(503, str(exc), kind="service_unavailable")
+    except crypto.CryptoUnavailable as exc:
+        return _openai_error(503, str(exc), kind="service_unavailable")
+
+    url = f"{base}/chat/completions"
+    payload = _upstream_payload(body, spec)
+    stream = bool(payload.get("stream"))
+    t0 = time.monotonic()
+
+    if not stream:
+        try:
+            async with _client(url) as client:
+                response = await client.post(url, headers=headers, json=payload)
+        except Exception as exc:  # noqa: BLE001
+            with inference_usage.scope(
+                user_id=grant.user_id, conversation_id=grant.session_id
+            ):
+                _usage_record(spec, None, t0, status="error", error_class=type(exc).__name__)
+            return _openai_error(503, f"连不上 Provider「{spec.provider_name}」", kind="service_unavailable")
+        try:
+            data = response.json()
+        except Exception:
+            data = None
+        with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
+            _usage_record(
+                spec,
+                (data or {}).get("usage") if isinstance(data, dict) else None,
+                t0,
+                status="ok" if response.status_code < 400 else "error",
+                error_class=None if response.status_code < 400 else f"http_{response.status_code}",
+                http_status=response.status_code,
+            )
+        if response.status_code >= 400:
+            message = _provider_error_message(spec, response.status_code, response.text)
+            return _openai_error(
+                response.status_code if response.status_code in (400, 401, 403, 404, 409, 422, 429) else 502,
+                message,
+                kind="provider_error",
+            )
+        if data is None:
+            return _openai_error(502, "Provider 返回了非 JSON 响应", kind="provider_error")
+        return JSONResponse(status_code=200, content=data)
+
+    # 流式：先建立上游连接，拿到状态码后再决定是否进入 SSE。
+    client = _client(url)
+    try:
+        upstream_request = client.build_request("POST", url, headers=headers, json=payload)
+        response = await client.send(upstream_request, stream=True)
+    except Exception as exc:  # noqa: BLE001
+        await client.aclose()
+        with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
+            _usage_record(spec, None, t0, status="error", error_class=type(exc).__name__)
+        return _openai_error(503, f"连不上 Provider「{spec.provider_name}」", kind="service_unavailable")
+
+    if response.status_code >= 400:
+        try:
+            text = (await response.aread()).decode("utf-8", "replace")
+        finally:
+            await response.aclose()
+            await client.aclose()
+        if response.status_code == 400:
+            config_logger.warning("build gateway upstream 400 shape: %s", _shape(payload.get("messages") or []))
+        with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
+            _usage_record(
+                spec,
+                None,
+                t0,
+                status="error",
+                error_class=f"http_{response.status_code}",
+                http_status=response.status_code,
+            )
+        return _openai_error(
+            response.status_code if response.status_code in (400, 401, 403, 404, 409, 422, 429) else 502,
+            _provider_error_message(spec, response.status_code, text),
+            kind="provider_error",
+        )
+
+    async def passthrough():
+        raw_usage: Any = None
+        failed = False
+        try:
+            with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
+                try:
+                    async for line in response.aiter_lines():
+                        if line.startswith("data: "):
+                            chunk = line[6:].strip()
+                            if chunk and chunk != "[DONE]":
+                                try:
+                                    parsed = json.loads(chunk)
+                                    if isinstance(parsed, dict) and parsed.get("usage"):
+                                        raw_usage = parsed["usage"]
+                                except Exception:  # noqa: BLE001
+                                    pass
+                        yield (line + "\n").encode("utf-8")
+                except Exception as exc:  # noqa: BLE001
+                    failed = True
+                    config_logger.warning("build gateway stream interrupted: %s", exc)
+                    yield (
+                        "data: "
+                        + json.dumps(
+                            {"error": {"message": "构建模型流中断", "type": "provider_error"}},
+                            ensure_ascii=False,
+                        )
+                        + "\n\n"
+                    ).encode("utf-8")
+                finally:
+                    _usage_record(
+                        spec,
+                        raw_usage,
+                        t0,
+                        status="error" if failed else "ok",
+                        error_class="stream_interrupted" if failed else None,
+                    )
+        finally:
+            await response.aclose()
+            await client.aclose()
+
+    return StreamingResponse(
+        passthrough(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+def _shape(messages: list) -> list:
+    out = []
+    for i, msg in enumerate(messages):
+        if not isinstance(msg, dict):
+            out.append({"i": i, "type": type(msg).__name__})
+            continue
+        content = msg.get("content")
+        out.append(
+            {
+                "i": i,
+                "role": msg.get("role"),
+                "content": type(content).__name__,
+                "keys": sorted(msg.keys()),
+                "tool_calls": [
+                    {
+                        "name": (tc.get("function") or {}).get("name"),
+                        "args": type((tc.get("function") or {}).get("arguments")).__name__,
+                    }
+                    for tc in (msg.get("tool_calls") or [])
+                    if isinstance(tc, dict)
+                ],
+            }
+        )
+    return out
+
+
+def _provider_error_message(spec: bindings.BindingSpec, status: int, text: str) -> str:
+    snippet = " ".join((text or "").split())[:300]
+    if status in (401, 403):
+        return (
+            f"Provider「{spec.provider_name}」拒绝了密钥（HTTP {status}）。"
+            "到管理台「模型推理」更新该 Provider 的 API Key。"
+        )
+    if status == 429:
+        return f"Provider「{spec.provider_name}」限流或额度不足（HTTP 429）。"
+    if status == 404:
+        return f"Provider「{spec.provider_name}」没有模型「{spec.model}」（HTTP 404）。"
+    return (
+        f"Provider「{spec.provider_name}」返回 HTTP {status}"
+        + (f"：{snippet}" if snippet else "")
+    )

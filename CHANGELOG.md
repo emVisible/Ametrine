@@ -7,6 +7,21 @@
 `import.meta.env.VITE_APP_VERSION`（此前是源码里的 `"0.1.0"`，发布之后界面还在说上一个版本）。
 提交信息是中文的，所以这份记录也是；面向用户的说明在 `README.md`（英文默认）与 `README_zh.md`。
 
+## 未发布 — DSH Build 集成
+
+- **Build 成为一等入口**：侧边栏新增「构建」，接入锁定版本的 `@deepseek-ai/dsh 0.3.0-rc.2`。
+  会话按 dsh SDK JSON-RPC 运行，事件、审批/提问、取消、跨进程 resume、产物索引都落到 Ametrine。
+- **模型不离开 Ametrine**：dsh 只看到本地 `/api/build/gateway/v1` 网关与每进程短期 token；
+  Provider 密钥、OpenCode Go 请求头与 `inference_usage` 记账留在后端。对 OpenCode Go 无法回放
+  `assistant.tool_calls` 的上游限制做了有损文字降级（见 `docs/compat/DSH_INTEGRATION.md` §4）。
+- **插件工坊**：out-of-tree `@ametrine/dsh-bundle`（context + control bridge），管理员可安装/启停/
+  卸载 bundle、浏览插件市场、保存 profile 快照与回滚；Creator 会话用 `cordis` preset 写插件。
+- **活动脊**：聊天、检索、构建、产物、插件操作自动记入 `activity_event`，个人页显示今日活动；
+  个人账本仍保持独立、需人工确认的追加链。
+- **聊天统一入口**：日常对话改走 `/api/chat`，服务端负责个人上下文注入与消息持久化。
+- 迁移：`apps/backend/alembic/versions/f7a1c2d3e4b5_build_activity.py`。
+- 门禁：`scripts/selfcheck_dsh.py`（真实 bundle、控制桥、SDK、取消/resume、Creator preset）。
+
 ## v0.3.0 — 2026-10-01
 
 这一版的主线不是加功能，而是**让这个系统真的可被部署、可被度量、失败时会说人话**。

@@ -8,6 +8,7 @@ import { pageView } from "./pageView";
 import HomeRedirect from "./components/HomeRedirect";
 import {
   loadAccessPage,
+  loadBuildPage,
   loadChat,
   loadDashboard,
   loadForbidden,
@@ -46,6 +47,10 @@ export const router = createBrowserRouter([
           { path: "/settings", element: pageView(loadSettings) },
           { path: "/chat/:convId?", element: pageView(loadChat) },
           { path: "/rag/:convId?", element: pageView(loadRagChat) },
+          // 构建页复用同一个 loader：/build、会话子路径与插件工坊是同一份分片。
+          { path: "/build", element: pageView(loadBuildPage) },
+          { path: "/build/plugins", element: pageView(loadBuildPage) },
+          { path: "/build/:sessionId", element: pageView(loadBuildPage) },
           // 知识库控制台的三级下钻由 URL 承载，刷新与分享都能回到同一位置。
           // 三条路由复用同一个 loader 引用 → 同一份 lazy → 下钻时页面不再被重建。
           { path: "/admin/vector", element: pageView(loadVectorPage) },

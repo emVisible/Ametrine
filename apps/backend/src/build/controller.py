@@ -1,0 +1,204 @@
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.activity.service import ActivityService
+from src.client import get_relation_db
+from src.middleware.tags import ControllerTag
+from src.models import User
+from src.personal.service import PersonalService
+from src.user.auth.service import get_current_user, is_admin
+
+from . import gateway
+from .dsh import EngineSupervisor, get_supervisor
+from .service import BuildService
+
+route_build = APIRouter(prefix="/build", tags=[ControllerTag.build])
+
+
+def get_build_service(relation_db: AsyncSession = Depends(get_relation_db)) -> BuildService:
+    return BuildService(relation_db)
+
+
+class SessionCreateIn(BaseModel):
+    title: str = Field("", max_length=200)
+    kind: str = Field("build", pattern="^(build|creator)$")
+
+
+class PromptIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=40000)
+
+
+class InteractionRespondIn(BaseModel):
+    response: dict
+
+
+@route_build.get("/status", summary="[Build] 引擎状态")
+async def build_status(
+    user: User = Depends(get_current_user),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+):
+    data = await supervisor.status()
+    if not is_admin(user):
+        for key in ("runtime", "home", "bundle_dir", "gateway", "llm_model"):
+            data.pop(key, None)
+    return data
+
+
+@route_build.post("/bootstrap", summary="[Build] 初始化 dsh profiles 与 bundle")
+async def build_bootstrap(
+    user: User = Depends(get_current_user),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+):
+    if not is_admin(user):
+        raise HTTPException(status_code=403, detail="仅管理员可初始化构建引擎")
+    try:
+        await supervisor.ensure_profiles()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail=f"初始化失败：{exc}")
+    return await supervisor.status()
+
+
+@route_build.get("/workspaces", summary="[Build] 我的构建工作区")
+async def build_workspaces(
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+):
+    await service.ensure_workspace(user)
+    return await service.list_workspaces(user)
+
+
+@route_build.get("/sessions", summary="[Build] 我的构建会话")
+async def build_sessions(
+    limit: int = Query(50, ge=1, le=200),
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+):
+    return await service.list_sessions(user, limit=limit)
+
+
+@route_build.post("/sessions", summary="[Build] 新建构建会话")
+async def build_session_create(
+    body: SessionCreateIn,
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+):
+    row = await service.create_session(user, title=body.title, kind=body.kind)
+    return service.serialize_session(row)
+
+
+@route_build.get("/sessions/{session_id}", summary="[Build] 会话详情")
+async def build_session_detail(
+    session_id: str,
+    after_seq: int = Query(0, ge=0),
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+):
+    return await service.detail(user, session_id, after_seq=after_seq)
+
+
+@route_build.get("/sessions/{session_id}/events", summary="[Build] 会话事件轮询")
+async def build_session_events(
+    session_id: str,
+    after_seq: int = Query(0, ge=0),
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+):
+    return await service.events(user, session_id, after_seq=after_seq)
+
+
+@route_build.post("/sessions/{session_id}/messages", summary="[Build] 发送构建提示")
+async def build_session_message(
+    session_id: str,
+    body: PromptIn,
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+):
+    # 先做所有权与存在性检查，再启动 runtime
+    await service.get_session(user, session_id)
+    try:
+        result = await supervisor.start_turn(user, session_id, body.text)
+    except RuntimeError as exc:
+        message = str(exc)
+        status = 409 if "正在运行" in message else 503
+        raise HTTPException(status_code=status, detail=message)
+    return result
+
+
+@route_build.post("/sessions/{session_id}/cancel", summary="[Build] 取消当前运行")
+async def build_session_cancel(
+    session_id: str,
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+):
+    await service.get_session(user, session_id)
+    return await supervisor.cancel_session(user, session_id)
+
+
+@route_build.post(
+    "/sessions/{session_id}/interactions/{interaction_id}/respond",
+    summary="[Build] 回答审批或提问",
+)
+async def build_interaction_respond(
+    session_id: str,
+    interaction_id: str,
+    body: InteractionRespondIn,
+    user: User = Depends(get_current_user),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+):
+    try:
+        return await supervisor.respond_interaction(
+            user, session_id, interaction_id, body.response
+        )
+    except HTTPException:
+        raise
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@route_build.get("/sessions/{session_id}/artifacts", summary="[Build] 会话产物")
+async def build_session_artifacts(
+    session_id: str,
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+):
+    return await service.artifacts(user, session_id)
+
+
+@route_build.get("/context", summary="[Build] 构建 runtime 上下文（token 鉴权）")
+async def build_context(
+    request: Request,
+    section: str = Query("all"),
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    """给 dsh 里的 `ametrine-context` 工具用：用构建 runtime 的短期 token 取当前用户上下文。"""
+    raw = request.headers.get("authorization") or ""
+    token = raw[7:].strip() if raw.lower().startswith("bearer ") else None
+    grant = gateway.grant_for(token)
+    if grant is None:
+        raise HTTPException(status_code=401, detail="构建 token 无效")
+    user = await relation_db.get(User, grant.user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    personal = await PersonalService(relation_db).context_for(user)
+    activity_items = await ActivityService(relation_db).list(user, limit=15)
+    out: dict[str, Any] = {"user": user.name}
+    if section in ("all", "brief", "now"):
+        out["personal_context"] = (personal.get("prompt") or "")[:8000]
+        out["personal_events"] = personal.get("event_ids") or []
+    if section in ("all", "activity"):
+        out["recent_activity"] = [
+            {
+                "kind": item["kind"],
+                "summary": item["summary"],
+                "at": item["occurred_at"],
+            }
+            for item in activity_items
+        ]
+    if grant.session_id:
+        out["session_id"] = grant.session_id
+    return out

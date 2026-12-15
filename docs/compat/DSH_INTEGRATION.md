@@ -91,6 +91,13 @@ dsh 不直接持有 Ametrine 的 Provider 密钥。构建 runtime 通过 launch 
 - 网关向上游返回的内容不改写；工具调用、reasoning、usage、错误都原样透传。
 - 不使用 `OpenAICompatBackend.chat` 作为网关转发器：它只保留少量生成参数，会丢掉 `tools`。
   网关自己构造上游请求，但复用 `providers`/`crypto`/`usage` 的连接与记账逻辑。
+- **OpenCode Go 的 Chat Completions 不能回放 assistant.tool_calls**（实测 0.3.0-rc.2 +
+  `subq-savant-1.4-free`）：一旦历史里出现原生工具调用，下一次请求会被上游以
+  `input/N/output: must be string` 拒绝，带不带 tool 结果都一样；`reasoning_details`
+  也会因缺少 provider_metadata 被拒。网关对 OpenCode Go **有损降级**：把历史里的
+  工具调用/结果改写为普通文字（`[tool call …]` / `[tool result …]`），并去掉
+  `reasoning_details`。当前轮的 native tool 调用仍然有效，后续轮次按文字继续。
+  这是上游限制的绕行，不是协议保证；升级后要重跑自检并复测 Creator 的审批流。
 
 ## 5. Out-of-tree bundle
 
@@ -141,6 +148,14 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
 5. 插件 UI（`client.js` slots）不在 Ametrine Shell 内渲染；V1 只接引擎插件，不接 dsh Web 的 UI 插件。
 6. 插件市场需要显式配置索引；默认没有索引，不训练模型去猜。
 7. `pluginManager` 修改的是 profile 全局状态，不存在“按用户隔离”的插件安装。
+8. OpenCode Go 的原生工具调用历史无法回放（见 §4），网关做了有损文字降级。
+9. Ametrine Build 页面用事件轮询（1.5 s）而不是 token 级 SSE；dsh 的 session.event
+   在 step 级聚合，token 级流式留给后续版本。
+10. 控制桥每次操作会启动一个真实 dsh runtime；`pluginManager` 的 HMR 应用结果
+    与 `application: restart-required` 都以 dsh 返回值为准，Ametrine 不重新解释。
+11. Build 的 gateway token、runtime 进程表与审批 Future 都在后端进程内存里。
+    多 worker 部署时必须让同一 Build 会话粘到同一个 worker（或后续换成共享 token/队列）；
+    当前默认的单 worker 本地部署不受影响。
 
 ## 8. 升级流程
 

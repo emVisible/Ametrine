@@ -17,6 +17,7 @@ const TITLES: { match: (path: string) => boolean; key: MsgKey }[] = [
   { match: (p) => under(p, "/personal/archive"), key: "page.archive" },
   { match: (p) => under(p, "/personal"), key: "page.personal" },
   { match: (p) => under(p, "/chat"), key: "page.chat" },
+  { match: (p) => under(p, "/build"), key: "page.build" },
   { match: (p) => under(p, "/rag"), key: "page.rag" },
   { match: (p) => under(p, "/admin/vector"), key: "page.vector" },
   { match: (p) => under(p, "/admin/access"), key: "page.access" },

@@ -1,0 +1,570 @@
+"""Build 的持久化与工作区管理。
+
+dsh 拥有会话 JSONL 与 agent loop；Ametrine 拥有账号、工作区、可读事件投影、
+审批/提问记录、产物索引与审计。两边通过 session id 对齐。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+from uuid import UUID, uuid4
+
+import anyio
+from fastapi import HTTPException, status
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.activity import service as activity
+from src.client import async_session
+from src.inference import bindings
+from src.models import (Artifact, BuildEvent, BuildInteraction, BuildRun,
+                        BuildSession, BuildWorkspace, User)
+
+from . import lock
+
+SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".dsh", ".plugin-manager"}
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() if value else None
+
+
+def reason_of(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {str(exc)[:400]}"
+
+
+class BuildService:
+    def __init__(self, relation_db: AsyncSession):
+        self.relation_db = relation_db
+
+    # ── 工作区 ──────────────────────────────────────────────────────────
+
+    async def ensure_workspace(self, user: User) -> BuildWorkspace:
+        row = (
+            await self.relation_db.execute(
+                select(BuildWorkspace)
+                .where(BuildWorkspace.user_id == user.id, BuildWorkspace.status == "active")
+                .order_by(BuildWorkspace.created_at.asc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if row is not None:
+            return row
+        path = lock.workspaces_root() / f"u{user.id}" / "default"
+        path.mkdir(parents=True, exist_ok=True)
+        row = BuildWorkspace(
+            user_id=user.id,
+            tenant_id=user.tenant_id,
+            name="Build",
+            path=str(path),
+            meta={"created_by": "ametrine"},
+        )
+        self.relation_db.add(row)
+        await self.relation_db.commit()
+        await self.relation_db.refresh(row)
+        return row
+
+    async def list_workspaces(self, user: User) -> list[dict]:
+        rows = (
+            await self.relation_db.execute(
+                select(BuildWorkspace)
+                .where(BuildWorkspace.user_id == user.id)
+                .order_by(BuildWorkspace.created_at.desc())
+            )
+        ).scalars().all()
+        return [self.serialize_workspace(row) for row in rows]
+
+    @staticmethod
+    def serialize_workspace(row: BuildWorkspace) -> dict:
+        return {
+            "id": str(row.id),
+            "name": row.name,
+            "path": row.path,
+            "status": row.status,
+            "created_at": _iso(row.created_at),
+            "updated_at": _iso(row.updated_at),
+        }
+
+    # ── 会话 ────────────────────────────────────────────────────────────
+
+    async def create_session(
+        self, user: User, *, title: str = "", kind: str = "build"
+    ) -> BuildSession:
+        if kind not in ("build", "creator"):
+            raise HTTPException(status_code=422, detail="kind 只能是 build 或 creator")
+        workspace = await self.ensure_workspace(user)
+        try:
+            model = bindings.current("llm")
+        except KeyError:
+            model = ""
+        row = BuildSession(
+            workspace_id=workspace.id,
+            tenant_id=user.tenant_id,
+            user_id=user.id,
+            title=(title or ("插件工坊" if kind == "creator" else "构建会话"))[:200],
+            kind=kind,
+            preset="cordis" if kind == "creator" else "standard",
+            model=model,
+            status="idle",
+            meta={},
+        )
+        self.relation_db.add(row)
+        await self.relation_db.commit()
+        await self.relation_db.refresh(row)
+        if kind == "creator":
+            self._write_creator_guide(Path(workspace.path))
+        await activity.record(
+            user=user,
+            kind="build",
+            summary=f"新建{'插件工坊' if kind == 'creator' else '构建'}会话：{row.title}",
+            session_id=str(row.id),
+            ref_id=str(row.id),
+            payload={"action": "session_created", "kind": kind},
+        )
+        return row
+
+    async def list_sessions(self, user: User, *, limit: int = 50) -> list[dict]:
+        rows = (
+            await self.relation_db.execute(
+                select(BuildSession)
+                .where(BuildSession.user_id == user.id)
+                .order_by(BuildSession.updated_at.desc())
+                .limit(limit)
+            )
+        ).scalars().all()
+        return [self.serialize_session(row) for row in rows]
+
+    async def get_session(self, user: User, session_id: str) -> BuildSession:
+        try:
+            parsed = UUID(str(session_id))
+        except ValueError:
+            raise HTTPException(status_code=404, detail="构建会话不存在")
+        row = await self.relation_db.get(BuildSession, parsed)
+        if row is None or row.user_id != user.id:
+            raise HTTPException(status_code=404, detail="构建会话不存在")
+        return row
+
+    @staticmethod
+    def serialize_session(row: BuildSession) -> dict:
+        meta = row.meta or {}
+        return {
+            "id": str(row.id),
+            "workspace_id": str(row.workspace_id),
+            "title": row.title,
+            "kind": row.kind,
+            "preset": row.preset,
+            "status": row.status,
+            "model": row.model,
+            "last_message": meta.get("last_assistant", ""),
+            "last_prompt": meta.get("last_prompt", ""),
+            "created_at": _iso(row.created_at),
+            "updated_at": _iso(row.updated_at),
+        }
+
+    async def detail(self, user: User, session_id: str, *, after_seq: int = 0) -> dict:
+        row = await self.get_session(user, session_id)
+        events = (
+            await self.relation_db.execute(
+                select(BuildEvent)
+                .where(BuildEvent.session_id == row.id, BuildEvent.seq > after_seq)
+                .order_by(BuildEvent.seq.asc())
+                .limit(500)
+            )
+        ).scalars().all()
+        interactions = (
+            await self.relation_db.execute(
+                select(BuildInteraction)
+                .where(BuildInteraction.session_id == row.id)
+                .order_by(BuildInteraction.created_at.desc())
+                .limit(20)
+            )
+        ).scalars().all()
+        artifacts = (
+            await self.relation_db.execute(
+                select(Artifact)
+                .where(Artifact.session_id == row.id)
+                .order_by(Artifact.created_at.desc())
+                .limit(200)
+            )
+        ).scalars().all()
+        runs = (
+            await self.relation_db.execute(
+                select(BuildRun)
+                .where(BuildRun.session_id == row.id)
+                .order_by(BuildRun.started_at.desc())
+                .limit(20)
+            )
+        ).scalars().all()
+        return {
+            "session": self.serialize_session(row),
+            "events": [serialize_event(ev) for ev in events],
+            "interactions": [serialize_interaction(row) for row in interactions],
+            "artifacts": [serialize_artifact(row) for row in artifacts],
+            "runs": [serialize_run(row) for row in runs],
+        }
+
+    async def events(self, user: User, session_id: str, *, after_seq: int = 0) -> dict:
+        row = await self.get_session(user, session_id)
+        events = (
+            await self.relation_db.execute(
+                select(BuildEvent)
+                .where(BuildEvent.session_id == row.id, BuildEvent.seq > after_seq)
+                .order_by(BuildEvent.seq.asc())
+                .limit(500)
+            )
+        ).scalars().all()
+        pending = (
+            await self.relation_db.execute(
+                select(BuildInteraction)
+                .where(
+                    BuildInteraction.session_id == row.id,
+                    BuildInteraction.status == "pending",
+                )
+                .order_by(BuildInteraction.created_at.asc())
+            )
+        ).scalars().all()
+        return {
+            "session": self.serialize_session(row),
+            "events": [serialize_event(ev) for ev in events],
+            "pending": [serialize_interaction(row) for row in pending],
+        }
+
+    # ── 事件与运行 ──────────────────────────────────────────────────────
+
+    async def begin_run(self, session: BuildSession, prompt: str) -> BuildRun:
+        run = BuildRun(session_id=session.id, status="running")
+        session.status = "running"
+        session.meta = {**(session.meta or {}), "last_prompt": prompt[:400]}
+        self.relation_db.add(run)
+        await self.relation_db.commit()
+        await self.relation_db.refresh(run)
+        await self.append_event(
+            session.id,
+            None,
+            "ametrine/prompt",
+            {"text": prompt},
+        )
+        return run
+
+    async def append_event(
+        self,
+        session_id: UUID,
+        run_id: UUID | None,
+        event_type: str,
+        payload: dict,
+    ) -> BuildEvent:
+        seq = int(
+            (
+                await self.relation_db.execute(
+                    select(func.coalesce(func.max(BuildEvent.seq), 0)).where(
+                        BuildEvent.session_id == session_id
+                    )
+                )
+            ).scalar_one()
+        ) + 1
+        row = BuildEvent(
+            session_id=session_id,
+            run_id=run_id,
+            seq=seq,
+            type=event_type[:64],
+            payload=payload,
+        )
+        self.relation_db.add(row)
+        session = await self.relation_db.get(BuildSession, session_id)
+        if session is not None:
+            session.updated_at = _now()
+            meta = dict(session.meta or {})
+            if event_type == "assistant/message":
+                text = _assistant_text(payload.get("data") or {})
+                if text:
+                    meta["last_assistant"] = text[:1200]
+            if event_type == "turn/end":
+                session.status = "idle"
+            session.meta = meta
+        await self.relation_db.commit()
+        await self.relation_db.refresh(row)
+        return row
+
+    async def finish_run(
+        self,
+        run_id: UUID,
+        *,
+        status: str = "done",
+        error: str | None = None,
+        usage: dict | None = None,
+    ) -> None:
+        run = await self.relation_db.get(BuildRun, run_id)
+        if run is None:
+            return
+        run.status = status
+        run.finished_at = _now()
+        run.error = error
+        run.usage = usage or run.usage or {}
+        session = await self.relation_db.get(BuildSession, run.session_id)
+        if session is not None:
+            session.status = "idle" if status in ("done", "cancelled") else "failed"
+            session.updated_at = _now()
+        await self.relation_db.commit()
+
+    # ── 审批与提问 ──────────────────────────────────────────────────────
+
+    async def create_interaction(
+        self,
+        session_id: UUID,
+        run_id: UUID | None,
+        *,
+        kind: str,
+        request_id: str,
+        payload: dict,
+    ) -> BuildInteraction:
+        existing = (
+            await self.relation_db.execute(
+                select(BuildInteraction).where(
+                    BuildInteraction.session_id == session_id,
+                    BuildInteraction.request_id == request_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            return existing
+        row = BuildInteraction(
+            session_id=session_id,
+            run_id=run_id,
+            kind=kind,
+            request_id=request_id[:128],
+            payload=payload,
+            status="pending",
+        )
+        self.relation_db.add(row)
+        session = await self.relation_db.get(BuildSession, session_id)
+        if session is not None:
+            session.status = "waiting"
+            session.updated_at = _now()
+        await self.relation_db.commit()
+        await self.relation_db.refresh(row)
+        return row
+
+    async def get_interaction(self, user: User, session_id: str, interaction_id: str) -> tuple[BuildSession, BuildInteraction]:
+        session = await self.get_session(user, session_id)
+        try:
+            parsed = UUID(str(interaction_id))
+        except ValueError:
+            raise HTTPException(status_code=404, detail="审批/提问不存在")
+        row = await self.relation_db.get(BuildInteraction, parsed)
+        if row is None or row.session_id != session.id:
+            raise HTTPException(status_code=404, detail="审批/提问不存在")
+        return session, row
+
+    async def answer_interaction(self, row: BuildInteraction, response: dict) -> None:
+        row.status = "answered"
+        row.response = response
+        row.answered_at = _now()
+        session = await self.relation_db.get(BuildSession, row.session_id)
+        if session is not None:
+            session.status = "running"
+            session.updated_at = _now()
+        await self.relation_db.commit()
+
+    async def cancel_interactions(self, session_id: UUID) -> None:
+        rows = (
+            await self.relation_db.execute(
+                select(BuildInteraction).where(
+                    BuildInteraction.session_id == session_id,
+                    BuildInteraction.status == "pending",
+                )
+            )
+        ).scalars().all()
+        for row in rows:
+            row.status = "cancelled"
+            row.answered_at = _now()
+        await self.relation_db.commit()
+
+    # ── 产物 ────────────────────────────────────────────────────────────
+
+    async def sync_artifacts(self, session: BuildSession, user: User) -> list[dict]:
+        workspace = await self.relation_db.get(BuildWorkspace, session.workspace_id)
+        if workspace is None:
+            return []
+        found = await anyio.to_thread.run_sync(_scan_workspace, Path(workspace.path))
+        existing = {
+            row.path: row
+            for row in (
+                await self.relation_db.execute(
+                    select(Artifact).where(Artifact.session_id == session.id)
+                )
+            ).scalars().all()
+        }
+        created: list[dict] = []
+        for item in found:
+            row = existing.get(item["path"])
+            if row is None:
+                row = Artifact(
+                    session_id=session.id,
+                    workspace_id=session.workspace_id,
+                    tenant_id=session.tenant_id,
+                    user_id=session.user_id,
+                    path=item["path"],
+                    title=item["title"],
+                    kind=item["kind"],
+                    size=item["size"],
+                    sha256=item["sha256"],
+                )
+                self.relation_db.add(row)
+                created.append(item)
+            else:
+                row.size = item["size"]
+                row.sha256 = item["sha256"]
+        if created or found:
+            await self.relation_db.commit()
+        for item in created:
+            await activity.record(
+                user=user,
+                kind="artifact",
+                summary=f"构建产物：{item['path']}",
+                session_id=str(session.id),
+                ref_id=item["path"],
+                payload={"size": item["size"], "kind": item["kind"]},
+            )
+        return created
+
+    async def artifacts(self, user: User, session_id: str) -> list[dict]:
+        session = await self.get_session(user, session_id)
+        rows = (
+            await self.relation_db.execute(
+                select(Artifact)
+                .where(Artifact.session_id == session.id)
+                .order_by(Artifact.created_at.desc())
+            )
+        ).scalars().all()
+        return [serialize_artifact(row) for row in rows]
+
+    # ── 插件工坊说明 ────────────────────────────────────────────────────
+
+    @staticmethod
+    def _write_creator_guide(workspace: Path) -> None:
+        guide = workspace / "AMETRINE_PLUGIN_GUIDE.md"
+        if guide.exists():
+            return
+        guide.write_text(
+            "# Ametrine 插件工坊\n\n"
+            "这个工作区属于 Ametrine Build 的 Creator preset（dsh `cordis`）。\n\n"
+            "- 新插件用标准 dsh bundle：`package.json` 里声明 `dsh.bundle.patch`，"
+            "并声明 `engines.dsh` 与 `peerDependencies`。\n"
+            "- 先在 `plugins/<name>/` 下开发，用本会话里的 dsh 文档与 `cordis_inspect` 查 API。\n"
+            "- 需要宿主能力时优先写 out-of-tree 插件，不要改 dsh 安装目录或 Ametrine 后端源码。\n"
+            "- 完成并通过本地验证后，告诉用户到「构建 → 插件」里安装/启用；"
+            "正式 profile 的变更需要用户确认。\n",
+            encoding="utf-8",
+        )
+
+
+def _assistant_text(data: dict) -> str:
+    message = data.get("message") if isinstance(data, dict) else None
+    if not isinstance(message, dict):
+        return ""
+    parts: list[str] = []
+    for block in message.get("content") or []:
+        if isinstance(block, dict) and block.get("type") == "text":
+            parts.append(str(block.get("text") or ""))
+    return "".join(parts)
+
+
+def _scan_workspace(root: Path) -> list[dict]:
+    out: list[dict] = []
+    if not root.exists():
+        return out
+    count = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".git")]
+        for name in filenames:
+            if count >= 500:
+                return out
+            if name.startswith(".DS_Store"):
+                continue
+            path = Path(dirpath) / name
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            if stat.st_size > 4 * 1024 * 1024:
+                continue
+            try:
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            except OSError:
+                continue
+            relative = str(path.relative_to(root))
+            suffix = path.suffix.lower()
+            kind = "markdown" if suffix in (".md", ".mdx") else (
+                "code" if suffix in (".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs", ".json", ".yml", ".yaml")
+                else "file"
+            )
+            out.append(
+                {
+                    "path": relative,
+                    "title": path.name,
+                    "kind": kind,
+                    "size": stat.st_size,
+                    "sha256": digest,
+                }
+            )
+            count += 1
+    return out
+
+
+def serialize_event(row: BuildEvent) -> dict:
+    payload = row.payload or {}
+    return {
+        "seq": row.seq,
+        "type": row.type,
+        "data": payload.get("data") if "data" in payload else payload,
+        "run_id": str(row.run_id) if row.run_id else None,
+        "created_at": _iso(row.created_at),
+    }
+
+
+def serialize_interaction(row: BuildInteraction) -> dict:
+    return {
+        "id": str(row.id),
+        "kind": row.kind,
+        "request_id": row.request_id,
+        "payload": row.payload or {},
+        "status": row.status,
+        "response": row.response,
+        "created_at": _iso(row.created_at),
+        "answered_at": _iso(row.answered_at),
+    }
+
+
+def serialize_artifact(row: Artifact) -> dict:
+    return {
+        "id": str(row.id),
+        "path": row.path,
+        "title": row.title,
+        "kind": row.kind,
+        "size": row.size,
+        "sha256": row.sha256,
+        "created_at": _iso(row.created_at),
+    }
+
+
+def serialize_run(row: BuildRun) -> dict:
+    return {
+        "id": str(row.id),
+        "status": row.status,
+        "started_at": _iso(row.started_at),
+        "finished_at": _iso(row.finished_at),
+        "error": row.error,
+        "usage": row.usage or {},
+    }
+
+
+def get_build_service(relation_db: AsyncSession) -> BuildService:
+    return BuildService(relation_db=relation_db)

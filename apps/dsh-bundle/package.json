@@ -1,0 +1,24 @@
+{
+  "name": "@ametrine/dsh-bundle",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Ametrine Build integration bundle for DeepSeek Harness",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./context": "./context.js",
+    "./control": "./control.js"
+  },
+  "engines": {
+    "dsh": "0.3.0-rc.2"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh": "0.3.0-rc.2"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

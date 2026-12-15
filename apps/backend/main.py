@@ -21,6 +21,12 @@ from redis import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.activity.controller import route_activity
+from src.build.controller import route_build
+from src.build.control import get_control
+from src.build.dsh import get_supervisor
+from src.build.gateway import route_gateway
+from src.build.plugin_controller import route_plugins
 from src.chat.controller import route_chat
 from src.client import (
     async_session,
@@ -125,11 +131,31 @@ async def lifespan(app: FastAPI):
     await bootstrap_inference()
     refresher = asyncio.create_task(keep_bindings_fresh())
     usage_flusher = asyncio.create_task(inference_usage.flush_loop())
+
+    async def warm_build_engine():
+        # dsh profile 初始化会跑一次 pnpm；放到后台，别让 /health 等它。
+        try:
+            await get_supervisor().ensure_profiles()
+            config_logger.critical("dsh build profiles ready (%s)", get_supervisor()._profiles_ready)
+        except Exception as exc:  # noqa: BLE001
+            config_logger.warning("dsh build profiles not ready: %s", exc)
+
+    build_warmer = asyncio.create_task(warm_build_engine())
     try:
         yield
     finally:
         refresher.cancel()
         usage_flusher.cancel()
+        build_warmer.cancel()
+        # 先收掉 dsh runtime 与控制桥，再关数据库/GPU 资源；它们是子进程，不能随 uvicorn 一起失控。
+        try:
+            await get_supervisor().close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            await get_control().stop()
+        except Exception:  # noqa: BLE001
+            pass
         # 停机前把队列里剩的用量落一次库：不 await 的话最后 ≤1s 的请求会无声消失
         try:
             await inference_usage.flush_once()
@@ -188,6 +214,10 @@ app.include_router(route_auth, prefix=route_prefix)
 app.include_router(route_relation, prefix=route_prefix)
 app.include_router(route_vector_milvus, prefix=route_prefix)
 app.include_router(route_chat, prefix=route_prefix)
+app.include_router(route_activity, prefix=route_prefix)
+app.include_router(route_build, prefix=route_prefix)
+app.include_router(route_plugins, prefix=route_prefix)
+app.include_router(route_gateway, prefix=route_prefix)
 app.include_router(route_llm, prefix=route_prefix)
 app.include_router(route_conversation, prefix=route_prefix)
 app.include_router(route_personal, prefix=route_prefix)
