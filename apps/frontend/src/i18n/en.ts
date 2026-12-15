@@ -593,6 +593,7 @@ export const en: Messages = {
       remoteFetchModels: "Fetch & save models",
       remoteModelPlaceholder: "Fetch & save models first",
       remoteBind: "Bind as {role}",
+      bindingSaving: "Binding…",
       remoteNoProviders: "No remote providers yet",
       remoteNoProvidersDesc: "Add one in the Remote providers panel in this mode, then come back to bind roles.",
       usageTitle: "Usage · last 7 days",

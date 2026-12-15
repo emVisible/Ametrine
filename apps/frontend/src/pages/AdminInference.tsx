@@ -252,8 +252,10 @@ function BindingRow({
   fromSettings,
   providerName,
   providerKind,
+  providerId,
   providers,
   mode,
+  saving = false,
   onPick,
   onPickRemote,
 }: {
@@ -263,8 +265,10 @@ function BindingRow({
   fromSettings: boolean;
   providerName?: string;
   providerKind?: string;
+  providerId?: number | null;
   providers: ProviderInfo[];
   mode: InferenceMode;
+  saving?: boolean;
   onPick: (uid: string, name: string) => void;
   onPickRemote: (providerId: number, model: string) => void;
 }) {
@@ -329,6 +333,30 @@ function BindingRow({
     }
   };
 
+  // 打开弹窗时把当前远端 Provider 与模型预选上：空白的弹窗会让人以为绑定没生效。
+  const openPicker = () => {
+    const preferredProvider =
+      (providerId != null
+        ? remoteProviders.find((p) => p.id === providerId)
+        : undefined) ??
+      (providerName
+        ? remoteProviders.find((p) => p.name === providerName)
+        : undefined);
+    const pid = preferredProvider ? String(preferredProvider.id) : "";
+    const models = providerModels(preferredProvider);
+    setRemoteId(pid);
+    setRemoteErr("");
+    setRemoteModels(
+      models.length > 0 ? models : isRemote && currentUid ? [currentUid] : [],
+    );
+    const preferredModel =
+      isRemote && currentUid
+        ? currentUid
+        : (providerDefaults(preferredProvider)[role] ?? "");
+    setRemoteModel(preferredModel);
+    setPicking(true);
+  };
+
   return (
     <>
       <div className="flex flex-wrap items-center gap-3 px-4 py-3">
@@ -364,9 +392,10 @@ function BindingRow({
         <button
           type="button"
           className="a-btn a-btn-outline !py-1"
-          onClick={() => setPicking(true)}
+          disabled={saving}
+          onClick={openPicker}
         >
-          {t("admin.inference.change")}
+          {saving ? t("admin.inference.bindingSaving") : t("admin.inference.change")}
         </button>
       </div>
 
@@ -460,7 +489,7 @@ function BindingRow({
               <button
                 type="button"
                 className="a-btn a-btn-primary !py-1"
-                disabled={!remoteId || !remoteModel.trim()}
+                disabled={!remoteId || !remoteModel.trim() || saving}
                 onClick={() => {
                   onPickRemote(Number(remoteId), remoteModel.trim());
                   setPicking(false);
@@ -1511,8 +1540,10 @@ export default function AdminInference() {
                 fromSettings={Boolean(b?.from_settings)}
                 providerName={b?.provider_name}
                 providerKind={b?.provider_kind}
+                providerId={b?.provider_id}
                 providers={providers}
                 mode={mode}
+                saving={bind.isPending && bind.variables?.role === role}
                 onPick={(uid, name) => bind.mutate({ role, uid, name })}
                 onPickRemote={(providerId, model) =>
                   bind.mutate({ role, provider_id: providerId, model })

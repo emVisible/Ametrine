@@ -585,6 +585,7 @@ export const zh = {
       remoteFetchModels: "拉取并保存模型",
       remoteModelPlaceholder: "先拉取并保存模型",
       remoteBind: "绑定为{role}",
+      bindingSaving: "绑定中…",
       remoteNoProviders: "还没有可用的远端 Provider",
       remoteNoProvidersDesc: "先在这个模式的「远端 Provider」面板里添加一个，再回来绑定角色。",
       usageTitle: "近 7 天用量",

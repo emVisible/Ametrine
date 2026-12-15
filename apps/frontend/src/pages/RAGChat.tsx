@@ -14,6 +14,7 @@ import { useSessionMessages } from "../hooks/useSessionMessages";
 import { useQuery } from "@tanstack/react-query";
 import { useAllCollections, useDatabases } from "../hooks/queries";
 import { useI18n } from "../i18n/context";
+import { useCurrentUser } from "../hooks/useAuth";
 import VoiceInput from "../components/VoiceInput";
 import {
   EmptyState,
@@ -179,7 +180,12 @@ export default function RAGChatPage() {
   const { t } = useI18n();
   const [input, setInput] = useState("");
   // 检索参数原来只能改 .env 重启；后端把它们接进请求体之后，这里才是真的在调参。
-  const [enableRerank, setEnableRerank] = useState(true);
+  // 用户没手动改过时跟随当前绑定：远端只绑了对话/向量模型（如 OpenCode Go 没有 rerank）
+  // 默认关掉重排走向量排序，否则 RAG 第一次提问就会因为「角色 rerank 未绑定」失败。
+  const [rerankChoice, setRerankChoice] = useState<boolean | null>(null);
+  const { data: currentUser } = useCurrentUser();
+  const rerankBound = Boolean(currentUser?.inference_models?.rerank?.model);
+  const enableRerank = rerankChoice ?? rerankBound;
   const [topK, setTopK] = useState(10);
   const [selectedDbId, setSelectedDbId] = useState<number | null>(null);
   const [selectedColId, setSelectedColId] = useState<number | null>(null);
@@ -490,7 +496,7 @@ export default function RAGChatPage() {
               )}
               <Toggle
                 checked={enableRerank}
-                onChange={setEnableRerank}
+                onChange={setRerankChoice}
                 label={t("chat.rerank")}
               />
               <Select

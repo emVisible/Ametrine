@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from src.client import TaskType, get_redis
 from src.config import max_model_len
+from src.inference import usage as inference_usage
 from src.llm.dto.chat import RAGChat
 from src.llm.streaming import StreamGuard
 from src.llm.telemetry import (
