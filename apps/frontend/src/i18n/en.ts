@@ -326,6 +326,7 @@ export const en: Messages = {
     toolCall: "Tool call",
     toolResult: "Tool result",
     reasoning: "Reasoning",
+    thinking: "Thinking…",
     needSession: "Create or pick a build session from the sidebar first",
     pluginReady: "Control bridge ready",
     pluginUnavailable: "Control bridge unavailable",

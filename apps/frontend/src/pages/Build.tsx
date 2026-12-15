@@ -119,6 +119,25 @@ function ErrorBody({ message }: { message: string }) {
   );
 }
 
+function ReasoningBlock({ text, live = false }: { text: string; live?: boolean }) {
+  const { t } = useI18n();
+  // 用 React state 控制 <details>，而不是每次轮询重建一个默认折叠的原生节点；
+  // live 的思考块默认展开，用户手动收起后不会被下一次增量重新拉开。
+  const [open, setOpen] = useState(live);
+  return (
+    <details
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      className="mt-2 rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-3 py-2 text-[11px] text-ink-muted"
+    >
+      <summary className="cursor-pointer">{t("build.reasoning")}</summary>
+      <pre className="mt-1.5 whitespace-pre-wrap break-words font-sans text-[11px] text-ink-subtle">
+        {text}
+      </pre>
+    </details>
+  );
+}
+
 function InteractionCard({
   interaction,
   onRespond,
@@ -403,14 +422,7 @@ export default function BuildPage() {
         messages.push({
           role: "assistant",
           content: text,
-          footer: reasoning ? (
-            <details className="mt-2 rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-3 py-2 text-[11px] text-ink-muted">
-              <summary className="cursor-pointer">{t("build.reasoning")}</summary>
-              <pre className="mt-1.5 whitespace-pre-wrap break-words font-sans text-[11px] text-ink-subtle">
-                {reasoning}
-              </pre>
-            </details>
-          ) : undefined,
+          footer: reasoning ? <ReasoningBlock text={reasoning} /> : undefined,
         });
       } else if (event.type === "tool/call") {
         messages.push({
@@ -441,19 +453,20 @@ export default function BuildPage() {
     }
     const liveText = live.data?.text ?? "";
     const liveReasoning = live.data?.reasoning ?? "";
-    if (liveText || liveReasoning) {
+    if (liveText) {
       messages.push({
         role: "assistant",
         content: liveText,
         streaming: true,
-        footer: liveReasoning ? (
-          <details className="mt-2 rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-3 py-2 text-[11px] text-ink-muted">
-            <summary className="cursor-pointer">{t("build.reasoning")}</summary>
-            <pre className="mt-1.5 whitespace-pre-wrap break-words font-sans text-[11px] text-ink-subtle">
-              {liveReasoning}
-            </pre>
-          </details>
-        ) : undefined,
+        footer: liveReasoning ? <ReasoningBlock text={liveReasoning} live /> : undefined,
+      });
+    } else if (liveReasoning) {
+      // 还没有正文时不要显示一个只有光标的空 Ametrine 气泡；直接展示思考块。
+      messages.push({
+        role: "assistant",
+        content: "",
+        label: t("build.thinking"),
+        body: <ReasoningBlock text={liveReasoning} live />,
       });
     }
     return messages;
