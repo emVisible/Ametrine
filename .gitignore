@@ -22,6 +22,8 @@ venv/
 docs/*
 !docs/refactor/
 !docs/refactor/**
+!docs/compat/
+!docs/compat/**
 *.bin
 *.log
 env_rag

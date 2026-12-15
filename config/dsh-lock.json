@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "package": "@deepseek-ai/dsh",
+  "version": "0.3.0-rc.2",
+  "source": {
+    "repo": "https://github.com/deepseek-ai/deepseek-harness",
+    "snapshot": "deepseek-harness-master (0.3.0-rc.2, source zip without .git)",
+    "upgrade_rule": "升级前先用带 git 的对应 tag/commit 替换 source snapshot，并只通过 scripts/selfcheck_dsh.py 门禁后切指针"
+  },
+  "runtime": {
+    "root": "~/.ametrine/dsh/runtimes",
+    "dir": "~/.ametrine/dsh/runtimes/0.3.0-rc.2",
+    "bin": "node_modules/.bin/dsh"
+  },
+  "home": "~/.ametrine/dsh/home",
+  "profiles": {
+    "active": "ametrine-build",
+    "dev": "ametrine-build-dev",
+    "spike": "ametrine-build-spike"
+  },
+  "bundle": {
+    "name": "@ametrine/dsh-bundle",
+    "engines_dsh": "0.3.0-rc.2"
+  },
+  "sdk": {
+    "profile": "sdk-preset",
+    "server_info_name": "deepseek-harness-sdk-runtime",
+    "cancel": "没有 cancel/session-close RPC；取消靠终止 runtime 进程，session 用 session/resume 恢复"
+  }
+}
