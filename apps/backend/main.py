@@ -75,9 +75,17 @@ async def bootstrap_inference():
     try:
         async with async_session() as session:
             snap = await inference_bindings.bootstrap(session)
-        config_logger.critical("inference bindings loaded: %s", snap or "(空，回落 .env)")
+        if inference_bindings.current_mode() == "remote":
+            config_logger.critical(
+                "inference bindings loaded: mode=remote, roles=%s（远端模式没有 .env 回落）",
+                snap or "(未绑定)",
+            )
+        else:
+            config_logger.critical(
+                "inference bindings loaded: mode=local, roles=%s", snap or "(空，回落 .env)"
+            )
     except Exception as exc:  # noqa: BLE001 读不到绑定不该阻止应用起来
-        config_logger.error("读取推理绑定失败，回落 .env 的模型 id：%s", exc)
+        config_logger.error("读取推理绑定失败（仅本地模式回落 .env 模型 id）：%s", exc)
 
     try:
         await anyio.to_thread.run_sync(inference_auth.bearer)

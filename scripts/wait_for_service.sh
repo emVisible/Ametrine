@@ -31,11 +31,11 @@ last="000"
 while true; do
     last=$(http_code "$URL")
     if [ "$last" != "000" ] && [ "$last" -lt 500 ] 2>/dev/null; then
-        echo "✓ $HOST:$PORT 已就绪（HTTP $last）"
+        echo "✓ $HOST:$PORT 已就绪（HTTP ${last}）"
         exit 0
     fi
     if [ "$elapsed" -ge "$TIMEOUT" ]; then
-        echo "✗ 超时：$HOST:$PORT 在 ${TIMEOUT}s 内没有应答（最后一次 HTTP=$last）" >&2
+        echo "✗ 超时：$HOST:$PORT 在 ${TIMEOUT}s 内没有应答（最后一次 HTTP=${last}）" >&2
         echo "  000=连不上；>=500 通常说明回话的是代理而不是这个服务。" >&2
         exit 1
     fi

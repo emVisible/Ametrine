@@ -48,9 +48,31 @@ AMETRINE_XINFER_URL="http://${AMETRINE_XINFER_HOST}:${AMETRINE_XINFER_PORT}"
 export AMETRINE_XINFER_HOST AMETRINE_XINFER_PORT AMETRINE_XINFER_URL
 export XINFERENCE_ENDPOINT="$AMETRINE_XINFER_URL"
 
-# 端口上现在是谁（"pid:prog"，没有则空）。走 ss，不依赖 lsof。
+# 端口上现在是谁（"pid=<pid>:prog=<命令>"，没有则空）。macOS 用 lsof，Linux 用 ss；
+# 命令字段取 ps 的完整命令行（lsof 的 COMMAND 只保留 9 个字符，会把 xinference 截断成
+# xinferenc，导致「是不是 xinference 在监听」永远判 false）。
 port_holder() {
-    ss -ltnp 2>/dev/null | awk -v p=":$1\$" '$4 ~ p { print $NF; exit }'
+    local _port="$1" _line _pid _prog
+    if command -v lsof >/dev/null 2>&1; then
+        _line=$(lsof -nP -iTCP:"$_port" -sTCP:LISTEN 2>/dev/null | awk 'NR==2 {print $2}')
+        [ -z "$_line" ] && return 0
+        _pid=$_line
+        _prog=$(ps -p "$_pid" -o command= 2>/dev/null | sed 's/^[[:space:]]*//' | cut -c1-140)
+        [ -z "$_prog" ] && _prog=$(lsof -nP -iTCP:"$_port" -sTCP:LISTEN 2>/dev/null | awk 'NR==2 {print $1}')
+        printf 'pid=%s:prog=%s' "$_pid" "$_prog"
+        return 0
+    fi
+    if command -v ss >/dev/null 2>&1; then
+        _line=$(ss -ltnp 2>/dev/null | awk -v p=":$_port\$" '$4 ~ p { print; exit }')
+        [ -z "$_line" ] && return 0
+        _pid=$(printf '%s' "$_line" | sed -nE 's/.*pid=([0-9]+).*/\1/p')
+        if [ -n "$_pid" ]; then
+            _prog=$(ps -p "$_pid" -o command= 2>/dev/null | sed 's/^[[:space:]]*//' | cut -c1-140)
+            printf 'pid=%s:prog=%s' "$_pid" "$_prog"
+        else
+            printf '%s' "$_line"
+        fi
+    fi
 }
 
 # 本机 HTTP 探测：打印状态码（连不上/超时打印 000）。
@@ -96,9 +118,18 @@ export XINFERENCE_ADMIN_USER XINFERENCE_ADMIN_PASSWORD
 # xinference 把登录后的 token 存在 $XINFERENCE_HOME/auth/<sha256(endpoint)>
 # （`deploy/cmdline.py:74 get_hash_endpoint` + `constants.py:158 XINFERENCE_AUTH_DIR`）。
 # 端点字符串必须**逐字符一致**（含 scheme、无尾斜杠），否则哈希出来是另一个文件。
+_sha256_hex() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        printf '%s' "$1" | sha256sum | cut -c1-64
+    elif command -v shasum >/dev/null 2>&1; then
+        printf '%s' "$1" | shasum -a 256 | cut -c1-64
+    else
+        python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest())' "$1"
+    fi
+}
+
 xinference_stored_token_path() {
-    printf '%s/auth/%s' "${XINFERENCE_HOME:-$HOME/.xinference}" \
-        "$(printf '%s' "$1" | sha256sum | cut -c1-64)"
+    printf '%s/auth/%s' "${XINFERENCE_HOME:-$HOME/.xinference}" "$(_sha256_hex "$1")"
 }
 
 # xinference_ensure_login <endpoint> <xinference-cli 数组名> -> 0 可继续 / 1 该停 / 2 用错
@@ -125,7 +156,9 @@ xinference_ensure_login() {
         echo "第二个参数必须是 bash 数组的**名字**（例如 XINV），不是命令串：[$cli_name]" >&2
         return 2
     fi
-    local -n _cli=$cli_name
+    # bash 3.2（macOS 自带）没有 nameref：用 eval 取数组首元素给提示文案用
+    local _cli0=""
+    eval "_cli0=\${${cli_name}[0]:-}"
     local code tok jwt
     code=$(http_code "$base/v1/models")
     case "$code" in
@@ -135,17 +168,17 @@ xinference_ensure_login() {
     esac
     tok=$(xinference_stored_token_path "$base")
     if [ -s "$tok" ]; then
-        echo "已有该端点的登录令牌（$tok）"
+        echo "已有该端点的登录令牌（${tok}）"
         return 0
     fi
     if [ -z "$XINFERENCE_ADMIN_USER" ] || [ -z "$XINFERENCE_ADMIN_PASSWORD" ]; then
         cat >&2 <<MSG
-✗ 服务器开着鉴权（GET /v1/models → $code），但没有管理员口令。
+✗ 服务器开着鉴权（GET /v1/models → ${code}），但没有管理员口令。
   launch 需要用户级 JWT，API key 没有这个权限（scope 被限死在 models:read/models:list）。
   两条出路，任选其一：
     1) 在 $_env_file 里补上 XINFERENCE_ADMIN_USER / XINFERENCE_ADMIN_PASSWORD
     2) 手动登录一次（token 会存进 ~/.xinference/auth/，之后脚本自动复用）：
-       ${_cli[*]} login -e $base --username <用户名> --password <口令>
+       ${_cli0:-xinference} login -e $base --username <用户名> --password <口令>
   账号是谁可以查：sqlite3 ~/.xinference/auth/auth.db 'select username from users'
 MSG
         return 1
@@ -154,7 +187,7 @@ MSG
     jwt=$(xinference_admin_token "$base")
     if [ -z "$jwt" ]; then
         echo "✗ 登录没拿到 JWT（口令不对？）。重置口令的官方工具：" >&2
-        echo "    ${_cli[0]}-reset-auth-password --username $XINFERENCE_ADMIN_USER" >&2
+        echo "    ${_cli0:-xinference}-reset-auth-password --username $XINFERENCE_ADMIN_USER" >&2
         return 1
     fi
     mkdir -p "$(dirname "$tok")" && printf '%s' "$jwt" > "$tok" && chmod 600 "$tok"

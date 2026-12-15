@@ -27,6 +27,13 @@ async def main() -> int:
     async with async_session() as session:
         await bindings.bootstrap(session)
         snap = bindings.snapshot()
+    mode = snap.get("mode", "local")
+    if "--mode" in sys.argv[1:]:
+        print(mode)
+        return 0
+    if mode == "remote":
+        # 远端模式没有本地 Xinference 模型可等；调用方（wait_for_models.sh）会先问 --mode
+        return 0
     for row in snap["roles"]:
         # 只打印非空 uid；空绑定不该变成一个「等空字符串」的死循环
         if row["model_uid"]:

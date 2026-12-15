@@ -65,3 +65,6 @@ lerna-debug.log*
 # 基准的跑动日志与失败清单是临时产物，别进版本库
 rag-bench/*.out
 rag-bench/*_fails.json
+
+# dev.sh 的会话日志
+.dev/

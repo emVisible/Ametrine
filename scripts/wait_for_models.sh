@@ -42,8 +42,18 @@ if [ ${#EXPLICIT[@]} -gt 0 ]; then
 else
     PY="$BACKEND_DIR/.venv/bin/python"
     [ -x "$PY" ] || PY="python3"
+    # 远端模式不需要本地 Xinference 模型：直接说明并退出，避免对不存在的本地模型干等 15 分钟
+    MODE=$("$PY" "$ROOT/scripts/bound_models.py" --mode 2>/dev/null | tail -1)
+    if [ "$MODE" = "remote" ]; then
+        echo "当前推理模式为远端（remote），跳过等待本地 Xinference 模型。"
+        exit 0
+    fi
+    # 注意：macOS 自带 bash 3.2 没有 mapfile，用 while read 填充数组
     for attempt in 1 2 3 4 5 6; do
-        mapfile -t TARGET_MODELS < <("$PY" "$ROOT/scripts/bound_models.py" 2>/dev/null)
+        TARGET_MODELS=()
+        while IFS= read -r _line; do
+            [ -n "$_line" ] && TARGET_MODELS+=("$_line")
+        done < <("$PY" "$ROOT/scripts/bound_models.py" 2>/dev/null)
         [ ${#TARGET_MODELS[@]} -gt 0 ] && break
         sleep 5
     done

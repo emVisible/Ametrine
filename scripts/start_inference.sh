@@ -35,12 +35,12 @@ if [ -n "$holder" ]; then
     echo "✘ 端口 $PORT 已经被占用：$holder" >&2
     [ -n "$hp" ] && ps -o pid,lstart,etime,cmd -p "$hp" 2>/dev/null | tail -1 >&2
     cat >&2 <<MSG
-  这不是「服务没起」，是**起了两个**：新实例会漂到随机端口，而所有客户端都连 $PORT，
+  这不是「服务没起」，是**起了两个**：新实例会漂到随机端口，而所有客户端都连 ${PORT}，
   连到的是这个旧进程 —— 它加载的模型、它的鉴权状态，都可能不是你刚改的那套。
 
   两个选择：
     就用这个已经跑着的：  打开 http://localhost:8000/admin/inference 决定跑哪些模型
-                          （想按 .env 里那三个旧 id 一次性播种：bash $SCRIPT_DIR/load_models.sh $BACKEND_DIR）
+                          （想按 .env 里那三个旧 id 一次性播种：bash $SCRIPT_DIR/load_models.sh ${BACKEND_DIR}）
     换成新的：            kill ${hp:-<pid>}   然后重跑本脚本
 MSG
     exit 1
@@ -64,12 +64,12 @@ cleanup() {
 trap cleanup INT TERM EXIT
 
 # ── 3) 就绪判定：HTTP 应答 + 应答者是我们刚起的那个进程 ────────────────────
-echo "等待 xinference 就绪（pid $SERVER_PID，超时 ${TIMEOUT}s）..."
+echo "等待 xinference 就绪（pid ${SERVER_PID}，超时 ${TIMEOUT}s）..."
 elapsed=0
 ready=0
 while true; do
     if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-        echo "✘ 服务进程（pid $SERVER_PID）已退出，不再干等。上面的日志就是原因。" >&2
+        echo "✘ 服务进程（pid ${SERVER_PID}）已退出，不再干等。上面的日志就是原因。" >&2
         trap - INT TERM EXIT
         exit 1
     fi
@@ -79,11 +79,11 @@ while true; do
         case "$h" in
             *xinference*)
                 ready=1
-                echo "✓ xinference 已就绪（HTTP $code，监听者 $h）"
+                echo "✓ xinference 已就绪（HTTP ${code}，监听者 ${h}）"
                 break
                 ;;
             *)
-                echo "⚠ $PORT 上有应答，但应答者不是 xinference（$h）—— 继续等" >&2
+                echo "⚠ $PORT 上有应答，但应答者不是 xinference（${h}）—— 继续等" >&2
                 ;;
         esac
     fi
@@ -104,7 +104,7 @@ done
 # 所以这里要检查的是「口令在不在」，而不是「key 在不在」。
 code=$(http_code "$AMETRINE_XINFER_URL/v1/models")
 if [ "$code" = "401" ] || [ "$code" = "403" ]; then
-    echo "ℹ 服务器开着鉴权（/v1/models → $code）。"
+    echo "ℹ 服务器开着鉴权（/v1/models → ${code}）。"
     if [ -n "${XINFERENCE_ADMIN_USER:-}" ] || [ -n "$(env_from_file XINFERENCE_ADMIN_USER)" ]; then
         echo "  管理口令已从 .env 读到 —— 后端会自己签 JWT，界面里也能加载模型。"
     else
@@ -128,7 +128,7 @@ if [ "$ready" = "1" ]; then
         echo "ℹ AMETRINE_BOOTSTRAP_MODELS=1 —— 按 .env 播种一次（加载 + 登记 autostart）。"
         bash "$SCRIPT_DIR/load_models.sh" "$BACKEND_DIR"
         rc=$?
-        [ "$rc" -ne 0 ] && echo "⚠ 播种没有全部成功（退出码 $rc），上面有每个模型的失败原因。" >&2
+        [ "$rc" -ne 0 ] && echo "⚠ 播种没有全部成功（退出码 ${rc}），上面有每个模型的失败原因。" >&2
     else
         echo "✓ 服务已就绪。模型不在这个窗口里加载 —— 打开 http://localhost:8000/admin/inference"
         echo "  （换绑定的模型、看显存、决定哪些随服务器启动；首次加载会联网拉权重）"

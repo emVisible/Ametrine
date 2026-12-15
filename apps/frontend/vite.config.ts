@@ -34,7 +34,8 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:3000',
+        // dev.sh 通过 AMETRINE_BACKEND_PORT 传入端口；不在 dev.sh 下启动时仍默认 3000
+        target: `http://127.0.0.1:${process.env.AMETRINE_BACKEND_PORT ?? '3000'}`,
         changeOrigin: true,
       },
     },

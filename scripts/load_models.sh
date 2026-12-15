@@ -183,7 +183,7 @@ launch() {
         return 0
     fi
 
-    echo "→ 加载 $label${state:+（当前状态: $state）}"
+    echo "→ 加载 $label${state:+（当前状态: ${state}）}"
     local out
     if out=$("${XINV[@]}" launch --address "$BASE_URL" ${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"} "$@" 2>&1); then
         echo "✓ $label 已提交"
@@ -234,7 +234,7 @@ if [ -d "$HOME/.xinference/modelscope/models" ]; then
     for want in "$LLM" "$EMBEDDING" "$RERANK"; do
         [ -z "$want" ] && continue
         if ! printf '%s %s' "$cached" "$hf_cached" | grep -qi -- "$want"; then
-            echo "  ⚠ 配置里的「$want」在本地缓存目录名里没找到 —— 首次加载会走下载；"
+            echo "  ⚠ 配置里的「${want}」在本地缓存目录名里没找到 —— 首次加载会走下载；"
             echo "    若下载早已完成过，多半是模型名与缓存目录名对不上（换了模型但没改 .env）。" >&2
         fi
     done
