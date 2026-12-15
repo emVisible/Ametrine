@@ -237,6 +237,19 @@ class BuildService:
             "pending": [serialize_interaction(row) for row in pending],
         }
 
+    async def delete_session(self, user: User, session_id: str) -> None:
+        row = await self.get_session(user, session_id)
+        title = row.title
+        await self.relation_db.delete(row)
+        await self.relation_db.commit()
+        await activity.record(
+            user=user,
+            kind="build",
+            summary=f"删除构建会话：{title}",
+            session_id=str(session_id),
+            payload={"action": "session_deleted"},
+        )
+
     # ── 事件与运行 ──────────────────────────────────────────────────────
 
     async def begin_run(self, session: BuildSession, prompt: str) -> BuildRun:

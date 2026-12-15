@@ -694,7 +694,9 @@ class EngineSupervisor:
         finally:
             entry.run_id = None
             # 空闲一段时间后释放 runtime 进程；下次提示会自动 resume。
-            entry.idle_task = asyncio.create_task(self._reap_idle(entry))
+            # 会话已被删除/取消时不要再留一个 reaper 任务。
+            if not entry.closing:
+                entry.idle_task = asyncio.create_task(self._reap_idle(entry))
 
     async def _reap_idle(self, entry: RuntimeEntry) -> None:
         try:
@@ -842,6 +844,7 @@ class EngineSupervisor:
                 if session.status == "idle":
                     return {"ok": True, "cancelled": False}
             return {"ok": True, "cancelled": False}
+        entry.closing = True
         if entry.idle_task is not None and not entry.idle_task.done():
             entry.idle_task.cancel()
         if entry.monitor_task is not None and not entry.monitor_task.done():
@@ -868,6 +871,25 @@ class EngineSupervisor:
             payload={"action": "cancelled", "run_id": str(run_id) if run_id else None},
         )
         return {"ok": True, "cancelled": True}
+
+    async def drop_session(self, user: User, session_id: str) -> bool:
+        """删除会话前先放掉 runtime；不写 run/event，因为调用方随后会删掉整行。"""
+        sid = str(_session_uuid(session_id))
+        async with self._lock:
+            entry = self._entries.pop(sid, None)
+        if entry is None:
+            return False
+        entry.closing = True
+        if entry.idle_task is not None and not entry.idle_task.done():
+            entry.idle_task.cancel()
+        if entry.monitor_task is not None and not entry.monitor_task.done():
+            entry.monitor_task.cancel()
+        for key in [k for k in self._interactions if k[0] == sid]:
+            future = self._interactions.pop(key)
+            if not future.done():
+                future.cancel()
+        await entry.runtime.kill()
+        return True
 
     async def stop_profile_sessions(self, profile: str) -> int:
         """插件/profile 变更前停掉该 profile 的会话进程；下次提示会自动 resume。"""

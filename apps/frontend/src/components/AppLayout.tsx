@@ -10,6 +10,7 @@ import { useCurrentUser } from "../hooks/useAuth";
 import { useTheme } from "../hooks/useTheme";
 import { useRovingTabs } from "../hooks/useRovingTabs";
 import { useI18n } from "../i18n/context";
+import { useConfirm } from "../hooks/useConfirm";
 import { LangSwitcher } from "../i18n/I18nProvider";
 import type { MsgKey } from "../i18n";
 import { applyDocumentTitle, pageTitleForPath } from "../utils/pageTitles";
@@ -211,10 +212,14 @@ function BuildSessionRow({
   session,
   active,
   onOpen,
+  onDelete,
+  deleting,
 }: {
   session: BuildSession;
   active: boolean;
   onOpen: () => void;
+  onDelete: () => void;
+  deleting: boolean;
 }) {
   const { t } = useI18n();
   const dot =
@@ -231,7 +236,7 @@ function BuildSessionRow({
       <button
         type="button"
         onClick={onOpen}
-        className={`w-full rounded-[--radius-md] px-2 py-1.5 text-left transition-ui ${
+        className={`w-full rounded-[--radius-md] px-2 py-1.5 pr-7 text-left transition-ui ${
           active ? "bg-accent-soft" : "hover:bg-surface-hover"
         }`}
       >
@@ -245,6 +250,19 @@ function BuildSessionRow({
           )}
         </span>
         <span className="mt-0.5 block truncate pl-3 text-[10px] text-ink-subtle">{preview}</span>
+      </button>
+      <button
+        type="button"
+        disabled={deleting}
+        onClick={(event) => {
+          event.stopPropagation();
+          onDelete();
+        }}
+        aria-label={t("nav.deleteSession", { title: session.title || session.id.slice(0, 8) })}
+        title={t("nav.deleteSession", { title: session.title || session.id.slice(0, 8) })}
+        className="absolute right-1.5 top-1.5 rounded-[--radius-sm] p-1 text-ink-subtle opacity-0 transition-ui hover:bg-danger-soft hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-50"
+      >
+        <CloseIcon className="h-3 w-3" />
       </button>
     </li>
   );
@@ -280,6 +298,14 @@ function ConversationZone({
       onNavigate?.();
     },
   });
+  const deleteBuild = useMutation({
+    mutationFn: (id: string) => buildAPI.deleteSession(id),
+    onSuccess: (_data, id) => {
+      queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
+      if (location.pathname === `/build/${id}`) navigate("/build");
+    },
+  });
+  const confirm = useConfirm();
 
   const [query, setQuery] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -491,9 +517,19 @@ function ConversationZone({
                     key={session.id}
                     session={session}
                     active={activeBuildId === session.id}
+                    deleting={deleteBuild.isPending}
                     onOpen={() => {
                       navigate(`/build/${session.id}`);
                       onNavigate?.();
+                    }}
+                    onDelete={async () => {
+                      const ok = await confirm({
+                        title: t("nav.deleteSession", {
+                          title: session.title || session.id.slice(0, 8),
+                        }),
+                        tone: "danger",
+                      });
+                      if (ok) deleteBuild.mutate(session.id);
                     }}
                   />
                 ))}

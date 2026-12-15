@@ -16,8 +16,9 @@ import {
 import { ErrorState, Loading, Modal, StatusBadge } from "../components/ui";
 import { InferenceModeBar } from "../components/InferenceModeBadge";
 import PluginStudio from "../components/build/PluginStudio";
-import { LayersIcon, RefreshIcon, WarningIcon } from "../components/icons";
+import { LayersIcon, RefreshIcon, TrashIcon, WarningIcon } from "../components/icons";
 import { useCurrentUser } from "../hooks/useAuth";
+import { useConfirm } from "../hooks/useConfirm";
 import { useI18n } from "../i18n/context";
 
 function statusLabelKey(status: string): "build.idle" | "build.running" | "build.waiting" | "build.failed" {
@@ -297,6 +298,14 @@ export default function BuildPage() {
       navigate(`/build/${session.id}`);
     },
   });
+  const confirm = useConfirm();
+  const remove = useMutation({
+    mutationFn: () => buildAPI.deleteSession(sessionId!),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
+      navigate("/build");
+    },
+  });
 
   const send = useMutation({
     mutationFn: (text: string) => buildAPI.send(sessionId!, text),
@@ -522,6 +531,26 @@ export default function BuildPage() {
                 onClick={() => detail.refetch()}
               >
                 <RefreshIcon className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {activeSession && (
+              <button
+                type="button"
+                className="a-btn a-btn-ghost !px-1.5 !py-1 text-danger"
+                title={t("nav.deleteSession", { title: activeSession.title || activeSession.id.slice(0, 8) })}
+                aria-label={t("nav.deleteSession", { title: activeSession.title || activeSession.id.slice(0, 8) })}
+                disabled={remove.isPending}
+                onClick={async () => {
+                  const ok = await confirm({
+                    title: t("nav.deleteSession", {
+                      title: activeSession.title || activeSession.id.slice(0, 8),
+                    }),
+                    tone: "danger",
+                  });
+                  if (ok) remove.mutate();
+                }}
+              >
+                <TrashIcon className="h-3.5 w-3.5" />
               </button>
             )}
             {user?.permissions?.includes("admin") && (

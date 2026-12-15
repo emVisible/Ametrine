@@ -279,7 +279,7 @@ export const en: Messages = {
     sessions: "Build sessions",
     emptyTitle: "No build sessions yet",
     emptyDesc: "Create one and let dsh work in your workspace: code, commands and files.",
-    creator: "Plugin studio",
+    creator: "Plugin dev",
     composerPlaceholder: "Describe what to build, or continue the current task…",
     send: "Send",
     cancel: "Cancel run",

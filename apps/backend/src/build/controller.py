@@ -89,7 +89,19 @@ async def build_session_create(
     return service.serialize_session(row)
 
 
-@route_build.get("/sessions/{session_id}", summary="[Build] 会话详情")
+@route_build.delete("/sessions/{session_id}", summary="[Build] 删除构建会话")
+async def build_session_delete(
+    session_id: str,
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+):
+    await service.get_session(user, session_id)
+    # 先收掉进程与等待中的审批，再删库；否则删完行还留着一个活 runtime。
+    await supervisor.drop_session(user, session_id)
+    await service.delete_session(user, session_id)
+    return {"ok": True}
+
 async def build_session_detail(
     session_id: str,
     after_seq: int = Query(0, ge=0),

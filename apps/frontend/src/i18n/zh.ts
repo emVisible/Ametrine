@@ -277,7 +277,7 @@ export const zh = {
     sessions: "构建会话",
     emptyTitle: "还没有构建会话",
     emptyDesc: "新建一个会话，让 dsh 在你的工作区里写代码、跑命令、产出文件。",
-    creator: "插件工坊",
+    creator: "插件开发",
     composerPlaceholder: "描述要构建的东西，或继续刚才的任务…",
     send: "发送",
     cancel: "取消运行",
