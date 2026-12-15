@@ -531,6 +531,16 @@ export const zh = {
       providerKind: "类型",
       providerKindOpenAI: "OpenAI 兼容（远程）",
       providerKindXinference: "本地 Xinference",
+      providerKindOpenCodeGo: "OpenCode Go",
+      providerOpenCodeGoHint:
+        "按 OpenCode 官方文档接入 Go 订阅端点（固定地址）；自动发送自己的 User-Agent，并按会话发送 x-opencode-session。模型清单来自 /inference/go/v1/models（对话与向量）。",
+      providerOpenCodeGoKeyHint:
+        "OpenCode 个人密钥或服务账号密钥（需要工作区已订阅 Go）；只写不读，保存后只显示后 4 位。",
+      goUsageTitle: "Go 额度",
+      goUsageRolling: "5 小时",
+      goUsageWeekly: "本周",
+      goUsageMonthly: "本月",
+      goUsageRateLimited: "已限流",
       providerBaseUrl: "Base URL",
       providerBaseUrlHint: "例如 https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1",
       providerKey: "API Key",

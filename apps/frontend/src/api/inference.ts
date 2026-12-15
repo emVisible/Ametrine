@@ -18,13 +18,33 @@ export interface RoleBinding {
   from_settings: boolean;
   provider_id?: number | null;
   provider_name?: string;
-  provider_kind?: "xinference" | "openai_compatible";
+  provider_kind?: ProviderKind;
   base_url?: string;
   params?: Record<string, unknown>;
 }
 
-export type ProviderKind = "xinference" | "openai_compatible";
+export type ProviderKind = "xinference" | "openai_compatible" | "opencode_go";
 export type InferenceMode = "local" | "remote";
+
+/** OpenCode Go 的官方 OpenAI 兼容基地址（固定，后端同样强制校验）。 */
+export const OPENCODE_GO_BASE_URL = "https://opencode.ai/inference/go/openai/v1";
+
+export interface GoUsageMeter {
+  status: string;
+  percent: number;
+  resetsAt: string;
+}
+
+export interface GoUsageReport {
+  ok: boolean;
+  latency_ms: number;
+  usage: {
+    rolling?: GoUsageMeter;
+    weekly?: GoUsageMeter;
+    monthly?: GoUsageMeter;
+  } | null;
+  detail: string;
+}
 
 export interface BindingSnapshot {
   mode: InferenceMode;
@@ -280,6 +300,9 @@ export const inferenceAPI = {
       `/inference/providers/${id}/sync-models`,
       { method: "POST" },
     ),
+
+  opencodeGoUsage: (id: number) =>
+    apiClient<GoUsageReport>(`/inference/providers/${id}/opencode-go/usage`),
 
   usageSummary: (days = 7) =>
     apiClient<UsageSummary>(`/inference/usage/summary?days=${days}`),

@@ -2,11 +2,13 @@
 // 「模型 Provider 接入」面板：新增/编辑/删除 OpenAI 兼容的远程 Provider，测试连接，看近 7 天用量。
 // 状态边界：密钥只写不读 —— 表单里永远是空输入框，卡片只显示后端返回的后 4 位掩码。
 import { useState } from "react";
-import type {
-  ProviderBody,
-  ProviderInfo,
-  ProviderKind,
-  ProviderTestResult,
+import {
+  OPENCODE_GO_BASE_URL,
+  type GoUsageMeter,
+  type ProviderBody,
+  type ProviderInfo,
+  type ProviderKind,
+  type ProviderTestResult,
 } from "../api/inference";
 import {
   EditIcon,
@@ -29,6 +31,7 @@ import {
   useCreateProvider,
   useDeleteProvider,
   useInferenceProviders,
+  useOpencodeGoUsage,
   useSyncProviderModels,
   useUpdateProvider,
   useUsageSummary,
@@ -66,9 +69,39 @@ const ROLE_TEXT: Record<string, string> = {
 };
 
 function kindLabel(kind: ProviderKind, t: (k: MsgKey) => string): string {
-  return kind === "xinference"
-    ? t("admin.inference.providerKindXinference")
-    : t("admin.inference.providerKindOpenAI");
+  if (kind === "xinference") return t("admin.inference.providerKindXinference");
+  if (kind === "opencode_go") return t("admin.inference.providerKindOpenCodeGo");
+  return t("admin.inference.providerKindOpenAI");
+}
+
+/** OpenCode Go 订阅额度（rolling / weekly / monthly）：只有 Go 类型 Provider 会渲染。 */
+function GoUsageLine({ providerId }: { providerId: number }) {
+  const { t } = useI18n();
+  const usageQuery = useOpencodeGoUsage(providerId);
+  if (!usageQuery.data?.ok || !usageQuery.data.usage) return null;
+  const u = usageQuery.data.usage;
+  const meters: [string, GoUsageMeter | undefined][] = [
+    [t("admin.inference.goUsageRolling"), u.rolling],
+    [t("admin.inference.goUsageWeekly"), u.weekly],
+    [t("admin.inference.goUsageMonthly"), u.monthly],
+  ];
+  const present = meters.filter(([, m]) => Boolean(m));
+  if (present.length === 0) return null;
+  const limited = present.some(([, m]) => m?.status === "rate-limited");
+  return (
+    <p
+      className={`text-[11px] ${limited ? "text-warning" : "text-ink-subtle"}`}
+      title={present
+        .map(([label, m]) => `${label}: ${new Date(m!.resetsAt).toLocaleString()}`)
+        .join("\n")}
+    >
+      {t("admin.inference.goUsageTitle")}:{" "}
+      {present
+        .map(([label, m]) => `${label} ${m!.percent}%`)
+        .join(" · ")}
+      {limited ? ` · ${t("admin.inference.goUsageRateLimited")}` : ""}
+    </p>
+  );
 }
 
 export function InferenceProviders() {
@@ -126,7 +159,7 @@ export function InferenceProviders() {
     if (editing) {
       const currentExtra = liveEditing?.extra ?? editing.extra;
       const extra: Record<string, unknown> = {
-        ...mergeProviderExtra(currentExtra, form.local),
+        ...mergeProviderExtra(currentExtra, form.kind === "opencode_go" ? false : form.local),
         defaults: {
           llm: defaults.llm,
           embedding: defaults.embedding,
@@ -135,7 +168,12 @@ export function InferenceProviders() {
       };
       const body: Partial<ProviderBody> = {
         name: form.name,
-        base_url: form.kind === "xinference" ? "" : form.base_url,
+        base_url:
+          form.kind === "xinference"
+            ? ""
+            : form.kind === "opencode_go"
+              ? OPENCODE_GO_BASE_URL
+              : form.base_url,
         extra,
         enabled: form.enabled,
       };
@@ -148,16 +186,21 @@ export function InferenceProviders() {
       const body: ProviderBody = {
         name: form.name,
         kind: form.kind,
-        base_url: form.kind === "xinference" ? "" : form.base_url,
+        base_url:
+          form.kind === "xinference"
+            ? ""
+            : form.kind === "opencode_go"
+              ? OPENCODE_GO_BASE_URL
+              : form.base_url,
         api_key: form.api_key.trim(),
-        extra: { local: form.local },
+        extra: { local: form.kind === "opencode_go" ? false : form.local },
         enabled: form.enabled,
       };
       create.mutate(body, {
         onSuccess: (data: unknown) => {
           setFormOpen(false);
           const created = data as ProviderInfo | undefined;
-          if (created && created.kind === "openai_compatible") {
+          if (created && created.kind !== "xinference") {
             // 新建成功后立刻测试连接并拉取模型保存，省掉让用户手写模型名
             void runTest(created.id);
           }
@@ -218,7 +261,15 @@ export function InferenceProviders() {
                   <div className="min-w-0 flex-1">
                     <p className="flex flex-wrap items-center gap-1.5 text-[--text-sm] font-medium text-ink">
                       <span className="truncate">{p.name}</span>
-                      <StatusBadge tone={p.kind === "xinference" ? "neutral" : "accent"}>
+                      <StatusBadge
+                        tone={
+                          p.kind === "xinference"
+                            ? "neutral"
+                            : p.kind === "opencode_go"
+                              ? "success"
+                              : "accent"
+                        }
+                      >
                         {kindLabel(p.kind, t)}
                       </StatusBadge>
                       {!p.enabled && (
@@ -298,6 +349,7 @@ export function InferenceProviders() {
                         : t("admin.inference.providerTestFail", { detail: res.detail })}
                   </p>
                 )}
+                {p.kind === "opencode_go" && <GoUsageLine providerId={p.id} />}
               </div>
             );
           })
@@ -380,27 +432,43 @@ export function InferenceProviders() {
               label={t("admin.inference.providerKind")}
               value={form.kind}
               options={[
+                { value: "opencode_go", label: t("admin.inference.providerKindOpenCodeGo") },
                 { value: "openai_compatible", label: t("admin.inference.providerKindOpenAI") },
                 { value: "xinference", label: t("admin.inference.providerKindXinference") },
               ]}
               onChange={(v) => setForm((f) => ({ ...f, kind: v as ProviderKind }))}
             />
           )}
+          {form.kind === "opencode_go" && (
+            <div className="rounded-[--radius-md] border border-line-subtle bg-surface-sunken p-3 text-[11px] leading-relaxed text-ink-subtle">
+              <p className="text-[--text-sm] font-medium text-ink">
+                {t("admin.inference.providerKindOpenCodeGo")}
+              </p>
+              <p className="mt-1 break-all font-mono text-ink-muted">
+                {OPENCODE_GO_BASE_URL}
+              </p>
+              <p className="mt-1">{t("admin.inference.providerOpenCodeGoHint")}</p>
+            </div>
+          )}
           {form.kind !== "xinference" && (
             <>
-              <TextInput
-                label={t("admin.inference.providerBaseUrl")}
-                hint={t("admin.inference.providerBaseUrlHint")}
-                value={form.base_url}
-                onChange={(e) => setForm((f) => ({ ...f, base_url: e.target.value }))}
-                placeholder="https://api.deepseek.com/v1"
-              />
+              {form.kind === "openai_compatible" && (
+                <TextInput
+                  label={t("admin.inference.providerBaseUrl")}
+                  hint={t("admin.inference.providerBaseUrlHint")}
+                  value={form.base_url}
+                  onChange={(e) => setForm((f) => ({ ...f, base_url: e.target.value }))}
+                  placeholder="https://api.deepseek.com/v1"
+                />
+              )}
               <TextInput
                 label={t("admin.inference.providerKey")}
                 hint={
                   editing
                     ? t("admin.inference.providerKeyKeepHint")
-                    : t("admin.inference.providerKeyHint")
+                    : form.kind === "opencode_go"
+                      ? t("admin.inference.providerOpenCodeGoKeyHint")
+                      : t("admin.inference.providerKeyHint")
                 }
                 type="password"
                 autoComplete="off"
@@ -467,17 +535,19 @@ export function InferenceProviders() {
                   )}
                 </div>
               )}
-              <label className="flex items-start gap-2 text-[11px] text-ink-subtle">
-                <input
-                  type="checkbox"
-                  checked={form.local}
-                  onChange={(e) => setForm((f) => ({ ...f, local: e.target.checked }))}
-                />
-                <span>
-                  <span className="block text-ink">{t("admin.inference.providerLocal")}</span>
-                  {t("admin.inference.providerLocalHint")}
-                </span>
-              </label>
+              {form.kind === "openai_compatible" && (
+                <label className="flex items-start gap-2 text-[11px] text-ink-subtle">
+                  <input
+                    type="checkbox"
+                    checked={form.local}
+                    onChange={(e) => setForm((f) => ({ ...f, local: e.target.checked }))}
+                  />
+                  <span>
+                    <span className="block text-ink">{t("admin.inference.providerLocal")}</span>
+                    {t("admin.inference.providerLocalHint")}
+                  </span>
+                </label>
+              )}
             </>
           )}
         </div>

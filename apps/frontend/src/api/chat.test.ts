@@ -103,6 +103,33 @@ describe("后端错误文案透出", () => {
     expect(failure).not.toBe(translate("zh-CN", "errors.unavailable"));
   });
 
+  it("streamChat 把会话 id 一并发给后端（OpenCode Go 的 x-opencode-session 来源）", async () => {
+    setLang("zh-CN");
+    const underlying = globalThis.fetch;
+    let sentBody = "";
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string, init?: RequestInit) => {
+          sentBody = String(init?.body ?? "");
+          return failedResponse(503, { code: 503, message: "stop here", data: null });
+        }),
+      );
+      await streamChat(
+        { prompt: "hi", chat_history: [], session_id: "conv-abc-123" },
+        () => {},
+        () => {},
+        () => {},
+      );
+    } finally {
+      vi.stubGlobal("fetch", underlying);
+    }
+    expect(JSON.parse(sentBody)).toMatchObject({
+      prompt: "hi",
+      session_id: "conv-abc-123",
+    });
+  });
+
   it("streamRAG 同样透出 503 的后端说明；没有 body 时才退回状态码文案", async () => {
     setLang("zh-CN");
     const underlying = globalThis.fetch;

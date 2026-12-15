@@ -23,6 +23,9 @@ class LLMChat(BaseModel):
     chat_history: Optional[List["ChatMessage"]] = Field(
         default_factory=list, max_length=max_history_messages
     )
+    # 会话标识只用于给远端 Provider（如 OpenCode Go 的 x-opencode-session）传稳定会话 ID，
+    # 不参与鉴权也不落库；客户端不传时适配层会自己生成一个。
+    session_id: Optional[str] = Field(default=None, max_length=128)
 
 
 class RAGSource(BaseModel):

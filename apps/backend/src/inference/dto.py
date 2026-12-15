@@ -126,8 +126,8 @@ class ProviderBody(BaseModel):
     @classmethod
     def _kind(cls, v: str) -> str:
         v = (v or "").strip()
-        if v not in ("xinference", "openai_compatible"):
-            raise ValueError("kind 只接受 xinference / openai_compatible")
+        if v not in ("xinference", "openai_compatible", "opencode_go"):
+            raise ValueError("kind 只接受 xinference / openai_compatible / opencode_go")
         return v
 
 

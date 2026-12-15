@@ -11,6 +11,8 @@ export interface StreamMessage {
 export interface ChatRequest {
   prompt: string;
   chat_history: StreamMessage[];
+  /** 会话 id：远端 Provider（OpenCode Go 的 x-opencode-session）据此保持会话稳定 */
+  session_id?: string;
 }
 
 export interface RAGRequest extends ChatRequest {

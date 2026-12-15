@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import time
 from typing import Any, Iterator, Optional
+from uuid import uuid4
 
 import httpx
 
@@ -81,14 +82,37 @@ class OpenAICompatBackend:
         except crypto.CryptoUnavailable as exc:
             raise base.ProviderUnavailable(str(exc)) from exc
 
-    def _headers(self) -> dict:
-        headers = {"Accept": "application/json"}
+    def _is_opencode_go(self) -> bool:
+        return providers.is_opencode_go_target(
+            self.spec.provider_kind, self.spec.base_url or ""
+        )
+
+    def _session_id(self, generate_config: Optional[dict] = None) -> str:
+        """OpenCode Go 的会话标识：同一对话稳定，换对话变化，便于路由与 prompt 缓存。"""
+        cfg = generate_config or {}
+        raw = cfg.get("session_id") or cfg.get("conversation_id") or self.extra.get("session_id")
+        text = str(raw).strip() if raw is not None else ""
+        if not text:
+            text = f"ametrine-{uuid4()}"
+        return text[:128]
+
+    def _headers(
+        self, *, session_id: Optional[str] = None, chat: bool = False
+    ) -> dict:
+        headers = {
+            "Accept": "application/json",
+            "User-Agent": providers.app_user_agent(),
+        }
         key = self._api_key()
         if key:
             headers["Authorization"] = f"Bearer {key}"
         for k, v in dict(self.extra.get("headers") or {}).items():
             if isinstance(k, str) and isinstance(v, str) and k.lower() != "authorization":
                 headers[k] = v
+        if chat and self._is_opencode_go():
+            # 文档要求每个对话带稳定的 x-opencode-session；没有对话上下文的探测调用
+            # 也会在 _session_id 里生成一个非空 ID，避免上游回 MissingSessionID 400。
+            headers[providers.OPENCODE_GO_SESSION_HEADER] = session_id or self._session_id()
         return headers
 
     def _client(self, url: str, read_timeout: float = 120.0) -> httpx.Client:
@@ -113,9 +137,16 @@ class OpenAICompatBackend:
         low = text.lower()
         snippet = text[:_BODY_MAX]
         if status in (401, 403):
+            if status == 403 and ("entitlement" in low or "subscription" in low):
+                raise base.ProviderAuthError(
+                    f"Provider「{self.spec.provider_name}」拒绝访问（HTTP 403）"
+                    + (f"：{snippet}" if snippet else "")
+                    + "。请确认工作区已开通 OpenCode Go 订阅，且使用的是该工作区的个人密钥或服务账号密钥。"
+                )
             raise base.ProviderAuthError(
                 f"Provider「{self.spec.provider_name}」拒绝了密钥（HTTP {status}）。"
                 "到管理台「模型推理」页更新该 Provider 的 API Key。"
+                + (f"：{snippet}" if snippet else "")
             )
         if status == 429:
             retry_after = _retry_after_seconds(headers)
@@ -192,6 +223,7 @@ class OpenAICompatBackend:
         include_stream_options = True
         retried = False
         recorded = False
+        go_session = self._session_id(generate_config) if self._is_opencode_go() else None
 
         def record(raw_usage, status: str = "ok", error_class: Optional[str] = None) -> None:
             nonlocal recorded
@@ -209,7 +241,10 @@ class OpenAICompatBackend:
                 try:
                     if not stream:
                         with self._client(url, read_timeout=float(generate_config.get("timeout", 180.0))) as client:
-                            resp = client.post(url, json=payload, headers=self._headers())
+                            resp = client.post(
+                                url, json=payload,
+                                headers=self._headers(session_id=go_session, chat=True),
+                            )
                         if resp.status_code >= 400:
                             if (
                                 not retried
@@ -243,7 +278,10 @@ class OpenAICompatBackend:
                         return
 
                     with self._client(url, read_timeout=float(generate_config.get("timeout", 120.0))) as client:
-                        with client.stream("POST", url, json=payload, headers=self._headers()) as resp:
+                        with client.stream(
+                            "POST", url, json=payload,
+                            headers=self._headers(session_id=go_session, chat=True),
+                        ) as resp:
                             if resp.status_code >= 400:
                                 body = resp.read().decode("utf-8", "replace")
                                 if (
@@ -462,7 +500,10 @@ class OpenAICompatBackend:
     # ── 发现 ────────────────────────────────────────────────────────────
 
     def models(self) -> list[str]:
-        result = providers.probe_models(self._base_url(), self._api_key(), self.extra)
+        if self._is_opencode_go():
+            result = providers.probe_opencode_go_models(self._api_key(), self.extra)
+        else:
+            result = providers.probe_models(self._base_url(), self._api_key(), self.extra)
         if not result.get("ok"):
             raise base.ProviderUnavailable(
                 f"Provider「{self.spec.provider_name}」模型列表读取失败：{result.get('detail', '')}"

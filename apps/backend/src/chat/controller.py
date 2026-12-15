@@ -79,7 +79,11 @@ async def _stream_llm(
             ):
                 res = service.llm_model.chat(
                     messages=messages,
-                    generate_config={"stream": True, "max_tokens": max_model_len},
+                    generate_config={
+                        "stream": True,
+                        "max_tokens": max_model_len,
+                        "session_id": getattr(dto, "conversation_id", None),
+                    },
                 )
                 async for chunk in aiter_sync(res):
                     content = _chunk_content(chunk)
@@ -135,7 +139,11 @@ async def _stream_rag(
             ):
                 res = service.llm_model.chat(
                     messages=messages,
-                    generate_config={"stream": True, "max_tokens": max_model_len},
+                    generate_config={
+                        "stream": True,
+                        "max_tokens": max_model_len,
+                        "session_id": getattr(dto, "conversation_id", None),
+                    },
                 )
                 async for chunk in aiter_sync(res):
                     content = _chunk_content(chunk)

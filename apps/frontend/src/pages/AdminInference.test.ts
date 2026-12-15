@@ -479,6 +479,7 @@ describe("probeCounts / probeToneOf", () => {
 describe("provider helpers", () => {
   it("远程只按 kind 判，不按显示名（本地 provider 可改名）", () => {
     expect(isRemoteProviderKind("openai_compatible")).toBe(true);
+    expect(isRemoteProviderKind("opencode_go")).toBe(true);
     expect(isRemoteProviderKind("xinference")).toBe(false);
     expect(isRemoteProviderKind(undefined)).toBe(false);
   });
@@ -515,6 +516,7 @@ describe("defaultInferenceMode", () => {
         { provider_kind: "openai_compatible" },
       ]),
     ).toBe("remote");
+    expect(defaultInferenceMode([{ provider_kind: "opencode_go" }])).toBe("remote");
   });
 });
 

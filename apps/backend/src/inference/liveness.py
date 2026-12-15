@@ -142,7 +142,9 @@ def _probe_remote_inner(role: str, spec, backend, t0: float) -> Dict[str, Any]:
             content = ""
             for chunk in backend.chat(
                 messages=[{"role": "user", "content": _LLM_PROMPT}],
-                generate_config={"stream": False, "max_tokens": 16},
+                # 256 而不是 16：远端推理模型常先产出 reasoning tokens，token 给少了
+                # 正文会是空串，把健康的模型误判成不可用（实测 Go 上的推理模型）。
+                generate_config={"stream": False, "max_tokens": 256},
             ):
                 choice = (chunk.get("choices") or [{}])[0]
                 content += ((choice.get("delta") or {}).get("content")) or ""

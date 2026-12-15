@@ -525,6 +525,24 @@ async def sync_provider_models(
     return {"provider": providers.provider_to_dict(row), "result": result}
 
 
+@route_inference.get(
+    "/providers/{provider_id}/opencode-go/usage",
+    summary="OpenCode Go 订阅额度（rolling/weekly/monthly）",
+)
+async def opencode_go_usage(
+    provider_id: int,
+    db: AsyncSession = Depends(get_relation_db),
+) -> Dict[str, Any]:
+    row = await providers.get_provider_row(db, provider_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Provider 不存在")
+    if row.kind != providers.OPENCODE_GO:
+        raise HTTPException(
+            status_code=422, detail="只有 OpenCode Go 类型的 Provider 支持查询 Go 订阅额度"
+        )
+    return await _call(providers.opencode_go_usage, row)
+
+
 @route_inference.get("/usage/summary", summary="近 N 天推理用量汇总（不含正文）")
 async def usage_summary(
     days: int = Query(default=7, ge=1, le=90),

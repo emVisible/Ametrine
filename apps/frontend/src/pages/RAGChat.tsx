@@ -315,6 +315,7 @@ export default function RAGChatPage() {
       {
         prompt,
         chat_history: history,
+        session_id: id,
         database_name: scopeToUse.databaseName,
         collection_name: scopeToUse.collectionName,
         sources: scopeToUse.sources,

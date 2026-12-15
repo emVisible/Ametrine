@@ -21,11 +21,54 @@ from sqlalchemy.exc import IntegrityError
 
 from . import crypto
 
-PROVIDER_KINDS = ("xinference", "openai_compatible")
+PROVIDER_KINDS = ("xinference", "openai_compatible", "opencode_go")
 XINFERENCE = "xinference"
 OPENAI_COMPATIBLE = "openai_compatible"
+OPENCODE_GO = "opencode_go"
+# OpenCode Go 的官方端点（https://opencode.ai/docs/console/go#endpoints）：
+# OpenAI 兼容基地址用于 chat / embeddings，模型清单与订阅额度在 /inference/go/v1 下。
+OPENCODE_GO_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
+OPENCODE_GO_MODELS_URL = "https://opencode.ai/inference/go/v1/models"
+OPENCODE_GO_USAGE_URL = "https://opencode.ai/inference/go/v1/usage"
+OPENCODE_GO_SESSION_HEADER = "x-opencode-session"
 _NAME_MAX = 64
 _URL_MAX = 512
+
+
+def app_user_agent() -> str:
+    """出站请求的 User-Agent：OpenCode Go 明确要求客户端标识自己，而不是通用 SDK 名。"""
+    from src.version import APP_VERSION
+
+    return f"Ametrine/{APP_VERSION}"
+
+
+def is_opencode_go_target(kind: str, base_url: str) -> bool:
+    """是否是 OpenCode Go 端点。
+
+    显式 kind=opencode_go 当然算；兼容用户把通用 OpenAI Provider 的 base_url
+    填成了 https://opencode.ai/inference/go/... 的情况，同样按 Go 规范补请求头，
+    否则它只会收到 MissingSessionID 的 400。
+    """
+    if kind == OPENCODE_GO:
+        return True
+    parsed = urlparse((base_url or "").strip())
+    host = (parsed.hostname or "").lower()
+    path = (parsed.path or "").lower().rstrip("/")
+    return host == "opencode.ai" and "/inference/go" in path
+
+
+def opencode_go_headers(api_key: Optional[str], extra: Optional[dict] = None) -> Dict[str, str]:
+    """OpenCode Go 管理类请求（模型清单/额度）的请求头：Bearer + 自己的 User-Agent。"""
+    headers: Dict[str, str] = {
+        "Accept": "application/json",
+        "User-Agent": app_user_agent(),
+    }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    for k, v in dict((extra or {}).get("headers") or {}).items():
+        if isinstance(k, str) and isinstance(v, str) and k.lower() != "authorization":
+            headers[k] = v
+    return headers
 
 
 class ProviderError(Exception):
@@ -77,11 +120,13 @@ def make_http_client(url: str, *, read_timeout: float = 60.0, connect_timeout: f
 
 
 def default_base_url_for(kind: str, base_url: str) -> str:
-    """xinference 的 base_url 留空 → 用 .env 的 XINFERENCE_MAIN_ADDR（运行期解析）。"""
+    """kind 对应的实际基地址：xinference 留空回落到 .env，OpenCode Go 固定官方端点。"""
     if kind == XINFERENCE and not base_url:
         from src.config import xinference_addr  # noqa: PLC0415
 
         return xinference_addr
+    if kind == OPENCODE_GO:
+        return OPENCODE_GO_BASE_URL
     return base_url
 
 
@@ -229,6 +274,15 @@ async def create_provider(
                 422,
             )
         base_url = ""
+    elif kind == OPENCODE_GO:
+        url = (base_url or "").strip().rstrip("/")
+        if url and url != OPENCODE_GO_BASE_URL:
+            raise ProviderError(
+                f"OpenCode Go 的 Base URL 固定为 {OPENCODE_GO_BASE_URL}，不用另填", 422
+            )
+        if not (api_key or "").strip():
+            raise ProviderError("OpenCode Go 需要 OpenCode API Key（个人密钥或服务账号密钥）", 422)
+        base_url = OPENCODE_GO_BASE_URL
     else:
         base_url = validate_base_url(base_url, extra)
 
@@ -319,6 +373,13 @@ async def update_provider(
                 422,
             )
         url = ""
+    elif row.kind == OPENCODE_GO:
+        candidate = (base_url if base_url is not None else row.base_url or "").strip().rstrip("/")
+        if candidate and candidate != OPENCODE_GO_BASE_URL:
+            raise ProviderError(
+                f"OpenCode Go 的 Base URL 固定为 {OPENCODE_GO_BASE_URL}，不能修改", 422
+            )
+        url = OPENCODE_GO_BASE_URL
     else:
         url = (base_url if base_url is not None else row.base_url or "").strip().rstrip("/")
         # 无论这次改的是 base_url 还是 extra（例如关掉 local），都用合并后的最终状态重验一次
@@ -367,7 +428,7 @@ async def delete_provider(session, provider_id: int) -> None:
 def probe_models(base_url: str, api_key: Optional[str], extra: Optional[dict] = None, timeout: float = 10.0) -> Dict[str, Any]:
     """GET {base}/models。返回 {"ok", "latency_ms", "models": [...], "detail"}；不抛网络异常。"""
     url = (base_url or "").rstrip("/") + "/models"
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", "User-Agent": app_user_agent()}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     for k, v in (dict((extra or {}).get("headers") or {})).items():
@@ -403,6 +464,139 @@ def probe_models(base_url: str, api_key: Optional[str], extra: Optional[dict] = 
         }
 
 
+def _parse_opencode_go_models(body: Any) -> List[str]:
+    """从 /inference/go/v1/models 提取可绑定模型（对话 + 向量）。
+
+    decision 模型（jev / gemini-decision / gpt-6-luna-decision）走的是 System One
+    / Decisions 协议，不是 chat completions，留在下拉里只会让人绑上之后报错。
+    """
+    data = body.get("data") if isinstance(body, dict) else body
+    out: List[str] = []
+    if isinstance(data, list):
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            mid = item.get("id")
+            if not mid:
+                continue
+            mtype = str(item.get("type") or "").lower()
+            if mtype and mtype not in ("chat", "embedding"):
+                continue
+            if str(mid) not in out:
+                out.append(str(mid))
+    return out
+
+
+def probe_opencode_go_models(
+    api_key: Optional[str], extra: Optional[dict] = None, timeout: float = 10.0
+) -> Dict[str, Any]:
+    """OpenCode Go：按官方文档拉 /inference/go/v1/models，并过滤成可绑定清单。"""
+    if not (api_key or "").strip():
+        return {
+            "ok": False,
+            "latency_ms": 0,
+            "models": [],
+            "detail": "OpenCode Go 需要 OpenCode API Key（个人密钥或服务账号密钥）",
+        }
+    headers = opencode_go_headers(api_key, extra)
+    t0 = time.monotonic()
+    try:
+        with make_http_client(OPENCODE_GO_MODELS_URL, read_timeout=timeout) as client:
+            resp = client.get(OPENCODE_GO_MODELS_URL, headers=headers)
+        ms = int((time.monotonic() - t0) * 1000)
+        if resp.status_code in (401, 403):
+            return {
+                "ok": False,
+                "latency_ms": ms,
+                "models": [],
+                "detail": f"OpenCode Go 拒绝了这个密钥（HTTP {resp.status_code}）：{resp.text[:160]}",
+            }
+        if resp.status_code >= 400:
+            return {
+                "ok": False,
+                "latency_ms": ms,
+                "models": [],
+                "detail": f"HTTP {resp.status_code}：{resp.text[:160]}",
+            }
+        models = _parse_opencode_go_models(resp.json())
+        return {
+            "ok": True,
+            "latency_ms": ms,
+            "models": models,
+            "detail": f"{len(models)} 个对话/向量模型",
+        }
+    except httpx.TimeoutException:
+        return {"ok": False, "latency_ms": int((time.monotonic() - t0) * 1000), "models": [], "detail": "连接超时"}
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "latency_ms": int((time.monotonic() - t0) * 1000),
+            "models": [],
+            "detail": f"{type(exc).__name__}: {str(exc)[:120]}",
+        }
+
+
+def opencode_go_usage(row) -> Dict[str, Any]:
+    """OpenCode Go 订阅额度：GET /inference/go/v1/usage（rolling / weekly / monthly 三档）。"""
+    if row is None or getattr(row, "kind", "") != OPENCODE_GO:
+        return {
+            "ok": False,
+            "latency_ms": 0,
+            "usage": None,
+            "detail": "只有 OpenCode Go 类型的 Provider 支持查询 Go 订阅额度",
+        }
+    try:
+        key = provider_key(row)
+    except crypto.CryptoUnavailable as exc:
+        return {"ok": False, "latency_ms": 0, "usage": None, "detail": str(exc)}
+    if not key:
+        return {
+            "ok": False,
+            "latency_ms": 0,
+            "usage": None,
+            "detail": "还没有保存 API Key",
+        }
+    headers = opencode_go_headers(key, row.extra or {})
+    t0 = time.monotonic()
+    try:
+        with make_http_client(OPENCODE_GO_USAGE_URL, read_timeout=10.0) as client:
+            resp = client.get(OPENCODE_GO_USAGE_URL, headers=headers)
+        ms = int((time.monotonic() - t0) * 1000)
+        if resp.status_code in (401, 403):
+            return {
+                "ok": False,
+                "latency_ms": ms,
+                "usage": None,
+                "detail": f"OpenCode Go 拒绝了密钥（HTTP {resp.status_code}）：{resp.text[:160]}",
+            }
+        if resp.status_code >= 400:
+            return {
+                "ok": False,
+                "latency_ms": ms,
+                "usage": None,
+                "detail": f"HTTP {resp.status_code}：{resp.text[:160]}",
+            }
+        body = resp.json()
+        usage = body.get("usage") if isinstance(body, dict) else None
+        if not isinstance(usage, dict):
+            return {
+                "ok": False,
+                "latency_ms": ms,
+                "usage": None,
+                "detail": "额度接口没有返回 usage 字段",
+            }
+        return {"ok": True, "latency_ms": ms, "usage": usage, "detail": ""}
+    except httpx.TimeoutException:
+        return {"ok": False, "latency_ms": int((time.monotonic() - t0) * 1000), "usage": None, "detail": "连接超时"}
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "latency_ms": int((time.monotonic() - t0) * 1000),
+            "usage": None,
+            "detail": f"{type(exc).__name__}: {str(exc)[:120]}",
+        }
+
+
 def test_connection(row) -> Dict[str, Any]:
     """只读探活：远程打 GET /models（不产生推理费用）；xinference 复用现有运行清单接口。"""
     try:
@@ -428,6 +622,8 @@ def test_connection(row) -> Dict[str, Any]:
                 "models": [],
                 "detail": f"{type(exc).__name__}: {str(exc)[:120]}",
             }
+    if row.kind == OPENCODE_GO:
+        return probe_opencode_go_models(key, row.extra or {})
     base = default_base_url_for(row.kind, row.base_url or "")
     return probe_models(base, key, row.extra or {})
 

@@ -539,6 +539,16 @@ export const en: Messages = {
       providerKind: "Kind",
       providerKindOpenAI: "OpenAI-compatible (remote)",
       providerKindXinference: "Local Xinference",
+      providerKindOpenCodeGo: "OpenCode Go",
+      providerOpenCodeGoHint:
+        "Official OpenCode Go subscription endpoint (fixed). Sends this client's own User-Agent and a stable x-opencode-session per conversation. Models are fetched from /inference/go/v1/models (chat and embedding).",
+      providerOpenCodeGoKeyHint:
+        "OpenCode personal or service-account API key (the workspace needs an active Go subscription). Write-only: only the last 4 characters are shown after saving.",
+      goUsageTitle: "Go usage",
+      goUsageRolling: "5-hour",
+      goUsageWeekly: "Weekly",
+      goUsageMonthly: "Monthly",
+      goUsageRateLimited: "Rate limited",
       providerBaseUrl: "Base URL",
       providerBaseUrlHint: "e.g. https://api.deepseek.com/v1 or http://127.0.0.1:11434/v1",
       providerKey: "API key",

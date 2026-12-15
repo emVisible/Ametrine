@@ -75,7 +75,11 @@ async def chat(
     try:
         res = service.llm_model.chat(
             messages=messages,
-            generate_config={"stream": True, "max_tokens": max_model_len},
+            generate_config={
+                "stream": True,
+                "max_tokens": max_model_len,
+                "session_id": dto.session_id,
+            },
         )
     except Exception:
         guard.close()
@@ -213,6 +217,7 @@ async def search(
             generate_config={
                 "stream": True,
                 "max_tokens": max_model_len,
+                "session_id": dto.session_id,
             },
         )
     except Exception:

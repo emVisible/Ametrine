@@ -109,7 +109,7 @@ export default function ChatPage() {
       // 故意不 await：await 会把这轮流的生命周期绑回组件的渲染时机上，
       // 卸载时的清理就会打断它。
       void streamChat(
-        { prompt, chat_history: history },
+        { prompt, chat_history: history, session_id: id },
         (token) => useSessionStore.getState().appendToken(id, token),
         () => {
           const last = useSessionStore

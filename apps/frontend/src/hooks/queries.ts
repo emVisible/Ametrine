@@ -20,6 +20,7 @@ import {
   type ProviderBody,
   type ProviderInfo,
   type ProviderTestResult,
+  type GoUsageReport,
   type UsageSummary,
 } from "../api/inference";
 import {
@@ -56,6 +57,7 @@ export const qk = {
   launchProgress: (uid: string) => ["inference", "progress", uid] as const,
   inferenceProviders: ["inference", "providers"] as const,
   inferenceUsage: ["inference", "usage"] as const,
+  inferenceGoUsage: ["inference", "opencode-go-usage"] as const,
 };
 
 /** 管理台的「未解决 / 差评」队列。它是工单列表，不是仪表盘，所以不做长缓存。 */
@@ -683,6 +685,16 @@ export function useSyncProviderModels() {
       queryClient.invalidateQueries({ queryKey: qk.inferenceProviders });
       queryClient.invalidateQueries({ queryKey: qk.inferenceOverview });
     },
+  });
+}
+
+export function useOpencodeGoUsage(providerId: number, enabled = true) {
+  return useQuery<GoUsageReport>({
+    queryKey: [...qk.inferenceGoUsage, providerId] as const,
+    queryFn: () => inferenceAPI.opencodeGoUsage(providerId),
+    enabled,
+    staleTime: 60_000,
+    retry: false,
   });
 }
 
