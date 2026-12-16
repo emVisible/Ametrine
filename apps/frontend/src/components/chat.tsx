@@ -34,12 +34,24 @@ export function MessageList({
   messages,
   empty,
   banner,
+  hasMore = false,
+  loadingMore = false,
+  loadMoreLabel,
+  loadingMoreLabel,
+  onLoadMore,
 }: {
   messages: ChatMessage[];
   empty: ReactNode;
   /** 渲染在消息流末尾的持久提示（如失败与重试），不进入消息内容 */
   banner?: ReactNode;
+  /** 还有更早事件可加载（Build 长会话分页） */
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  loadMoreLabel?: string;
+  loadingMoreLabel?: string;
+  onLoadMore?: () => void;
 }) {
+  const { t } = useI18n();
   const endRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(true);
@@ -51,11 +63,12 @@ export function MessageList({
     if (pinned) endRef.current?.scrollIntoView({ block: "end" });
   }, [messages, banner, pinned]);
 
-  // 用户向上翻阅时停止自动跟随，回到底部再恢复
+  // 用户向上翻阅时停止自动跟随，回到底部再恢复；翻到顶附近顺手请求更早事件。
   const onScroll = () => {
     const el = boxRef.current;
     if (!el) return;
     setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
+    if (el.scrollTop < 80 && hasMore && !loadingMore) onLoadMore?.();
   };
 
   return (
@@ -65,6 +78,20 @@ export function MessageList({
       className="min-h-0 flex-1 overflow-y-auto"
     >
       <div className={`${COLUMN} py-5`}>
+        {hasMore && onLoadMore && (
+          <div className="mb-4 flex justify-center">
+            <button
+              type="button"
+              onClick={onLoadMore}
+              disabled={loadingMore}
+              className="a-btn a-btn-outline !py-1 text-[11px]"
+            >
+              {loadingMore
+                ? loadingMoreLabel || t("build.loadingOlder")
+                : loadMoreLabel || t("build.loadOlder")}
+            </button>
+          </div>
+        )}
         {messages.length === 0 ? (
           empty
         ) : (
@@ -158,6 +185,8 @@ export function Composer({
   value,
   onChange,
   onSubmit,
+  onBusySubmit,
+  busySubmitLabel,
   onStop,
   busy,
   disabled,
@@ -172,6 +201,9 @@ export function Composer({
   value: string;
   onChange: (v: string) => void;
   onSubmit: () => void;
+  /** 运行中仍可提交（排队/追加指令）时的回调；不传则保持运行中禁发。 */
+  onBusySubmit?: () => void;
+  busySubmitLabel?: string;
   onStop?: () => void;
   busy: boolean;
   disabled?: boolean;
@@ -203,8 +235,16 @@ export function Composer({
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [value]);
 
-  const canSend = (!!value.trim() || !!attachmentsReady) && !busy && !disabled && !attachBusy;
+  const canSend =
+    (!!value.trim() || !!attachmentsReady) &&
+    (!busy || Boolean(onBusySubmit)) &&
+    !disabled &&
+    !attachBusy;
   const canAttach = !!onAttachFiles && !busy && !disabled && !attachBusy;
+  const submitCurrent = () => {
+    if (busy && onBusySubmit) onBusySubmit();
+    else onSubmit();
+  };
 
   const addFiles = (files: FileList | File[] | null) => {
     if (!files || !onAttachFiles) return;
@@ -275,7 +315,7 @@ export function Composer({
             rows={1}
             value={value}
             placeholder={placeholder}
-            disabled={disabled || busy}
+            disabled={disabled || (busy && !onBusySubmit)}
             title={hint}
             aria-describedby="chat-composer-hint"
             onChange={(e) => onChange(e.target.value)}
@@ -308,11 +348,27 @@ export function Composer({
                 return;
               }
               e.preventDefault();
-              if (canSend) onSubmit();
+              if (canSend) submitCurrent();
             }}
             className="min-h-[26px] min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[--text-sm] leading-relaxed text-ink outline-none placeholder:text-ink-subtle disabled:cursor-not-allowed disabled:text-ink-subtle"
           />
           {right}
+          {busy && onBusySubmit && (
+            <button
+              type="button"
+              onClick={() => {
+                submitCurrent();
+                ref.current?.focus();
+              }}
+              disabled={!canSend}
+              title={busySubmitLabel || t("chat.send")}
+              aria-label={busySubmitLabel || t("chat.send")}
+              className="a-btn a-btn-primary !h-8 shrink-0 !px-2 !py-0 text-[11px]"
+            >
+              <SendIcon className="h-4 w-4" />
+              {busySubmitLabel}
+            </button>
+          )}
           {busy && onStop ? (
             <button
               type="button"
@@ -323,7 +379,7 @@ export function Composer({
             >
               <StopIcon className="h-4 w-4" />
             </button>
-          ) : (
+          ) : !busy ? (
             <button
               type="button"
               onClick={() => {
@@ -337,7 +393,7 @@ export function Composer({
             >
               <SendIcon className="h-4 w-4" />
             </button>
-          )}
+          ) : null}
         </div>
         <span id="chat-composer-hint" className="sr-only">
           {hint}

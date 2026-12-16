@@ -146,10 +146,12 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
 - `ametrine-stream` 把 token 级 `text-delta` / `reasoning-delta` 每 80ms 批量 POST 到后端内存缓冲；
   前端每 250ms 读取 `/api/build/sessions/{id}/live`。最终以 `assistant/message` 事件为准，
   增量缓冲在段结束、取消、失败和启动新 turn 时清空。重启不会留下半截正文。
-- `approval/request` / `user-question/ask` 落 `build_interaction` 并暂停等待用户；用户回答通过 API 回传。
-- 取消：杀进程、标记 run `cancelled`、保留已产生的部分事件；下次提示自动 resume。
+- `approval/request` / `user-question/ask` 落 `build_interaction` 并暂停等待用户；用户回答通过 API 回传；等待超时由 `AMETRINE_BUILD_INTERACTION_TIMEOUT_SECONDS` 配置（默认 1800s），超时后记录 `timed_out` 并返回 cancelled。
+- 取消：先向 dsh 发 `shutdown` 触发其 agent/job teardown，超时再按进程组 + 后代 PID 清理进程树（dsh 的 subprocess-local 会把 bash 放进 detached 进程组）；标记 run `cancelled`、取消排队输入、保留已产生的部分事件；下次提示自动 resume。
+- 输入队列：运行中提交的消息按 `build_input` 落库（`queue` 排队，当前 turn 结束后按 FIFO 在同一 runtime 继续；`steer` 调用 `session/prompt` 进入 dsh inbox）；重启时活跃 run 标 `interrupted`，不自动重放，用户显式点「继续」才在同一 dsh 会话中带恢复提示续跑。
 - 进程退出/崩溃：保留会话与事件，状态置 `failed`，下一次提示重新启动并 resume。
 - 构建产物：每轮结束后扫描 workspace 中新增/修改的文件，登记 `artifact`；不把文件内容塞进 DB。
+- 后台 job：session.event 的 `job/registered` / `job/settled` 落入 `build_event` 供 UI 展示；结束后台 job 由 out-of-tree bundle 插件 `ametrine-jobs` 长轮询后端命令端点后调用 dsh 自己的 `ctx.jobs.kill`；空闲回收遇到运行中 job 会延后。
 
 ## 7. 已知限制（0.3.0-rc.2）
 
@@ -202,6 +204,9 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
   workspace/DSH_HOME/build HOME + `/dev/null`、`/dev/tty`；网络仅允许 loopback 上配置的
   网关端口。Linux/WSL2 明确不支持（见 §7.13），启动即 fail-closed。
   `ensure_profiles` 启动前在真实 wrapper 内跑 `verify_startup()` 探针，任一失败拒绝启动 Build。
+  macOS 不允许嵌套 `sandbox-exec`：dsh 自带的 `bash-sandbox` 在内层再次 `sandbox_apply` 会
+  exit 71，因此会话 overlay 禁用 `bash-sandbox` 并插入 `@deepseek-ai/dsh-bash-local`；bash
+  仍作为外层 Seatbelt 内的子进程运行，读写/网络边界不变。
   - 证据：`apps/backend/.venv/bin/python scripts/probe_build_sandbox.py`（含生产 overlay
     可读/其他会话 overlay 被拒）；`pytest tests/test_build_sandbox_integration.py`（真实 wrapper
     下生产 overlay 启动 dsh 并完成假网关 turn）；`pytest tests/test_build_security.py -k

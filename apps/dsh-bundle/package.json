@@ -9,6 +9,7 @@
     ".": "./index.js",
     "./context": "./context.js",
     "./control": "./control.js",
+    "./jobs": "./jobs.js",
     "./stream": "./stream.js"
   },
   "engines": {

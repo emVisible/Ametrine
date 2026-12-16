@@ -15,8 +15,9 @@ from src.personal.service import PersonalService
 from src.user.auth.service import get_current_user, is_admin
 from src.user.quota import enforce_user_quota
 
-from . import build_models, gateway, git_broker, live
+from . import build_models, gateway, git_broker, jobs_bridge, live
 from .dsh import EngineSupervisor, get_supervisor
+from .notify import interaction_timeout_seconds, local_notify_enabled
 from .service import BuildService
 
 route_build = APIRouter(prefix="/build", tags=[ControllerTag.build])
@@ -37,6 +38,16 @@ class SessionCreateIn(BaseModel):
 class SessionModelIn(BaseModel):
     model: Optional[str] = Field(None, max_length=100)
     reasoning_effort: Optional[str] = Field(None, max_length=32)
+
+
+class SessionPatchIn(BaseModel):
+    title: Optional[str] = Field(None, max_length=200)
+    pinned: Optional[bool] = None
+    archived: Optional[bool] = None
+
+
+class JobKillIn(BaseModel):
+    reason: str = Field("用户请求结束后台任务", max_length=200)
 
 
 class WorkspaceCreateIn(BaseModel):
@@ -73,6 +84,7 @@ class PromptIn(BaseModel):
     attachments: list[AttachmentIn] = Field(
         default_factory=list, max_length=MAX_ATTACHMENTS
     )
+    mode: str = Field("queue", pattern="^(queue|steer)$")
 
     @model_validator(mode="after")
     def _needs_content(self):
@@ -108,6 +120,8 @@ async def build_status(
             "active_runtimes",
         ):
             data.pop(key, None)
+    data["interaction_timeout_seconds"] = interaction_timeout_seconds()
+    data["local_notify"] = local_notify_enabled()
     return data
 
 
@@ -189,15 +203,25 @@ async def build_models_list(
     return await build_models.list_build_models(relation_db)
 
 
-@route_build.get("/sessions", summary="[Build] 我的构建会话")
+@route_build.get("/sessions", summary="[Build] 我的构建会话（搜索/归档/分页）")
 async def build_sessions(
     limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
     workspace_id: Optional[str] = Query(None, max_length=64),
+    q: Optional[str] = Query(None, max_length=200),
+    archived: bool = Query(False),
+    pinned: Optional[bool] = Query(None),
     user: User = Depends(get_current_user),
     service: BuildService = Depends(get_build_service),
 ):
     return await service.list_sessions(
-        user, limit=limit, workspace_id=workspace_id
+        user,
+        limit=limit,
+        offset=offset,
+        workspace_id=workspace_id,
+        q=q,
+        archived=archived,
+        pinned=pinned,
     )
 
 
@@ -216,6 +240,28 @@ async def build_session_create(
         workspace_id=body.workspace_id,
         model=body.model,
         reasoning_effort=body.reasoning_effort,
+    )
+    return service.serialize_session(row)
+
+
+@route_build.patch(
+    "/sessions/{session_id}",
+    summary="[Build] 重命名/置顶/归档构建会话",
+)
+async def build_session_patch(
+    session_id: str,
+    body: SessionPatchIn,
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+):
+    if body.title is None and body.pinned is None and body.archived is None:
+        raise HTTPException(status_code=422, detail="至少需要提供 title、pinned 或 archived")
+    row = await service.update_session(
+        user,
+        session_id,
+        title=body.title,
+        pinned=body.pinned,
+        archived=body.archived,
     )
     return service.serialize_session(row)
 
@@ -282,11 +328,19 @@ async def build_session_delete(
 @route_build.get("/sessions/{session_id}", summary="[Build] 会话详情")
 async def build_session_detail(
     session_id: str,
-    after_seq: int = Query(0, ge=0),
+    before_seq: Optional[int] = Query(None, ge=1),
+    after_seq: Optional[int] = Query(None, ge=0),
+    limit: int = Query(100, ge=1, le=500),
     user: User = Depends(get_current_user),
     service: BuildService = Depends(get_build_service),
 ):
-    return await service.detail(user, session_id, after_seq=after_seq)
+    return await service.detail(
+        user,
+        session_id,
+        before_seq=before_seq,
+        after_seq=after_seq,
+        limit=limit,
+    )
 
 
 @route_build.get("/sessions/{session_id}/live", summary="[Build] 会话流式增量")
@@ -320,14 +374,22 @@ async def build_stream(
     return {"ok": True}
 
 
-@route_build.get("/sessions/{session_id}/events", summary="[Build] 会话事件轮询")
+@route_build.get("/sessions/{session_id}/events", summary="[Build] 会话事件分页/增量")
 async def build_session_events(
     session_id: str,
-    after_seq: int = Query(0, ge=0),
+    before_seq: Optional[int] = Query(None, ge=1),
+    after_seq: Optional[int] = Query(None, ge=0),
+    limit: int = Query(100, ge=1, le=500),
     user: User = Depends(get_current_user),
     service: BuildService = Depends(get_build_service),
 ):
-    return await service.events(user, session_id, after_seq=after_seq)
+    return await service.events(
+        user,
+        session_id,
+        before_seq=before_seq,
+        after_seq=after_seq,
+        limit=limit,
+    )
 
 
 @route_build.post("/sessions/{session_id}/messages", summary="[Build] 发送构建提示")
@@ -346,12 +408,29 @@ async def build_session_message(
     await enforce_user_quota(service.relation_db, user)
     text = body.text.strip() or "请阅读附件"
     try:
-        result = await supervisor.start_turn(user, session_id, text, body.attachments)
+        result = await supervisor.start_turn(
+            user, session_id, text, body.attachments, mode=body.mode
+        )
     except RuntimeError as exc:
         message = str(exc)
         status = 409 if "正在运行" in message else 503
         raise HTTPException(status_code=status, detail=message)
     return result
+
+
+@route_build.post("/sessions/{session_id}/continue", summary="[Build] 从 interrupted 显式继续")
+async def build_session_continue(
+    session_id: str,
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+):
+    await service.get_session(user, session_id)
+    try:
+        return await supervisor.continue_session(user, session_id)
+    except RuntimeError as exc:
+        message = str(exc)
+        raise HTTPException(status_code=409 if "继续" in message or "运行" in message else 503, detail=message)
 
 
 @route_build.post("/sessions/{session_id}/cancel", summary="[Build] 取消当前运行")
@@ -461,6 +540,55 @@ async def build_git_credential_broker(
             "Pragma": "no-cache",
         },
     )
+
+
+@route_build.post(
+    "/sessions/{session_id}/jobs/{job_id}/kill",
+    summary="[Build] 结束后台 job（经 session 内 out-of-tree 插件执行）",
+)
+async def build_job_kill(
+    session_id: str,
+    job_id: str,
+    body: JobKillIn,
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+):
+    session = await service.get_session(user, session_id)
+    if not supervisor.has_active_runtime(str(session.id)):
+        raise HTTPException(status_code=409, detail="该会话当前没有运行中的 runtime，无法结束后台任务")
+    owner = await service.running_job_owner(session.id, job_id)
+    if owner is None:
+        raise HTTPException(status_code=409, detail="后台任务不存在或已经结束")
+    await jobs_bridge.get_jobs_bridge().enqueue(
+        str(session.id),
+        {
+            "action": "kill",
+            "jobId": job_id,
+            "owner": owner,
+            "reason": body.reason,
+        },
+    )
+    return {"ok": True, "queued": True, "job_id": job_id}
+
+
+@route_build.get(
+    "/sessions/{session_id}/jobs/control",
+    summary="[Build] 后台 job 控制长轮询（session runtime token 鉴权）",
+)
+async def build_jobs_control(
+    session_id: str,
+    request: Request,
+):
+    raw = request.headers.get("authorization") or ""
+    token = raw[7:].strip() if raw.lower().startswith("bearer ") else None
+    grant = gateway.grant_for(token)
+    if grant is None or not grant.session_id:
+        raise HTTPException(status_code=401, detail="构建会话 token 无效")
+    if grant.session_id != session_id:
+        raise HTTPException(status_code=403, detail="构建会话 token 与会话不匹配")
+    command = await jobs_bridge.get_jobs_bridge().wait_command(session_id, timeout=20.0)
+    return {"command": command}
 
 
 @route_build.get("/context", summary="[Build] 构建 runtime 上下文（token 鉴权）")

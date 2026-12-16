@@ -623,6 +623,9 @@ class BuildSession(Base):
     preset = Column(String(32), nullable=False, default="standard")
     status = Column(String(16), nullable=False, default="idle")
     model = Column(String(160), nullable=False, default="")
+    pinned = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    archived = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    auto_title = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -707,6 +710,39 @@ class BuildInteraction(Base):
 
     __table_args__ = (
         UniqueConstraint("session_id", "request_id", name="uq_build_interaction_request"),
+    )
+
+
+class BuildInput(Base):
+    """构建会话的用户输入队列：排队消息落库，进程重启不丢；steer/继续也走同一账本。"""
+
+    __tablename__ = "build_input"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    session_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("build_session.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    run_id = Column(
+        UUID(as_uuid=True), ForeignKey("build_run.id", ondelete="SET NULL"),
+        nullable=True, index=True,
+    )
+    mode = Column(String(16), nullable=False, default="queue")
+    status = Column(String(16), nullable=False, default="pending", index=True)
+    attachments = Column(JSONB, nullable=False, default=list,
+                         server_default=text("'[]'::jsonb"))
+    error = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    delivered_at = Column(DateTime(timezone=True), nullable=True)
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+    meta = Column(JSONB, nullable=False, default=dict,
+                  server_default=text("'{}'::jsonb"))
+    text = Column(Text, nullable=False, default="")
+
+    __table_args__ = (
+        Index("ix_build_input_session_status", "session_id", "status"),
     )
 
 

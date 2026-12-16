@@ -676,9 +676,10 @@ def main() -> int:
         check("profile 合成包含 Ametrine bundle 行", dump.returncode == 0 and "id: ametrine-spike" in dump.stdout)
         check("profile 合成包含 Ametrine pi-ai provider 行", "id: llm-pi-ai-ametrine" in dump.stdout)
         check(
-            "profile 合成包含 @ametrine/dsh-bundle 的 context/control/stream 行",
+            "profile 合成包含 @ametrine/dsh-bundle 的 context/control/jobs/stream 行",
             "id: ametrine-context" in dump.stdout
             and "id: ametrine-control" in dump.stdout
+            and "id: ametrine-jobs" in dump.stdout
             and "id: ametrine-stream" in dump.stdout,
         )
         # 已知上游限制：--dump-config-schema 对 sdk-preset 的 insert 行会报

@@ -43,8 +43,10 @@ export interface BuildSession {
   title: string;
   kind: "build" | "creator" | string;
   preset: string;
-  status: "idle" | "running" | "waiting" | "failed" | "cancelled" | string;
+  status: "idle" | "running" | "waiting" | "failed" | "cancelled" | "interrupted" | string;
   model: string;
+  pinned?: boolean;
+  archived?: boolean;
   reasoning_effort?: string;
   restarted?: boolean;
   capabilities_override?: Partial<BuildCapabilities>;
@@ -123,9 +125,33 @@ export interface BuildRun {
 export interface BuildDetail {
   session: BuildSession;
   events: BuildEvent[];
+  has_more: boolean;
   interactions: BuildInteraction[];
   artifacts: BuildArtifact[];
   runs: BuildRun[];
+}
+
+export interface BuildEventsResponse {
+  session: BuildSession;
+  events: BuildEvent[];
+  has_more: boolean;
+  pending: BuildInteraction[];
+}
+
+export interface BuildSessionList {
+  items: BuildSession[];
+  total: number;
+  has_more: boolean;
+  limit: number;
+  offset: number;
+}
+
+export interface BuildSendResponse {
+  run_id: string | null;
+  session_id: string;
+  queued?: boolean;
+  input_id?: string;
+  mode?: string;
 }
 
 export interface BuildStatus {
@@ -141,6 +167,8 @@ export interface BuildStatus {
   build_degraded?: boolean;
   build_degraded_reason?: string;
   active_runtimes?: string[];
+  interaction_timeout_seconds?: number;
+  local_notify?: boolean;
   [key: string]: unknown;
 }
 
@@ -204,19 +232,65 @@ export const buildAPI = {
     apiClient<{ id: number; deleted: boolean }>(`/build/git-credentials/${id}`, {
       method: "DELETE",
     }),
-  sessions: () => apiClient<BuildSession[]>("/build/sessions"),
+  sessions: (params?: {
+    limit?: number;
+    offset?: number;
+    q?: string;
+    archived?: boolean;
+    pinned?: boolean;
+    workspace_id?: string;
+  }) => {
+    const search = new URLSearchParams();
+    if (params?.limit != null) search.set("limit", String(params.limit));
+    if (params?.offset != null) search.set("offset", String(params.offset));
+    if (params?.q) search.set("q", params.q);
+    if (params?.archived != null) search.set("archived", String(params.archived));
+    if (params?.pinned != null) search.set("pinned", String(params.pinned));
+    if (params?.workspace_id) search.set("workspace_id", params.workspace_id);
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return apiClient<BuildSessionList>(`/build/sessions${suffix}`);
+  },
   models: () => apiClient<BuildModelsResponse>("/build/models"),
   sessionsInWorkspace: (workspaceId: string) =>
-    apiClient<BuildSession[]>(
+    apiClient<BuildSessionList>(
       `/build/sessions?workspace_id=${encodeURIComponent(workspaceId)}`,
     ),
-  session: (id: string) => apiClient<BuildDetail>(`/build/sessions/${id}`),
+  session: (
+    id: string,
+    params?: { before_seq?: number; after_seq?: number; limit?: number },
+  ) => {
+    const search = new URLSearchParams();
+    if (params?.before_seq != null) search.set("before_seq", String(params.before_seq));
+    if (params?.after_seq != null) search.set("after_seq", String(params.after_seq));
+    if (params?.limit != null) search.set("limit", String(params.limit));
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return apiClient<BuildDetail>(`/build/sessions/${id}${suffix}`);
+  },
+  events: (
+    id: string,
+    params?: { before_seq?: number; after_seq?: number; limit?: number },
+  ) => {
+    const search = new URLSearchParams();
+    if (params?.before_seq != null) search.set("before_seq", String(params.before_seq));
+    if (params?.after_seq != null) search.set("after_seq", String(params.after_seq));
+    if (params?.limit != null) search.set("limit", String(params.limit));
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return apiClient<BuildEventsResponse>(`/build/sessions/${id}/events${suffix}`);
+  },
   live: (id: string) =>
     apiClient<{ text: string; reasoning: string; updated_at: string | null }>(
       `/build/sessions/${id}/live`,
     ),
   deleteSession: (id: string) =>
     apiClient<{ ok: boolean }>(`/build/sessions/${id}`, { method: "DELETE" }),
+  patchSession: (
+    id: string,
+    body: { title?: string; pinned?: boolean; archived?: boolean },
+  ) =>
+    apiClient<BuildSession>(`/build/sessions/${id}`, {
+      method: "PATCH",
+      body,
+    }),
   createSession: (kind: "build" | "creator", title = "", workspaceId?: string) =>
     apiClient<BuildSession>("/build/sessions", {
       method: "POST",
@@ -230,15 +304,29 @@ export const buildAPI = {
       method: "PATCH",
       body,
     }),
-  send: (id: string, text: string, attachments: AttachmentPayload[] = []) =>
-    apiClient<{ run_id: string; session_id: string }>(
-      `/build/sessions/${id}/messages`,
-      { method: "POST", body: { text, attachments } },
-    ),
+  send: (
+    id: string,
+    text: string,
+    attachments: AttachmentPayload[] = [],
+    mode: "queue" | "steer" = "queue",
+  ) =>
+    apiClient<BuildSendResponse>(`/build/sessions/${id}/messages`, {
+      method: "POST",
+      body: { text, attachments, mode },
+    }),
   cancel: (id: string) =>
     apiClient<{ ok: boolean; cancelled: boolean }>(
       `/build/sessions/${id}/cancel`,
       { method: "POST" },
+    ),
+  continueSession: (id: string) =>
+    apiClient<BuildSendResponse>(`/build/sessions/${id}/continue`, {
+      method: "POST",
+    }),
+  killJob: (sessionId: string, jobId: string, reason?: string) =>
+    apiClient<{ ok: boolean; queued: boolean; job_id: string }>(
+      `/build/sessions/${sessionId}/jobs/${encodeURIComponent(jobId)}/kill`,
+      { method: "POST", body: { ...(reason ? { reason } : {}) } },
     ),
   respond: (sessionId: string, interactionId: string, response: Record<string, unknown>) =>
     apiClient<{ ok: boolean; response: Record<string, unknown> }>(

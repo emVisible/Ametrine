@@ -10,10 +10,12 @@ dsh、加载生产 `_session_overlay` 写出的 overlay，并通过一个假 Ope
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import select
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -24,14 +26,16 @@ from pathlib import Path
 import pytest
 
 from src.build import lock, runtime_sandbox
-from src.build.dsh import EngineSupervisor
+from src.build.dsh import (DshRuntime, EngineSupervisor, RECOVERY_PROMPT,
+                          terminate_process_group)
 from src.build.gateway import GatewayGrant
 
 
 class _FakeGateway:
-    def __init__(self) -> None:
+    def __init__(self, background_command: str | None = None) -> None:
         self.requests: list[dict] = []
         self.lock = threading.Lock()
+        self.background_command = background_command
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -67,6 +71,33 @@ class _FakeGateway:
                             "payload": payload,
                         }
                     )
+                model = payload.get("model") or "ametrine-build"
+                if outer.background_command:
+                    messages = payload.get("messages") or []
+                    if any(
+                        isinstance(item, dict) and item.get("role") == "tool"
+                        for item in messages
+                    ):
+                        self._stream("background job started", model)
+                        return
+                    last_assistant = -1
+                    for idx in range(len(messages) - 1, -1, -1):
+                        if isinstance(messages[idx], dict) and messages[idx].get("role") == "assistant":
+                            last_assistant = idx
+                            break
+                    current = messages[last_assistant + 1 :]
+                    if "background job" in _messages_text(current):
+                        self._tool_call(
+                            payload,
+                            model,
+                            "bash",
+                            {
+                                "command": outer.background_command,
+                                "description": "run test background job",
+                                "run_in_background": True,
+                            },
+                        )
+                        return
                 text = "wrapped pong from fake model"
                 if not payload.get("stream"):
                     self._json(
@@ -100,6 +131,88 @@ class _FakeGateway:
                     else [{"index": 0, "delta": delta, "finish_reason": finish}],
                 }
 
+            def _tool_call(
+                self, payload: dict, model: str, name: str, args: dict
+            ) -> None:
+                raw_args = json.dumps(args)
+                if not payload.get("stream"):
+                    self._json(
+                        200,
+                        {
+                            "id": "chatcmpl-wrapped",
+                            "object": "chat.completion",
+                            "created": int(time.time()),
+                            "model": model,
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": None,
+                                        "tool_calls": [
+                                            {
+                                                "id": "call_bg",
+                                                "type": "function",
+                                                "function": {
+                                                    "name": name,
+                                                    "arguments": raw_args,
+                                                },
+                                            }
+                                        ],
+                                    },
+                                    "finish_reason": "tool_calls",
+                                }
+                            ],
+                            "usage": {
+                                "prompt_tokens": 10,
+                                "completion_tokens": 5,
+                                "total_tokens": 15,
+                            },
+                        },
+                    )
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                chunks = (
+                    {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_bg",
+                                "type": "function",
+                                "function": {"name": name, "arguments": ""},
+                            }
+                        ],
+                    },
+                    {"tool_calls": [{"index": 0, "function": {"arguments": raw_args}}]},
+                )
+                self.wfile.write(
+                    (
+                        "data: "
+                        + json.dumps(self._chunk(chunks[0], None, model))
+                        + "\n\n"
+                    ).encode()
+                )
+                self.wfile.write(
+                    (
+                        "data: "
+                        + json.dumps(self._chunk(chunks[1], None, model))
+                        + "\n\n"
+                    ).encode()
+                )
+                self.wfile.write(
+                    (
+                        "data: "
+                        + json.dumps(self._chunk({}, "tool_calls", model))
+                        + "\n\n"
+                    ).encode()
+                )
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+
             def _stream(self, text: str, model: str) -> None:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -130,8 +243,9 @@ class _FakeGateway:
 
 
 class _RpcClient:
-    def __init__(self, proc: subprocess.Popen) -> None:
+    def __init__(self, proc: subprocess.Popen, *, approve_all: bool = False) -> None:
         self.proc = proc
+        self.approve_all = approve_all
         self.stderr_lines: list[str] = []
         self.notifications: list[dict] = []
         self._next_id = 0
@@ -176,7 +290,7 @@ class _RpcClient:
         if method == "user-question/ask":
             result = {"answers": []}
         elif method == "approval/request":
-            result = {"outcome": "rejected"}
+            result = {"outcome": "allowed-once" if self.approve_all else "rejected"}
         else:
             self._send(
                 {
@@ -229,6 +343,23 @@ def _event_texts(events: list[dict]) -> str:
             if isinstance(block, dict) and block.get("type") == "text":
                 out.append(str(block.get("text") or ""))
     return "".join(out)
+
+
+def _messages_text(messages: list[dict]) -> str:
+    parts: list[str] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            parts.append(content)
+        elif isinstance(content, list):
+            parts.extend(
+                str(item.get("text") or "")
+                for item in content
+                if isinstance(item, dict)
+            )
+    return "\n".join(parts)
 
 
 def test_real_wrapped_dsh_loads_production_overlay_and_runs_turn(monkeypatch):
@@ -339,6 +470,303 @@ def test_real_wrapped_dsh_loads_production_overlay_and_runs_turn(monkeypatch):
         if proc is not None and proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+        gateway.close()
+        if overlay is not None:
+            shutil.rmtree(overlay.parent, ignore_errors=True)
+        shutil.rmtree(workspace, ignore_errors=True)
+        shutil.rmtree(user_home, ignore_errors=True)
+        shutil.rmtree(build_home, ignore_errors=True)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _session_events(notifications: list[dict], sid: str) -> list[dict]:
+    return [
+        n["params"]["event"]
+        for n in notifications
+        if n.get("method") == "session.event"
+        and (n.get("params") or {}).get("sessionId") == sid
+    ]
+
+
+def _last_user_text(payload: dict) -> str:
+    for message in reversed(payload.get("messages") or []):
+        if isinstance(message, dict) and message.get("role") == "user":
+            return _messages_text([message])
+    return ""
+
+
+def _wrapped_process(workspace, profile, overlay, policy, env, *, approve_all=False):
+    binary = lock.runtime_bin()
+    argv = runtime_sandbox.wrap_command(
+        [str(binary), "--profile", profile, "--patch", str(overlay)],
+        policy,
+    )
+    proc = subprocess.Popen(
+        argv,
+        cwd=str(workspace),
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+        start_new_session=True,
+    )
+    client = _RpcClient(proc, approve_all=approve_all)
+    client.rpc(
+        "initialize",
+        {
+            "cwd": str(workspace),
+            "provider": "ametrine",
+            "model": "ametrine-build",
+            "approvalRequests": True,
+            "capabilities": {"userQuestions": True},
+        },
+        timeout=60,
+    )
+    return proc, client
+
+
+def test_real_wrapped_dsh_queue_order_and_restart_continue(monkeypatch):
+    if runtime_sandbox.platform_kind() != "seatbelt":
+        pytest.skip("需要 macOS Seatbelt 外层沙箱")
+    if not lock.runtime_bin().exists():
+        pytest.skip(f"缺少 dsh runtime：{lock.runtime_bin()}")
+    active_profile = lock.profile_active()
+    if not (lock.profile_dir(active_profile) / "package.json").exists():
+        pytest.skip(f"缺少已安装 profile：{active_profile}")
+
+    uid = 800000 + (int(uuid.uuid4().hex[:6], 16) % 100000)
+    sid = str(uuid.uuid4())
+    workspace = Path(os.environ.get("TMPDIR", "/tmp")) / f"ametrine-queue-{sid}"
+    workspace.mkdir(parents=True, exist_ok=True)
+    gateway = _FakeGateway()
+    overlay = None
+    user_home = lock.user_dsh_home(uid)
+    build_home = lock.user_build_home(uid)
+    tmp_dir = lock.user_tmp(uid)
+    procs: list[subprocess.Popen] = []
+    try:
+        monkeypatch.setenv(
+            "AMETRINE_BUILD_GATEWAY_BASE",
+            f"http://127.0.0.1:{gateway.port}/api/build/gateway/v1",
+        )
+        supervisor = EngineSupervisor()
+        overlay = supervisor._session_overlay(sid, "build")
+        policy = runtime_sandbox.SandboxPolicy.for_user(
+            uid, workspace, user_home, overlay_dir=overlay.parent
+        )
+        grant = GatewayGrant(token="queue-token", user_id=uid, tenant_id=1, session_id=sid)
+        env = supervisor._runtime_env(grant, None, None)
+
+        proc1, client1 = _wrapped_process(
+            workspace, active_profile, overlay, policy, env
+        )
+        procs.append(proc1)
+        client1.notifications.clear()
+        client1.rpc(
+            "session/prompt",
+            {"sessionId": sid, "contentBlocks": [{"type": "text", "text": "queued one"}]},
+            timeout=60,
+        )
+        client1.rpc(
+            "session/prompt",
+            {"sessionId": sid, "contentBlocks": [{"type": "text", "text": "queued two"}]},
+            timeout=60,
+        )
+        deadline = time.time() + 90
+        assistant_count = 0
+        while time.time() < deadline:
+            try:
+                client1.rpc("session/wait", {"sessionId": sid}, timeout=30)
+            except Exception:
+                pass
+            events = _session_events(client1.notifications, sid)
+            assistant_count = sum(
+                1 for event in events if event.get("type") == "assistant/message"
+            )
+            if assistant_count >= 2:
+                break
+            time.sleep(0.2)
+        assert assistant_count >= 2, client1.stderr_lines[-20:]
+
+        texts = [
+            _messages_text(req["payload"].get("messages") or [])
+            for req in gateway.requests
+        ]
+        first_idx = next(i for i, text in enumerate(texts) if "queued one" in text)
+        second_idx = next(i for i, text in enumerate(texts) if "queued two" in text)
+        assert first_idx < second_idx
+        client1.shutdown()
+        proc1.wait(timeout=15)
+
+        # 新进程沿用同一个 DSH_HOME/会话：resume 后显式继续，模型请求里保留历史
+        before = len(gateway.requests)
+        proc2, client2 = _wrapped_process(
+            workspace, active_profile, overlay, policy, env
+        )
+        procs.append(proc2)
+        client2.notifications.clear()
+        resumed = client2.rpc("session/resume", {"sessionId": sid}, timeout=60)
+        assert isinstance(resumed, dict)
+        client2.rpc(
+            "session/prompt",
+            {
+                "sessionId": sid,
+                "contentBlocks": [{"type": "text", "text": RECOVERY_PROMPT}],
+            },
+            timeout=60,
+        )
+        client2.rpc("session/wait", {"sessionId": sid}, timeout=90)
+        fresh = gateway.requests[before:]
+        assert fresh
+        resume_request = next(
+            (
+                req["payload"]
+                for req in fresh
+                if RECOVERY_PROMPT in _messages_text(req["payload"].get("messages") or [])
+            ),
+            None,
+        )
+        assert resume_request is not None
+        history = _messages_text(resume_request.get("messages") or [])
+        assert "queued one" in history
+        assert "queued two" in history
+        events2 = _session_events(client2.notifications, sid)
+        assert any(ev.get("type") == "assistant/message" for ev in events2)
+        client2.shutdown()
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                try:
+                    proc.wait(timeout=5)
+                except Exception:  # noqa: BLE001
+                    pass
+        gateway.close()
+        if overlay is not None:
+            shutil.rmtree(overlay.parent, ignore_errors=True)
+        shutil.rmtree(workspace, ignore_errors=True)
+        shutil.rmtree(user_home, ignore_errors=True)
+        shutil.rmtree(build_home, ignore_errors=True)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def test_real_wrapped_dsh_background_job_cancel_kills_child(monkeypatch):
+    if runtime_sandbox.platform_kind() != "seatbelt":
+        pytest.skip("需要 macOS Seatbelt 外层沙箱")
+    if not lock.runtime_bin().exists():
+        pytest.skip(f"缺少 dsh runtime：{lock.runtime_bin()}")
+    active_profile = lock.profile_active()
+    if not (lock.profile_dir(active_profile) / "package.json").exists():
+        pytest.skip(f"缺少已安装 profile：{active_profile}")
+
+    uid = 800000 + (int(uuid.uuid4().hex[:6], 16) % 100000)
+    sid = str(uuid.uuid4())
+    workspace = Path(os.environ.get("TMPDIR", "/tmp")) / f"ametrine-bgjob-{sid}"
+    workspace.mkdir(parents=True, exist_ok=True)
+    gateway = _FakeGateway(background_command="sleep 60 & echo $! > bg.pid; wait")
+    overlay = None
+    user_home = lock.user_dsh_home(uid)
+    build_home = lock.user_build_home(uid)
+    tmp_dir = lock.user_tmp(uid)
+    proc: asyncio.subprocess.Process | None = None
+    try:
+        monkeypatch.setenv(
+            "AMETRINE_BUILD_GATEWAY_BASE",
+            f"http://127.0.0.1:{gateway.port}/api/build/gateway/v1",
+        )
+        supervisor = EngineSupervisor()
+        overlay = supervisor._session_overlay(sid, "build")
+        policy = runtime_sandbox.SandboxPolicy.for_user(
+            uid, workspace, user_home, overlay_dir=overlay.parent
+        )
+        grant = GatewayGrant(token="jobs-token", user_id=uid, tenant_id=1, session_id=sid)
+        env = supervisor._runtime_env(grant, None, None)
+
+        async def run():
+            nonlocal proc
+            notifications: list[dict] = []
+
+            async def on_notification(msg: dict) -> None:
+                notifications.append(msg)
+
+            async def on_request(msg: dict):
+                if msg.get("method") == "approval/request":
+                    return {"outcome": "allowed-once"}
+                if msg.get("method") == "user-question/ask":
+                    return {"answers": []}
+                raise RuntimeError(f"unsupported request {msg.get('method')}")
+
+            runtime = DshRuntime(
+                profile=active_profile,
+                overlay=overlay,
+                workspace=workspace,
+                env=env,
+                grant=grant,
+                policy=policy,
+                on_notification=on_notification,
+                on_server_request=on_request,
+                label="bgjob-test",
+                model="ametrine-build",
+            )
+            try:
+                await runtime.start()
+                proc = runtime.proc
+                await runtime.initialize()
+                await runtime.prompt(sid, "start background job")
+                await runtime.wait_idle(sid, timeout=90)
+                events = [
+                    (msg.get("params") or {}).get("event") or {}
+                    for msg in notifications
+                    if msg.get("method") == "session.event"
+                    and (msg.get("params") or {}).get("sessionId") == sid
+                ]
+                registered = [ev for ev in events if ev.get("type") == "job/registered"]
+                assert registered, [ev.get("type") for ev in events]
+                assert registered[0].get("data", {}).get("jobId")
+                pid_file = workspace / "bg.pid"
+                deadline = time.time() + 10
+                while not pid_file.exists() and time.time() < deadline:
+                    await asyncio.sleep(0.05)
+                assert pid_file.exists()
+                child_pid = int(pid_file.read_text().strip())
+                os.kill(child_pid, 0)
+
+                assert proc is not None
+                pid = proc.pid
+                await runtime.kill()
+                assert proc.returncode is not None
+                deadline = time.time() + 5
+                gone = False
+                group_gone = False
+                while time.time() < deadline:
+                    if not gone:
+                        try:
+                            os.kill(child_pid, 0)
+                        except ProcessLookupError:
+                            gone = True
+                    if not group_gone:
+                        try:
+                            os.killpg(pid, 0)
+                        except ProcessLookupError:
+                            group_gone = True
+                    if gone and group_gone:
+                        break
+                    await asyncio.sleep(0.05)
+                assert gone, "background job 子进程仍存活"
+                assert group_gone, "runtime 进程组仍有残留"
+            finally:
+                if runtime.proc is not None and runtime.proc.returncode is None:
+                    await terminate_process_group(runtime.proc)
+
+        asyncio.run(run())
+    finally:
+        if proc is not None and proc.returncode is None:
+            asyncio.run(terminate_process_group(proc))
         gateway.close()
         if overlay is not None:
             shutil.rmtree(overlay.parent, ignore_errors=True)

@@ -6,5 +6,7 @@
       name: '@ametrine/dsh-bundle/context'
     - id: ametrine-stream
       name: '@ametrine/dsh-bundle/stream'
+    - id: ametrine-jobs
+      name: '@ametrine/dsh-bundle/jobs'
     - id: ametrine-control
       name: '@ametrine/dsh-bundle/control'

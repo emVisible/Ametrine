@@ -11,6 +11,8 @@ import json
 import os
 import re
 import secrets
+import signal
+import subprocess
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,8 +29,8 @@ from src.inference import bindings
 from src.middleware.logger import config_logger
 from src.models import BuildSession, BuildWorkspace, User
 
-from . import (build_models, capabilities, git_broker, live, lock,
-               proxy as proxy_module, runtime_sandbox)
+from . import (build_models, capabilities, git_broker, jobs_bridge, live, lock,
+               notify, proxy as proxy_module, runtime_sandbox)
 from .gateway import GatewayGrant, issue_grant, revoke_grant
 from .preset_guard import guarded_preset_block
 from .service import BuildService, reason_of
@@ -43,11 +45,113 @@ KEEP_EVENTS = {
     "tool/result",
     "user/message",
     "status",
+    "job/registered",
+    "job/settled",
 }
+
+RECOVERY_PROMPT = (
+    "上一次构建运行因服务重启或中断而停止。请先检查当前工作区和 git 状态，"
+    "确认已完成与未完成的部分，然后从中断处继续完成刚才的任务；"
+    "不要重复已经完成的副作用。"
+)
+
+IDLE_REAP_SECONDS = 600.0
+ACTIVE_JOB_RECHECK_SECONDS = 60.0
 
 
 def _session_uuid(value: UUID | str) -> UUID:
     return value if isinstance(value, UUID) else UUID(str(value))
+
+
+def _descendant_pids(root_pid: int) -> set[int]:
+    """列出 root_pid 的所有后代 PID（dsh 的子进程可能自建进程组，不能只靠 killpg）。"""
+    try:
+        output = subprocess.run(
+            ["/bin/ps", "-axo", "pid=,ppid="],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        ).stdout
+    except Exception:  # noqa: BLE001
+        return set()
+    children: dict[int, list[int]] = {}
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        try:
+            pid, ppid = int(parts[0]), int(parts[1])
+        except ValueError:
+            continue
+        children.setdefault(ppid, []).append(pid)
+    found: set[int] = set()
+    stack = list(children.get(int(root_pid), []))
+    while stack:
+        pid = stack.pop()
+        if pid in found or pid == root_pid:
+            continue
+        found.add(pid)
+        stack.extend(children.get(pid, []))
+    return found
+
+
+async def terminate_process_group(
+    proc: asyncio.subprocess.Process | None,
+    *,
+    grace: float = 3.0,
+    descendants: set[int] | None = None,
+) -> None:
+    """终止 runtime 及其全部子进程（bash 子进程/后台任务）。
+
+    外层进程组之外，dsh 的 subprocess-local 会把 bash 放进 detached 进程组，
+    killpg 打不到它们；所以同时按 ps 的父子关系收集后代 PID 并逐个清理。
+    """
+    if proc is None:
+        return
+    pid = getattr(proc, "pid", None)
+    if not pid:
+        return
+    child_pids = set(descendants or ())
+    if descendants is None:
+        child_pids |= _descendant_pids(pid)
+
+    def signal_all(sig: int) -> None:
+        try:
+            os.killpg(pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+        for child in child_pids:
+            try:
+                os.kill(child, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+    if proc.returncode is None:
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            try:
+                proc.terminate()
+            except ProcessLookupError:
+                pass
+        for child in child_pids:
+            try:
+                os.kill(child, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                pass
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=grace)
+        except (asyncio.TimeoutError, TimeoutError):
+            signal_all(signal.SIGKILL)
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=5.0)
+            except Exception:  # noqa: BLE001
+                pass
+    # 即使主进程已经退出，也清掉可能残留的同组/后代进程。
+    signal_all(signal.SIGKILL)
 
 
 # dsh 子进程只需要运行环境本身：路径、语言、代理与证书。原先的「复制全部环境
@@ -175,6 +279,7 @@ class DshRuntime:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             limit=8 * 1024 * 1024,
+            start_new_session=True,
         )
         self._event_task = asyncio.create_task(self._event_loop())
         self._reader_task = asyncio.create_task(self._read_loop())
@@ -351,16 +456,22 @@ class DshRuntime:
         self._closed = True
         proc = self.proc
         try:
-            if proc is not None and proc.returncode is None:
+            if proc is not None:
+                if proc.returncode is None:
+                    try:
+                        await asyncio.wait_for(self.request("shutdown", timeout=10), timeout=12)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=8)
+                    except Exception:  # noqa: BLE001
+                        pass
+                # 优雅退出后仍可能有 sh 后台子进程留在同组里，补一次组清理。
                 try:
-                    await asyncio.wait_for(self.request("shutdown", timeout=10), timeout=12)
-                except Exception:  # noqa: BLE001
+                    if getattr(proc, "pid", None):
+                        os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
                     pass
-                try:
-                    await asyncio.wait_for(proc.wait(), timeout=8)
-                except Exception:  # noqa: BLE001
-                    proc.kill()
-                    await proc.wait()
         finally:
             self._cancel_tasks()
             revoke_grant(self.grant.token)
@@ -368,17 +479,23 @@ class DshRuntime:
     async def kill(self) -> None:
         self._closed = True
         proc = self.proc
-        if proc is not None and proc.returncode is None:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=8)
-            except Exception:  # noqa: BLE001
-                pass
-        self._cancel_tasks()
-        revoke_grant(self.grant.token)
+        descendants = _descendant_pids(proc.pid) if proc is not None and proc.pid else set()
+        try:
+            if proc is not None and proc.returncode is None:
+                # 先让 dsh 走自己的 shutdown：它的 job/agent teardown 会取消
+                # 子进程；超时无响应再强杀整个进程树。无 cancel RPC 的边界不变。
+                try:
+                    await asyncio.wait_for(self.request("shutdown", timeout=3), timeout=4)
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=4)
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            await terminate_process_group(proc, grace=2.0, descendants=descendants)
+            self._cancel_tasks()
+            revoke_grant(self.grant.token)
 
     def _cancel_tasks(self) -> None:
         self._fail_pending(RuntimeError("dsh runtime 已关闭"))
@@ -597,6 +714,17 @@ class EngineSupervisor:
                 "- id: approval",
                 "  config:",
                 "    policy: ask",
+                # macOS 禁止嵌套 sandbox-exec（内层 apply 直接 EPERM/exit 71），
+                # 外层 Seatbelt 已完整限制读写/网络；bash 改用无内层沙箱的
+                # dsh-bash-local，命令仍跑在同一个外层沙箱里。
+                "- id: bash-sandbox",
+                "  disabled: true",
+                "- insert:",
+                "    - id: bash-local",
+                "      name: '@deepseek-ai/dsh-bash-local'",
+                "      config:",
+                "        cwd: !!js process.cwd()",
+                "        timeoutMs: 60000",
                 "- id: ametrine-control",
                 "  disabled: true",
             ]
@@ -634,6 +762,14 @@ class EngineSupervisor:
             origin = origin[: -len("/api/build/gateway/v1")]
         env["AMETRINE_CONTEXT_URL"] = origin + "/api/build/context"
         env["AMETRINE_STREAM_URL"] = origin + "/api/build/stream"
+        if grant.session_id:
+            env["AMETRINE_SESSION_ID"] = str(grant.session_id)
+            env["AMETRINE_JOBS_CONTROL_URL"] = (
+                origin + f"/api/build/sessions/{grant.session_id}/jobs/control"
+            )
+        else:
+            env.pop("AMETRINE_SESSION_ID", None)
+            env.pop("AMETRINE_JOBS_CONTROL_URL", None)
         # git credential helper 只保存调用 broker 的脚本/配置，不含任何 PAT；
         # PAT 由 helper 用会话 grant token 向后端换取（见 git_broker）。
         build_home = lock.user_build_home(grant.user_id)
@@ -678,34 +814,195 @@ class EngineSupervisor:
 
     # ── 会话 turn ───────────────────────────────────────────────────────
 
+    def has_active_runtime(self, session_id: str) -> bool:
+        entry = self._entries.get(str(session_id))
+        return bool(
+            entry is not None
+            and entry.runtime.proc is not None
+            and entry.runtime.proc.returncode is None
+        )
+
+    @staticmethod
+    def _compose_prompt(
+        prompt: str, attachments: list | None
+    ) -> tuple[str, list[dict]]:
+        def field(item: Any, key: str, default: Any = None) -> Any:
+            if isinstance(item, dict):
+                return item.get(key, default)
+            return getattr(item, key, default)
+
+        model_prompt = prompt
+        attachment_text = attachment_context(attachments or [])
+        if attachment_text:
+            model_prompt = f"{prompt}\n\n{attachment_text}"
+        images = [
+            item if isinstance(item, dict) else item.model_dump()
+            for item in (attachments or [])
+            if str(field(item, "kind", "text")) == "image"
+            and field(item, "data")
+        ]
+        return model_prompt, images
+
+    @staticmethod
+    def _attachment_payload(attachments: list | None) -> list[dict]:
+        return [
+            item.model_dump() if hasattr(item, "model_dump") else dict(item)
+            for item in (attachments or [])
+        ]
+
+    async def _enqueue_input(
+        self,
+        user: User,
+        sid: str,
+        prompt: str,
+        attachments: list | None,
+    ) -> dict:
+        async with async_session() as db:
+            service = BuildService(db)
+            session = await service.get_session(user, sid)
+            row = await service.create_input(
+                session.id,
+                text=prompt,
+                attachments=self._attachment_payload(attachments),
+                mode="queue",
+                status="pending",
+            )
+            await service.append_event(
+                session.id,
+                None,
+                "ametrine/prompt",
+                {
+                    "text": prompt,
+                    "queued": True,
+                    "input_id": str(row.id),
+                    **(
+                        {"attachments": attachment_metadata(attachments)}
+                        if attachments
+                        else {}
+                    ),
+                },
+            )
+        return {
+            "session_id": sid,
+            "run_id": None,
+            "queued": True,
+            "input_id": str(row.id),
+            "mode": "queue",
+        }
+
+    async def _steer_running(
+        self,
+        user: User,
+        sid: str,
+        entry: RuntimeEntry,
+        prompt: str,
+        attachments: list | None,
+    ) -> dict:
+        async with async_session() as db:
+            service = BuildService(db)
+            session = await service.get_session(user, sid)
+            row = await service.create_input(
+                session.id,
+                text=prompt,
+                attachments=self._attachment_payload(attachments),
+                mode="steer",
+                status="pending",
+            )
+            await service.append_event(
+                session.id,
+                entry.run_id,
+                "ametrine/prompt",
+                {
+                    "text": prompt,
+                    "mode": "steer",
+                    "input_id": str(row.id),
+                    **(
+                        {"attachments": attachment_metadata(attachments)}
+                        if attachments
+                        else {}
+                    ),
+                },
+            )
+        model_prompt, images = self._compose_prompt(prompt, attachments or [])
+        current_run = entry.run_id
+        try:
+            await entry.runtime.prompt(sid, model_prompt, images)
+        except Exception as exc:  # noqa: BLE001
+            config_logger.warning(
+                "build steer delivery failed for %s, kept queued: %s", sid, exc
+            )
+            return {
+                "session_id": sid,
+                "run_id": None,
+                "queued": True,
+                "input_id": str(row.id),
+                "mode": "queue",
+            }
+        if current_run is not None:
+            async with async_session() as db:
+                await BuildService(db).mark_input_delivered(row.id, current_run)
+        return {
+            "session_id": sid,
+            "run_id": str(current_run) if current_run else None,
+            "queued": False,
+            "input_id": str(row.id),
+            "mode": "steer",
+        }
+
     async def start_turn(
         self,
         user: User,
         session_id: str,
         prompt: str,
         attachments: list | None = None,
+        *,
+        mode: str = "queue",
     ) -> dict:
         if self._closed:
             raise RuntimeError("构建引擎正在关闭")
         await self.ensure_profiles()
         sid = str(_session_uuid(session_id))
+        mode = mode if mode in ("queue", "steer", "continue") else "queue"
+        live_entry: RuntimeEntry | None = None
+        busy = False
         async with self._lock:
             existing = self._entries.get(sid)
-            if (
+            proc_alive = bool(
                 existing is not None
                 and existing.runtime.proc is not None
                 and existing.runtime.proc.returncode is None
-                and existing.run_id is not None
-            ):
-                raise RuntimeError("该构建会话正在运行，请先等待或取消当前任务")
-            if sid in self._starting:
-                raise RuntimeError("该构建会话正在运行，请先等待或取消当前任务")
-            # 锁内占位：并发的第二个请求在释放锁后也看得到占位，不会双开 runtime。
-            self._starting.add(sid)
+            )
+            has_running = bool(proc_alive and existing is not None and existing.run_id is not None)
+            if has_running or sid in self._starting:
+                busy = True
+                if mode == "continue":
+                    raise RuntimeError("该构建会话正在运行，无法继续")
+                if mode == "steer" and has_running and existing is not None:
+                    live_entry = existing
+            else:
+                self._starting.add(sid)
+        if busy:
+            if live_entry is not None:
+                return await self._steer_running(
+                    user, sid, live_entry, prompt, attachments
+                )
+            return await self._enqueue_input(user, sid, prompt, attachments)
         try:
-            return await self._start_reserved_turn(user, sid, prompt, attachments)
+            return await self._start_reserved_turn(
+                user, sid, prompt, attachments, mode=mode
+            )
         finally:
             self._starting.discard(sid)
+
+    async def continue_session(self, user: User, session_id: str) -> dict:
+        sid = str(_session_uuid(session_id))
+        async with async_session() as db:
+            session = await BuildService(db).get_session(user, sid)
+            if session.status in ("running", "waiting"):
+                raise RuntimeError("该构建会话正在运行，不能继续")
+            if session.status != "interrupted":
+                raise RuntimeError("该构建会话当前没有中断的运行可继续")
+        return await self.start_turn(user, sid, RECOVERY_PROMPT, None, mode="continue")
 
     async def _start_reserved_turn(
         self,
@@ -713,6 +1010,8 @@ class EngineSupervisor:
         sid: str,
         prompt: str,
         attachments: list | None = None,
+        *,
+        mode: str = "queue",
     ) -> dict:
         async with async_session() as db:
             service = BuildService(db)
@@ -759,16 +1058,7 @@ class EngineSupervisor:
                     overlay_model = build_models.overlay_model_config(build_spec)
             runtime_model = str(overlay_model.get("id") or "ametrine-build")
 
-        model_prompt = prompt
-        attachment_text = attachment_context(attachments or [])
-        if attachment_text:
-            model_prompt = f"{prompt}\n\n{attachment_text}"
-        images = [
-            item.model_dump() if hasattr(item, "model_dump") else dict(item)
-            for item in (attachments or [])
-            if str(getattr(item, "kind", "text")) == "image"
-            and getattr(item, "data", None)
-        ]
+        model_prompt, images = self._compose_prompt(prompt, attachments or [])
 
         entry = self._entries.get(sid)
         if entry is not None and entry.runtime.proc is not None and entry.runtime.proc.returncode is None:
@@ -904,10 +1194,64 @@ class EngineSupervisor:
         entry.monitor_task = asyncio.create_task(self._monitor_turn(entry))
         return {"run_id": str(run_id), "session_id": sid}
 
+    async def _drain_next_input(self, entry: RuntimeEntry) -> bool:
+        """当前 turn 结束后按入库顺序取下一个排队输入，在同一 runtime 接着跑。"""
+        if self._closed or entry.closing:
+            return False
+        if entry.runtime.proc is None or entry.runtime.proc.returncode is not None:
+            return False
+        sid = entry.session_id
+        async with async_session() as db:
+            service = BuildService(db)
+            session = await db.get(BuildSession, UUID(sid))
+            if session is None:
+                return False
+            user = await db.get(User, entry.user_id)
+            if user is None:
+                return False
+            item = await service.claim_next_pending_input(session.id)
+            if item is None:
+                return False
+            input_id = item.id
+            text = item.text
+            attachments = list(item.attachments or [])
+            try:
+                run = await service.reserve_run(user, session, text)
+            except Exception as exc:  # noqa: BLE001
+                await service.finish_input(
+                    input_id, status="failed", error=reason_of(exc)
+                )
+                config_logger.warning("build queued input start failed for %s: %s", sid, exc)
+                return False
+            await service.attach_input_run(input_id, run.id)
+            run_id = run.id
+        model_prompt, images = self._compose_prompt(text, attachments)
+        live.clear(sid)
+        entry.run_id = run_id
+        entry.prompt = text
+        entry.attachments = attachment_metadata(attachments)
+        try:
+            await entry.runtime.prompt(sid, model_prompt, images)
+        except Exception as exc:  # noqa: BLE001
+            self._entries.pop(sid, None)
+            await self._stop_entry_runtime(entry)
+            async with async_session() as db2:
+                service = BuildService(db2)
+                await service.finish_input(input_id, status="failed", error=reason_of(exc))
+                await service.finish_run(run_id, status="failed", error=reason_of(exc))
+                async with self._event_lock:
+                    await service.append_event(
+                        UUID(sid), run_id, "ametrine/error", {"message": reason_of(exc)}
+                    )
+            return False
+        entry.monitor_task = asyncio.create_task(self._monitor_turn(entry))
+        return True
+
     async def _monitor_turn(self, entry: RuntimeEntry) -> None:
         sid = entry.session_id
         run_id = entry.run_id
         assert run_id is not None
+        completed_ok = False
         try:
             await entry.runtime.wait_idle(sid, timeout=3600.0)
             async with async_session() as db:
@@ -917,6 +1261,7 @@ class EngineSupervisor:
                 if session is not None and user is not None:
                     created = await BuildService(db).sync_artifacts(session, user)
                 await BuildService(db).finish_run(run_id, status="done")
+            completed_ok = True
             if user is not None:
                 await activity.record(
                     user=user,
@@ -931,6 +1276,10 @@ class EngineSupervisor:
                         "attachments": len(entry.attachments),
                         "profile": entry.profile,
                     },
+                )
+                await notify.notify_local(
+                    "构建完成",
+                    (session.title if session is not None else "构建会话")[:120],
                 )
         except asyncio.CancelledError:
             raise
@@ -948,19 +1297,44 @@ class EngineSupervisor:
                         )
                 except Exception:  # noqa: BLE001
                     pass
+            await notify.notify_local("构建失败", reason_of(exc)[:120])
         finally:
             live.clear(sid)
             entry.run_id = None
-            # 空闲一段时间后释放 runtime 进程；下次提示会自动 resume。
-            # 会话已被删除/取消时不要再留一个 reaper 任务。
             if not entry.closing:
-                entry.idle_task = asyncio.create_task(self._reap_idle(entry))
+                started_next = False
+                if completed_ok:
+                    try:
+                        started_next = await self._drain_next_input(entry)
+                    except Exception as exc:  # noqa: BLE001
+                        config_logger.warning(
+                            "build queue drain failed for %s: %s", sid, exc
+                        )
+                if not started_next:
+                    # 空闲一段时间后释放 runtime 进程；下次提示会自动 resume。
+                    # 会话已被删除/取消时不要再留一个 reaper 任务。
+                    entry.idle_task = asyncio.create_task(self._reap_idle(entry))
 
     async def _reap_idle(self, entry: RuntimeEntry) -> None:
         try:
-            await asyncio.sleep(600)
+            await asyncio.sleep(IDLE_REAP_SECONDS)
         except asyncio.CancelledError:
             return
+        # 有运行中的后台 job 时不回收 runtime：否则 job 和它的进程会被一起杀掉。
+        while not self._closed:
+            try:
+                async with async_session() as db:
+                    active_jobs = await BuildService(db).has_running_background_jobs(
+                        UUID(entry.session_id)
+                    )
+            except Exception:  # noqa: BLE001
+                active_jobs = False
+            if not active_jobs:
+                break
+            try:
+                await asyncio.sleep(ACTIVE_JOB_RECHECK_SECONDS)
+            except asyncio.CancelledError:
+                return
         async with self._lock:
             if entry.run_id is not None or self._entries.get(entry.session_id) is not entry:
                 return
@@ -1065,18 +1439,42 @@ class EngineSupervisor:
                         }
                     },
                 )
+        if kind == "approval":
+            detail = payload.get("details") if isinstance(payload.get("details"), dict) else {}
+            summary = str(detail.get("summary") or payload.get("toolName") or "操作需要审批")
+            await notify.notify_local("构建等待审批", summary[:160])
+        else:
+            questions = payload.get("questions") if isinstance(payload.get("questions"), list) else []
+            first = questions[0] if questions and isinstance(questions[0], dict) else {}
+            text = str(first.get("question") or "模型有一个问题需要你回答")
+            await notify.notify_local("构建等待回答", text[:160])
         loop = asyncio.get_running_loop()
         future: asyncio.Future = loop.create_future()
         key = (session_id, request_id)
         self._interactions[key] = future
         try:
-            response = await asyncio.wait_for(future, timeout=1800)
+            response = await asyncio.wait_for(
+                future, timeout=notify.interaction_timeout_seconds()
+            )
             return _interaction_result(kind, response)
         except asyncio.TimeoutError:
             async with async_session() as db:
                 row = await db.get(type(interaction), interaction.id)
                 if row is not None and row.status == "pending":
-                    await BuildService(db).answer_interaction(row, {"timeout": True})
+                    await BuildService(db).timeout_interaction(row)
+            async with self._event_lock:
+                async with async_session() as db:
+                    await BuildService(db).append_event(
+                        UUID(session_id),
+                        run_id,
+                        "interaction/timed_out",
+                        {
+                            "data": {
+                                "interaction_id": str(interaction.id),
+                                "kind": kind,
+                            }
+                        },
+                    )
             return {"outcome": "cancelled"} if kind == "approval" else {"cancelled": True}
         except asyncio.CancelledError:
             raise
@@ -1130,16 +1528,20 @@ class EngineSupervisor:
         async with self._lock:
             entry = self._entries.pop(sid, None)
         live.clear(sid)
+        jobs_bridge.get_jobs_bridge().clear(sid)
         if entry is None:
             async with async_session() as db:
                 service = BuildService(db)
                 session = await service.get_session(user, sid)
+                pending_cancelled = await service.cancel_pending_inputs(
+                    UUID(sid), "用户取消"
+                )
                 if session.status in ("running", "waiting"):
                     fixed = await service.recover_interrupted(
                         sid, "构建运行已中断（runtime 进程不在了）；可以重新发送任务"
                     )
-                    return {"ok": True, "cancelled": fixed}
-            return {"ok": True, "cancelled": False}
+                    return {"ok": True, "cancelled": fixed or pending_cancelled > 0}
+            return {"ok": True, "cancelled": pending_cancelled > 0}
         entry.closing = True
         if entry.idle_task is not None and not entry.idle_task.done():
             entry.idle_task.cancel()
@@ -1154,6 +1556,7 @@ class EngineSupervisor:
         await self._stop_entry_runtime(entry)
         async with async_session() as db:
             service = BuildService(db)
+            await service.cancel_pending_inputs(UUID(sid), "用户取消")
             await service.cancel_interactions(UUID(sid))
             if run_id is not None:
                 await service.finish_run(run_id, status="cancelled", error="用户取消")
@@ -1173,6 +1576,7 @@ class EngineSupervisor:
         for entry in entries:
             sid = entry.session_id
             live.clear(sid)
+            jobs_bridge.get_jobs_bridge().clear(sid)
             entry.closing = True
             if entry.idle_task is not None and not entry.idle_task.done():
                 entry.idle_task.cancel()
@@ -1227,6 +1631,7 @@ class EngineSupervisor:
     async def reset_session_runtime(self, session_id: str) -> bool:
         """会话模型/能力变更后的静默重启：停掉旧 runtime，不写失败事件。"""
         sid = str(_session_uuid(session_id))
+        jobs_bridge.get_jobs_bridge().clear(sid)
         async with self._lock:
             entry = self._entries.pop(sid, None)
         if entry is None:
@@ -1247,6 +1652,7 @@ class EngineSupervisor:
         """删除会话前先放掉 runtime；不写 run/event，因为调用方随后会删掉整行。"""
         sid = str(_session_uuid(session_id))
         live.clear(sid)
+        jobs_bridge.get_jobs_bridge().clear(sid)
         return await self.reset_session_runtime(sid)
 
     async def stop_profile_sessions(self, profile: str) -> int:

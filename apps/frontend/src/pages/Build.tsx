@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   buildAPI,
   type BuildEvent,
+  type BuildEventsResponse,
   type BuildInteraction,
   type BuildWorkspace,
 } from "../api/build";
@@ -42,6 +43,16 @@ import {
   buildModelMetaLabel,
   selectedBuildModel,
 } from "../utils/buildModels";
+import { mergeEvents, newestSeq, oldestSeq } from "../utils/buildEvents";
+import {
+  isBackgroundJobRunning,
+  summarizeBackgroundJobs,
+} from "../utils/buildBackgroundJobs";
+import {
+  browserNotificationPermission,
+  diffBuildNotification,
+  showBrowserNotification,
+} from "../utils/buildNotifications";
 
 const EFFORT_LABEL_KEY: Record<string, MsgKey> = {
   minimal: "build.effortMinimal",
@@ -50,10 +61,13 @@ const EFFORT_LABEL_KEY: Record<string, MsgKey> = {
   high: "build.effortHigh",
 };
 
-function statusLabelKey(status: string): "build.idle" | "build.running" | "build.waiting" | "build.failed" {
+function statusLabelKey(
+  status: string,
+): "build.idle" | "build.running" | "build.waiting" | "build.failed" | "build.interrupted" {
   if (status === "idle") return "build.idle";
   if (status === "running") return "build.running";
   if (status === "waiting") return "build.waiting";
+  if (status === "interrupted") return "build.interrupted";
   return "build.failed";
 }
 
@@ -62,6 +76,8 @@ function statusTone(status: string): "neutral" | "accent" | "warning" | "danger"
     case "running":
       return "accent";
     case "waiting":
+      return "warning";
+    case "interrupted":
       return "warning";
     case "failed":
       return "danger";
@@ -92,7 +108,7 @@ function eventText(event: BuildEvent): string {
 }
 
 function errorOf(event: BuildEvent): string | null {
-  if (event.type === "ametrine/error") {
+  if (event.type === "ametrine/error" || event.type === "ametrine/interrupted") {
     return typeof event.data.message === "string" ? event.data.message : "build failed";
   }
   if (event.type === "turn/end") {
@@ -342,6 +358,19 @@ export default function BuildPage() {
   );
   const [gitHost, setGitHost] = useState("github.com");
   const [gitToken, setGitToken] = useState("");
+  const [olderState, setOlderState] = useState<{
+    sessionId: string;
+    events: BuildEvent[];
+    hasMore: boolean;
+  } | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [jobsOpen, setJobsOpen] = useState(false);
+  const [sendMode, setSendMode] = useState<"queue" | "steer">("queue");
+  const [notifyPermission, setNotifyPermission] = useState<
+    NotificationPermission | "unsupported"
+  >(() => browserNotificationPermission());
+  const lastSeqRef = useRef(0);
+  const hasRunningJobsRef = useRef(false);
   const {
     attachments,
     uploading,
@@ -357,8 +386,8 @@ export default function BuildPage() {
     refetchInterval: 30_000,
   });
   const sessions = useQuery({
-    queryKey: ["build", "sessions"],
-    queryFn: () => buildAPI.sessions(),
+    queryKey: ["build", "sessions", { limit: 50 }],
+    queryFn: () => buildAPI.sessions({ limit: 50 }),
     refetchInterval: 15_000,
   });
   const workspaces = useQuery({
@@ -381,15 +410,17 @@ export default function BuildPage() {
     queryFn: buildAPI.gitCredentials,
     staleTime: 30_000,
   });
+
   const detail = useQuery({
     queryKey: ["build", "session", sessionId],
     queryFn: () => buildAPI.session(sessionId!),
     enabled: !!sessionId && !isPlugins,
     refetchInterval: (query) => {
       const value = query.state.data;
-      return value && (value.session.status === "running" || value.session.status === "waiting")
-        ? 1500
-        : false;
+      if (!value) return false;
+      const active =
+        value.session.status === "running" || value.session.status === "waiting";
+      return active || hasRunningJobsRef.current ? 1500 : false;
     },
   });
 
@@ -402,14 +433,122 @@ export default function BuildPage() {
     refetchInterval: busyNow ? 250 : false,
   });
 
+  const detailEvents = useMemo(() => detail.data?.events ?? [], [detail.data]);
+  const olderEvents = useMemo(
+    () => (olderState && olderState.sessionId === sessionId ? olderState.events : []),
+    [olderState, sessionId],
+  );
+  const baseEvents = useMemo(
+    () => mergeEvents(olderEvents, detailEvents),
+    [olderEvents, detailEvents],
+  );
+  const baseHasRunningJobs = useMemo(
+    () =>
+      summarizeBackgroundJobs(baseEvents).some(isBackgroundJobRunning),
+    [baseEvents],
+  );
+  // 运行时按 after_seq 增量追平，结果累加在 tail query 的缓存里，不覆盖已加载的旧事件。
+  const tail = useQuery({
+    queryKey: ["build", "tail", sessionId],
+    queryFn: async (): Promise<BuildEventsResponse> => {
+      const previous = queryClient.getQueryData<BuildEventsResponse>([
+        "build",
+        "tail",
+        sessionId,
+      ]);
+      const after = lastSeqRef.current;
+      const response = await buildAPI.events(
+        sessionId!,
+        after > 0 ? { after_seq: after, limit: 200 } : { limit: 100 },
+      );
+      return {
+        ...response,
+        events: mergeEvents(previous?.events ?? [], response.events),
+      };
+    },
+    enabled:
+      !!sessionId &&
+      !isPlugins &&
+      (busyNow || baseHasRunningJobs),
+    refetchInterval: 1500,
+  });
+  const events = useMemo(
+    () => mergeEvents(baseEvents, tail.data?.events ?? []),
+    [baseEvents, tail.data],
+  );
+  const backgroundJobs = useMemo(() => summarizeBackgroundJobs(events), [events]);
+  const hasRunningBackgroundJobs = useMemo(
+    () => backgroundJobs.some(isBackgroundJobRunning),
+    [backgroundJobs],
+  );
+  const hasOlder =
+    olderState && olderState.sessionId === sessionId
+      ? olderState.hasMore
+      : Boolean(
+          detail.data?.has_more &&
+            String(detail.data.session.id) === sessionId,
+        );
+  useEffect(() => {
+    lastSeqRef.current = newestSeq(events) ?? 0;
+    hasRunningJobsRef.current = hasRunningBackgroundJobs;
+  }, [events, hasRunningBackgroundJobs]);
+
   const lastLiveText = useRef("");
   useEffect(() => {
     const text = live.data?.text ?? "";
     // live 是内存增量，最终内容在 build_event。后端清空 live 时立刻补拉详情，
-    // 避免「增量消失 → 1.5 秒后才看到最终消息」的空窗。
-    if (lastLiveText.current && !text) void detail.refetch();
+    // 并用 after_seq 追平最后事件，避免「增量消失 → 最终回复不出现」的空窗。
+    if (lastLiveText.current && !text) {
+      void detail.refetch();
+      const id = sessionId;
+      const last = lastSeqRef.current;
+      if (id && last > 0) {
+        void buildAPI
+          .events(id, { after_seq: last, limit: 500 })
+          .then((response) => {
+            if (response.events.length > 0) {
+              queryClient.setQueryData<BuildEventsResponse>(
+                ["build", "tail", id],
+                (previous) => ({
+                  ...(previous ?? response),
+                  events: mergeEvents(previous?.events ?? [], response.events),
+                }),
+              );
+            }
+          })
+          .catch(() => {
+            /* 详情轮询会兜底 */
+          });
+      }
+    }
     lastLiveText.current = text;
-  }, [detail, live.data]);
+  }, [detail, live.data, queryClient, sessionId]);
+
+  const loadOlder = async () => {
+    if (!sessionId || loadingOlder || !hasOlder) return;
+    const oldest = oldestSeq(events);
+    if (oldest == null) return;
+    const id = sessionId;
+    setLoadingOlder(true);
+    try {
+      const response = await buildAPI.events(id, {
+        before_seq: oldest,
+        limit: 80,
+      });
+      setOlderState((previous) => ({
+        sessionId: id,
+        events: mergeEvents(
+          previous && previous.sessionId === id ? previous.events : [],
+          response.events,
+        ),
+        hasMore: Boolean(response.has_more),
+      }));
+    } catch {
+      /* 保留按钮，可重试 */
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
 
   const activeWorkspace = chooseActiveWorkspace(
     workspaces.data ?? [],
@@ -512,8 +651,19 @@ export default function BuildPage() {
   });
 
   const send = useMutation({
-    mutationFn: (text: string) =>
-      buildAPI.send(sessionId!, text, attachmentPayload(attachments)),
+    mutationFn: ({
+      text,
+      mode,
+    }: {
+      text: string;
+      mode: "queue" | "steer";
+    }) =>
+      buildAPI.send(
+        sessionId!,
+        text,
+        attachmentPayload(attachments),
+        mode,
+      ),
     onSuccess: () => {
       setInput("");
       clearAttachments();
@@ -528,6 +678,21 @@ export default function BuildPage() {
       queryClient.invalidateQueries({ queryKey: ["build", "live", sessionId] });
       queryClient.invalidateQueries({ queryKey: ["build", "session", sessionId] });
       queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
+    },
+  });
+
+  const continueTurn = useMutation({
+    mutationFn: () => buildAPI.continueSession(sessionId!),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["build", "session", sessionId] });
+      queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
+    },
+  });
+
+  const killJob = useMutation({
+    mutationFn: (jobId: string) => buildAPI.killJob(sessionId!, jobId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["build", "session", sessionId] });
     },
   });
 
@@ -547,8 +712,9 @@ export default function BuildPage() {
   });
 
   useEffect(() => {
-    if (!isPlugins && !sessionId && sessions.data?.length) {
-      const first = sessions.data[0];
+    const list = sessions.data?.items ?? [];
+    if (!isPlugins && !sessionId && list.length) {
+      const first = list[0];
       if (first) navigate(`/build/${first.id}`, { replace: true });
     }
   }, [isPlugins, navigate, sessionId, sessions.data]);
@@ -609,10 +775,13 @@ export default function BuildPage() {
     }
   };
 
-  const events = useMemo(() => detail.data?.events ?? [], [detail.data]);
-  const pending = (detail.data?.interactions ?? []).filter((item) => item.status === "pending");
-  const artifacts = detail.data?.artifacts ?? [];
-  const runs = detail.data?.runs ?? [];
+  const interactions = useMemo(() => detail.data?.interactions ?? [], [detail.data]);
+  const pending = useMemo(
+    () => interactions.filter((item) => item.status === "pending"),
+    [interactions],
+  );
+  const artifacts = useMemo(() => detail.data?.artifacts ?? [], [detail.data]);
+  const runs = useMemo(() => detail.data?.runs ?? [], [detail.data]);
   const ready = status.data?.ready !== false;
   const busy = activeSession?.status === "running" || activeSession?.status === "waiting";
   const modelOptions = buildModels.data?.models ?? [];
@@ -622,6 +791,43 @@ export default function BuildPage() {
   const selectedModelOption = modelOptions.find((item) => item.id === selectedModelValue);
   const effortOptions = buildEffortOptions(buildModels.data?.efforts);
   const modelSwitchDisabled = !activeSession || busy || saveSessionModel.isPending;
+  const pendingKey = pending.map((item) => item.id).join(",");
+  const latestRunError =
+    runs[0] && runs[0].status === "failed" ? runs[0].error ?? null : null;
+  const prevNotifyRef = useRef<{
+    sessionId: string;
+    status: string;
+    pendingIds: string[];
+    error?: string | null;
+  } | null>(null);
+  const lastNotifyKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!activeSession) return;
+    const next = {
+      sessionId: activeSession.id,
+      status: activeSession.status,
+      pendingIds: pendingKey ? pendingKey.split(",") : [],
+      error: latestRunError,
+    };
+    const previous = prevNotifyRef.current;
+    prevNotifyRef.current = next;
+    if (!previous) return;
+    const note = diffBuildNotification(previous, next);
+    if (!note || lastNotifyKeyRef.current === note.key) return;
+    lastNotifyKeyRef.current = note.key;
+    showBrowserNotification(note);
+  }, [activeSession, pendingKey, latestRunError]);
+
+  const requestBrowserNotify = async () => {
+    if (notifyPermission !== "default") return;
+    try {
+      const result = await Notification.requestPermission();
+      setNotifyPermission(result);
+    } catch {
+      /* 浏览器拒绝或环境不支持 */
+    }
+  };
 
   const transcript = useMemo<ChatMessage[]>(() => {
     const messages: ChatMessage[] = [];
@@ -665,7 +871,10 @@ export default function BuildPage() {
           messages.push({
             role: "assistant",
             content: "",
-            label: t("build.failed"),
+            label:
+              event.type === "ametrine/interrupted"
+                ? t("build.interrupted")
+                : t("build.failed"),
             body: <ErrorBody message={error} />,
           });
         }
@@ -731,7 +940,24 @@ export default function BuildPage() {
           )}
         </div>
       )}
+      {activeSession?.status === "interrupted" && (
+        <div className="flex flex-wrap items-center gap-2 rounded-[--radius-lg] border border-amber-300/60 bg-amber-50/60 px-3 py-2 text-[11px] text-ink-muted dark:border-amber-500/30 dark:bg-amber-950/20">
+          <WarningIcon className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span className="min-w-0 flex-1">{t("build.interruptedHint")}</span>
+          <button
+            type="button"
+            className="a-btn a-btn-primary !py-1 text-[11px]"
+            disabled={continueTurn.isPending}
+            onClick={() => continueTurn.mutate()}
+          >
+            {continueTurn.isPending ? t("build.continuing") : t("build.continueRun")}
+          </button>
+        </div>
+      )}
       {send.isError && <ErrorNotice message={(send.error as Error).message} />}
+      {continueTurn.isError && (
+        <ErrorNotice message={(continueTurn.error as Error).message} />
+      )}
       {respond.isError && <ErrorNotice message={(respond.error as Error).message} />}
       {saveSessionModel.isError && (
         <ErrorNotice
@@ -752,7 +978,9 @@ export default function BuildPage() {
   );
   const hasBanner =
     problems.length > 0 ||
+    activeSession?.status === "interrupted" ||
     send.isError ||
+    continueTurn.isError ||
     respond.isError ||
     saveSessionModel.isError ||
     pending.length > 0;
@@ -797,17 +1025,37 @@ export default function BuildPage() {
     />
   );
 
+  const sendText = () =>
+    input.trim() || (attachments.length ? t("chat.attachmentOnlyPrompt") : "");
+
   return (
     <div className="flex h-full flex-col bg-canvas">
       <InferenceModeBar />
-      <MessageList messages={transcript} empty={empty} banner={hasBanner ? banner : undefined} />
+      <MessageList
+        messages={transcript}
+        empty={empty}
+        banner={hasBanner ? banner : undefined}
+        hasMore={hasOlder}
+        loadingMore={loadingOlder}
+        loadMoreLabel={t("build.loadOlder")}
+        loadingMoreLabel={t("build.loadingOlder")}
+        onLoadMore={() => void loadOlder()}
+      />
       <Composer
         value={input}
         onChange={setInput}
-        onSubmit={() =>
-          send.mutate(
-            input.trim() || (attachments.length ? t("chat.attachmentOnlyPrompt") : ""),
-          )
+        onSubmit={() => send.mutate({ text: sendText(), mode: "queue" })}
+        onBusySubmit={
+          busy
+            ? () => send.mutate({ text: sendText(), mode: sendMode })
+            : undefined
+        }
+        busySubmitLabel={
+          busy
+            ? sendMode === "steer"
+              ? t("build.modeSteer")
+              : t("build.modeQueue")
+            : undefined
         }
         onStop={busy ? () => cancel.mutate() : undefined}
         busy={!!busy}
@@ -923,6 +1171,41 @@ export default function BuildPage() {
                 {t("build.artifacts")} · {artifacts.length}
               </button>
             )}
+            {activeSession && backgroundJobs.length > 0 && (
+              <button
+                type="button"
+                className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
+                onClick={() => setJobsOpen(true)}
+              >
+                {t("build.jobs")} ·{" "}
+                {backgroundJobs.filter(isBackgroundJobRunning).length}/
+                {backgroundJobs.length}
+              </button>
+            )}
+            {busy && activeSession && (
+              <select
+                className="a-input !w-auto !py-1 text-[11px]"
+                aria-label={t("build.busySendMode")}
+                title={t("build.busySendMode")}
+                value={sendMode}
+                onChange={(event) =>
+                  setSendMode(event.target.value === "steer" ? "steer" : "queue")
+                }
+              >
+                <option value="queue">{t("build.modeQueue")}</option>
+                <option value="steer">{t("build.modeSteer")}</option>
+              </select>
+            )}
+            {activeSession &&
+              notifyPermission === "default" && (
+                <button
+                  type="button"
+                  className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
+                  onClick={() => void requestBrowserNotify()}
+                >
+                  {t("build.enableNotify")}
+                </button>
+              )}
             {isAdmin && (
               <button
                 type="button"
@@ -1018,6 +1301,80 @@ export default function BuildPage() {
               </ul>
             )}
           </div>
+          {interactions.length > 0 && (
+            <div>
+              <h3 className="a-section-title mb-1.5">{t("build.interactionHistory")}</h3>
+              <ul className="divide-y divide-line-subtle rounded-[--radius-md] border border-line-subtle">
+                {interactions.map((item) => (
+                  <li key={item.id} className="px-3 py-2 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusBadge
+                        tone={
+                          item.status === "pending"
+                            ? "warning"
+                            : item.status === "answered"
+                              ? "success"
+                              : "neutral"
+                        }
+                      >
+                        {item.status}
+                      </StatusBadge>
+                      <span className="text-ink">{item.kind}</span>
+                      <span className="text-[10px] text-ink-subtle">
+                        {item.created_at ? new Date(item.created_at).toLocaleString() : ""}
+                      </span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      <Modal
+        open={jobsOpen}
+        onClose={() => setJobsOpen(false)}
+        title={t("build.jobs")}
+        description={activeSession?.title}
+        width="max-w-2xl"
+      >
+        <div className="max-h-[60vh] space-y-2 overflow-y-auto">
+          {killJob.isError && <ErrorNotice message={(killJob.error as Error).message} />}
+          {backgroundJobs.length === 0 ? (
+            <p className="text-[11px] text-ink-subtle">{t("build.noJobs")}</p>
+          ) : (
+            <ul className="divide-y divide-line-subtle rounded-[--radius-md] border border-line-subtle">
+              {backgroundJobs.map((job) => {
+                const running = isBackgroundJobRunning(job);
+                return (
+                  <li key={job.id} className="px-3 py-2 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusBadge tone={running ? "accent" : "neutral"}>
+                        {job.status}
+                      </StatusBadge>
+                      <span className="font-mono text-[10px] text-ink-subtle">{job.kind}</span>
+                      <span className="min-w-0 flex-1 truncate text-ink">{job.label}</span>
+                      {running && (
+                        <button
+                          type="button"
+                          className="a-btn a-btn-outline !py-0.5 text-[11px] text-danger"
+                          disabled={killJob.isPending}
+                          onClick={() => killJob.mutate(job.id)}
+                        >
+                          {t("build.stopJob")}
+                        </button>
+                      )}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[10px] text-ink-subtle">
+                      <span>{job.id}</span>
+                      {job.detail && <span className="text-ink-muted">{job.detail}</span>}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </div>
       </Modal>
 

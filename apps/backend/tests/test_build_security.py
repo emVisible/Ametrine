@@ -86,6 +86,9 @@ def test_session_overlay_pins_workspace_write_and_ask(tmp_path):
     assert "- id: approval" in text
     assert "policy: ask" in text
     assert "DSH_PERMISSION_MODE" not in text
+    # 外层已有 Seatbelt；内层 dsh-sandbox-exec 不能嵌套，bash 改用 bash-local。
+    assert "- id: bash-sandbox\n  disabled: true" in text
+    assert "name: '@deepseek-ai/dsh-bash-local'" in text
     # 控制探针只属于控制 runtime，不能出现在会话 overlay 里。
     assert "id: ametrine-control\n  disabled: true" in text
 
@@ -552,9 +555,9 @@ def test_build_message_route_quota_gate(monkeypatch):
             return SimpleNamespace(id=session_id)
 
     class _Supervisor:
-        async def start_turn(self, user, session_id, text, attachments=None):
+        async def start_turn(self, user, session_id, text, attachments=None, *, mode="queue"):
             started.append(session_id)
-            return {"run_id": "r", "session_id": session_id}
+            return {"run_id": "r", "session_id": session_id, "mode": mode}
 
     body = build_controller.PromptIn(text="hi")
 
@@ -662,11 +665,17 @@ def test_start_turn_reserves_session_and_cancel_cleans_up(monkeypatch, tmp_path)
         async def begin_run(self, user, session, prompt, attachments=None):
             return SimpleNamespace(id=uuid.uuid4())
 
+        async def create_input(self, session_id, **kwargs):
+            return SimpleNamespace(id=uuid.uuid4())
+
         async def finish_run(self, *args, **kwargs):
             return None
 
         async def cancel_interactions(self, *args, **kwargs):
             return None
+
+        async def cancel_pending_inputs(self, *args, **kwargs):
+            return 0
 
         async def append_event(self, *args, **kwargs):
             return None
@@ -728,8 +737,10 @@ def test_start_turn_reserves_session_and_cancel_cleans_up(monkeypatch, tmp_path)
         first = asyncio.create_task(supervisor.start_turn(user, sid, "hello"))
         while not _Runtime.created or not _Runtime.created[0].prompt_started.is_set():
             await asyncio.sleep(0.01)
-        with pytest.raises(RuntimeError, match="正在运行"):
-            await supervisor.start_turn(user, sid, "again")
+        queued = await supervisor.start_turn(user, sid, "again")
+        assert queued["queued"] is True
+        assert queued["mode"] == "queue"
+        assert queued["session_id"] == sid
         assert len(_Runtime.created) == 1
         _Runtime.created[0].release.set()
         result = await first

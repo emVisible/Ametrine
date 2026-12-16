@@ -1,5 +1,5 @@
 // src/components/AppLayout.tsx
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import brandIcon from "../assets/icon.png";
@@ -18,15 +18,18 @@ import { pageLoaders, preloadRoute } from "../pageLoaders";
 import { buildAPI, type BuildSession } from "../api/build";
 import CommandPalette from "./CommandPalette";
 import {
+  ArchiveIcon,
   ChatIcon,
   ChevronDownIcon,
   CloseIcon,
+  EditIcon,
   GaugeIcon,
   LayersIcon,
   LibraryIcon,
   LogoutIcon,
   MenuIcon,
   MoonIcon,
+  PinIcon,
   PlusIcon,
   SearchIcon,
   SettingsIcon,
@@ -207,62 +210,141 @@ function SessionRow({
   );
 }
 
-function BuildSessionRow({
+export function BuildSessionRow({
   session,
   active,
   onOpen,
   onDelete,
   deleting,
+  renaming,
+  onStartRename,
+  onCancelRename,
+  onRename,
+  onTogglePin,
+  onArchive,
 }: {
   session: BuildSession;
   active: boolean;
   onOpen: () => void;
   onDelete: () => void;
   deleting: boolean;
+  renaming: boolean;
+  onStartRename: () => void;
+  onCancelRename: () => void;
+  onRename: (title: string) => void;
+  onTogglePin: () => void;
+  onArchive: () => void;
 }) {
   const { t } = useI18n();
+  const title = session.title || session.id.slice(0, 8);
+  const selectOnMount = (el: HTMLInputElement | null) => {
+    if (el) el.select();
+  };
+  if (renaming) {
+    return (
+      <li className="px-2 py-0.5">
+        <input
+          ref={selectOnMount}
+          defaultValue={title}
+          onBlur={(event) => onRename(event.target.value.trim() || title)}
+          onKeyDown={(event) => {
+            const value = event.currentTarget.value.trim();
+            if (event.key === "Enter") onRename(value || title);
+            if (event.key === "Escape") onCancelRename();
+          }}
+          autoFocus
+          aria-label={t("nav.renameSession")}
+          className="a-input !py-1 text-[11px]"
+        />
+      </li>
+    );
+  }
   const dot =
     session.status === "running"
       ? "bg-accent animate-pulse"
       : session.status === "waiting"
         ? "bg-warning"
-        : session.status === "failed"
+        : session.status === "failed" || session.status === "interrupted"
           ? "bg-danger"
           : "bg-line-strong";
   const preview = session.last_message || session.last_prompt || "—";
+  const actionClass =
+    "rounded-[--radius-sm] p-1 text-ink-subtle transition-ui hover:bg-surface-hover hover:text-ink focus-visible:opacity-100 disabled:opacity-50";
   return (
     <li className="group relative" data-leaving="false">
       <button
         type="button"
         onClick={onOpen}
-        className={`w-full rounded-[--radius-md] px-2 py-1.5 pr-7 text-left transition-ui ${
+        className={`w-full rounded-[--radius-md] px-2 py-1.5 pr-[5.5rem] text-left transition-ui ${
           active ? "bg-accent-soft" : "hover:bg-surface-hover"
         }`}
       >
         <span className="flex items-center gap-1.5">
           <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} aria-hidden />
           <span className={`min-w-0 flex-1 truncate text-[12px] ${active ? "font-medium text-accent-ink" : "text-ink"}`}>
-            {session.title || session.id.slice(0, 8)}
+            {title}
           </span>
+          {session.pinned && (
+            <PinIcon className="h-3 w-3 shrink-0 text-accent-ink" aria-label={t("nav.pinnedBuild")} />
+          )}
           {session.kind === "creator" && (
             <span className="shrink-0 text-[10px] text-ink-subtle">{t("build.creator")}</span>
           )}
         </span>
         <span className="mt-0.5 block truncate pl-3 text-[10px] text-ink-subtle">{preview}</span>
       </button>
-      <button
-        type="button"
-        disabled={deleting}
-        onClick={(event) => {
-          event.stopPropagation();
-          onDelete();
-        }}
-        aria-label={t("nav.deleteSession", { title: session.title || session.id.slice(0, 8) })}
-        title={t("nav.deleteSession", { title: session.title || session.id.slice(0, 8) })}
-        className="absolute right-1.5 top-1.5 rounded-[--radius-sm] p-1 text-ink-subtle opacity-0 transition-ui hover:bg-danger-soft hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-50"
-      >
-        <CloseIcon className="h-3 w-3" />
-      </button>
+      <span className="absolute right-1 top-1 flex items-center gap-0.5 opacity-0 transition-ui focus-within:opacity-100 group-hover:opacity-100">
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onStartRename();
+          }}
+          aria-label={t("nav.renameSession")}
+          title={t("nav.renameSession")}
+          className={actionClass}
+        >
+          <EditIcon className="h-3 w-3" />
+        </button>
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onTogglePin();
+          }}
+          aria-label={session.pinned ? t("nav.unpinBuild") : t("nav.pinBuild")}
+          title={session.pinned ? t("nav.unpinBuild") : t("nav.pinBuild")}
+          className={actionClass}
+        >
+          <PinIcon className="h-3 w-3" />
+        </button>
+        <button
+          type="button"
+          disabled={deleting}
+          onClick={(event) => {
+            event.stopPropagation();
+            onArchive();
+          }}
+          aria-label={session.archived ? t("nav.unarchiveBuild") : t("nav.archiveBuild")}
+          title={session.archived ? t("nav.unarchiveBuild") : t("nav.archiveBuild")}
+          className={actionClass}
+        >
+          <ArchiveIcon className="h-3 w-3" />
+        </button>
+        <button
+          type="button"
+          disabled={deleting}
+          onClick={(event) => {
+            event.stopPropagation();
+            onDelete();
+          }}
+          aria-label={t("nav.deleteSession", { title })}
+          title={t("nav.deleteSession", { title })}
+          className={`${actionClass} hover:bg-danger-soft hover:text-danger`}
+        >
+          <CloseIcon className="h-3 w-3" />
+        </button>
+      </span>
     </li>
   );
 }
@@ -283,9 +365,26 @@ function ConversationZone({
   const renameSession = useSessionStore((s) => s.renameSession);
   const location = useLocation();
   const queryClient = useQueryClient();
+  const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
+  const [showArchived, setShowArchived] = useState(false);
+  const [buildLimit, setBuildLimit] = useState(50);
+  const [renamingBuildId, setRenamingBuildId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [leavingIds, setLeavingIds] = useState<string[]>([]);
+
   const buildSessions = useQuery({
-    queryKey: ["build", "sessions"],
-    queryFn: buildAPI.sessions,
+    queryKey: [
+      "build",
+      "sessions",
+      { q: deferredQuery.trim(), archived: showArchived, limit: buildLimit },
+    ],
+    queryFn: () =>
+      buildAPI.sessions({
+        q: deferredQuery.trim() || undefined,
+        archived: showArchived,
+        limit: buildLimit,
+      }),
     enabled: mode === "build",
     staleTime: 10_000,
   });
@@ -297,6 +396,22 @@ function ConversationZone({
       onNavigate?.();
     },
   });
+  const patchBuild = useMutation({
+    mutationFn: ({
+      id,
+      body,
+    }: {
+      id: string;
+      body: { title?: string; pinned?: boolean; archived?: boolean };
+    }) => buildAPI.patchSession(id, body),
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
+      queryClient.invalidateQueries({ queryKey: ["build", "session", variables.id] });
+      if (variables.body.archived === true && location.pathname === `/build/${variables.id}`) {
+        navigate("/build");
+      }
+    },
+  });
   const deleteBuild = useMutation({
     mutationFn: (id: string) => buildAPI.deleteSession(id),
     onSuccess: (_data, id) => {
@@ -305,10 +420,6 @@ function ConversationZone({
     },
   });
   const confirm = useConfirm();
-
-  const [query, setQuery] = useState("");
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [leavingIds, setLeavingIds] = useState<string[]>([]);
 
   // 只负责删；URL 与 store 的重新对齐交给 useSessionMessages 单点处理，
   // 这里再 navigate 会和它抢路由，把幽灵 convId 又写回去
@@ -349,17 +460,12 @@ function ConversationZone({
     }));
   }, [sessions, mode, query]);
 
+  const buildItems = useMemo(
+    () => buildSessions.data?.items ?? [],
+    [buildSessions.data],
+  );
   const buildGroups = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    const list = (buildSessions.data ?? [])
-      .filter((session) => {
-        if (!needle) return true;
-        return `${session.title} ${session.last_message} ${session.last_prompt}`
-          .toLowerCase()
-          .includes(needle);
-      })
-      .slice()
-      .sort((a, b) => +new Date(b.updated_at) - +new Date(a.updated_at));
+    const list = buildItems.slice();
     const map = new Map<Bucket, BuildSession[]>();
     for (const session of list) {
       const key = bucketOf(session.updated_at);
@@ -370,12 +476,13 @@ function ConversationZone({
       bucket: key,
       items: map.get(key)!,
     }));
-  }, [buildSessions.data, query]);
+  }, [buildItems]);
 
   const total =
     mode === "build"
-      ? buildGroups.reduce((n, group) => n + group.items.length, 0)
+      ? buildItems.length
       : groups.reduce((n, g) => n + g.items.length, 0);
+  const buildHasMore = mode === "build" && Boolean(buildSessions.data?.has_more);
   const activeBuildId = /^\/build\/([^/]+)$/.exec(location.pathname)?.[1] ?? null;
 
   const open = (id: string) => {
@@ -487,12 +594,33 @@ function ConversationZone({
           <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-subtle" />
           <input
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setBuildLimit(50);
+            }}
             placeholder={mode === "build" ? t("nav.searchBuildSessions") : t("nav.searchSessions")}
             aria-label={mode === "build" ? t("nav.searchBuildSessions") : t("nav.searchSessions")}
             className="a-input !py-1 pl-8 text-[11px]"
           />
         </div>
+        {mode === "build" && (
+          <button
+            type="button"
+            onClick={() => {
+              setShowArchived((prev) => !prev);
+              setBuildLimit(50);
+            }}
+            aria-pressed={showArchived}
+            className={`mt-1.5 inline-flex items-center gap-1 rounded-[--radius-sm] px-1.5 py-0.5 text-[10px] transition-ui ${
+              showArchived
+                ? "bg-accent-soft text-accent-ink"
+                : "text-ink-subtle hover:bg-surface-hover hover:text-ink-muted"
+            }`}
+          >
+            <ArchiveIcon className="h-3 w-3" />
+            {showArchived ? t("nav.showActiveBuilds") : t("nav.showArchivedBuilds")}
+          </button>
+        )}
       </div>
 
       <nav aria-label={t("nav.sessionHistory")} className="min-h-0 flex-1 overflow-y-auto pb-2">
@@ -501,40 +629,77 @@ function ConversationZone({
             {query
               ? t("nav.noMatch")
               : mode === "build"
-                ? t("nav.noBuildSessions")
+                ? showArchived
+                  ? t("nav.noArchivedBuildSessions")
+                  : t("nav.noBuildSessions")
                 : t("nav.noSessions")}
           </p>
         ) : mode === "build" ? (
-          buildGroups.map((group) => (
-            <div key={group.bucket} className="mb-0.5">
-              <h3 className="a-section-title pb-1 pt-2 pl-10 pr-3 opacity-70">
-                {t(`nav.buckets.${group.bucket}`)}
-              </h3>
-              <ul className="anim-stagger">
-                {group.items.map((session) => (
-                  <BuildSessionRow
-                    key={session.id}
-                    session={session}
-                    active={activeBuildId === session.id}
-                    deleting={deleteBuild.isPending}
-                    onOpen={() => {
-                      navigate(`/build/${session.id}`);
-                      onNavigate?.();
-                    }}
-                    onDelete={async () => {
-                      const ok = await confirm({
-                        title: t("nav.deleteSession", {
-                          title: session.title || session.id.slice(0, 8),
-                        }),
-                        tone: "danger",
-                      });
-                      if (ok) deleteBuild.mutate(session.id);
-                    }}
-                  />
-                ))}
-              </ul>
-            </div>
-          ))
+          <>
+            {buildGroups.map((group) => (
+              <div key={group.bucket} className="mb-0.5">
+                <h3 className="a-section-title pb-1 pt-2 pl-10 pr-3 opacity-70">
+                  {t(`nav.buckets.${group.bucket}`)}
+                </h3>
+                <ul className="anim-stagger">
+                  {group.items.map((session) => (
+                    <BuildSessionRow
+                      key={session.id}
+                      session={session}
+                      active={activeBuildId === session.id}
+                      deleting={deleteBuild.isPending || patchBuild.isPending}
+                      renaming={renamingBuildId === session.id}
+                      onStartRename={() => setRenamingBuildId(session.id)}
+                      onCancelRename={() => setRenamingBuildId(null)}
+                      onRename={(title) => {
+                        setRenamingBuildId(null);
+                        if (title !== session.title) {
+                          patchBuild.mutate({ id: session.id, body: { title } });
+                        }
+                      }}
+                      onTogglePin={() =>
+                        patchBuild.mutate({
+                          id: session.id,
+                          body: { pinned: !session.pinned },
+                        })
+                      }
+                      onArchive={() =>
+                        patchBuild.mutate({
+                          id: session.id,
+                          body: { archived: !session.archived },
+                        })
+                      }
+                      onOpen={() => {
+                        navigate(`/build/${session.id}`);
+                        onNavigate?.();
+                      }}
+                      onDelete={async () => {
+                        const ok = await confirm({
+                          title: t("nav.deleteSession", {
+                            title: session.title || session.id.slice(0, 8),
+                          }),
+                          tone: "danger",
+                        });
+                        if (ok) deleteBuild.mutate(session.id);
+                      }}
+                    />
+                  ))}
+                </ul>
+              </div>
+            ))}
+            {buildHasMore && (
+              <div className="px-3 py-2">
+                <button
+                  type="button"
+                  className="a-btn a-btn-ghost w-full !justify-center !py-1 text-[11px]"
+                  disabled={buildSessions.isFetching}
+                  onClick={() => setBuildLimit((limit) => limit + 50)}
+                >
+                  {buildSessions.isFetching ? t("common.loading") : t("nav.loadMoreSessions")}
+                </button>
+              </div>
+            )}
+          </>
         ) : (
           groups.map((g) => (
             <div key={g.bucket} className="mb-0.5">

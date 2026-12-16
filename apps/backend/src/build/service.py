@@ -16,18 +16,19 @@ from uuid import UUID, uuid4
 
 import anyio
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.activity import service as activity
 from src.attachments import attachment_metadata
 from src.client import async_session
 from src.inference import bindings
-from src.models import (Artifact, BuildEvent, BuildInteraction, BuildRun,
-                        BuildSession, BuildWorkspace, PluginAudit, User)
+from src.models import (Artifact, BuildEvent, BuildInput, BuildInteraction,
+                        BuildRun, BuildSession, BuildWorkspace, PluginAudit, User)
 from src.user.auth.service import is_admin
 
 from . import build_models, capabilities, lock
+from .notify import interaction_timeout_seconds  # noqa: F401
 
 SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".dsh", ".plugin-manager"}
 
@@ -91,6 +92,58 @@ def _now() -> datetime:
 
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
+
+
+def default_session_title(kind: str = "build") -> str:
+    prefix = "插件工坊" if kind == "creator" else "构建"
+    return f"{prefix} · {_now().strftime('%m-%d %H:%M')}"
+
+
+def summarize_prompt_title(prompt: str, *, limit: int = 48) -> str:
+    """从首轮提示词提取可辨识的短标题；忽略空行与 markdown 标记。"""
+    line = ""
+    for raw in str(prompt or "").splitlines():
+        cleaned = raw.strip().lstrip("#>*-+ ").strip()
+        if cleaned:
+            line = cleaned
+            break
+    line = " ".join(line.split())
+    if not line:
+        return ""
+    if len(line) > limit:
+        return line[: limit - 1].rstrip() + "…"
+    return line
+
+
+def _escape_like(text: str) -> str:
+    return str(text).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def running_background_job_ids(events: list[Any]) -> set[str]:
+    """从 job/registered 与 job/settled 事件重建仍在运行的后台 jobId 集合。"""
+    active: set[str] = set()
+    for row in events:
+        if isinstance(row, dict):
+            event_type = str(row.get("type") or "")
+            payload = row.get("payload")
+            if payload is None and isinstance(row.get("data"), dict):
+                data = row.get("data") or {}
+            else:
+                data = (payload or {}).get("data") if isinstance(payload, dict) else {}
+        else:
+            event_type = str(getattr(row, "type", "") or "")
+            payload = getattr(row, "payload", None) or {}
+            data = payload.get("data") if isinstance(payload, dict) else {}
+        if not isinstance(data, dict):
+            continue
+        job_id = data.get("jobId") or data.get("job_id")
+        if not job_id:
+            continue
+        if event_type == "job/registered":
+            active.add(str(job_id))
+        elif event_type == "job/settled":
+            active.discard(str(job_id))
+    return active
 
 
 def reason_of(exc: BaseException) -> str:
@@ -486,6 +539,7 @@ class BuildService:
             effort = self._normalize_effort_input(reasoning_effort)
             if effort:
                 meta["reasoning_effort"] = effort
+        explicit_title = (title or "").strip()
         try:
             await self._lock_user(user.id)
             enforce_session_limit(user, await self.count_sessions(user.id))
@@ -493,7 +547,8 @@ class BuildService:
                 workspace_id=workspace.id,
                 tenant_id=user.tenant_id,
                 user_id=user.id,
-                title=(title or ("插件工坊" if kind == "creator" else "构建会话"))[:200],
+                title=explicit_title[:200] if explicit_title else default_session_title(kind),
+                auto_title=not explicit_title,
                 kind=kind,
                 preset="cordis" if kind == "creator" else "standard",
                 model=chosen_model,
@@ -523,18 +578,92 @@ class BuildService:
         return row
 
     async def list_sessions(
-        self, user: User, *, limit: int = 50, workspace_id: Optional[str] = None
-    ) -> list[dict]:
-        stmt = select(BuildSession).where(BuildSession.user_id == user.id)
+        self,
+        user: User,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        workspace_id: Optional[str] = None,
+        q: Optional[str] = None,
+        archived: bool = False,
+        pinned: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        limit = max(1, min(int(limit), 200))
+        offset = max(0, int(offset))
+        conds: list[Any] = [
+            BuildSession.user_id == user.id,
+            BuildSession.archived == bool(archived),
+        ]
         if workspace_id:
             workspace = await self.get_workspace(user, workspace_id)
-            stmt = stmt.where(BuildSession.workspace_id == workspace.id)
+            conds.append(BuildSession.workspace_id == workspace.id)
+        if pinned is not None:
+            conds.append(BuildSession.pinned.is_(bool(pinned)))
+        needle = (q or "").strip()
+        if needle:
+            pattern = f"%{_escape_like(needle)}%"
+            conds.append(
+                or_(
+                    BuildSession.title.ilike(pattern, escape="\\"),
+                    func.coalesce(BuildSession.meta["last_prompt"].astext, "").ilike(
+                        pattern, escape="\\"
+                    ),
+                    func.coalesce(BuildSession.meta["last_assistant"].astext, "").ilike(
+                        pattern, escape="\\"
+                    ),
+                )
+            )
+        total = int(
+            await self.relation_db.scalar(
+                select(func.count()).select_from(BuildSession).where(*conds)
+            )
+            or 0
+        )
         rows = (
             await self.relation_db.execute(
-                stmt.order_by(BuildSession.updated_at.desc()).limit(limit)
+                select(BuildSession)
+                .where(*conds)
+                .order_by(
+                    BuildSession.pinned.desc(),
+                    BuildSession.updated_at.desc(),
+                    BuildSession.created_at.desc(),
+                )
+                .offset(offset)
+                .limit(limit)
             )
         ).scalars().all()
-        return [self.serialize_session(row) for row in rows]
+        return {
+            "items": [self.serialize_session(row) for row in rows],
+            "total": total,
+            "has_more": offset + len(rows) < total,
+            "limit": limit,
+            "offset": offset,
+        }
+
+    async def update_session(
+        self,
+        user: User,
+        session_id: str,
+        *,
+        title: Optional[str] = None,
+        pinned: Optional[bool] = None,
+        archived: Optional[bool] = None,
+    ) -> BuildSession:
+        session = await self.get_session(user, session_id)
+        if title is not None:
+            cleaned = title.strip()
+            if not cleaned:
+                raise HTTPException(status_code=422, detail="会话标题不能为空")
+            session.title = cleaned[:200]
+            session.auto_title = False
+        if pinned is not None:
+            session.pinned = bool(pinned)
+        if archived is not None:
+            session.archived = bool(archived)
+        session.updated_at = _now()
+        await self.relation_db.commit()
+        await self.relation_db.refresh(session)
+        return session
 
     async def get_session(self, user: User, session_id: str) -> BuildSession:
         try:
@@ -557,6 +686,8 @@ class BuildService:
             "preset": row.preset,
             "status": row.status,
             "model": row.model,
+            "pinned": bool(getattr(row, "pinned", False)),
+            "archived": bool(getattr(row, "archived", False)),
             "reasoning_effort": meta.get("reasoning_effort", ""),
             "capabilities_override": meta.get("capabilities") or {},
             "last_message": meta.get("last_assistant", ""),
@@ -565,22 +696,80 @@ class BuildService:
             "updated_at": _iso(row.updated_at),
         }
 
-    async def detail(self, user: User, session_id: str, *, after_seq: int = 0) -> dict:
-        row = await self.get_session(user, session_id)
-        events = (
-            await self.relation_db.execute(
-                select(BuildEvent)
-                .where(BuildEvent.session_id == row.id, BuildEvent.seq > after_seq)
-                .order_by(BuildEvent.seq.asc())
-                .limit(500)
+    async def _event_page(
+        self,
+        session_id: UUID,
+        *,
+        before_seq: Optional[int] = None,
+        after_seq: Optional[int] = None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        limit = max(1, min(int(limit), 500))
+        if before_seq is not None and after_seq not in (None, 0):
+            raise HTTPException(
+                status_code=422, detail="before_seq 与 after_seq 不能同时使用"
             )
-        ).scalars().all()
+        stmt = select(BuildEvent).where(BuildEvent.session_id == session_id)
+        if before_seq is not None:
+            rows = list(
+                (
+                    await self.relation_db.execute(
+                        stmt.where(BuildEvent.seq < int(before_seq))
+                        .order_by(BuildEvent.seq.desc())
+                        .limit(limit + 1)
+                    )
+                ).scalars().all()
+            )
+            has_more = len(rows) > limit
+            rows = rows[:limit]
+            rows.reverse()
+        elif after_seq is not None and int(after_seq) > 0:
+            rows = list(
+                (
+                    await self.relation_db.execute(
+                        stmt.where(BuildEvent.seq > int(after_seq))
+                        .order_by(BuildEvent.seq.asc())
+                        .limit(limit + 1)
+                    )
+                ).scalars().all()
+            )
+            has_more = len(rows) > limit
+            rows = rows[:limit]
+        else:
+            rows = list(
+                (
+                    await self.relation_db.execute(
+                        stmt.order_by(BuildEvent.seq.desc()).limit(limit + 1)
+                    )
+                ).scalars().all()
+            )
+            has_more = len(rows) > limit
+            rows = rows[:limit]
+            rows.reverse()
+        return {
+            "events": [serialize_event(ev) for ev in rows],
+            "has_more": has_more,
+        }
+
+    async def detail(
+        self,
+        user: User,
+        session_id: str,
+        *,
+        before_seq: Optional[int] = None,
+        after_seq: Optional[int] = None,
+        limit: int = 100,
+    ) -> dict:
+        row = await self.get_session(user, session_id)
+        page = await self._event_page(
+            row.id, before_seq=before_seq, after_seq=after_seq, limit=limit
+        )
         interactions = (
             await self.relation_db.execute(
                 select(BuildInteraction)
                 .where(BuildInteraction.session_id == row.id)
                 .order_by(BuildInteraction.created_at.desc())
-                .limit(20)
+                .limit(50)
             )
         ).scalars().all()
         artifacts = (
@@ -601,22 +790,26 @@ class BuildService:
         ).scalars().all()
         return {
             "session": self.serialize_session(row),
-            "events": [serialize_event(ev) for ev in events],
+            "events": page["events"],
+            "has_more": page["has_more"],
             "interactions": [serialize_interaction(row) for row in interactions],
             "artifacts": [serialize_artifact(row) for row in artifacts],
             "runs": [serialize_run(row) for row in runs],
         }
 
-    async def events(self, user: User, session_id: str, *, after_seq: int = 0) -> dict:
+    async def events(
+        self,
+        user: User,
+        session_id: str,
+        *,
+        before_seq: Optional[int] = None,
+        after_seq: Optional[int] = None,
+        limit: int = 100,
+    ) -> dict:
         row = await self.get_session(user, session_id)
-        events = (
-            await self.relation_db.execute(
-                select(BuildEvent)
-                .where(BuildEvent.session_id == row.id, BuildEvent.seq > after_seq)
-                .order_by(BuildEvent.seq.asc())
-                .limit(500)
-            )
-        ).scalars().all()
+        page = await self._event_page(
+            row.id, before_seq=before_seq, after_seq=after_seq, limit=limit
+        )
         pending = (
             await self.relation_db.execute(
                 select(BuildInteraction)
@@ -629,7 +822,8 @@ class BuildService:
         ).scalars().all()
         return {
             "session": self.serialize_session(row),
-            "events": [serialize_event(ev) for ev in events],
+            "events": page["events"],
+            "has_more": page["has_more"],
             "pending": [serialize_interaction(row) for row in pending],
         }
 
@@ -661,21 +855,38 @@ class BuildService:
                 )
             )
         ).scalars().all()
-        if session.status not in ("running", "waiting") and not runs and not pending:
+        active_inputs = (
+            await self.relation_db.execute(
+                select(BuildInput).where(
+                    BuildInput.session_id == sid,
+                    BuildInput.status.in_(("running", "delivered")),
+                )
+            )
+        ).scalars().all()
+        if (
+            session.status not in ("running", "waiting")
+            and not runs
+            and not pending
+            and not active_inputs
+        ):
             return False
         for run in runs:
-            run.status = "failed"
+            run.status = "interrupted"
             run.finished_at = _now()
             run.error = reason
         for interaction in pending:
             interaction.status = "cancelled"
             interaction.answered_at = _now()
-        session.status = "failed"
+        for item in active_inputs:
+            item.status = "interrupted"
+            item.finished_at = _now()
+            item.error = reason
+        session.status = "interrupted"
         session.updated_at = _now()
         session.meta = {**(session.meta or {}), "last_error": reason}
         await self.relation_db.commit()
         await self.append_event(
-            sid, None, "ametrine/error", {"message": reason}
+            sid, None, "ametrine/interrupted", {"message": reason}
         )
         return True
 
@@ -758,7 +969,14 @@ class BuildService:
             enforce_active_run_limit(user, await self.count_active_runs(user.id))
             run = BuildRun(session_id=session.id, status="running")
             session.status = "running"
-            session.meta = {**(session.meta or {}), "last_prompt": prompt[:400]}
+            meta = {**(session.meta or {}), "last_prompt": prompt[:400]}
+            meta.pop("last_error", None)
+            if bool(getattr(session, "auto_title", False)):
+                generated = summarize_prompt_title(prompt)
+                if generated:
+                    session.title = generated[:200]
+                    session.auto_title = False
+            session.meta = meta
             self.relation_db.add(run)
             await self.relation_db.commit()
             await self.relation_db.refresh(run)
@@ -806,6 +1024,15 @@ class BuildService:
         await self.relation_db.refresh(row)
         return row
 
+    async def mark_input_delivered(self, input_id: UUID, run_id: UUID) -> None:
+        row = await self.relation_db.get(BuildInput, input_id)
+        if row is None:
+            return
+        row.status = "delivered"
+        row.run_id = run_id
+        row.delivered_at = _now()
+        await self.relation_db.commit()
+
     async def finish_run(
         self,
         run_id: UUID,
@@ -825,6 +1052,24 @@ class BuildService:
         if session is not None:
             session.status = "idle" if status in ("done", "cancelled") else "failed"
             session.updated_at = _now()
+        delivered = (
+            await self.relation_db.execute(
+                select(BuildInput).where(
+                    BuildInput.run_id == run_id,
+                    BuildInput.status.in_(("delivered", "running")),
+                )
+            )
+        ).scalars().all()
+        target_status = {
+            "done": "done",
+            "cancelled": "cancelled",
+            "interrupted": "interrupted",
+        }.get(status, "failed")
+        for item in delivered:
+            item.status = target_status
+            item.finished_at = _now()
+            if error:
+                item.error = error
         await self.relation_db.commit()
 
     # ── 审批与提问 ──────────────────────────────────────────────────────
@@ -885,6 +1130,145 @@ class BuildService:
             session.status = "running"
             session.updated_at = _now()
         await self.relation_db.commit()
+
+    async def timeout_interaction(self, row: BuildInteraction) -> None:
+        row.status = "timed_out"
+        row.response = {"timeout": True}
+        row.answered_at = _now()
+        session = await self.relation_db.get(BuildSession, row.session_id)
+        if session is not None:
+            session.status = "running"
+            session.updated_at = _now()
+        await self.relation_db.commit()
+
+    # ── 持久化输入队列 ──────────────────────────────────────────────────
+
+    async def create_input(
+        self,
+        session_id: UUID,
+        *,
+        text: str,
+        attachments: list[dict] | None = None,
+        mode: str = "queue",
+        status: str = "pending",
+        run_id: UUID | None = None,
+    ) -> BuildInput:
+        row = BuildInput(
+            session_id=session_id,
+            run_id=run_id,
+            mode=(mode or "queue")[:16],
+            status=status,
+            text=text or "",
+            attachments=list(attachments or []),
+        )
+        self.relation_db.add(row)
+        await self.relation_db.commit()
+        await self.relation_db.refresh(row)
+        return row
+
+    async def claim_next_pending_input(self, session_id: UUID) -> BuildInput | None:
+        row = (
+            await self.relation_db.execute(
+                select(BuildInput)
+                .where(
+                    BuildInput.session_id == session_id,
+                    BuildInput.status == "pending",
+                )
+                .order_by(BuildInput.created_at.asc(), BuildInput.id.asc())
+                .limit(1)
+                .with_for_update(skip_locked=True)
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            return None
+        row.status = "running"
+        row.delivered_at = _now()
+        await self.relation_db.commit()
+        await self.relation_db.refresh(row)
+        return row
+
+    async def attach_input_run(self, input_id: UUID, run_id: UUID) -> None:
+        row = await self.relation_db.get(BuildInput, input_id)
+        if row is None:
+            return
+        row.run_id = run_id
+        await self.relation_db.commit()
+
+    async def finish_input(
+        self,
+        input_id: UUID,
+        *,
+        status: str = "done",
+        run_id: UUID | None = None,
+        error: str | None = None,
+    ) -> None:
+        row = await self.relation_db.get(BuildInput, input_id)
+        if row is None:
+            return
+        row.status = status
+        if run_id is not None:
+            row.run_id = run_id
+        row.error = error
+        row.finished_at = _now()
+        await self.relation_db.commit()
+
+    async def cancel_pending_inputs(self, session_id: UUID, reason: str = "cancelled") -> int:
+        rows = (
+            await self.relation_db.execute(
+                select(BuildInput).where(
+                    BuildInput.session_id == session_id,
+                    BuildInput.status == "pending",
+                )
+            )
+        ).scalars().all()
+        for row in rows:
+            row.status = "cancelled"
+            row.error = reason
+            row.finished_at = _now()
+        if rows:
+            await self.relation_db.commit()
+        return len(rows)
+
+    async def has_running_background_jobs(self, session_id: UUID) -> bool:
+        rows = (
+            await self.relation_db.execute(
+                select(BuildEvent)
+                .where(
+                    BuildEvent.session_id == session_id,
+                    BuildEvent.type.in_(("job/registered", "job/settled")),
+                )
+                .order_by(BuildEvent.seq.asc())
+            )
+        ).scalars().all()
+        return bool(running_background_job_ids(rows))
+
+    async def running_job_owner(self, session_id: UUID, job_id: str) -> str | None:
+        rows = (
+            await self.relation_db.execute(
+                select(BuildEvent)
+                .where(
+                    BuildEvent.session_id == session_id,
+                    BuildEvent.type.in_(("job/registered", "job/settled")),
+                )
+                .order_by(BuildEvent.seq.asc())
+            )
+        ).scalars().all()
+        owner: str | None = None
+        active: set[str] = set()
+        for row in rows:
+            data = (row.payload or {}).get("data") or {}
+            if not isinstance(data, dict):
+                continue
+            row_job = str(data.get("jobId") or data.get("job_id") or "")
+            if not row_job:
+                continue
+            if row.type == "job/registered":
+                active.add(row_job)
+                if row_job == job_id and data.get("owner"):
+                    owner = str(data.get("owner"))
+            elif row.type == "job/settled":
+                active.discard(row_job)
+        return owner if job_id in active else None
 
     async def cancel_interactions(self, session_id: UUID) -> None:
         rows = (

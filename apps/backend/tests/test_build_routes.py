@@ -8,4 +8,9 @@ def test_build_session_routes_are_registered():
     detail = paths["/api/build/sessions/{session_id}"]
     assert "get" in detail
     assert "delete" in detail
+    assert "patch" in detail
     assert "post" in paths["/api/build/sessions"]
+    assert "post" in paths["/api/build/sessions/{session_id}/continue"]
+    assert "get" in paths["/api/build/sessions/{session_id}/events"]
+    assert "post" in paths["/api/build/sessions/{session_id}/jobs/{job_id}/kill"]
+    assert "get" in paths["/api/build/sessions/{session_id}/jobs/control"]
