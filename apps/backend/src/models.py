@@ -391,6 +391,7 @@ class InferenceUsage(Base):
     request_id = Column(String(64), nullable=False)
     user_id = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
     conversation_id = Column(String(64), nullable=True)
+    origin = Column(String(16), nullable=False, default="chat", server_default="chat")
     role = Column(String(16), nullable=False)
     provider_id = Column(
         Integer, ForeignKey("inference_provider.id", ondelete="SET NULL"), nullable=True

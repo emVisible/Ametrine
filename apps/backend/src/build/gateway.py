@@ -452,6 +452,7 @@ async def _usage_record(
         error_class=error_class,
         http_status=http_status,
         estimated=estimated,
+        origin="build",
     )
     try:
         async with async_session() as db:

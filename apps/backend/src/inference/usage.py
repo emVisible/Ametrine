@@ -162,6 +162,7 @@ def prepare(
     request_id: Optional[str] = None,
     http_status: Optional[int] = None,
     estimated: bool = False,
+    origin: str = "chat",
 ) -> dict:
     """把一次调用归一成可直接落库的 `InferenceUsage` 行（不入队）。
 
@@ -176,6 +177,7 @@ def prepare(
         "request_id": request_id or new_request_id(),
         "user_id": ctx.get("user_id"),
         "conversation_id": ctx.get("conversation_id"),
+        "origin": origin,
         "role": role,
         "provider_id": provider_id,
         "provider_kind": provider_kind or "",

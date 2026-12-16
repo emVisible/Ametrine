@@ -64,14 +64,14 @@ _USAGE_SQL = text(
           AND m.created_at >= date_trunc(:part, now())
         UNION ALL
         -- Build 用量只有这一个来源：网关每次模型调用都写 inference_usage（直连 token
-        -- 与 dsh turn 同一条路径）。事件投影不参与配额计算，避免同一事实被两处
-        -- 计数；provider 未回报 usage 时网关按字符估算补齐。
+        -- 与 dsh turn 同一条路径），并用 origin='build' 固化归属，不依赖 build_session
+        -- 是否存在（删除会话不能把已消耗的配额洗掉）。事件投影不参与配额计算，
+        -- 避免同一事实被两处计数；provider 未回报 usage 时网关按字符估算补齐。
         SELECT '' AS content,
                (COALESCE(i.input_tokens, 0) + COALESCE(i.output_tokens, 0))::bigint AS exact_tokens
         FROM inference_usage i
-        JOIN build_session s ON CAST(s.id AS text) = i.conversation_id
-        WHERE s.user_id = :user_id
-          AND i.user_id = :user_id
+        WHERE i.user_id = :user_id
+          AND i.origin = 'build'
           AND i.role = 'llm'
           AND i.created_at >= date_trunc(:part, now())
     )
@@ -94,9 +94,8 @@ _USAGE_ALL_SQL = text(
         SELECT '' AS content,
                (COALESCE(i.input_tokens, 0) + COALESCE(i.output_tokens, 0))::bigint AS exact_tokens
         FROM inference_usage i
-        JOIN build_session s ON CAST(s.id AS text) = i.conversation_id
-        WHERE s.user_id = :user_id
-          AND i.user_id = :user_id
+        WHERE i.user_id = :user_id
+          AND i.origin = 'build'
           AND i.role = 'llm'
     )
     SELECT {_CONTENT_SUM} + COALESCE(SUM(exact_tokens), 0)::bigint
@@ -137,14 +136,14 @@ _USAGE_BY_USER_SQL = text(
         JOIN conversation c ON c.id = m.conversation_id
         WHERE m.role = 'assistant'
         UNION ALL
-        SELECT s.user_id AS user_id,
+        SELECT i.user_id AS user_id,
                '' AS content,
                (COALESCE(i.input_tokens, 0) + COALESCE(i.output_tokens, 0))::bigint AS exact_tokens,
                i.created_at AS created_at
         FROM inference_usage i
-        JOIN build_session s ON CAST(s.id AS text) = i.conversation_id
         WHERE i.role = 'llm'
-          AND i.user_id = s.user_id
+          AND i.origin = 'build'
+          AND i.user_id IS NOT NULL
     )
     SELECT user_id, COALESCE(SUM(
         ceil(
