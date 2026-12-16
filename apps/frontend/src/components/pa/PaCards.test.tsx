@@ -4,6 +4,7 @@ import type { PaAttention, PaTask, PaTaskSpec } from "../../api/pa";
 import { I18nCtx } from "../../i18n/context";
 import { translate } from "../../i18n";
 import { TaskSpecCard } from "./TaskSpecCard";
+import { PaHealthBanner } from "./PaHealthBanner";
 import { TaskCard } from "./TaskCard";
 import { AttentionCard } from "./AttentionCard";
 
@@ -121,6 +122,38 @@ describe("PA cards", () => {
     expect(html).toContain("继续");
     expect(html).toContain("完成");
     expect(html).toContain("停止");
+  });
+
+  it("PaHealthBanner shows only non-ready items with actionable fixes", () => {
+    const html = wrap(
+      <PaHealthBanner
+        items={[
+          { key: "worker", status: "ready", detail: "ok", fix: "", actionable: "" },
+          {
+            key: "effect",
+            status: "error",
+            detail: "1 个 effect 已终止失败",
+            fix: "查看 /api/pa/effects",
+            actionable: "restart_fix",
+          },
+        ]}
+      />,
+    );
+    expect(html).toContain("控制面健康");
+    expect(html).toContain("effect");
+    expect(html).toContain("1 个 effect 已终止失败");
+    expect(html).toContain("查看 /api/pa/effects");
+    expect(html).not.toContain("worker");
+  });
+
+  it("PaHealthBanner renders nothing when all items are ready", () => {
+    expect(
+      wrap(
+        <PaHealthBanner
+          items={[{ key: "worker", status: "ready", detail: "ok", fix: "", actionable: "" }]}
+        />,
+      ),
+    ).toBe("");
   });
 
   it("AttentionCard renders approval details and allow/reject actions", () => {

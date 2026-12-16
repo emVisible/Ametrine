@@ -75,4 +75,18 @@ describe("pa API", () => {
     expect(calls[2]?.url).toContain("/pa/notifications?status=pending");
     expect(calls[3]?.url).toContain("/pa/notifications/n1/withdraw");
   });
+
+  it("calls health, effects and input endpoints", async () => {
+    const calls = mockFetch({ status: "ok", items: [], generated_at: "" });
+    await paAPI.health();
+    await paAPI.listEffects({ status: "dead" });
+    await paAPI.enqueueInput("t1", { text: "more", request_id: "r1" });
+    expect(calls[0]?.url).toContain("/pa/health");
+    expect(calls[1]?.url).toContain("/pa/effects?status=dead");
+    expect(calls[2]?.url).toContain("/pa/tasks/t1/inputs");
+    expect(JSON.parse(String(calls[2]?.init?.body))).toEqual({
+      text: "more",
+      request_id: "r1",
+    });
+  });
 });

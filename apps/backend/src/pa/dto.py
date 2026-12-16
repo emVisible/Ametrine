@@ -67,6 +67,12 @@ class TaskControlIn(BaseModel):
         return self
 
 
+class TaskInputIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=20000)
+    kind: str = Field("message", max_length=16)
+    request_id: Optional[str] = Field(None, max_length=128)
+
+
 class TaskReportIn(BaseModel):
     state: Literal["progress", "waiting", "ready", "blocked", "failed", "dropped"]
     summary: str = Field("", max_length=20000)

@@ -997,6 +997,32 @@ class PaNotification(Base):
     )
 
 
+class PaEffect(Base):
+    """PA 持久副作用/outbox：dedupe key 幂等、退避重试、失败不静默丢。"""
+
+    __tablename__ = "pa_effect"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    task_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    kind = Column(String(32), nullable=False, default="effect")
+    dedupe_key = Column(String(255), nullable=False, unique=True, index=True)
+    payload = Column(JSONB, nullable=False, default=dict,
+                     server_default=text("'{}'::jsonb"))
+    status = Column(String(16), nullable=False, default="pending", index=True)
+    attempts = Column(Integer, nullable=False, default=0, server_default="0")
+    max_attempts = Column(Integer, nullable=False, default=3, server_default="3")
+    available_at = Column(DateTime(timezone=True), server_default=func.now())
+    last_error = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+
+
 class PluginAudit(Base):
     """插件/配置变更审计。高风险动作必须能回放是谁、改了什么、结果如何。"""
 

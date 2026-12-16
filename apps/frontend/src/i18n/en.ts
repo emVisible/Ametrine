@@ -1403,6 +1403,7 @@ export const en: Messages = {
     tasksEmpty: "No PA tasks yet. Tell Isla what needs doing.",
     attentionTitle: "Waiting for you",
     attentionEmpty: "Nothing needs your action right now.",
+    healthTitle: "Control-plane health",
     stageQueued: "Queued",
     stageWorking: "Working",
     stageNeedsYou: "Needs you",

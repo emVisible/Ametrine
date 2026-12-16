@@ -58,10 +58,10 @@ def max_sessions() -> int:
     return value if value > 0 else DEFAULT_BUILD_MAX_SESSIONS
 
 
-def enforce_active_run_limit(user, active_runs: int) -> None:
+def enforce_active_run_limit(user, active_runs: int, *, limit: int | None = None) -> None:
     if is_admin(user):
         return
-    limit = max_active_runs()
+    limit = limit if limit is not None else max_active_runs()
     if active_runs >= limit:
         raise HTTPException(
             status_code=429,
@@ -193,6 +193,8 @@ class BuildService:
                 .order_by(BuildWorkspace.created_at.desc())
             )
         ).scalars().all()
+        # 每任务临时 worktree 是内部执行目录，不作为用户可选项目暴露。
+        rows = [row for row in rows if not (row.meta or {}).get("worktree_of")]
         return [self.serialize_workspace(row) for row in rows]
 
     async def get_workspace(self, user: User, workspace_id: str) -> BuildWorkspace:
@@ -976,7 +978,11 @@ class BuildService:
         """
         try:
             await self._lock_user(user.id)
-            enforce_active_run_limit(user, await self.count_active_runs(user.id))
+            human_priority = bool((session.meta or {}).get("pa_human_priority"))
+            limit = max_active_runs() + (1 if human_priority else 0)
+            enforce_active_run_limit(
+                user, await self.count_active_runs(user.id), limit=limit
+            )
             run = BuildRun(
                 session_id=session.id,
                 status="running",

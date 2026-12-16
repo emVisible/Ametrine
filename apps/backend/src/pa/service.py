@@ -1,13 +1,19 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import functools
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Optional
 from uuid import UUID, uuid4
 
+import anyio
 from fastapi import HTTPException
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.build import lock
+from src.inference import bindings as inference_bindings
 from src.models import (
     Artifact,
     BuildEvent,
@@ -15,6 +21,7 @@ from src.models import (
     BuildSession,
     BuildWorkspace,
     PaAttention,
+    PaEffect,
     PaEvidence,
     PaNotification,
     PaTask,
@@ -26,6 +33,7 @@ from src.models import (
 )
 from src.user.auth.service import is_admin
 
+from . import worktree
 from .dto import (
     AttentionRespondIn,
     AttentionToolIn,
@@ -39,6 +47,9 @@ from .dto import (
 )
 
 TERMINAL_STAGES = {"done", "cancelled"}
+DEFAULT_PA_WORKER_SLOTS = 2
+DEFAULT_EFFECT_BACKOFF_SECONDS = 5
+RETRYABLE_HTTP = {408, 425, 429, 500, 502, 503, 504}
 
 
 def _now() -> datetime:
@@ -47,6 +58,37 @@ def _now() -> datetime:
 
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
+
+
+def _env_int(name: str, default: int, *, minimum: int = 1) -> int:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value >= minimum else default
+
+
+def worker_slots() -> int:
+    return _env_int("AMETRINE_PA_WORKER_SLOTS", DEFAULT_PA_WORKER_SLOTS)
+
+
+def effect_backoff_seconds(attempts: int) -> int:
+    base = _env_int("AMETRINE_PA_EFFECT_BACKOFF_SECONDS", DEFAULT_EFFECT_BACKOFF_SECONDS)
+    return base * (2 ** max(0, attempts - 1))
+
+
+def is_retryable_error(exc: Exception | str | int) -> bool:
+    text = str(exc)
+    status = getattr(exc, "status_code", None)
+    if status in RETRYABLE_HTTP:
+        return True
+    for code in RETRYABLE_HTTP:
+        if f" {code} " in f" {text} " or f"HTTP {code}" in text or f"status {code}" in text:
+            return True
+    return any(word in text.lower() for word in ("timeout", "temporarily", "rate limit", "unavailable"))
 
 
 def _uuid(value: Any, label: str) -> UUID:
@@ -149,6 +191,24 @@ def serialize_evidence(row: PaEvidence) -> dict[str, Any]:
     }
 
 
+def serialize_effect(row: PaEffect) -> dict[str, Any]:
+    return {
+        "id": str(row.id),
+        "user_id": row.user_id,
+        "task_id": str(row.task_id) if row.task_id else None,
+        "kind": row.kind,
+        "dedupe_key": row.dedupe_key,
+        "payload": row.payload or {},
+        "status": row.status,
+        "attempts": row.attempts,
+        "max_attempts": row.max_attempts,
+        "available_at": _iso(row.available_at),
+        "last_error": row.last_error,
+        "created_at": _iso(row.created_at),
+        "finished_at": _iso(row.finished_at),
+    }
+
+
 def serialize_notification(row: PaNotification) -> dict[str, Any]:
     return {
         "id": str(row.id),
@@ -172,7 +232,11 @@ class PaTaskService:
     # ── 读取 ──────────────────────────────────────────────────────────
     async def _load_task(self, user: User, task_id: str, *, lock: bool = False) -> PaTask:
         uid = _uuid(task_id, "任务")
-        stmt = select(PaTask).where(PaTask.id == uid)
+        stmt = (
+            select(PaTask)
+            .where(PaTask.id == uid)
+            .execution_options(populate_existing=True)
+        )
         if lock:
             stmt = stmt.with_for_update()
         row = (await self.db.execute(stmt)).scalar_one_or_none()
@@ -209,6 +273,16 @@ class PaTaskService:
             ).scalars().all()
         )
 
+    async def _latest_input(self, task_id: UUID) -> PaTaskInput | None:
+        return (
+            await self.db.execute(
+                select(PaTaskInput)
+                .where(PaTaskInput.task_id == task_id)
+                .order_by(PaTaskInput.created_at.desc(), PaTaskInput.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
     async def _derive_stage(
         self,
         task: PaTask,
@@ -220,10 +294,17 @@ class PaTaskService:
             return "cancelled"
         if (task.meta or {}).get("manually_done"):
             return "done"
+        if (task.meta or {}).get("prepare_failed"):
+            return "failed"
         if pending:
             return "needs_you"
+        if (task.meta or {}).get("recovering"):
+            return "working"
         if session is not None and session.status == "interrupted":
             return "interrupted"
+        latest_input = await self._latest_input(task.id)
+        if latest_input is not None and latest_input.status == "failed":
+            return "blocked"
         if (task.meta or {}).get("awaiting_new_report"):
             return "working"
         if session is not None and session.status in ("running", "waiting"):
@@ -318,13 +399,30 @@ class PaTaskService:
         session = await self._session_for(task)
         latest_report = await self._latest_report(task.id)
         pending = await self._pending_attentions(task.id)
+        latest_input = await self._latest_input(task.id)
         stage = task.stage
         stage_detail = ""
         if stage == "needs_you" and pending:
-            stage_detail = pending[0].kind
+            stage_detail = (
+                "answer"
+                if pending[0].kind == "question"
+                else "approval"
+                if pending[0].kind == "approval"
+                else "review"
+            )
         elif latest_report is not None and latest_report.state == "waiting" and not pending:
             stage_detail = "review"
+        elif stage == "blocked" and latest_input is not None and latest_input.status == "failed":
+            stage_detail = "delivery"
+        elif stage == "working" and (task.meta or {}).get("recovering"):
+            stage_detail = "recovering"
+        elif stage == "review_ready" and latest_report is not None:
+            evidence = latest_report.evidence or {}
+            if evidence.get("pr") or evidence.get("urls") or evidence.get("pull_request"):
+                stage_detail = "pr"
         actions = self.allowed_actions(stage, pending)
+        if (task.meta or {}).get("prepare_failed"):
+            actions = ["stop"]
         out: dict[str, Any] = {
             "id": str(task.id),
             "title": task.title,
@@ -352,7 +450,18 @@ class PaTaskService:
             "meta": {
                 k: v
                 for k, v in (task.meta or {}).items()
-                if k in ("last_error", "context_truncated", "had_run")
+                if k
+                in (
+                    "last_error",
+                    "context_truncated",
+                    "had_run",
+                    "workspace_mode",
+                    "worktree_path",
+                    "prepare",
+                    "queued_for_slot",
+                    "running_jobs",
+                    "recovering",
+                )
             },
         }
         if detail:
@@ -507,6 +616,201 @@ class PaTaskService:
 
         return await BuildService(self.db).ensure_workspace(user)
 
+    async def _prepare_task_workspace(
+        self,
+        user: User,
+        task: PaTask,
+        base: BuildWorkspace,
+        project_ref: dict[str, Any],
+    ) -> BuildWorkspace | None:
+        """为任务准备 worktree + 一次性 prepare；失败返回 None 并把任务标 failed。"""
+        mode = task.meta.get("workspace_mode") or "existing"
+        base_root = Path(getattr(base, "root_path", "") or base.path).expanduser().resolve()
+        task_workspace = base
+        try:
+            if mode == "worktree":
+                base_ref = str(project_ref.get("base_ref") or "HEAD")
+                short = str(task.id).replace("-", "")[:8]
+                template = (base.meta or {}).get("worktree_root") or project_ref.get("worktree_root")
+                if template:
+                    target_text = str(template).format(
+                        project=base.slug or "project",
+                        task_id=str(task.id),
+                        short=short,
+                    )
+                    if "{short}" not in str(template) and "{task_id}" not in str(template):
+                        target_text = str(Path(target_text) / short)
+                    target = Path(target_text).expanduser().resolve(strict=False)
+                else:
+                    target = worktree.worktree_dir_for(base_root, base.slug, str(task.id))
+                info = await anyio.to_thread.run_sync(
+                    worktree.create_worktree, base_root, target, base_ref
+                )
+                row = BuildWorkspace(
+                    user_id=user.id,
+                    tenant_id=user.tenant_id,
+                    name=f"{base.name} · {task.title[:20]}",
+                    path=str(target),
+                    root_path=str(target),
+                    slug=f"wt-{short}-{base.slug or 'project'}"[:120],
+                    capabilities=dict(base.capabilities or {}),
+                    meta={
+                        "managed": True,
+                        "worktree_of": str(base.id),
+                        "pa_task_id": str(task.id),
+                        "parent_slug": base.slug or "project",
+                    },
+                )
+                self.db.add(row)
+                await self.db.commit()
+                await self.db.refresh(row)
+                task_workspace = row
+                task.meta = {**(task.meta or {}), "worktree_path": str(target)}
+                task.project_ref = {
+                    **project_ref,
+                    "workspace_id": str(row.id),
+                    "worktree_path": str(target),
+                    "base_ref": base_ref,
+                }
+                await self.db.commit()
+                await self._append_event(
+                    task.id,
+                    "task/worktree",
+                    {
+                        "worktree_path": str(target),
+                        "base_ref": base_ref,
+                        "base_root": str(base_root),
+                        "workspace_id": str(row.id),
+                        "toplevel": info.get("toplevel"),
+                    },
+                )
+            command = (
+                (base.meta or {}).get("prepare_command")
+                or project_ref.get("prepare_command")
+            )
+            prepare_timeout = float(
+                (base.meta or {}).get("prepare_timeout")
+                or project_ref.get("prepare_timeout")
+                or 120
+            )
+            task_dir = Path(
+                getattr(task_workspace, "root_path", "") or task_workspace.path
+            ).resolve()
+            env = worktree.task_env(
+                task_id=str(task.id),
+                task_title=task.title,
+                project_id=str(base.id),
+                project_name=base.name,
+                task_dir=task_dir,
+                repo_root=base_root,
+                workspace_mode=mode,
+                base_ref=str(project_ref.get("base_ref") or "HEAD"),
+                user_id=user.id,
+            )
+            result = await anyio.to_thread.run_sync(
+                functools.partial(
+                    worktree.run_prepare,
+                    command,
+                    cwd=task_dir,
+                    env=env,
+                    timeout=prepare_timeout,
+                )
+            )
+            task.meta = {**(task.meta or {}), "prepare": result}
+            task.project_ref = {
+                **(task.project_ref or {}),
+                "workspace_id": str(task_workspace.id),
+            }
+            await self.db.commit()
+            if result.get("status") == "failed":
+                raise worktree.PrepareError(
+                    f"prepare 命令失败：{result.get('output', '')[-500:] or 'non-zero exit'}",
+                    result,
+                )
+            if result.get("status") == "ok":
+                await self._append_event(
+                    task.id,
+                    "task/prepare",
+                    {"status": "ok", "exit_code": result.get("exit_code"), "duration_ms": result.get("duration_ms")},
+                )
+            return task_workspace
+        except worktree.PrepareError as exc:
+            task.meta = {
+                **(task.meta or {}),
+                "last_error": exc.message[:2000],
+                "prepare_failed": True,
+            }
+            task.stage = "failed"
+            await self.db.commit()
+            await self._append_event(
+                task.id,
+                "task/error",
+                {"phase": "prepare", "message": exc.message[:2000], "detail": exc.detail},
+            )
+            return None
+        except Exception as exc:  # noqa: BLE001
+            task.meta = {
+                **(task.meta or {}),
+                "last_error": str(exc)[:2000],
+                "prepare_failed": True,
+            }
+            task.stage = "failed"
+            await self.db.commit()
+            await self._append_event(
+                task.id,
+                "task/error",
+                {"phase": "workspace", "message": str(exc)[:2000]},
+            )
+            return None
+
+    async def _active_slot_count(self, user_id: int) -> int:
+        rows = (
+            await self.db.execute(
+                select(PaTask).where(
+                    PaTask.user_id == user_id,
+                    PaTask.stage.not_in(tuple(TERMINAL_STAGES)),
+                )
+            )
+        ).scalars().all()
+        count = 0
+        for row in rows:
+            meta = row.meta or {}
+            if row.stage in ("working", "needs_you") or int(meta.get("running_jobs") or 0) > 0:
+                count += 1
+        return count
+
+    async def drain_queued_tasks(self, user: User, *, supervisor: Any = None) -> list[str]:
+        """槽位空出后按 FIFO 启动排队任务；单次失败不重试，只标失败。"""
+        if supervisor is None:
+            from src.build.dsh import get_supervisor  # noqa: PLC0415
+
+            supervisor = get_supervisor()
+        started: list[str] = []
+        limit = worker_slots()
+        guard = 0
+        while guard < 50:
+            guard += 1
+            active = await self._active_slot_count(user.id)
+            if active >= limit:
+                break
+            queued = (
+                await self.db.execute(
+                    select(PaTask)
+                    .where(
+                        PaTask.user_id == user.id,
+                        PaTask.stage == "queued",
+                        PaTask.meta["queued_for_slot"].astext == "true",
+                    )
+                    .order_by(PaTask.created_at.asc(), PaTask.id.asc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if queued is None:
+                break
+            await self.start_task(user, str(queued.id), supervisor=supervisor)
+            started.append(str(queued.id))
+        return started
+
     async def _create_task(
         self,
         user: User,
@@ -529,6 +833,7 @@ class PaTaskService:
         project_ref = {
             **dict(spec.project_ref or {}),
             "project_id": str(workspace.id),
+            "workspace_id": str(workspace.id),
             "project_name": workspace.name,
             "root_path": getattr(workspace, "root_path", "") or workspace.path,
             "workspace_mode": (spec.project_ref or {}).get("workspace_mode") or "existing",
@@ -573,6 +878,9 @@ class PaTaskService:
                 "approval_policy": task.approval_policy,
             },
         )
+        task_workspace = await self._prepare_task_workspace(user, task, workspace, project_ref)
+        if task_workspace is None:
+            return task
         from src.build.service import BuildService  # noqa: PLC0415
 
         build = BuildService(self.db)
@@ -580,7 +888,7 @@ class PaTaskService:
             user,
             title=task.title,
             kind="build",
-            workspace_id=str(workspace.id),
+            workspace_id=str(task_workspace.id),
         )
         session.task_id = task.id
         session.meta = {
@@ -591,6 +899,7 @@ class PaTaskService:
         task.build_session_id = session.id
         prompt = _task_prompt(task)
         task.meta = {**(task.meta or {}), "initial_prompt": prompt}
+        task.project_ref = {**(task.project_ref or {}), "workspace_id": str(task_workspace.id)}
         input_row = PaTaskInput(
             task_id=task.id,
             kind="prompt",
@@ -613,8 +922,25 @@ class PaTaskService:
             },
         )
         if start:
-            await self.start_task(user, str(task.id), supervisor=supervisor, input_id=input_row.id)
-            await self.db.refresh(task)
+            active = await self._active_slot_count(user.id)
+            if active >= worker_slots():
+                task.meta = {**(task.meta or {}), "queued_for_slot": True}
+                await self.db.commit()
+                await self._append_event(
+                    task.id,
+                    "task/queued",
+                    {
+                        "reason": "worker_slots",
+                        "active": active,
+                        "limit": worker_slots(),
+                    },
+                )
+                await self._refresh_stage(task, reason="queued_for_slot")
+            else:
+                await self.start_task(
+                    user, str(task.id), supervisor=supervisor, input_id=input_row.id
+                )
+                await self.db.refresh(task)
         return task
 
     async def start_task(
@@ -687,8 +1013,11 @@ class PaTaskService:
         else:
             row_input.status = "delivered"
             row_input.delivered_at = _now()
+        meta = dict(task.meta or {})
+        meta.pop("queued_for_slot", None)
+        meta.pop("recovering", None)
         task.meta = {
-            **(task.meta or {}),
+            **meta,
             "had_run": True,
             "awaiting_new_report": True,
             "last_run_id": str(result.get("run_id") or ""),
@@ -716,7 +1045,10 @@ class PaTaskService:
         *,
         stage: str | None = None,
         project_id: str | None = None,
+        model: str | None = None,
         q: str = "",
+        since: str | None = None,
+        until: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> dict[str, Any]:
@@ -730,6 +1062,18 @@ class PaTaskService:
                 conds.append(PaTask.project_ref["project_id"].astext == str(UUID(str(project_id))))
             except ValueError:
                 conds.append(PaTask.project_ref["project_id"].astext == str(project_id))
+        if model:
+            conds.append(PaTask.model_binding == model)
+        for raw, op in ((since, "since"), (until, "until")):
+            if not raw:
+                continue
+            try:
+                dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=f"{op} 不是合法时间") from exc
+            conds.append(
+                PaTask.created_at >= dt if op == "since" else PaTask.created_at <= dt
+            )
         needle = (q or "").strip()
         if needle:
             esc = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -894,10 +1238,32 @@ class PaTaskService:
                     details={"report_summary": payload.summary, "state": payload.state},
                     options=[{"value": "continue", "label": "继续"}, {"value": "done", "label": "完成"}],
                 )
-        if (task.meta or {}).get("awaiting_new_report"):
-            task.meta = {
-                k: v for k, v in (task.meta or {}).items() if k != "awaiting_new_report"
-            }
+        meta = dict(task.meta or {})
+        meta.pop("awaiting_new_report", None)
+        meta.pop("recovering", None)
+        task.meta = meta
+        session_for_task = await self._session_for(task)
+        if session_for_task is not None and session_for_task.status == "interrupted":
+            session_for_task.status = "idle"
+        if payload.state != "waiting":
+            for item in await self._pending_attentions(task.id):
+                if item.kind == "review":
+                    await self.mark_attention_closed(
+                        item.id,
+                        status="cancelled",
+                        response={"superseded_by": f"report:{payload.state}"},
+                    )
+        inputs = (
+            await self.db.execute(
+                select(PaTaskInput).where(
+                    PaTaskInput.task_id == task.id,
+                    PaTaskInput.status.in_(("delivered", "read")),
+                )
+            )
+        ).scalars().all()
+        for item in inputs:
+            if item.read_at is None:
+                item.read_at = _now()
         if run_id is None:
             latest_run = (
                 await self.db.execute(
@@ -1005,10 +1371,10 @@ class PaTaskService:
         if not summary:
             summary = "任务已结束" if status == "done" else (error or "任务未成功结束")
         success = status == "done"
-        if (task.meta or {}).get("awaiting_new_report"):
-            task.meta = {
-                k: v for k, v in (task.meta or {}).items() if k != "awaiting_new_report"
-            }
+        meta = dict(task.meta or {})
+        meta.pop("awaiting_new_report", None)
+        meta.pop("recovering", None)
+        task.meta = meta
         report = PaTaskReport(
             task_id=task.id,
             run_id=rid,
@@ -1309,6 +1675,17 @@ class PaTaskService:
         supervisor: Any = None,
     ) -> dict[str, Any]:
         task = await self._load_task(user, task_id, lock=True)
+        if body.request_id:
+            existing = (
+                await self.db.execute(
+                    select(PaTaskInput).where(
+                        PaTaskInput.task_id == task.id,
+                        PaTaskInput.request_id == body.request_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing is not None:
+                return await self._serialize_task(task, detail=True)
         session = await self._session_for(task)
         pending = await self._pending_attentions(task.id)
         latest_report = await self._latest_report(task.id)
@@ -1322,7 +1699,7 @@ class PaTaskService:
                 detail=f"当前阶段 {stage} 不允许动作 {body.action}（允许：{', '.join(allowed) or '无'}）",
             )
         if body.action == "done":
-            task.meta = {**(task.meta or {}), "manually_done": True}
+            task.meta = {**(task.meta or {}), "manually_done": True, "awaiting_new_report": False}
             task.ended_at = _now()
             task.stage = "done"
             for item in pending:
@@ -1333,6 +1710,8 @@ class PaTaskService:
             await self.db.commit()
             await self._refresh_stage(task, reason="control:done")
             await self.db.refresh(task)
+            if supervisor is not None:
+                await self.drain_queued_tasks(user, supervisor=supervisor)
             return await self._serialize_task(task, detail=True)
 
         if body.action == "stop":
@@ -1344,7 +1723,7 @@ class PaTaskService:
                     await sup.cancel_session(user, str(session.id))
                 except Exception:  # noqa: BLE001 取消要尽量落账
                     pass
-            task.meta = {**(task.meta or {}), "control_stopped": True}
+            task.meta = {**(task.meta or {}), "control_stopped": True, "awaiting_new_report": False}
             task.ended_at = _now()
             task.stage = "cancelled"
             for item in pending:
@@ -1355,6 +1734,8 @@ class PaTaskService:
             await self.db.commit()
             await self._refresh_stage(task, reason="control:stop")
             await self.db.refresh(task)
+            if supervisor is not None:
+                await self.drain_queued_tasks(user, supervisor=supervisor)
             return await self._serialize_task(task, detail=True)
 
         if session is None or not task.build_session_id:
@@ -1363,6 +1744,9 @@ class PaTaskService:
             from src.build.dsh import get_supervisor  # noqa: PLC0415
 
             supervisor = get_supervisor()
+        # 人发来的控制运行占额外优先槽：先持久化标记再交给 Build reserve_run。
+        session.meta = {**(session.meta or {}), "pa_human_priority": True}
+        await self.db.commit()
         input_text = (body.text or "").strip()
         kind = body.action
         prompt: str
@@ -1419,6 +1803,17 @@ class PaTaskService:
             message = str(exc)
             status = 409 if "正在运行" in message or "不能继续" in message else 503
             raise HTTPException(status_code=status, detail=message) from exc
+        finally:
+            if session is not None:
+                session.meta = {
+                    k: v
+                    for k, v in (session.meta or {}).items()
+                    if k != "pa_human_priority"
+                }
+                try:
+                    await self.db.commit()
+                except Exception:  # noqa: BLE001
+                    await self.db.rollback()
         input_row = PaTaskInput(
             task_id=task.id,
             request_id=body.request_id,
@@ -1430,14 +1825,20 @@ class PaTaskService:
             meta={"control_action": body.action},
         )
         self.db.add(input_row)
-        if (task.meta or {}).get("control_stopped"):
-            task.meta = {k: v for k, v in (task.meta or {}).items() if k != "control_stopped"}
+        meta = dict(task.meta or {})
+        meta.pop("control_stopped", None)
+        meta.pop("manually_done", None)
+        if body.action == "continue" and stage == "interrupted":
+            meta["recovering"] = True
+        else:
+            meta.pop("recovering", None)
         task.meta = {
-            **(task.meta or {}),
+            **meta,
             "had_run": True,
             "awaiting_new_report": True,
             "last_run_id": str(result.get("run_id") or ""),
         }
+        task.ended_at = None
         task.stage = "working"
         task.updated_at = _now()
         await self.db.commit()
@@ -1496,6 +1897,461 @@ class PaTaskService:
         return serialize_notification(row)
 
     # ── Isla 工具/入口 ───────────────────────────────────────────────
+    # ── 持久 effect/outbox、输入投递与健康 ──────────────────────────
+    async def enqueue_effect(
+        self,
+        user: User,
+        *,
+        kind: str,
+        dedupe_key: str,
+        payload: dict[str, Any],
+        task_id: UUID | None = None,
+        max_attempts: int = 3,
+    ) -> dict[str, Any]:
+        existing = (
+            await self.db.execute(
+                select(PaEffect).where(PaEffect.dedupe_key == dedupe_key[:255])
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            return serialize_effect(existing)
+        row = PaEffect(
+            user_id=user.id,
+            task_id=task_id,
+            kind=kind[:32],
+            dedupe_key=dedupe_key[:255],
+            payload=dict(payload or {}),
+            status="pending",
+            attempts=0,
+            max_attempts=max(1, int(max_attempts)),
+            available_at=_now(),
+        )
+        self.db.add(row)
+        await self.db.commit()
+        await self.db.refresh(row)
+        return serialize_effect(row)
+
+    async def claim_effect(
+        self, user: User | None = None, *, now: datetime | None = None
+    ) -> dict[str, Any] | None:
+        moment = now or _now()
+        stmt = (
+            select(PaEffect)
+            .where(
+                PaEffect.status == "pending",
+                PaEffect.available_at <= moment,
+            )
+            .order_by(PaEffect.created_at.asc(), PaEffect.id.asc())
+            .limit(1)
+            .with_for_update(skip_locked=True)
+        )
+        if user is not None:
+            stmt = stmt.where(PaEffect.user_id == user.id)
+        row = (await self.db.execute(stmt)).scalar_one_or_none()
+        if row is None:
+            return None
+        row.status = "running"
+        row.attempts += 1
+        row.updated_at = _now()
+        await self.db.commit()
+        await self.db.refresh(row)
+        return serialize_effect(row)
+
+    async def complete_effect(self, effect_id: str) -> dict[str, Any]:
+        eid = _uuid(effect_id, "effect")
+        row = await self.db.get(PaEffect, eid)
+        if row is None:
+            raise HTTPException(status_code=404, detail="effect 不存在")
+        row.status = "done"
+        row.finished_at = _now()
+        row.updated_at = _now()
+        await self.db.commit()
+        await self.db.refresh(row)
+        return serialize_effect(row)
+
+    async def fail_effect(
+        self,
+        effect_id: str,
+        error: Exception | str,
+        *,
+        retryable: bool | None = None,
+    ) -> dict[str, Any]:
+        eid = _uuid(effect_id, "effect")
+        row = await self.db.get(PaEffect, eid)
+        if row is None:
+            raise HTTPException(status_code=404, detail="effect 不存在")
+        retry = is_retryable_error(error) if retryable is None else bool(retryable)
+        row.last_error = str(error)[:2000]
+        row.updated_at = _now()
+        if retry and row.attempts < row.max_attempts:
+            row.status = "pending"
+            row.available_at = _now() + timedelta(
+                seconds=effect_backoff_seconds(max(1, row.attempts))
+            )
+        else:
+            row.status = "dead" if retry else "failed"
+            row.finished_at = _now()
+        await self.db.commit()
+        await self.db.refresh(row)
+        return serialize_effect(row)
+
+    async def list_effects(
+        self, user: User, *, status: str | None = None, limit: int = 100
+    ) -> dict[str, Any]:
+        conds = [PaEffect.user_id == user.id]
+        if status:
+            conds.append(PaEffect.status == status)
+        rows = (
+            await self.db.execute(
+                select(PaEffect)
+                .where(*conds)
+                .order_by(PaEffect.created_at.desc())
+                .limit(max(1, min(int(limit), 200)))
+            )
+        ).scalars().all()
+        return {"items": [serialize_effect(row) for row in rows], "total": len(rows)}
+
+    async def enqueue_task_input(
+        self,
+        user: User,
+        task_id: str,
+        *,
+        text: str,
+        kind: str = "message",
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
+        task = await self._load_task(user, task_id)
+        if task.stage in TERMINAL_STAGES:
+            raise HTTPException(status_code=409, detail="任务已结束，不能再追加输入")
+        if request_id:
+            existing = (
+                await self.db.execute(
+                    select(PaTaskInput).where(
+                        PaTaskInput.task_id == task.id,
+                        PaTaskInput.request_id == request_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing is not None:
+                out = serialize_input(existing)
+                out["idempotent"] = True
+                return out
+        input_row = PaTaskInput(
+            task_id=task.id,
+            request_id=request_id,
+            kind=kind[:16],
+            text=text,
+            status="pending",
+            meta={"queued": True},
+        )
+        self.db.add(input_row)
+        await self.db.commit()
+        await self.db.refresh(input_row)
+        await self._append_event(
+            task.id,
+            "task/input_queued",
+            {"input_id": str(input_row.id), "kind": input_row.kind, "text_len": len(text)},
+        )
+        await self.enqueue_effect(
+            user,
+            kind="task_input",
+            dedupe_key=f"input:{input_row.id}",
+            payload={"input_id": str(input_row.id), "task_id": str(task.id)},
+            task_id=task.id,
+        )
+        out = serialize_input(input_row)
+        out["effect_dedupe_key"] = f"input:{input_row.id}"
+        return out
+
+    async def process_effect(self, effect_id: str, supervisor: Any) -> dict[str, Any]:
+        eid = _uuid(effect_id, "effect")
+        row = await self.db.get(PaEffect, eid)
+        if row is None:
+            raise HTTPException(status_code=404, detail="effect 不存在")
+        if row.status == "done":
+            return {"processed": False, "effect": serialize_effect(row)}
+        if row.status in ("dead", "failed"):
+            return {"processed": False, "effect": serialize_effect(row)}
+        if row.status == "pending":
+            if row.available_at is not None and row.available_at > _now():
+                return {"processed": False, "not_due": True, "effect": serialize_effect(row)}
+            row.status = "running"
+            row.attempts += 1
+            row.updated_at = _now()
+            await self.db.commit()
+        if row.kind != "task_input":
+            row.status = "done"
+            row.finished_at = _now()
+            await self.db.commit()
+            await self.db.refresh(row)
+            return {"processed": True, "effect": serialize_effect(row)}
+        input_id = (row.payload or {}).get("input_id")
+        task_id = (row.payload or {}).get("task_id") or (str(row.task_id) if row.task_id else None)
+        if not input_id or not task_id:
+            out = await self.fail_effect(row.id, "task_input effect 缺少 input_id/task_id", retryable=False)
+            return {"processed": False, "effect": out}
+        input_row = await self.db.get(PaTaskInput, _uuid(input_id, "输入"))
+        task = await self.db.get(PaTask, _uuid(task_id, "任务"))
+        if input_row is None or task is None:
+            out = await self.fail_effect(row.id, "输入或任务不存在", retryable=False)
+            return {"processed": False, "effect": out}
+        session = await self._session_for(task)
+        if session is None:
+            out = await self.fail_effect(row.id, "任务没有关联构建会话", retryable=False)
+            return {"processed": False, "effect": out}
+        # blocked/failed/needs_you 是等待人 hold：自动输入暂停，等显式控制解除。
+        if task.stage in ("blocked", "failed", "needs_you"):
+            row.last_error = f"held: task stage {task.stage}"
+            row.updated_at = _now()
+            await self.db.commit()
+            await self.db.refresh(row)
+            return {"processed": False, "held": True, "effect": serialize_effect(row)}
+        user = await self.db.get(User, row.user_id)
+        if user is None:
+            out = await self.fail_effect(row.id, "用户不存在", retryable=False)
+            return {"processed": False, "effect": out}
+        try:
+            result = await supervisor.start_turn(
+                user,
+                str(session.id),
+                input_row.text,
+                None,
+                mode="steer" if task.stage == "working" else "queue",
+            )
+        except Exception as exc:  # noqa: BLE001
+            out = await self.fail_effect(row.id, exc)
+            if out["status"] in ("dead", "failed"):
+                input_row.status = "failed"
+                input_row.finished_at = _now()
+                await self.db.commit()
+                await self._refresh_stage(task, reason="input_delivery_failed")
+            return {"processed": False, "effect": out, "error": str(exc)}
+        input_row.status = "delivered"
+        input_row.delivered_at = _now()
+        meta = dict(task.meta or {})
+        meta.pop("queued_for_slot", None)
+        meta.pop("recovering", None)
+        task.meta = {
+            **meta,
+            "had_run": True,
+            "awaiting_new_report": True,
+            "last_run_id": str(result.get("run_id") or ""),
+        }
+        task.stage = "working"
+        task.updated_at = _now()
+        row.status = "done"
+        row.finished_at = _now()
+        row.updated_at = _now()
+        await self.db.commit()
+        await self._append_event(
+            task.id,
+            "task/input_delivered",
+            {"input_id": str(input_row.id), "run_id": result.get("run_id")},
+        )
+        await self._refresh_stage(task, reason="effect_delivered")
+        await self.db.refresh(row)
+        return {"processed": True, "effect": serialize_effect(row)}
+
+    async def health(self, user: User) -> dict[str, Any]:
+        now = _now()
+        items: list[dict[str, Any]] = []
+
+        # worker：build 模型绑定 + dsh runtime（setup / error 可行动）
+        try:
+            bound = bool(inference_bindings.current_spec("build"))
+        except Exception:  # noqa: BLE001
+            bound = False
+        runtime_exists = lock.runtime_bin().exists()
+        if not bound:
+            items.append({
+                "key": "worker",
+                "status": "error",
+                "detail": "Build 专用模型尚未绑定",
+                "fix": "到管理台「模型推理」手动绑定 build 角色",
+                "actionable": "need_setup",
+            })
+        elif not runtime_exists:
+            items.append({
+                "key": "worker",
+                "status": "error",
+                "detail": f"dsh runtime 不存在：{lock.runtime_bin()}",
+                "fix": "运行 scripts/install_dsh.py 安装锁定版本",
+                "actionable": "restart_fix",
+            })
+        else:
+            active = await self._active_slot_count(user.id)
+            items.append({
+                "key": "worker",
+                "status": "ready",
+                "detail": f"worker 槽位 {active}/{worker_slots()}",
+                "fix": "",
+                "actionable": "",
+            })
+
+        # task：单次失败只是提醒；多项持续失败才报 error
+        rows = (
+            await self.db.execute(
+                select(PaTask.stage, func.count()).where(PaTask.user_id == user.id).group_by(PaTask.stage)
+            )
+        ).all()
+        counts = {stage: int(count) for stage, count in rows}
+        failed = counts.get("failed", 0)
+        interrupted = counts.get("interrupted", 0)
+        queued = counts.get("queued", 0)
+        if failed >= 3 or interrupted >= 3:
+            items.append({
+                "key": "task",
+                "status": "error",
+                "detail": f"{failed} 个失败 / {interrupted} 个中断任务",
+                "fix": "到 Isla 或 Build 工作台查看失败任务并重试/取消",
+                "actionable": "need_human",
+            })
+        elif failed or interrupted or queued:
+            items.append({
+                "key": "task",
+                "status": "warning",
+                "detail": f"失败 {failed} · 中断 {interrupted} · 排队 {queued}",
+                "fix": "单次失败不视为服务错误；可在任务卡重试或继续",
+                "actionable": "need_human",
+            })
+        else:
+            items.append({"key": "task", "status": "ready", "detail": "没有失败/中断任务", "fix": "", "actionable": ""})
+
+        # effect：dead 才是 error；重试中的 pending 只是 warning
+        effect_rows = (
+            await self.db.execute(
+                select(PaEffect.status, func.count()).where(PaEffect.user_id == user.id).group_by(PaEffect.status)
+            )
+        ).all()
+        ecounts = {status: int(count) for status, count in effect_rows}
+        dead = ecounts.get("dead", 0) + ecounts.get("failed", 0)
+        retrying = int(
+            (
+                await self.db.execute(
+                    select(func.count())
+                    .select_from(PaEffect)
+                    .where(
+                        PaEffect.user_id == user.id,
+                        PaEffect.status == "pending",
+                        PaEffect.attempts > 0,
+                    )
+                )
+            ).scalar_one()
+            or 0
+        )
+        if dead:
+            items.append({
+                "key": "effect",
+                "status": "error",
+                "detail": f"{dead} 个 effect 已终止失败",
+                "fix": "查看 /api/pa/effects 的 last_error 后用任务重试或重新派发",
+                "actionable": "restart_fix",
+            })
+        elif retrying:
+            items.append({
+                "key": "effect",
+                "status": "warning",
+                "detail": f"{retrying} 个 effect 等待退避重试",
+                "fix": "瞬态错误会自动重试，最多 3 次",
+                "actionable": "",
+            })
+        else:
+            items.append({"key": "effect", "status": "ready", "detail": "outbox 干净", "fix": "", "actionable": ""})
+
+        # attention：过期未处理才是 error；pending 是正常待办
+        overdue = int(
+            (
+                await self.db.execute(
+                    select(func.count())
+                    .select_from(PaAttention)
+                    .where(
+                        PaAttention.user_id == user.id,
+                        PaAttention.status == "pending",
+                        PaAttention.expires_at.is_not(None),
+                        PaAttention.expires_at < now,
+                    )
+                )
+            ).scalar_one()
+            or 0
+        )
+        pending_count = int(
+            (
+                await self.db.execute(
+                    select(func.count())
+                    .select_from(PaAttention)
+                    .where(
+                        PaAttention.user_id == user.id,
+                        PaAttention.status == "pending",
+                    )
+                )
+            ).scalar_one()
+            or 0
+        )
+        if overdue:
+            items.append({
+                "key": "attention",
+                "status": "error",
+                "detail": f"{overdue} 条注意力已过期未处理",
+                "fix": "到 Isla「待你处理」重新发起或取消对应任务",
+                "actionable": "need_human",
+            })
+        elif pending_count:
+            items.append({
+                "key": "attention",
+                "status": "ready",
+                "detail": f"{pending_count} 条待你处理",
+                "fix": "",
+                "actionable": "",
+            })
+        else:
+            items.append({"key": "attention", "status": "ready", "detail": "没有待你处理", "fix": "", "actionable": ""})
+
+        # source：M4 接入前明确是 setup，不是 error
+        source_rows = 0
+        try:
+            from src.models import PaSource  # noqa: PLC0415
+
+            source_rows = int(
+                (await self.db.execute(select(func.count()).select_from(PaSource))).scalar_one() or 0
+            )
+            source_error = int(
+                (
+                    await self.db.execute(
+                        select(func.count())
+                        .select_from(PaSource)
+                        .where(PaSource.status == "error")
+                    )
+                ).scalar_one()
+                or 0
+            )
+        except Exception:  # noqa: BLE001 表在 M4 迁移前不存在
+            source_rows = 0
+            source_error = 0
+        if source_error:
+            items.append({
+                "key": "source",
+                "status": "error",
+                "detail": f"{source_error} 个主动来源异常",
+                "fix": "检查 Source 游标与健康详情后重启该来源",
+                "actionable": "restart_fix",
+            })
+        elif source_rows == 0:
+            items.append({
+                "key": "source",
+                "status": "setup",
+                "detail": "尚未配置主动信息来源",
+                "fix": "在 PA 主动入口添加本地定时/文件 Source",
+                "actionable": "need_setup",
+            })
+        else:
+            items.append({"key": "source", "status": "ready", "detail": f"{source_rows} 个来源", "fix": "", "actionable": ""})
+
+        bad = [item for item in items if item["status"] in ("error", "warning", "setup")]
+        overall = "error" if any(item["status"] == "error" for item in items) else (
+            "degraded" if bad else "ok"
+        )
+        return {"status": overall, "items": items, "generated_at": _iso(now)}
+
     async def isla_propose_task(self, user: User, body: IslaProposeIn) -> dict[str, Any]:
         workspace = await self._resolve_workspace(user, {"project_id": body.project_id} if body.project_id else {})
         message = body.message.strip()

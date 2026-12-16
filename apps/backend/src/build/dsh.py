@@ -1380,7 +1380,9 @@ class EngineSupervisor:
                 if session is not None and getattr(session, "task_id", None):
                     from src.pa import bridge as pa_bridge  # noqa: PLC0415
 
-                    await pa_bridge.on_run_finished(sid, run_id, status="done")
+                    await pa_bridge.on_run_finished(
+                        sid, run_id, status="done", supervisor=self
+                    )
             except Exception as exc:  # noqa: BLE001
                 config_logger.warning("pa run-finished hook failed: %s", exc)
             completed_ok = True
@@ -1423,7 +1425,7 @@ class EngineSupervisor:
                 from src.pa import bridge as pa_bridge  # noqa: PLC0415
 
                 await pa_bridge.on_run_finished(
-                    sid, run_id, status="failed", error=reason_of(exc)
+                    sid, run_id, status="failed", error=reason_of(exc), supervisor=self
                 )
             except Exception as hook_exc:  # noqa: BLE001
                 config_logger.warning("pa run-failed hook failed: %s", hook_exc)
@@ -1507,6 +1509,15 @@ class EngineSupervisor:
             async with self._event_lock:
                 async with async_session() as db:
                     await BuildService(db).append_event(UUID(session_id), run_id, event_type, {"data": data})
+            if event_type in ("job/registered", "job/settled"):
+                try:
+                    from src.pa import bridge as pa_bridge  # noqa: PLC0415
+
+                    await pa_bridge.on_job_event(
+                        session_id, event_type, data, supervisor=self
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    config_logger.warning("pa job hook failed: %s", exc)
         elif method == "session.status":
             status = params.get("status")
             async with self._event_lock:
@@ -1728,7 +1739,7 @@ class EngineSupervisor:
         try:
             from src.pa import bridge as pa_bridge  # noqa: PLC0415
 
-            await pa_bridge.on_session_cancelled(sid, "用户取消")
+            await pa_bridge.on_session_cancelled(sid, "用户取消", supervisor=self)
         except Exception as exc:  # noqa: BLE001
             config_logger.warning("pa session-cancelled hook failed: %s", exc)
         await activity.record(

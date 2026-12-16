@@ -22,6 +22,7 @@ from .dto import (
     IslaMemoryIn,
     IslaProposeIn,
     TaskControlIn,
+    TaskInputIn,
     TaskReportIn,
     TaskSpecIn,
 )
@@ -49,14 +50,25 @@ async def pa_create_task(
 async def pa_list_tasks(
     stage: Optional[str] = Query(None, max_length=32),
     project_id: Optional[str] = Query(None, max_length=64),
+    model: Optional[str] = Query(None, max_length=32),
     q: str = Query("", max_length=200),
+    since: Optional[str] = Query(None, max_length=64),
+    until: Optional[str] = Query(None, max_length=64),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     user: User = Depends(get_current_user),
     service: PaTaskService = Depends(get_pa_service),
 ):
     return await service.list_tasks(
-        user, stage=stage, project_id=project_id, q=q, limit=limit, offset=offset
+        user,
+        stage=stage,
+        project_id=project_id,
+        model=model,
+        q=q,
+        since=since,
+        until=until,
+        limit=limit,
+        offset=offset,
     )
 
 
@@ -80,6 +92,22 @@ async def pa_task_timeline(
 ):
     return await service.timeline(
         user, task_id, before_seq=before_seq, after_seq=after_seq, limit=limit
+    )
+
+
+@route_pa.post("/tasks/{task_id}/inputs", summary="[PA] 追加持久输入（requestId 幂等）")
+async def pa_enqueue_input(
+    task_id: str,
+    body: TaskInputIn,
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+):
+    return await service.enqueue_task_input(
+        user,
+        task_id,
+        text=body.text,
+        kind=body.kind,
+        request_id=body.request_id,
     )
 
 
@@ -119,6 +147,24 @@ async def pa_isla_memory(
     service: PaTaskService = Depends(get_pa_service),
 ):
     return await service.isla_memory_write(user, body)
+
+
+@route_pa.get("/effects", summary="[PA] 持久 effect/outbox 列表")
+async def pa_list_effects(
+    status: Optional[str] = Query(None, max_length=16),
+    limit: int = Query(100, ge=1, le=200),
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+):
+    return await service.list_effects(user, status=status, limit=limit)
+
+
+@route_pa.get("/health", summary="[PA] 控制面健康（只显示非健康项也可行动）")
+async def pa_health(
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+):
+    return await service.health(user)
 
 
 @route_pa.get("/attention", summary="[PA] 统一待你处理列表")

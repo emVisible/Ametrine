@@ -151,6 +151,36 @@ export interface PaAttentionRespond {
   outcome?: string;
 }
 
+export interface PaHealthItem {
+  key: string;
+  status: "ready" | "warning" | "error" | "setup" | string;
+  detail: string;
+  fix: string;
+  actionable: string;
+}
+
+export interface PaHealth {
+  status: "ok" | "degraded" | "error" | string;
+  items: PaHealthItem[];
+  generated_at: string;
+}
+
+export interface PaEffect {
+  id: string;
+  user_id: number;
+  task_id: string | null;
+  kind: string;
+  dedupe_key: string;
+  payload: Record<string, unknown>;
+  status: string;
+  attempts: number;
+  max_attempts: number;
+  available_at: string;
+  last_error: string | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
 export const paAPI = {
   listTasks: (params: { stage?: string; project_id?: string; q?: string; limit?: number; offset?: number } = {}) => {
     const search = new URLSearchParams();
@@ -171,6 +201,23 @@ export const paAPI = {
       method: "POST",
       body,
     }),
+  enqueueInput: (
+    id: string,
+    body: { text: string; kind?: string; request_id?: string },
+  ) =>
+    apiClient<Record<string, unknown>>(`/pa/tasks/${id}/inputs`, {
+      method: "POST",
+      body,
+    }),
+  health: () => apiClient<PaHealth>("/pa/health"),
+  listEffects: (params: { status?: string; limit?: number } = {}) => {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== "") search.set(key, String(value));
+    }
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return apiClient<{ items: PaEffect[]; total: number }>(`/pa/effects${suffix}`);
+  },
   timeline: (id: string, params: { before_seq?: number; after_seq?: number; limit?: number } = {}) => {
     const search = new URLSearchParams();
     for (const [key, value] of Object.entries(params)) {

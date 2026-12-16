@@ -8,11 +8,11 @@ import {
   type PaTaskSpec,
 } from "../api/pa";
 import { AttentionCard } from "../components/pa/AttentionCard";
+import { PaHealthBanner } from "../components/pa/PaHealthBanner";
 import { TaskCard } from "../components/pa/TaskCard";
 import { TaskSpecCard } from "../components/pa/TaskSpecCard";
 import { ErrorNotice } from "../components/chat";
-import { PageHeader, Panel } from "../components/ui";
-import { useI18n } from "../i18n/context";
+import { PageHeader, Panel } from "../components/ui";import { useI18n } from "../i18n/context";
 import { useToast } from "../hooks/useToast";
 
 export default function IslaPage() {
@@ -39,6 +39,11 @@ export default function IslaPage() {
     queryKey: ["build", "workspaces"],
     queryFn: buildAPI.workspaces,
     staleTime: 30_000,
+  });
+  const health = useQuery({
+    queryKey: ["pa", "health"],
+    queryFn: paAPI.health,
+    refetchInterval: 10_000,
   });
 
   const invalidate = () => {
@@ -102,6 +107,7 @@ export default function IslaPage() {
       <PageHeader title={t("isla.title")} description={t("isla.desc")} />
 
       <div className="space-y-5">
+        {health.data && <PaHealthBanner items={health.data.items} />}
         <Panel>
           <div className="space-y-3 p-3.5">
             <textarea

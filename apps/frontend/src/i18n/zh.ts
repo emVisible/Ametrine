@@ -1362,6 +1362,7 @@ export const zh = {
     tasksEmpty: "还没有 PA 任务，先把要做的事告诉 Isla。",
     attentionTitle: "待你处理",
     attentionEmpty: "当前没有需要你处理的事项。",
+    healthTitle: "控制面健康",
     stageQueued: "排队中",
     stageWorking: "执行中",
     stageNeedsYou: "需要你",

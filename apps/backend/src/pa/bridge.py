@@ -15,6 +15,7 @@ from src.models import (
     BuildSession,
     PaAttention,
     PaTask,
+    User,
 )
 
 from .service import PaTaskService
@@ -126,17 +127,76 @@ async def on_run_finished(
     *,
     status: str,
     error: str | None = None,
+    supervisor: Any = None,
 ) -> None:
     try:
         async with async_session() as db:
-            await PaTaskService(db).record_run_finished(
+            service = PaTaskService(db)
+            await service.record_run_finished(
                 session_id, run_id, status=status, error=error
             )
+            session = await db.get(BuildSession, UUID(str(session_id)))
+            task = (
+                await db.get(PaTask, session.task_id)
+                if session is not None and getattr(session, "task_id", None)
+                else None
+            )
+            if task is not None and supervisor is not None:
+                user = await db.get(User, task.user_id)
+                if user is not None:
+                    await service.drain_queued_tasks(user, supervisor=supervisor)
     except Exception as exc:  # noqa: BLE001
         config_logger.warning("pa bridge on_run_finished failed: %s", exc)
 
 
-async def on_session_cancelled(session_id: UUID | str, reason: str = "用户取消") -> None:
+async def on_job_event(
+    session_id: UUID | str,
+    event_type: str,
+    data: dict[str, Any],
+    *,
+    supervisor: Any = None,
+) -> None:
+    """后台 job 占槽：job/registered 占用，job/settled 释放并触发排队任务。"""
+    try:
+        job_id = str(data.get("jobId") or data.get("job_id") or "")
+        if not job_id:
+            return
+        async with async_session() as db:
+            session = await db.get(BuildSession, UUID(str(session_id)))
+            if session is None or not getattr(session, "task_id", None):
+                return
+            task = await db.get(PaTask, session.task_id)
+            if task is None:
+                return
+            service = PaTaskService(db)
+            meta = dict(task.meta or {})
+            holders = list(meta.get("running_job_ids") or [])
+            if event_type == "job/registered":
+                if job_id not in holders:
+                    holders.append(job_id)
+            elif event_type == "job/settled":
+                holders = [item for item in holders if item != job_id]
+            meta["running_job_ids"] = holders
+            meta["running_jobs"] = len(holders)
+            task.meta = meta
+            await db.commit()
+            await service._append_event(
+                task.id,
+                "task/job",
+                {"event": event_type, "job_id": job_id, "running_jobs": len(holders)},
+            )
+            await service._refresh_stage(task, reason=f"job:{event_type}")
+            if event_type == "job/settled" and not holders and supervisor is not None:
+                user = await db.get(User, task.user_id)
+                if user is not None:
+                    await service.drain_queued_tasks(user, supervisor=supervisor)
+    except Exception as exc:  # noqa: BLE001
+        config_logger.warning("pa bridge on_job_event failed: %s", exc)
+
+
+async def on_session_cancelled(
+    session_id: UUID | str, reason: str = "用户取消", *, supervisor: Any = None
+) -> None:
     try:
         async with async_session() as db:
             session = await db.get(BuildSession, UUID(str(session_id)))
@@ -155,6 +215,9 @@ async def on_session_cancelled(session_id: UUID | str, reason: str = "用户取�
                 await service._refresh_stage(task, reason="session_cancelled")
                 return
             meta["control_stopped"] = True
+            meta["awaiting_new_report"] = False
+            meta["running_jobs"] = 0
+            meta["running_job_ids"] = []
             task.meta = meta
             task.ended_at = task.ended_at or datetime.now(timezone.utc)
             task.stage = "cancelled"
@@ -163,6 +226,10 @@ async def on_session_cancelled(session_id: UUID | str, reason: str = "用户取�
                 task.id, "task/cancelled", {"reason": reason, "source": "build"}
             )
             await service._refresh_stage(task, reason="session_cancelled")
+            if supervisor is not None:
+                user = await db.get(User, task.user_id)
+                if user is not None:
+                    await service.drain_queued_tasks(user, supervisor=supervisor)
     except Exception as exc:  # noqa: BLE001
         config_logger.warning("pa bridge on_session_cancelled failed: %s", exc)
 

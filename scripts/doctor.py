@@ -578,6 +578,85 @@ def check_version_meta() -> None:
         "发布要走：commit → git tag -a v<版本> → push --follow-tags" if latest != f"v{APP_VERSION}" else "")
 
 
+def check_pa() -> None:
+    """PA 控制面：迁移表、build 角色绑定、outbox 死信（只读）。"""
+    area = "PA 控制面"
+
+    async def load() -> dict:
+        from sqlalchemy import func, select
+
+        from src.client import async_session
+        from src.models import (
+            InferenceRoleBinding,
+            PaEffect,
+            PaTask,
+        )
+
+        async with async_session() as session:
+            task_counts = dict(
+                (stage, int(count))
+                for stage, count in (
+                    await session.execute(
+                        select(PaTask.stage, func.count()).group_by(PaTask.stage)
+                    )
+                ).all()
+            )
+            dead = int(
+                (
+                    await session.execute(
+                        select(func.count())
+                        .select_from(PaEffect)
+                        .where(PaEffect.status.in_(("dead", "failed")))
+                    )
+                ).scalar_one()
+                or 0
+            )
+            pending_retry = int(
+                (
+                    await session.execute(
+                        select(func.count())
+                        .select_from(PaEffect)
+                        .where(PaEffect.status == "pending", PaEffect.attempts > 0)
+                    )
+                ).scalar_one()
+                or 0
+            )
+            build_bound = (
+                await session.execute(
+                    select(InferenceRoleBinding).where(
+                        InferenceRoleBinding.role == "build"
+                    )
+                )
+            ).scalar_one_or_none()
+            return {
+                "task_counts": task_counts,
+                "dead": dead,
+                "pending_retry": pending_retry,
+                "build_bound": build_bound is not None,
+            }
+
+    try:
+        data = asyncio.run(load())
+    except Exception as exc:  # noqa: BLE001
+        add(area, "PA 表可读（迁移已跑到 head）", False,
+            f"{type(exc).__name__}: {str(exc).splitlines()[0][:120]}",
+            "cd apps/backend && .venv/bin/alembic upgrade head")
+        return
+    counts = data["task_counts"]
+    summary = "、".join(f"{k}:{v}" for k, v in sorted(counts.items())) or "空"
+    add(area, "PA 任务表可读", True, f"{summary}（queued/working/needs_you 等）")
+    add(area, "build 角色已手动绑定", data["build_bound"],
+        "已绑定" if data["build_bound"] else "未绑定",
+        "到管理台「模型推理」绑定 build 角色（不会自动回落 llm）")
+    add(area, "PA effect outbox 无死信", data["dead"] == 0,
+        f"dead/failed={data['dead']}，退避中={data['pending_retry']}",
+        "查看 GET /api/pa/effects 的 last_error 后重试/重新派发；瞬态 408/429/5xx 会自动退避 3 次")
+    if data["pending_retry"]:
+        add(area, "PA effect 退避重试中", None,
+            f"{data['pending_retry']} 个 pending 等待下次重试",
+            "通常会自动恢复；持续失败会进入 dead 并报 FAIL")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="部署体检（只读，什么都不改）")
     ap.add_argument("--live", action="store_true",
@@ -601,6 +680,7 @@ def main() -> int:
     guard("外部服务", "外部服务检查", check_services)
     guard("模型接入", "模型接入检查", check_providers)
     guard("推理面", "推理面检查", lambda: check_inference(args.live))
+    guard("PA 控制面", "PA 控制面检查", check_pa)
     guard("仓库与前端", "仓库检查", check_repo)
     guard("版本与 meta", "版本检查", check_version_meta)
 

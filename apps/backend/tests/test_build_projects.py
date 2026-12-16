@@ -318,6 +318,9 @@ def test_project_routes_registered():
     assert "post" in paths["/api/pa/isla/memory"]
     assert "get" in paths["/api/pa/attention"]
     assert "post" in paths["/api/pa/attention/{attention_id}/respond"]
+    assert "post" in paths["/api/pa/tasks/{task_id}/inputs"]
+    assert "get" in paths["/api/pa/effects"]
+    assert "get" in paths["/api/pa/health"]
     assert "post" in paths["/api/pa/tools/task_report"]
     assert "post" in paths["/api/pa/tools/attention"]
     assert "post" in paths["/api/pa/tools/context_read"]
@@ -334,7 +337,8 @@ def test_m1_migrations_single_head_and_revises_previous_head():
         spec.loader.exec_module(module)
         revisions[module.revision] = module.down_revision
     heads = [rev for rev in revisions if rev not in set(revisions.values())]
-    assert heads == ["d9e4f6a1b3c5"]
+    assert heads == ["e1f2a3b4c5d6"]
+    assert revisions["e1f2a3b4c5d6"] == "d9e4f6a1b3c5"
     assert revisions["d9e4f6a1b3c5"] == "c8f3d5e9a2b4"
     assert revisions["c8f3d5e9a2b4"] == "b7e2c4d8f1a3"
     assert revisions["b7e2c4d8f1a3"] == "a9b0c1d2e3f4"
