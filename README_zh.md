@@ -109,9 +109,17 @@ bash scripts/setup_inference_env.sh
 
 访问 <http://localhost:8000>，交互式接口文档在 <http://localhost:3000/docs>。
 
-生产部署前端不要跑 vite dev server：`cd apps/frontend && pnpm build`，
-产物在 `apps/frontend/dist/`，仓库自带的 `apps/frontend/deploy/nginx.conf` 就是给这一步用的
-（`/api` 反代到后端，SPA 回落到 `index.html`）。
+生产部署不要跑 vite dev server：`cd apps/frontend && pnpm build`，产物在 `apps/frontend/dist/`。
+本机 macOS 推荐直接装 launchd 生产服务（后端托管构建产物、无 `--reload`、单 worker、日志轮转）：
+
+```bash
+bash scripts/launchd_ametrine.sh install --build
+bash scripts/launchd_ametrine.sh status
+```
+
+也可以用仓库自带的 `apps/frontend/deploy/nginx.conf` 自己反代 `dist`（`/api` 转后端，SPA 回落 `index.html`）。
+完整操作见 `docs/compat/OPERATIONS.md`（生产服务、备份/恢复、升级/回滚）与
+`docs/compat/DAILY_DRIVER.md`（真实仓库试点与 Orca 回退检查表）。
 
 ## 配置项
 

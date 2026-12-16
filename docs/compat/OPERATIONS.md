@@ -1,0 +1,133 @@
+# Ametrine 生产服务、备份恢复与升级手册
+
+> 对应 Build 蓝图 M4（S4-T1 / S4-T2）。开发仍用 `./dev.sh`；生产由 macOS launchd 启动
+> `scripts/production_runner.py`（无 `--reload`、应用内单 worker 锁、托管前端构建产物、
+> 轮转日志）。生产与开发共用同一把单 worker 锁，不能同时运行。
+
+## 1. 生产服务（launchd）
+
+```bash
+# 首次或每次前端/后端改动后（会先 pnpm build，再写 LaunchAgent 并启动）
+bash scripts/launchd_ametrine.sh install --build
+
+# 查看 launchd 状态、/health 与生产页面
+bash scripts/launchd_ametrine.sh status
+
+# 优雅重启（launchctl kickstart -k，SIGTERM 走 uvicorn/lifespan 收尾）
+bash scripts/launchd_ametrine.sh restart
+
+# 跟随轮转日志
+bash scripts/launchd_ametrine.sh logs
+
+# 卸载（保留日志与备份）
+bash scripts/launchd_ametrine.sh uninstall
+```
+
+- 安装位置：`~/Library/LaunchAgents/com.ametrine.backend.plist`（可用 `AMETRINE_LAUNCHD_LABEL` 改 label）。
+- 地址：`http://127.0.0.1:3000/`（页面与 `/api`、`/health` 同源；端口可用 `--port` 或 `AMETRINE_BACKEND_PORT` 改，
+  plist 会同步设置 `AMETRINE_BUILD_GATEWAY_BASE`，dsh 内部回调跟着端口走）。
+- `plist` 属性：`RunAtLoad` + `KeepAlive`（进程退出/重启机器后自动拉起），`ThrottleInterval=5`，
+  参数固定不带 `--reload` / `--workers`；幂等保护在 `apps/backend/src/production.py`，重复启动会报持有锁的 pid。
+- 托管前端：生产进程设置 `AMETRINE_ENV=production` / `AMETRINE_SERVE_FRONTEND=1`，直接托管
+  `apps/frontend/dist`（SPA 深链接回退 `index.html`；`/assets/*` 带哈希缓存，`index.html` 不缓存；
+  缺失资源返回 404，未知 `/api/*` 不被页面吞掉）。
+- 日志：`~/Library/Logs/Ametrine/backend.log`，由运行器按 10MB 轮转保留 5 份（可用
+  `AMETRINE_LOG_MAX_BYTES` / `AMETRINE_LOG_BACKUPS` 调整）；目录 0700、文件 0600。
+- `/health` 带短超时探测各依赖（Postgres 2s、Redis/ Milvus 1s），依赖未起时快速返回
+  HTTP 200 + `"status":"degraded"`，不再因 Milvus 连接阻塞导致探针超时。
+- 想回到开发模式：先 `bash scripts/launchd_ametrine.sh uninstall`（或停掉 launchd 进程），再 `./dev.sh`。
+
+## 2. 部署体检（doctor）
+
+```bash
+apps/backend/.venv/bin/python scripts/doctor.py          # 快
+apps/backend/.venv/bin/python scripts/doctor.py --live   # 再真打一次推理
+apps/backend/.venv/bin/python scripts/doctor.py --json -v
+```
+
+退出码 0 = 无 FAIL（WARN 不拦部署）。M4 新增/修正的检查：
+
+- `alembic_version` 与迁移脚本当前 head 比对（不再硬编码旧 revision）。
+- **Build 主力化**：`build` 角色已绑定原生工具调用模型、不是 OpenCode Go degraded、`native_tools=true`；
+  项目根白名单可读、已绑定项目根目录存在且位于白名单内；代理未开启测试用环回放行；
+  Git 凭据加密密钥可用，并提示是否已保存 GitHub PAT。
+- **生产服务**：launchd plist 是否存在且由 `production_runner.py` 启动、无 `--reload`/`--workers`、
+  已设置 production/静态前端环境、`KeepAlive`+`RunAtLoad`、前端 `dist/index.html`、
+  本机 `/health` 200 与生产页面可打开。
+- **PA 控制面**：`build` 角色绑定、PA 任务表、effect outbox 死信。
+
+若 `build 角色绑定原生模型` 报 FAIL：到管理台「模型推理」页手动绑定 `build` 角色（不会自动回退 `llm`；
+OpenCode Go 只作为显式 degraded 备选），再跑一次 `doctor.py`。
+
+## 3. 备份
+
+```bash
+# 默认写到 ~/.ametrine/backups/ametrine-backup-<UTC时间>/；--out 可改根目录
+apps/backend/.venv/bin/python scripts/backup_ametrine.py backup --keep 7
+```
+
+备份目录权限 0700，包含：
+
+- `database.dump`：`pg_dump -Fc --no-owner --no-privileges` 的完整 PostgreSQL dump（含 `alembic_version`）。
+- `manifest.json`：UTC 时间、应用版本、`alembic_version`、全部 public 表名与逐表行数、
+  `build_workspace` 清单（root_path/存在性/git 仓库标记/能力摘要）、配置副本 sha256、dump sha256、
+  dsh 锁版本、前端产物是否就绪。
+- `config/backend.env`、`config/frontend.env`、`config/dsh-lock.json`：关键配置副本（0600，含密钥）。
+  不要把备份目录提交或公开分享。
+
+脚本不会打印 `.env` 内容或数据库口令。
+
+## 4. 恢复演练与真实恢复
+
+### 4.1 恢复验证（只读安全检查，不碰正在用的库）
+
+```bash
+apps/backend/.venv/bin/python scripts/backup_ametrine.py verify <BACKUP_DIR>
+apps/backend/.venv/bin/python scripts/backup_ametrine.py restore <BACKUP_DIR>
+```
+
+`restore` 会新建一个临时库（`ametrine_restore_<时间>_<随机>`），`pg_restore --exit-on-error` 还原，
+再逐项比对：`alembic_version`、表集合、每张表行数；校验通过/失败后都会 `DROP DATABASE ... WITH (FORCE)`
+（`--keep` 可保留临时库排查）。任一 sha256/版本/行数不一致返回非 0。
+
+### 4.2 真实恢复（灾难恢复时由主人执行）
+
+1. 停掉服务：`bash scripts/launchd_ametrine.sh uninstall`（或停掉 dev 窗口），确认没有后端进程在跑。
+2. 确认要恢复的备份目录已通过 `verify`，并另存一份当前库备份（如有必要）。
+3. 把配置副本放回（如果要恢复旧配置）：
+   `cp <BACKUP_DIR>/config/backend.env apps/backend/.env`（0600；frontend 同理），
+   `config/dsh-lock.json` 按需对照，不要盲目覆盖更新的 dsh 锁。
+4. 重建数据库并还原（口令只放 `PGPASSWORD` 环境变量，不要写进命令行）：
+   ```bash
+   # 从 apps/backend/.env 的 POSTGRE_ADDR 取 host/port/user/database；需要账号有 CREATEDB
+   dropdb --if-exists <dbname> && createdb <dbname>
+   PGPASSWORD='<口令>' pg_restore --no-owner --no-privileges --exit-on-error \
+     --host <host> --port <port> --username <user> --dbname <dbname> \
+     <BACKUP_DIR>/database.dump
+   ```
+   （或 `createdb <新库名>` 后把 `.env` 的 `POSTGRE_ADDR` 指过去，确认备份由脚本 `restore` 验证通过。）
+5. 启动生产服务：`bash scripts/launchd_ametrine.sh restart`（或 `./dev.sh`），确认
+   `curl -fsS http://127.0.0.1:3000/health` 返回 200；`bash scripts/launchd_ametrine.sh status`。
+6. 跑 `apps/backend/.venv/bin/python scripts/doctor.py --live`，核对 `alembic_version` 与项目/工作区清单。
+7. 在 Build 页打开一个历史会话，确认消息与项目文件仍在；记录恢复时间与备份目录。
+
+## 5. 升级
+
+1. **先备份**：`apps/backend/.venv/bin/python scripts/backup_ametrine.py backup --keep 7`，
+   并跑一次 `restore` 验证备份可用。
+2. 更新代码/依赖（`git checkout`/`uv sync`/`pnpm install`，按项目正常流程）。
+3. 数据库迁移：`cd apps/backend && .venv/bin/alembic upgrade head`（当前 head 由迁移脚本单一来源决定；
+   不要在空库直接 `alembic upgrade head`，空库用 `scripts/init_db.py --create-database`）。
+4. 前端重新构建：`cd apps/frontend && pnpm check && pnpm build`。
+5. 重启：`bash scripts/launchd_ametrine.sh restart`；确认 `/health` 200、生产页面可打开、日志无异常。
+6. 体检：`apps/backend/.venv/bin/python scripts/doctor.py --live`，FAIL 逐条修复后再算升级完成。
+7. dsh 运行时升级单独走 `config/dsh-lock.json` → `scripts/install_dsh.py` → `scripts/selfcheck_dsh.py` →
+   切换指针，细节见 `docs/compat/DSH_INTEGRATION.md`。
+
+### 回滚
+
+- 代码：切回上一版 tag/commit，重新 `uv sync` / `pnpm build` / 重启服务。
+- 数据库迁移：优先用备份恢复（§4.2）而不是手写 down migration；若只是代码回滚且迁移兼容，先用
+  `alembic current` 确认当前版本与旧代码匹配，不匹配就走备份恢复。
+- dsh：把指针切回上一运行时版本并重跑 `selfcheck_dsh.py`。
+- 任何回滚后都跑 `doctor.py` 与一条真实 Build 会话冒烟，确认审批/会话/项目数据正常。
