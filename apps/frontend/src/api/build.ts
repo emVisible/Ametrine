@@ -110,7 +110,106 @@ export interface BuildArtifact {
   kind: string;
   size: number;
   sha256: string;
+  kb_document_id?: string | null;
   created_at: string;
+}
+
+export interface BuildContextRef {
+  type: "kb_database" | "kb_collection" | "kb_document" | "build_session" | "build_artifact" | "personal_quote" | string;
+  label?: string;
+  name?: string;
+  database_name?: string;
+  collection_name?: string;
+  document_id?: string;
+  artifact_id?: string;
+  session_id?: string;
+  path?: string;
+  title?: string;
+  source_hash?: string;
+  truncated?: boolean;
+}
+
+export interface BuildRefCandidates {
+  databases: { type: "kb_database"; name: string; description: string; label: string }[];
+  collections: {
+    type: "kb_collection";
+    database_name: string;
+    collection_name: string;
+    description: string;
+    label: string;
+  }[];
+  documents: {
+    type: "kb_document";
+    document_id: string;
+    title: string;
+    database_name: string;
+    collection_name: string;
+    label: string;
+  }[];
+  artifacts: {
+    type: "build_artifact";
+    artifact_id: string;
+    path: string;
+    title: string;
+    session_id: string;
+    label: string;
+  }[];
+}
+
+export interface BuildTreeNode {
+  path: string;
+  name: string;
+  kind: "dir" | "file";
+  size?: number;
+  children?: BuildTreeNode[];
+}
+
+export interface BuildFileTree {
+  root: string;
+  path: string;
+  children: BuildTreeNode[];
+  truncated: boolean;
+}
+
+export interface BuildFileContent {
+  path: string;
+  size: number;
+  binary: boolean;
+  truncated: boolean;
+  content: string | null;
+}
+
+export interface BuildGitFile {
+  status: string;
+  path: string;
+}
+
+export interface BuildGitLogEntry {
+  hash: string;
+  author: string;
+  date: string;
+  subject: string;
+}
+
+export interface BuildGitStatus {
+  is_repo: boolean;
+  branch: string;
+  files: BuildGitFile[];
+  dirty: boolean;
+  log: BuildGitLogEntry[];
+}
+
+export interface BuildGitDiff {
+  path: string;
+  diff: string;
+  untracked: boolean;
+  binary: boolean;
+}
+
+export interface BuildCommitResult {
+  ok: boolean;
+  commit: string;
+  message: string;
 }
 
 export interface BuildRun {
@@ -309,10 +408,67 @@ export const buildAPI = {
     text: string,
     attachments: AttachmentPayload[] = [],
     mode: "queue" | "steer" = "queue",
+    contextRefs: BuildContextRef[] = [],
   ) =>
     apiClient<BuildSendResponse>(`/build/sessions/${id}/messages`, {
       method: "POST",
-      body: { text, attachments, mode },
+      body: {
+        text,
+        attachments,
+        mode,
+        ...(contextRefs.length ? { context_refs: contextRefs } : {}),
+      },
+    }),
+  command: (id: string, command: string) =>
+    apiClient<BuildSendResponse>(`/build/sessions/${id}/command`, {
+      method: "POST",
+      body: { command },
+    }),
+  refCandidates: (workspaceId?: string, q = "") => {
+    const search = new URLSearchParams();
+    if (workspaceId) search.set("workspace_id", workspaceId);
+    if (q) search.set("q", q);
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return apiClient<BuildRefCandidates>(`/build/refs/candidates${suffix}`);
+  },
+  importArtifact: (
+    sessionId: string,
+    artifactId: string,
+    body: { database_name: string; collection_name: string; confirm: boolean },
+  ) =>
+    apiClient<{
+      ok: boolean;
+      artifact_id: string;
+      document_id: string;
+      chunk_count: number;
+    }>(`/build/sessions/${sessionId}/artifacts/${artifactId}/import-kb`, {
+      method: "POST",
+      body,
+    }),
+  workspaceTree: (workspaceId: string, path = "") => {
+    const search = new URLSearchParams();
+    if (path) search.set("path", path);
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return apiClient<BuildFileTree>(`/build/workspaces/${workspaceId}/files/tree${suffix}`);
+  },
+  workspaceFile: (workspaceId: string, path: string) =>
+    apiClient<BuildFileContent>(
+      `/build/workspaces/${workspaceId}/files/content?path=${encodeURIComponent(path)}`,
+    ),
+  workspaceGitStatus: (workspaceId: string) =>
+    apiClient<BuildGitStatus>(`/build/workspaces/${workspaceId}/git/status`),
+  workspaceGitDiff: (workspaceId: string, path?: string, base = "HEAD") => {
+    const search = new URLSearchParams();
+    if (path) search.set("path", path);
+    if (base) search.set("base", base);
+    return apiClient<BuildGitDiff>(
+      `/build/workspaces/${workspaceId}/git/diff?${search.toString()}`,
+    );
+  },
+  workspaceGitCommit: (workspaceId: string, message: string, confirm: boolean) =>
+    apiClient<BuildCommitResult>(`/build/workspaces/${workspaceId}/git/commit`, {
+      method: "POST",
+      body: { message, confirm },
     }),
   cancel: (id: string) =>
     apiClient<{ ok: boolean; cancelled: boolean }>(

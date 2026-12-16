@@ -296,6 +296,19 @@ def test_project_routes_registered():
     assert "post" in paths["/api/build/workspaces"]
     assert "patch" in paths["/api/build/workspaces/{workspace_id}"]
     assert "patch" in paths["/api/build/sessions/{session_id}/capabilities"]
+    assert "post" in paths["/api/build/sessions/{session_id}/command"]
+    assert "get" in paths["/api/build/workspaces/{workspace_id}/files/tree"]
+    assert "get" in paths["/api/build/workspaces/{workspace_id}/files/content"]
+    assert "get" in paths["/api/build/workspaces/{workspace_id}/git/status"]
+    assert "get" in paths["/api/build/workspaces/{workspace_id}/git/diff"]
+    assert "post" in paths["/api/build/workspaces/{workspace_id}/git/commit"]
+    assert "get" in paths["/api/build/refs/candidates"]
+    assert "post" in paths["/api/build/sessions/{session_id}/artifacts/{artifact_id}/import-kb"]
+    assert "post" in paths["/api/build/tools/kb_list"]
+    assert "post" in paths["/api/build/tools/kb_search"]
+    assert "post" in paths["/api/build/tools/kb_import"]
+    assert "/api/build/tools/memory_write" not in paths
+    assert "/api/build/tools/personal_ledger" not in paths
 
 
 def test_m1_migrations_single_head_and_revises_previous_head():
@@ -308,6 +321,7 @@ def test_m1_migrations_single_head_and_revises_previous_head():
         spec.loader.exec_module(module)
         revisions[module.revision] = module.down_revision
     heads = [rev for rev in revisions if rev not in set(revisions.values())]
-    assert heads == ["b7e2c4d8f1a3"]
+    assert heads == ["c8f3d5e9a2b4"]
+    assert revisions["c8f3d5e9a2b4"] == "b7e2c4d8f1a3"
     assert revisions["b7e2c4d8f1a3"] == "a9b0c1d2e3f4"
     assert revisions["a9b0c1d2e3f4"] == "e1c2d3f4a5b6"

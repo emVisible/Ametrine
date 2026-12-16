@@ -1,5 +1,7 @@
 from typing import Any, Optional
+from uuid import UUID
 
+import anyio
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
@@ -8,14 +10,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.activity.service import ActivityService
 from src.attachments import (AttachmentIn, MAX_ATTACHMENTS,
                               validate_attachment_budget)
-from src.client import get_relation_db
+from src.client import get_embedding_model, get_milvus_service, get_relation_db
 from src.middleware.tags import ControllerTag
-from src.models import User
+from src.models import Artifact, BuildWorkspace, User
 from src.personal.service import PersonalService
 from src.user.auth.service import get_current_user, is_admin
 from src.user.quota import enforce_user_quota
 
-from . import build_models, gateway, git_broker, jobs_bridge, live
+from . import (build_models, files, gateway, git_broker, jobs_bridge, kb_import,
+               live)
+from . import context as build_context
 from .dsh import EngineSupervisor, get_supervisor
 from .notify import interaction_timeout_seconds, local_notify_enabled
 from .service import BuildService
@@ -48,6 +52,40 @@ class SessionPatchIn(BaseModel):
 
 class JobKillIn(BaseModel):
     reason: str = Field("用户请求结束后台任务", max_length=200)
+
+
+class GitCommitIn(BaseModel):
+    message: str = Field(..., min_length=1, max_length=2000)
+    confirm: bool = False
+
+
+class CommandIn(BaseModel):
+    command: str = Field(..., min_length=1, max_length=4000)
+
+
+class KbListIn(BaseModel):
+    database_name: Optional[str] = Field(None, max_length=200)
+    collection_name: Optional[str] = Field(None, max_length=200)
+
+
+class KbSearchIn(BaseModel):
+    database_name: str = Field(..., max_length=200)
+    collection_name: str = Field(..., max_length=200)
+    query: str = Field(..., min_length=1, max_length=2000)
+    limit: int = Field(5, ge=1, le=20)
+
+
+class KbImportIn(BaseModel):
+    artifact_id: str = Field(..., min_length=1, max_length=64)
+    database_name: str = Field(..., max_length=200)
+    collection_name: str = Field(..., max_length=200)
+    confirm: bool = False
+
+
+class ArtifactImportIn(BaseModel):
+    database_name: str = Field(..., max_length=200)
+    collection_name: str = Field(..., max_length=200)
+    confirm: bool = False
 
 
 class WorkspaceCreateIn(BaseModel):
@@ -85,6 +123,7 @@ class PromptIn(BaseModel):
         default_factory=list, max_length=MAX_ATTACHMENTS
     )
     mode: str = Field("queue", pattern="^(queue|steer)$")
+    context_refs: list[dict] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="after")
     def _needs_content(self):
@@ -407,15 +446,54 @@ async def build_session_message(
     validate_attachment_budget(body.attachments)
     await enforce_user_quota(service.relation_db, user)
     text = body.text.strip() or "请阅读附件"
+    context_refs = None
+    context_text = ""
+    if body.context_refs:
+        if getattr(service, "relation_db", None) is None:
+            raise HTTPException(status_code=503, detail="当前无法解析上下文引用")
+        resolved = await build_context.ContextResolver(service.relation_db).resolve(
+            user, body.context_refs
+        )
+        context_refs = resolved["refs"]
+        context_text = resolved["text"]
     try:
         result = await supervisor.start_turn(
-            user, session_id, text, body.attachments, mode=body.mode
+            user,
+            session_id,
+            text,
+            body.attachments,
+            mode=body.mode,
+            **(
+                {"context_refs": context_refs, "context_text": context_text}
+                if context_refs
+                else {}
+            ),
         )
     except RuntimeError as exc:
         message = str(exc)
         status = 409 if "正在运行" in message else 503
         raise HTTPException(status_code=status, detail=message)
     return result
+
+
+@route_build.post("/sessions/{session_id}/command", summary="[Build] 执行原生命令（/compact /plan /goal）")
+async def build_session_command(
+    session_id: str,
+    body: CommandIn,
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+):
+    await service.get_session(user, session_id)
+    try:
+        return await supervisor.run_command(user, session_id, body.command)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except RuntimeError as exc:
+        message = str(exc)
+        raise HTTPException(
+            status_code=409 if "正在运行" in message else 503, detail=message
+        )
 
 
 @route_build.post("/sessions/{session_id}/continue", summary="[Build] 从 interrupted 显式继续")
@@ -589,6 +667,221 @@ async def build_jobs_control(
         raise HTTPException(status_code=403, detail="构建会话 token 与会话不匹配")
     command = await jobs_bridge.get_jobs_bridge().wait_command(session_id, timeout=20.0)
     return {"command": command}
+
+
+@route_build.get(
+    "/workspaces/{workspace_id}/files/tree",
+    summary="[Build] 项目文件树（项目根内）",
+)
+async def build_workspace_files_tree(
+    workspace_id: str,
+    path: str = Query("", max_length=1024),
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+):
+    workspace = await service.get_workspace(user, workspace_id)
+    try:
+        return await anyio.to_thread.run_sync(files.read_tree, workspace, path)
+    except files.WorkspaceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
+@route_build.get(
+    "/workspaces/{workspace_id}/files/content",
+    summary="[Build] 项目文件内容（大小/二进制保护）",
+)
+async def build_workspace_file_content(
+    workspace_id: str,
+    path: str = Query(..., max_length=1024),
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+):
+    workspace = await service.get_workspace(user, workspace_id)
+    try:
+        return await anyio.to_thread.run_sync(files.read_content, workspace, path)
+    except files.WorkspaceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
+@route_build.get(
+    "/workspaces/{workspace_id}/git/status",
+    summary="[Build] Git 状态/分支/日志",
+)
+async def build_workspace_git_status(
+    workspace_id: str,
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+):
+    workspace = await service.get_workspace(user, workspace_id)
+    try:
+        return await anyio.to_thread.run_sync(files.git_status, workspace)
+    except files.WorkspaceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
+@route_build.get(
+    "/workspaces/{workspace_id}/git/diff",
+    summary="[Build] 文件/项目 diff（相对 HEAD 或缓存区）",
+)
+async def build_workspace_git_diff(
+    workspace_id: str,
+    path: Optional[str] = Query(None, max_length=1024),
+    base: str = Query("HEAD", max_length=80),
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+):
+    workspace = await service.get_workspace(user, workspace_id)
+    try:
+        return await anyio.to_thread.run_sync(files.git_diff, workspace, path, base)
+    except files.WorkspaceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
+@route_build.post(
+    "/workspaces/{workspace_id}/git/commit",
+    summary="[Build] 确认提交项目变更",
+)
+async def build_workspace_git_commit(
+    workspace_id: str,
+    body: GitCommitIn,
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+):
+    workspace = await service.get_workspace(user, workspace_id)
+    try:
+        result = await anyio.to_thread.run_sync(
+            files.git_commit, workspace, body.message, confirm=body.confirm
+        )
+    except files.WorkspaceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    return result
+
+
+@route_build.get("/refs/candidates", summary="[Build] @ 引用候选（KB 与产物，限权限）")
+async def build_ref_candidates(
+    workspace_id: Optional[str] = Query(None, max_length=64),
+    q: str = Query("", max_length=200),
+    user: User = Depends(get_current_user),
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    return await build_context.list_ref_candidates(
+        relation_db, user, workspace_id=workspace_id, q=q
+    )
+
+
+@route_build.post(
+    "/sessions/{session_id}/artifacts/{artifact_id}/import-kb",
+    summary="[Build] 显式把产物导入知识库（确认/权限/去重/审计）",
+)
+async def build_artifact_import_kb(
+    session_id: str,
+    artifact_id: str,
+    body: ArtifactImportIn,
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+    relation_db: AsyncSession = Depends(get_relation_db),
+    embedding_model: Any = Depends(get_embedding_model),
+    milvus: Any = Depends(get_milvus_service),
+):
+    session = await service.get_session(user, session_id)
+    try:
+        aid = UUID(str(artifact_id))
+    except ValueError:
+        raise HTTPException(status_code=404, detail="产物不存在")
+    artifact = await relation_db.get(Artifact, aid)
+    if artifact is None or artifact.session_id != session.id or artifact.user_id != user.id:
+        raise HTTPException(status_code=404, detail="产物不存在")
+    workspace = await service.get_workspace(user, str(session.workspace_id))
+    return await kb_import.import_artifact_to_kb(
+        relation_db,
+        user,
+        artifact=artifact,
+        workspace=workspace,
+        database_name=body.database_name,
+        collection_name=body.collection_name,
+        confirm=body.confirm,
+        embedding_model=embedding_model,
+        milvus=milvus,
+    )
+
+
+def _grant_token(request: Request) -> Optional[str]:
+    raw = request.headers.get("authorization") or ""
+    return raw[7:].strip() if raw.lower().startswith("bearer ") else None
+
+
+async def _grant_user(request: Request, relation_db: AsyncSession) -> tuple[Any, User]:
+    grant = gateway.grant_for(_grant_token(request))
+    if grant is None or not grant.user_id:
+        raise HTTPException(status_code=401, detail="构建 token 无效")
+    user = await relation_db.get(User, grant.user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=403, detail="构建账号不可用")
+    return grant, user
+
+
+@route_build.post("/tools/kb_list", summary="[Build] KB 只读列表工具（runtime token）")
+async def build_tool_kb_list(
+    body: KbListIn,
+    request: Request,
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    _grant, user = await _grant_user(request, relation_db)
+    return await build_context.kb_list(
+        relation_db,
+        user,
+        database_name=body.database_name,
+        collection_name=body.collection_name,
+    )
+
+
+@route_build.post("/tools/kb_search", summary="[Build] KB 只读检索工具（runtime token）")
+async def build_tool_kb_search(
+    body: KbSearchIn,
+    request: Request,
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    _grant, user = await _grant_user(request, relation_db)
+    return await build_context.kb_search(
+        relation_db,
+        user,
+        database_name=body.database_name,
+        collection_name=body.collection_name,
+        query=body.query,
+        limit=body.limit,
+    )
+
+
+@route_build.post("/tools/kb_import", summary="[Build] KB 显式导入工具（runtime token）")
+async def build_tool_kb_import(
+    body: KbImportIn,
+    request: Request,
+    relation_db: AsyncSession = Depends(get_relation_db),
+    embedding_model: Any = Depends(get_embedding_model),
+    milvus: Any = Depends(get_milvus_service),
+):
+    _grant, user = await _grant_user(request, relation_db)
+    try:
+        aid = UUID(str(body.artifact_id))
+    except ValueError:
+        raise HTTPException(status_code=404, detail="产物不存在")
+    artifact = await relation_db.get(Artifact, aid)
+    if artifact is None or artifact.user_id != user.id:
+        raise HTTPException(status_code=404, detail="产物不存在")
+    workspace = await relation_db.get(BuildWorkspace, artifact.workspace_id)
+    if workspace is None:
+        raise HTTPException(status_code=404, detail="产物所属项目不存在")
+    return await kb_import.import_artifact_to_kb(
+        relation_db,
+        user,
+        artifact=artifact,
+        workspace=workspace,
+        database_name=body.database_name,
+        collection_name=body.collection_name,
+        confirm=body.confirm,
+        embedding_model=embedding_model,
+        milvus=milvus,
+    )
 
 
 @route_build.get("/context", summary="[Build] 构建 runtime 上下文（token 鉴权）")

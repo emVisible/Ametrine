@@ -942,6 +942,7 @@ class BuildService:
         session: BuildSession,
         prompt: str,
         attachments: list | None = None,
+        context_refs: list[dict] | None = None,
     ) -> BuildRun:
         run = await self.reserve_run(user, session, prompt)
         await self.append_event(
@@ -951,6 +952,7 @@ class BuildService:
             {
                 "text": prompt,
                 **({"attachments": attachment_metadata(attachments)} if attachments else {}),
+                **({"context_refs": context_refs} if context_refs else {}),
             },
         )
         return run
@@ -1152,6 +1154,7 @@ class BuildService:
         mode: str = "queue",
         status: str = "pending",
         run_id: UUID | None = None,
+        meta: dict | None = None,
     ) -> BuildInput:
         row = BuildInput(
             session_id=session_id,
@@ -1160,6 +1163,7 @@ class BuildService:
             status=status,
             text=text or "",
             attachments=list(attachments or []),
+            meta=dict(meta or {}),
         )
         self.relation_db.add(row)
         await self.relation_db.commit()
@@ -1478,6 +1482,7 @@ def serialize_artifact(row: Artifact) -> dict:
         "kind": row.kind,
         "size": row.size,
         "sha256": row.sha256,
+        "kb_document_id": str(row.kb_document_id) if getattr(row, "kb_document_id", None) else None,
         "created_at": _iso(row.created_at),
     }
 

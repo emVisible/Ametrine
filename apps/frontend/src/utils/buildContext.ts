@@ -1,0 +1,98 @@
+// src/utils/buildContext.ts
+// Build 上下文读数和 / 命令解析。
+import type { BuildContextRef, BuildEvent } from "../api/build";
+
+export interface ContextUsage {
+  used: number;
+  window: number;
+  model: string;
+  percent: number;
+}
+
+function tokenNumber(value: unknown): number | null {
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+export function latestContextUsage(
+  events: BuildEvent[],
+  model: string,
+  window: number,
+): ContextUsage | null {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const event = events[i];
+    if (!event || event.type !== "assistant/message") continue;
+    const usage = event.data?.usage;
+    if (!usage || typeof usage !== "object") continue;
+    const record = usage as Record<string, unknown>;
+    let used =
+      tokenNumber(record.inputTokens) ??
+      tokenNumber(record.input_tokens) ??
+      tokenNumber(record.prompt_tokens) ??
+      tokenNumber(record.totalTokens) ??
+      tokenNumber(record.total_tokens);
+    if (used == null) continue;
+    // /compact 之后，压缩事件记录了被替换掉的历史 token 数；在下一次模型调用
+    // 产生新的 usage 之前，用它扣减上一次的 inputTokens，避免状态栏一直显示压缩前的大小。
+    for (let j = i + 1; j < events.length; j += 1) {
+      const next = events[j];
+      if (!next || next.type !== "compaction/summary") continue;
+      const shadowed =
+        tokenNumber(next.data?.shadowedTokenCount) ??
+        tokenNumber(next.data?.shadowed_tokens);
+      if (shadowed != null) used = Math.max(0, used - shadowed);
+    }
+    const safeWindow = window > 0 ? window : 0;
+    return {
+      used,
+      window: safeWindow,
+      model,
+      percent: safeWindow > 0 ? Math.min(100, Math.round((used / safeWindow) * 100)) : 0,
+    };
+  }
+  return null;
+}
+
+export const ALLOWED_SLASH_COMMANDS = ["/compact", "/plan", "/goal"] as const;
+
+export function slashCommandOf(text: string): string | null {
+  const trimmed = text.trim();
+  if (trimmed === "/compact") return trimmed;
+  for (const command of ["/plan", "/goal"] as const) {
+    if (trimmed === command || trimmed.startsWith(`${command} `)) return trimmed;
+  }
+  return null;
+}
+
+export function contextRefLabel(ref: BuildContextRef): string {
+  if (ref.label) return ref.label;
+  if (ref.type === "kb_database") return ref.name || "知识库";
+  if (ref.type === "kb_collection") {
+    return `${ref.database_name || ""}/${ref.collection_name || ref.name || ""}`;
+  }
+  if (ref.type === "kb_document") return ref.title || ref.document_id || "文档";
+  if (ref.type === "build_artifact") return ref.path || ref.artifact_id || "产物";
+  if (ref.type === "build_session") return `会话 ${ref.session_id || ""}`;
+  if (ref.type === "personal_quote") return "个人原话";
+  return ref.type;
+}
+
+export function contextRefKey(ref: BuildContextRef): string {
+  if (ref.type === "kb_database") return `kb_database:${ref.name || ""}`;
+  if (ref.type === "kb_collection") {
+    return `kb_collection:${ref.database_name || ""}/${ref.collection_name || ""}`;
+  }
+  if (ref.type === "kb_document") return `kb_document:${ref.document_id || ""}`;
+  if (ref.type === "build_artifact") {
+    return `build_artifact:${ref.artifact_id || ref.path || ""}`;
+  }
+  if (ref.type === "build_session") return `build_session:${ref.session_id || ""}`;
+  if (ref.type === "personal_quote") return `personal_quote:${ref.session_id || ref.label || ""}`;
+  return `${ref.type}:${ref.label || ""}`;
+}
+
+export function formatContextTokens(value: number): string {
+  if (value < 1000) return String(value);
+  if (value < 1_000_000) return `${(value / 1000).toFixed(value < 10000 ? 1 : 0)}k`;
+  return `${(value / 1_000_000).toFixed(1)}M`;
+}

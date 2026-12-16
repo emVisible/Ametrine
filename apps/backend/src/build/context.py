@@ -1,0 +1,606 @@
+"""共享 ContextResolver 与 Build 的 KB 只读查询/引用候选。
+
+Build 默认不注入个人 brief/账本/全量 KB；只有用户显式选中的 ContextRef 才解析、
+校验权限、按预算截断，并记录来源 hash 与时间。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from datetime import datetime, timezone
+from typing import Any
+from uuid import UUID
+
+from fastapi import HTTPException
+from sqlalchemy import or_, select, tuple_
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.models import (
+    Artifact,
+    BuildEvent,
+    BuildSession,
+    BuildWorkspace,
+    Collection,
+    Database,
+    Document,
+    DocumentChunk,
+)
+from src.user.permissions.service import PermissionService, accessible_database_ids
+
+from . import files
+
+ALLOWED_REF_TYPES = (
+    "kb_database",
+    "kb_collection",
+    "kb_document",
+    "build_session",
+    "build_artifact",
+    "personal_quote",
+)
+MAX_REFS = 20
+DEFAULT_CONTEXT_BUDGET_CHARS = 16000
+DEFAULT_PER_REF_CHARS = 6000
+
+
+def context_budget_chars() -> int:
+    raw = os.environ.get("AMETRINE_BUILD_CONTEXT_BUDGET_CHARS")
+    if raw is None:
+        return DEFAULT_CONTEXT_BUDGET_CHARS
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_CONTEXT_BUDGET_CHARS
+    return value if value > 0 else DEFAULT_CONTEXT_BUDGET_CHARS
+
+
+def _hash_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _sanitize_ref(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise HTTPException(status_code=422, detail="context_refs 每项必须是对象")
+    kind = str(raw.get("type") or "")
+    if kind not in ALLOWED_REF_TYPES:
+        raise HTTPException(status_code=422, detail=f"不支持的引用类型：{kind or '(空)'}")
+    out: dict[str, Any] = {"type": kind}
+    keys_by_type = {
+        "kb_database": ("name", "database_name", "description"),
+        "kb_collection": ("database_name", "collection_name", "name"),
+        "kb_document": ("document_id", "id", "title", "database_name", "collection_name"),
+        "build_session": ("session_id",),
+        "build_artifact": ("artifact_id", "path", "session_id", "title"),
+        "personal_quote": ("event_id",),
+    }
+    for key in keys_by_type[kind]:
+        value = raw.get(key)
+        if isinstance(value, str) and value.strip():
+            out[key] = value.strip()[:1024]
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            out[key] = value
+    if kind == "kb_document" and "document_id" not in out and "id" in out:
+        out["document_id"] = out.pop("id")
+    if kind == "build_artifact" and "artifact_id" not in out and "id" in raw:
+        if isinstance(raw.get("id"), str):
+            out["artifact_id"] = raw["id"].strip()
+    if kind == "kb_database" and "name" not in out and "database_name" in out:
+        out["name"] = out.pop("database_name")
+    if kind == "kb_collection" and "collection_name" not in out and "name" in out:
+        out["collection_name"] = out.pop("name")
+    return out
+
+
+class ContextResolver:
+    def __init__(self, relation_db: AsyncSession):
+        self.relation_db = relation_db
+        self.permissions = PermissionService(relation_db)
+
+    async def resolve(
+        self,
+        user,
+        refs: list[Any] | None,
+        *,
+        budget_chars: int | None = None,
+        per_ref_chars: int = DEFAULT_PER_REF_CHARS,
+    ) -> dict[str, Any]:
+        if not refs:
+            return {"refs": [], "text": "", "truncated": False, "resolved_at": _now_iso()}
+        if len(refs) > MAX_REFS:
+            raise HTTPException(status_code=422, detail=f"一次最多引用 {MAX_REFS} 项")
+        budget = budget_chars or context_budget_chars()
+        normalized: list[dict[str, Any]] = []
+        blocks: list[str] = []
+        used = 0
+        any_truncated = False
+        for raw in refs:
+            ref = _sanitize_ref(raw)
+            label, text, source_hash = await self._resolve_one(user, ref)
+            text = (text or "").strip()
+            remaining = max(0, budget - used)
+            limit = min(per_ref_chars, remaining)
+            truncated = len(text) > limit
+            if truncated:
+                any_truncated = True
+                text = text[:limit].rstrip() + ("\n…[已按上下文预算截断]" if limit else "")
+            normalized.append(
+                {
+                    **ref,
+                    "label": label[:200],
+                    "source_hash": source_hash,
+                    "truncated": truncated,
+                    "resolved_at": _now_iso(),
+                }
+            )
+            blocks.append(
+                f"[引用 {len(normalized)}] {label} ({ref['type']})\nsha256: {source_hash}\n{text}"
+            )
+            used += len(text)
+        return {
+            "refs": normalized,
+            "text": "\n\n".join(blocks),
+            "truncated": any_truncated,
+            "resolved_at": _now_iso(),
+        }
+
+    async def _resolve_one(self, user, ref: dict[str, Any]) -> tuple[str, str, str]:
+        kind = ref["type"]
+        if kind == "kb_database":
+            return await self._resolve_kb_database(user, ref)
+        if kind == "kb_collection":
+            return await self._resolve_kb_collection(user, ref)
+        if kind == "kb_document":
+            return await self._resolve_kb_document(user, ref)
+        if kind == "build_session":
+            return await self._resolve_build_session(user, ref)
+        if kind == "build_artifact":
+            return await self._resolve_build_artifact(user, ref)
+        if kind == "personal_quote":
+            return await self._resolve_personal_quote(user, ref)
+        raise HTTPException(status_code=422, detail=f"不支持的引用类型：{kind}")
+
+    async def _resolve_kb_database(self, user, ref: dict[str, Any]):
+        name = ref.get("name") or ref.get("database_name")
+        if not name:
+            raise HTTPException(status_code=422, detail="知识库引用缺少 name")
+        await self.permissions.require_read_database(user.id, name)
+        row = (
+            await self.relation_db.execute(
+                select(Database).where(Database.name == name)
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"知识库不存在：{name}")
+        collections = (
+            await self.relation_db.execute(
+                select(Collection).where(Collection.database_id == row.id).order_by(Collection.name)
+            )
+        ).scalars().all()
+        lines = [f"知识库：{row.name}"]
+        if row.description:
+            lines.append(f"描述：{row.description}")
+        lines.append("集合：" + ("、".join(col.name for col in collections) or "（无）"))
+        for col in collections[:20]:
+            docs = (
+                await self.relation_db.execute(
+                    select(Document.title, Document.id)
+                    .where(Document.collection_id == col.id)
+                    .order_by(Document.created_at.desc())
+                    .limit(12)
+                )
+            ).all()
+            if docs:
+                lines.append(f"- {col.name} 的文档：" + "；".join(f"{title} ({doc_id})" for title, doc_id in docs))
+        text = "\n".join(lines)
+        return f"知识库 {row.name}", text, _hash_text(text)
+
+    async def _resolve_kb_collection(self, user, ref: dict[str, Any]):
+        collection_name = ref.get("collection_name") or ref.get("name")
+        database_name = ref.get("database_name")
+        if not collection_name:
+            raise HTTPException(status_code=422, detail="集合引用缺少 collection_name")
+        row = (
+            await self.relation_db.execute(
+                select(Collection, Database.name)
+                .join(Database, Database.id == Collection.database_id)
+                .where(Collection.name == collection_name)
+            )
+        ).first()
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"集合不存在：{collection_name}")
+        col, owner_db = row
+        if database_name and database_name != owner_db:
+            raise HTTPException(status_code=409, detail=f"集合 {collection_name} 不属于知识库 {database_name}")
+        await self.permissions.require_read_database(user.id, owner_db)
+        docs = (
+            await self.relation_db.execute(
+                select(Document.title, Document.id)
+                .where(Document.collection_id == col.id)
+                .order_by(Document.created_at.desc())
+                .limit(30)
+            )
+        ).all()
+        lines = [f"知识库：{owner_db}", f"集合：{collection_name}"]
+        if col.description:
+            lines.append(f"描述：{col.description}")
+        lines.append("文档：" + ("；".join(f"{title} ({doc_id})" for title, doc_id in docs) or "（无）"))
+        text = "\n".join(lines)
+        return f"集合 {owner_db}/{collection_name}", text, _hash_text(text)
+
+    async def _resolve_kb_document(self, user, ref: dict[str, Any]):
+        document_id = ref.get("document_id")
+        if not document_id:
+            raise HTTPException(status_code=422, detail="文档引用缺少 document_id")
+        try:
+            uid = UUID(str(document_id))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="文档 ID 不合法") from exc
+        if not await self.permissions.can_access_document(user.id, uid):
+            raise HTTPException(status_code=403, detail="您无权访问该文档所属知识库")
+        doc = await self.relation_db.get(Document, uid)
+        if doc is None:
+            raise HTTPException(status_code=404, detail="文档不存在")
+        chunks = (
+            await self.relation_db.execute(
+                select(DocumentChunk.content)
+                .where(DocumentChunk.doc_id == uid, DocumentChunk.enabled.is_(True))
+                .order_by(DocumentChunk.id.asc())
+            )
+        ).scalars().all()
+        text = f"文档：{doc.title}\n" + "\n\n".join(str(c) for c in chunks)
+        digest = str((doc.meta or {}).get("sha256") or _hash_text(text))
+        return f"文档 {doc.title}", text, digest
+
+    async def _resolve_build_session(self, user, ref: dict[str, Any]):
+        sid = ref.get("session_id")
+        if not sid:
+            raise HTTPException(status_code=422, detail="会话引用缺少 session_id")
+        try:
+            uid = UUID(str(sid))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="会话 ID 不合法") from exc
+        session = await self.relation_db.get(BuildSession, uid)
+        if session is None:
+            raise HTTPException(status_code=404, detail="构建会话不存在")
+        if session.user_id != user.id:
+            raise HTTPException(status_code=403, detail="无权引用该构建会话")
+        rows = (
+            await self.relation_db.execute(
+                select(BuildEvent)
+                .where(BuildEvent.session_id == uid, BuildEvent.type == "assistant/message")
+                .order_by(BuildEvent.seq.desc())
+                .limit(3)
+            )
+        ).scalars().all()
+        parts: list[str] = []
+        for event in reversed(rows):
+            data = (event.payload or {}).get("data") or {}
+            text = data.get("text") or ""
+            if text:
+                parts.append(str(text))
+        text = f"构建会话：{session.title}\n" + "\n\n".join(parts[-3:])
+        return f"构建会话 {session.title}", text, _hash_text(text)
+
+    async def _resolve_build_artifact(self, user, ref: dict[str, Any]):
+        artifact_id = ref.get("artifact_id")
+        if not artifact_id:
+            raise HTTPException(status_code=422, detail="产物引用缺少 artifact_id")
+        try:
+            uid = UUID(str(artifact_id))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="产物 ID 不合法") from exc
+        artifact = await self.relation_db.get(Artifact, uid)
+        if artifact is None:
+            raise HTTPException(status_code=404, detail="产物不存在")
+        if artifact.user_id != user.id:
+            raise HTTPException(status_code=403, detail="无权引用该产物")
+        workspace = await self.relation_db.get(BuildWorkspace, artifact.workspace_id)
+        if workspace is None:
+            raise HTTPException(status_code=404, detail="产物所属项目不存在")
+        try:
+            text, digest, truncated = await _read_artifact_text(workspace, artifact.path)
+        except files.WorkspaceError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        if truncated:
+            text = text + "\n…[文件内容已截断]"
+        return f"产物 {artifact.path}", text, digest or artifact.sha256 or _hash_text(text)
+
+    async def _resolve_personal_quote(self, user, ref: dict[str, Any]):
+        from src.personal.service import PersonalService  # noqa: PLC0415
+
+        event_id = ref.get("event_id")
+        if not event_id:
+            raise HTTPException(status_code=422, detail="个人原话引用缺少 event_id")
+        service = PersonalService(self.relation_db)
+        tenant_id = await service.tenant_id(user)
+        row = await service.by_id(tenant_id, event_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="个人原话不存在")
+        text = str(row.get("text") or "")
+        return f"个人原话 {event_id}", text, str(row.get("hash") or _hash_text(text))
+
+
+async def _read_artifact_text(workspace, relative: str) -> tuple[str, str, bool]:
+    import functools
+
+    import anyio
+
+    return await anyio.to_thread.run_sync(
+        functools.partial(files.read_text_for_context, workspace, relative, max_bytes=6000)
+    )
+
+
+async def list_ref_candidates(
+    db: AsyncSession,
+    user,
+    *,
+    workspace_id: str | None = None,
+    q: str = "",
+) -> dict[str, Any]:
+    ids = await accessible_database_ids(db, user.id)
+    needle = (q or "").strip()
+    db_q = select(Database)
+    if ids is not None:
+        if not ids:
+            db_q = None
+        else:
+            db_q = db_q.where(Database.id.in_(ids))
+    databases = (
+        (await db.execute(db_q.order_by(Database.name).limit(50))).scalars().all()
+        if db_q is not None
+        else []
+    )
+    col_q = select(Collection, Database.name).join(Database, Database.id == Collection.database_id)
+    if ids is not None:
+        col_q = col_q.where(Collection.database_id.in_(ids)) if ids else col_q.where(False)
+    collections = (await db.execute(col_q.order_by(Database.name, Collection.name))).all()
+    doc_q = (
+        select(Document.id, Document.title, Collection.name, Database.name)
+        .join(Collection, Collection.id == Document.collection_id)
+        .join(Database, Database.id == Collection.database_id)
+    )
+    if ids is not None:
+        doc_q = doc_q.where(Collection.database_id.in_(ids)) if ids else doc_q.where(False)
+    if needle:
+        doc_q = doc_q.where(Document.title.ilike(f"%{_escape_like(needle)}%", escape="\\"))
+    documents = (await db.execute(doc_q.order_by(Document.created_at.desc()).limit(50))).all()
+    art_q = select(Artifact).where(Artifact.user_id == user.id)
+    if workspace_id:
+        try:
+            art_q = art_q.where(Artifact.workspace_id == UUID(str(workspace_id)))
+        except ValueError:
+            pass
+    if needle:
+        art_q = art_q.where(Artifact.path.ilike(f"%{_escape_like(needle)}%", escape="\\"))
+    artifacts = (await db.execute(art_q.order_by(Artifact.created_at.desc()).limit(50))).scalars().all()
+    return {
+        "databases": [
+            {"type": "kb_database", "name": row.name, "description": row.description or "", "label": row.name}
+            for row in databases
+            if not needle or needle.lower() in f"{row.name} {row.description or ''}".lower()
+        ],
+        "collections": [
+            {
+                "type": "kb_collection",
+                "database_name": db_name,
+                "collection_name": col.name,
+                "description": col.description or "",
+                "label": f"{db_name}/{col.name}",
+            }
+            for col, db_name in collections
+            if not needle or needle.lower() in f"{db_name}/{col.name} {col.description or ''}".lower()
+        ],
+        "documents": [
+            {
+                "type": "kb_document",
+                "document_id": str(doc_id),
+                "title": title,
+                "database_name": db_name,
+                "collection_name": col_name,
+                "label": title,
+            }
+            for doc_id, title, col_name, db_name in documents
+        ],
+        "artifacts": [
+            {
+                "type": "build_artifact",
+                "artifact_id": str(row.id),
+                "path": row.path,
+                "title": row.title,
+                "session_id": str(row.session_id),
+                "label": row.path,
+            }
+            for row in artifacts
+        ],
+    }
+
+
+def _escape_like(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+async def kb_list(
+    db: AsyncSession,
+    user,
+    *,
+    database_name: str | None = None,
+    collection_name: str | None = None,
+) -> dict[str, Any]:
+    perm = PermissionService(db)
+    if collection_name:
+        row = (
+            await db.execute(
+                select(Collection, Database.name)
+                .join(Database, Database.id == Collection.database_id)
+                .where(Collection.name == collection_name)
+            )
+        ).first()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Collection not found")
+        col, owner_db = row
+        if database_name and database_name != owner_db:
+            raise HTTPException(status_code=409, detail="集合不属于指定知识库")
+        await perm.require_read_database(user.id, owner_db)
+        docs = (
+            await db.execute(
+                select(Document.id, Document.title)
+                .where(Document.collection_id == col.id)
+                .order_by(Document.created_at.desc())
+                .limit(100)
+            )
+        ).all()
+        return {
+            "database_name": owner_db,
+            "collection_name": collection_name,
+            "documents": [{"document_id": str(i), "title": t} for i, t in docs],
+        }
+    if database_name:
+        await perm.require_read_database(user.id, database_name)
+        row = (await db.execute(select(Database).where(Database.name == database_name))).scalar_one_or_none()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Database not found")
+        cols = (
+            await db.execute(select(Collection).where(Collection.database_id == row.id).order_by(Collection.name))
+        ).scalars().all()
+        docs = (
+            await db.execute(
+                select(Document.id, Document.title, Collection.name)
+                .join(Collection, Collection.id == Document.collection_id)
+                .where(Collection.database_id == row.id)
+                .order_by(Document.created_at.desc())
+                .limit(100)
+            )
+        ).all()
+        return {
+            "database_name": database_name,
+            "collections": [col.name for col in cols],
+            "documents": [
+                {"document_id": str(i), "title": t, "collection_name": c} for i, t, c in docs
+            ],
+        }
+    return await list_ref_candidates(db, user)
+
+
+async def kb_search(
+    db: AsyncSession,
+    user,
+    *,
+    database_name: str,
+    collection_name: str,
+    query: str,
+    limit: int = 5,
+    vector_document_service=None,
+) -> dict[str, Any]:
+    text = (query or "").strip()
+    if not text:
+        raise HTTPException(status_code=422, detail="检索词不能为空")
+    limit = max(1, min(int(limit or 5), 20))
+    perm = PermissionService(db)
+    await perm.require_read_database(user.id, database_name)
+    row = (
+        await db.execute(
+            select(Collection, Database.name)
+            .join(Database, Database.id == Collection.database_id)
+            .where(Collection.name == collection_name)
+        )
+    ).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Collection not found")
+    col, owner_db = row
+    if owner_db != database_name:
+        raise HTTPException(status_code=409, detail=f"集合 {collection_name} 属于知识库 {owner_db}")
+    if vector_document_service is not None:
+        hits = await vector_document_service.document_query_service(
+            database_name=database_name,
+            collection_name=collection_name,
+            data=text,
+            limit=limit,
+        )
+        pairs: list[tuple[UUID, int]] = []
+        for hit in hits:
+            try:
+                pairs.append((UUID(str(hit.get("doc_id"))), int(hit.get("chunk_id"))))
+            except (ValueError, TypeError):
+                continue
+        rows = []
+        if pairs:
+            rows = (
+                await db.execute(
+                    select(DocumentChunk.doc_id, DocumentChunk.id, DocumentChunk.content, Document.title)
+                    .join(Document, Document.id == DocumentChunk.doc_id)
+                    .where(
+                        DocumentChunk.enabled.is_(True),
+                        tuple_(DocumentChunk.doc_id, DocumentChunk.id).in_(pairs),
+                    )
+                )
+            ).all()
+        texts = {
+            f"{str(doc_id)}:{chunk_id}": (content, title)
+            for doc_id, chunk_id, content, title in rows
+        }
+        results = []
+        for hit in hits:
+            key = f"{hit.get('doc_id')}:{hit.get('chunk_id')}"
+            content, title = texts.get(key, (None, None))
+            results.append(
+                {
+                    "database_name": database_name,
+                    "collection_name": collection_name,
+                    "doc_id": hit.get("doc_id"),
+                    "title": title,
+                    "chunk_id": hit.get("chunk_id"),
+                    "text": content,
+                    "score": hit.get("distance", hit.get("score")),
+                }
+            )
+        return {
+            "database_name": database_name,
+            "collection_name": collection_name,
+            "query": text,
+            "results": results,
+        }
+    terms = [part for part in text.split() if part][:6] or [text]
+    like_conds = [
+        DocumentChunk.content.ilike(f"%{_escape_like(term)}%", escape="\\")
+        for term in terms
+    ]
+    rows = (
+        await db.execute(
+            select(
+                DocumentChunk.doc_id,
+                DocumentChunk.id,
+                DocumentChunk.content,
+                Document.title,
+            )
+            .join(Document, Document.id == DocumentChunk.doc_id)
+            .where(
+                Document.collection_id == col.id,
+                DocumentChunk.enabled.is_(True),
+                or_(*like_conds),
+            )
+            .order_by(DocumentChunk.id.desc())
+            .limit(limit)
+        )
+    ).all()
+    results = [
+        {
+            "database_name": database_name,
+            "collection_name": collection_name,
+            "doc_id": str(doc_id),
+            "title": title,
+            "chunk_id": chunk_id,
+            "text": content,
+            "score": None,
+        }
+        for doc_id, chunk_id, content, title in rows
+    ]
+    return {
+        "database_name": database_name,
+        "collection_name": collection_name,
+        "query": text,
+        "results": results,
+    }

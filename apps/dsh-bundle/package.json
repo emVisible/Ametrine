@@ -10,6 +10,7 @@
     "./context": "./context.js",
     "./control": "./control.js",
     "./jobs": "./jobs.js",
+    "./kb": "./kb.js",
     "./stream": "./stream.js"
   },
   "engines": {

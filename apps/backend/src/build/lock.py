@@ -142,7 +142,11 @@ def validate_project_root(raw: str | os.PathLike[str], *, must_exist: bool = Tru
 
 
 def asset_roots() -> list[Path]:
-    """只读资产/技能目录（默认 Stoa 技能目录），不默认挂整个 home。"""
+    """只读资产/技能目录（默认 Stoa 技能目录），不默认挂整个 home。
+
+    `AMETRINE_BUILD_ASSET_ROOTS` 用系统路径分隔符分隔，可同时给目录和
+    `AGENTS.md` 文件路径（去重后目录进沙箱只读白名单，文件只读入指令缓冲）。
+    """
     raw = (os.environ.get("AMETRINE_BUILD_ASSET_ROOTS") or "").strip()
     items = (
         [part.strip() for part in raw.split(os.pathsep) if part.strip()]
@@ -155,6 +159,72 @@ def asset_roots() -> list[Path]:
         if path.is_dir() and path not in out:
             out.append(path)
     return out
+
+
+def _asset_items() -> list[Path]:
+    raw = (os.environ.get("AMETRINE_BUILD_ASSET_ROOTS") or "").strip()
+    items = (
+        [part.strip() for part in raw.split(os.pathsep) if part.strip()]
+        if raw
+        else ["~/Self/Stoa/skills"]
+    )
+    return [Path(os.path.expanduser(item)).resolve(strict=False) for item in items]
+
+
+def skill_dirs() -> list[Path]:
+    """skill-filesystem.customSkillDirs 的扫描根。
+
+    Stoa 的布局是 `<skills>/local/<name>/SKILL.md` 与 `<skills>/community/...`，
+    而 dsh 只扫描每个 customSkillDir 的直接子项；因此把 local/community 也展开为根。
+    """
+    out: list[Path] = []
+    for root in asset_roots():
+        candidates = [root]
+        for sub in ("local", "community"):
+            if (root / sub).is_dir():
+                candidates.append(root / sub)
+        for path in candidates:
+            if path not in out:
+                out.append(path)
+    return out
+
+
+def asset_agent_files() -> list[Path]:
+    out: list[Path] = []
+    for item in _asset_items():
+        candidates: list[Path] = []
+        if item.is_file() and item.name in ("AGENTS.md", "CLAUDE.md"):
+            candidates.append(item)
+        elif item.is_dir():
+            candidates.append(item / "AGENTS.md")
+            # 默认 Stoa skills 根旁边有 ~/Self/Stoa/AGENTS.md
+            if item.name == "skills" and (item.parent / "AGENTS.md").is_file():
+                candidates.append(item.parent / "AGENTS.md")
+        for path in candidates:
+            if path.is_file() and path not in out:
+                out.append(path)
+    return out
+
+
+def sync_user_instructions(user_id: int) -> Path:
+    """把配置的只读 AGENTS.md 合并进用户 DSH_HOME/AGENTS.md（dsh 指令插件的用户级入口）。"""
+    target = user_dsh_home(user_id) / "AGENTS.md"
+    sources = asset_agent_files()
+    if not sources:
+        return target
+    parts: list[str] = []
+    for path in sources:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if text.strip():
+            parts.append(f"<!-- from {path} -->\n{text.rstrip()}")
+    if parts:
+        content = "\n\n".join(parts) + "\n"
+        if not target.exists() or target.read_text(encoding="utf-8", errors="replace") != content:
+            target.write_text(content, encoding="utf-8")
+    return target
 
 
 def build_home_root() -> Path:

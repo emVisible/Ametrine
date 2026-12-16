@@ -71,13 +71,60 @@ describe("build API session management params", () => {
 
   it("sends queue/steer mode and continue + job kill endpoints", async () => {
     const calls = mockFetch({});
-    await buildAPI.send("s1", "hello", [], "steer");
+    await buildAPI.send("s1", "hello", [], "steer", [
+      { type: "kb_database", name: "kb", label: "kb" },
+    ]);
     await buildAPI.continueSession("s1");
     await buildAPI.killJob("s1", "bash-1");
+    await buildAPI.command("s1", "/compact");
+    await buildAPI.refCandidates("w1", "guide");
+    await buildAPI.importArtifact("s1", "a1", {
+      database_name: "kb",
+      collection_name: "docs",
+      confirm: true,
+    });
     expect(calls[0]?.url).toContain("/build/sessions/s1/messages");
-    const body = JSON.parse(String(calls[0]?.init?.body)) as { mode?: string };
+    const body = JSON.parse(String(calls[0]?.init?.body)) as {
+      mode?: string;
+      context_refs?: unknown[];
+    };
     expect(body.mode).toBe("steer");
+    expect(body.context_refs).toHaveLength(1);
     expect(calls[1]?.url).toContain("/build/sessions/s1/continue");
     expect(calls[2]?.url).toContain("/build/sessions/s1/jobs/bash-1/kill");
+    expect(calls[3]?.url).toContain("/build/sessions/s1/command");
+    expect(JSON.parse(String(calls[3]?.init?.body))).toEqual({
+      command: "/compact",
+    });
+    expect(calls[4]?.url).toContain("/build/refs/candidates?workspace_id=w1&q=guide");
+    expect(calls[5]?.url).toContain("/build/sessions/s1/artifacts/a1/import-kb");
+    expect(JSON.parse(String(calls[5]?.init?.body))).toEqual({
+      database_name: "kb",
+      collection_name: "docs",
+      confirm: true,
+    });
+  });
+
+  it("encodes workspace files and git endpoints", async () => {
+    const calls = mockFetch({});
+    await buildAPI.workspaceTree("w1", "src/a b");
+    await buildAPI.workspaceFile("w1", "src/a b.ts");
+    await buildAPI.workspaceGitStatus("w1");
+    await buildAPI.workspaceGitDiff("w1", "a.ts", "HEAD~1");
+    await buildAPI.workspaceGitCommit("w1", "msg", true);
+    expect(calls[0]?.url).toContain("/build/workspaces/w1/files/tree?path=src%2Fa+b");
+    expect(calls[1]?.url).toContain(
+      "/build/workspaces/w1/files/content?path=src%2Fa%20b.ts",
+    );
+    expect(calls[2]?.url).toContain("/build/workspaces/w1/git/status");
+    expect(calls[3]?.url).toContain("/build/workspaces/w1/git/diff?");
+    expect(calls[3]?.url).toContain("path=a.ts");
+    expect(calls[3]?.url).toContain("base=HEAD%7E1");
+    expect(calls[4]?.url).toContain("/build/workspaces/w1/git/commit");
+    expect(calls[4]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[4]?.init?.body))).toEqual({
+      message: "msg",
+      confirm: true,
+    });
   });
 });

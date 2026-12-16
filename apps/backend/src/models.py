@@ -775,6 +775,7 @@ class Artifact(Base):
     kind = Column(String(32), nullable=False, default="file")
     size = Column(BigInteger, nullable=False, default=0)
     sha256 = Column(String(64), nullable=False, default="")
+    kb_document_id = Column(UUID(as_uuid=True), nullable=True)
     meta = Column(JSONB, nullable=False, default=dict,
                   server_default=text("'{}'::jsonb"))
     created_at = Column(DateTime(timezone=True), server_default=func.now())

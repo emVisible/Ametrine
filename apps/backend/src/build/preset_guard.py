@@ -11,7 +11,9 @@ dsh 的 standard / cordis preset 把 `tool-plugin-manager` / `tool-plugin-market
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Iterable
 
 DROPPED_PLUGIN_ROW_IDS = {"tool-plugin-manager", "tool-plugin-market"}
 
@@ -34,7 +36,12 @@ def _entry_id(entry: list[str]) -> str | None:
     return first.split("id:", 1)[1].strip()
 
 
-def guarded_preset_block(runtime_dir: Path, preset: str) -> str:
+def guarded_preset_block(
+    runtime_dir: Path,
+    preset: str,
+    *,
+    extra_skill_dirs: Iterable[Path | str] = (),
+) -> str:
     source = preset_patch_path(runtime_dir, preset)
     if not source.exists():
         raise RuntimeError(f"找不到 dsh preset 定义：{source}")
@@ -99,4 +106,16 @@ def guarded_preset_block(runtime_dir: Path, preset: str) -> str:
     result = row[: plugins_index + 1]
     for entry in kept:
         result.extend(entry)
+    extra = [str(path) for path in extra_skill_dirs if str(path)]
+    if extra:
+        skill_index = next(
+            (i for i, line in enumerate(result) if line.strip() == "customSkillDirs:"),
+            None,
+        )
+        if skill_index is None:
+            raise RuntimeError(f"preset {preset} 没有 customSkillDirs：无法注入资产技能目录")
+        header = result[skill_index]
+        indent = len(header) - len(header.lstrip()) + 2
+        injected = [f'{" " * indent}- {json.dumps(path)}' for path in extra]
+        result[skill_index + 1 : skill_index + 1] = injected
     return "\n".join(result).rstrip() + "\n"

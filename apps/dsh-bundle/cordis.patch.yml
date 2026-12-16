@@ -8,5 +8,7 @@
       name: '@ametrine/dsh-bundle/stream'
     - id: ametrine-jobs
       name: '@ametrine/dsh-bundle/jobs'
+    - id: ametrine-kb
+      name: '@ametrine/dsh-bundle/kb'
     - id: ametrine-control
       name: '@ametrine/dsh-bundle/control'

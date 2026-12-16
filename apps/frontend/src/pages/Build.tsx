@@ -3,9 +3,12 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   buildAPI,
+  type BuildArtifact,
+  type BuildContextRef,
   type BuildEvent,
   type BuildEventsResponse,
   type BuildInteraction,
+  type BuildRefCandidates,
   type BuildWorkspace,
 } from "../api/build";
 import {
@@ -53,6 +56,14 @@ import {
   diffBuildNotification,
   showBrowserNotification,
 } from "../utils/buildNotifications";
+import {
+  contextRefKey,
+  contextRefLabel,
+  formatContextTokens,
+  latestContextUsage,
+  slashCommandOf,
+} from "../utils/buildContext";
+import { flattenTree, formatBytes, gitStatusTone } from "../utils/buildFiles";
 
 const EFFORT_LABEL_KEY: Record<string, MsgKey> = {
   minimal: "build.effortMinimal",
@@ -105,6 +116,78 @@ function eventText(event: BuildEvent): string {
     }
   }
   return "";
+}
+
+function contextRefsOf(event: BuildEvent): BuildContextRef[] {
+  const raw = event.data?.context_refs;
+  return Array.isArray(raw)
+    ? (raw.filter((item) => item && typeof item === "object") as BuildContextRef[])
+    : [];
+}
+
+function ContextRefChips({
+  refs,
+  onRemove,
+}: {
+  refs: BuildContextRef[];
+  onRemove?: (index: number) => void;
+}) {
+  if (refs.length === 0) return null;
+  return (
+    <div className="mt-1.5 flex flex-wrap gap-1.5">
+      {refs.map((ref, index) => (
+        <span
+          key={`${ref.type}-${index}`}
+          className="inline-flex items-center gap-1 rounded-[--radius-sm] border border-line-subtle bg-surface-sunken px-1.5 py-0.5 text-[10px] text-ink-muted"
+        >
+          @{contextRefLabel(ref)}
+          {onRemove && (
+            <button
+              type="button"
+              aria-label="移除引用"
+              className="text-ink-subtle hover:text-danger"
+              onClick={() => onRemove(index)}
+            >
+              ×
+            </button>
+          )}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function candidateRefs(data?: BuildRefCandidates): BuildContextRef[] {
+  if (!data) return [];
+  return [
+    ...data.databases.map((item) => ({
+      type: "kb_database" as const,
+      name: item.name,
+      label: item.label,
+    })),
+    ...data.collections.map((item) => ({
+      type: "kb_collection" as const,
+      database_name: item.database_name,
+      collection_name: item.collection_name,
+      label: item.label,
+    })),
+    ...data.documents.map((item) => ({
+      type: "kb_document" as const,
+      document_id: item.document_id,
+      database_name: item.database_name,
+      collection_name: item.collection_name,
+      title: item.title,
+      label: item.label,
+    })),
+    ...data.artifacts.map((item) => ({
+      type: "build_artifact" as const,
+      artifact_id: item.artifact_id,
+      path: item.path,
+      title: item.title,
+      session_id: item.session_id,
+      label: item.label,
+    })),
+  ];
 }
 
 function errorOf(event: BuildEvent): string | null {
@@ -365,6 +448,19 @@ export default function BuildPage() {
   } | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [jobsOpen, setJobsOpen] = useState(false);
+  const [filesOpen, setFilesOpen] = useState(false);
+  const [gitOpen, setGitOpen] = useState(false);
+  const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
+  const [diffPath, setDiffPath] = useState<string | null>(null);
+  const [commitMessage, setCommitMessage] = useState("");
+  const [refsModalOpen, setRefsModalOpen] = useState(false);
+  const [refQuery, setRefQuery] = useState("");
+  const [contextRefs, setContextRefs] = useState<BuildContextRef[]>([]);
+  const [slashOpen, setSlashOpen] = useState(false);
+  const [importArtifact, setImportArtifact] = useState<BuildArtifact | null>(null);
+  const [importDb, setImportDb] = useState("");
+  const [importCollection, setImportCollection] = useState("");
+  const [importConfirm, setImportConfirm] = useState(false);
   const [sendMode, setSendMode] = useState<"queue" | "steer">("queue");
   const [notifyPermission, setNotifyPermission] = useState<
     NotificationPermission | "unsupported"
@@ -410,7 +506,6 @@ export default function BuildPage() {
     queryFn: buildAPI.gitCredentials,
     staleTime: 30_000,
   });
-
   const detail = useQuery({
     queryKey: ["build", "session", sessionId],
     queryFn: () => buildAPI.session(sessionId!),
@@ -422,6 +517,33 @@ export default function BuildPage() {
         value.session.status === "running" || value.session.status === "waiting";
       return active || hasRunningJobsRef.current ? 1500 : false;
     },
+  });
+  const activeWorkspaceId = detail.data?.session.workspace_id ?? null;
+  const refCandidates = useQuery({
+    queryKey: ["build", "ref-candidates", activeWorkspaceId, refQuery],
+    queryFn: () => buildAPI.refCandidates(activeWorkspaceId ?? undefined, refQuery),
+    enabled: refsModalOpen || importArtifact !== null,
+  });
+  const workspaceTree = useQuery({
+    queryKey: ["build", "tree", activeWorkspaceId],
+    queryFn: () => buildAPI.workspaceTree(activeWorkspaceId!),
+    enabled: filesOpen && !!activeWorkspaceId,
+  });
+  const fileContent = useQuery({
+    queryKey: ["build", "file", activeWorkspaceId, selectedFilePath],
+    queryFn: () => buildAPI.workspaceFile(activeWorkspaceId!, selectedFilePath!),
+    enabled: filesOpen && !!activeWorkspaceId && !!selectedFilePath,
+  });
+  const gitStatus = useQuery({
+    queryKey: ["build", "git-status", activeWorkspaceId],
+    queryFn: () => buildAPI.workspaceGitStatus(activeWorkspaceId!),
+    enabled: gitOpen && !!activeWorkspaceId,
+  });
+  const gitDiff = useQuery({
+    queryKey: ["build", "git-diff", activeWorkspaceId, diffPath],
+    queryFn: () =>
+      buildAPI.workspaceGitDiff(activeWorkspaceId!, diffPath || undefined),
+    enabled: gitOpen && !!activeWorkspaceId && diffPath !== null,
   });
 
   const busyNow =
@@ -654,21 +776,74 @@ export default function BuildPage() {
     mutationFn: ({
       text,
       mode,
+      contextRefs: refs = [],
     }: {
       text: string;
       mode: "queue" | "steer";
+      contextRefs?: BuildContextRef[];
     }) =>
       buildAPI.send(
         sessionId!,
         text,
         attachmentPayload(attachments),
         mode,
+        refs,
       ),
     onSuccess: () => {
       setInput("");
       clearAttachments();
+      setContextRefs([]);
+      setSlashOpen(false);
       queryClient.invalidateQueries({ queryKey: ["build", "session", sessionId] });
       queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
+    },
+  });
+
+  const runCommand = useMutation({
+    mutationFn: (command: string) => buildAPI.command(sessionId!, command),
+    onSuccess: () => {
+      setInput("");
+      setSlashOpen(false);
+      queryClient.invalidateQueries({ queryKey: ["build", "session", sessionId] });
+      queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
+    },
+  });
+
+  const importArtifactMutation = useMutation({
+    mutationFn: ({
+      artifactId,
+      databaseName,
+      collectionName,
+    }: {
+      artifactId: string;
+      databaseName: string;
+      collectionName: string;
+    }) =>
+      buildAPI.importArtifact(sessionId!, artifactId, {
+        database_name: databaseName,
+        collection_name: collectionName,
+        confirm: true,
+      }),
+    onSuccess: () => {
+      setImportArtifact(null);
+      setImportDb("");
+      setImportCollection("");
+      setImportConfirm(false);
+      queryClient.invalidateQueries({ queryKey: ["build", "session", sessionId] });
+      queryClient.invalidateQueries({ queryKey: ["build", "ref-candidates"] });
+    },
+  });
+
+  const commitGit = useMutation({
+    mutationFn: (message: string) =>
+      buildAPI.workspaceGitCommit(activeWorkspaceId!, message, true),
+    onSuccess: () => {
+      setCommitMessage("");
+      setDiffPath(null);
+      queryClient.invalidateQueries({ queryKey: ["build", "git-status", activeWorkspaceId] });
+      queryClient.invalidateQueries({ queryKey: ["build", "git-diff", activeWorkspaceId] });
+      queryClient.invalidateQueries({ queryKey: ["build", "tree", activeWorkspaceId] });
+      queryClient.invalidateQueries({ queryKey: ["build", "file", activeWorkspaceId] });
     },
   });
 
@@ -791,6 +966,22 @@ export default function BuildPage() {
   const selectedModelOption = modelOptions.find((item) => item.id === selectedModelValue);
   const effortOptions = buildEffortOptions(buildModels.data?.efforts);
   const modelSwitchDisabled = !activeSession || busy || saveSessionModel.isPending;
+  const contextUsage = latestContextUsage(
+    events,
+    selectedModelValue || activeSession?.model || "",
+    selectedModelOption?.metadata.context_window ?? 0,
+  );
+  const lastPrompt = useMemo(() => {
+    const event = [...events].reverse().find((item) => item.type === "ametrine/prompt");
+    return {
+      event,
+      text: event ? eventText(event) : "",
+      refs: event ? contextRefsOf(event) : [],
+    };
+  }, [events]);
+  const lastPromptEvent = lastPrompt.event;
+  const lastPromptText = lastPrompt.text;
+  const lastPromptRefs = lastPrompt.refs;
   const pendingKey = pending.map((item) => item.id).join(",");
   const latestRunError =
     runs[0] && runs[0].status === "failed" ? runs[0].error ?? null : null;
@@ -836,10 +1027,56 @@ export default function BuildPage() {
         const meta = Array.isArray(event.data.attachments)
           ? (event.data.attachments as { name: string; size?: number | null; truncated?: boolean }[])
           : [];
+        const refs = contextRefsOf(event);
+        const isLastPrompt = lastPromptEvent?.seq === event.seq;
+        const footer =
+          meta.length ||
+          refs.length ||
+          (isLastPrompt && lastPromptText && !busy) ? (
+            <div>
+              <AttachmentChips items={meta} compact />
+              <ContextRefChips refs={refs} />
+              {isLastPrompt && lastPromptText && !busy && (
+                <div className="mt-1.5 flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    className="a-btn a-btn-ghost !px-2 !py-0.5 text-[10px]"
+                    disabled={send.isPending}
+                    onClick={() =>
+                      send.mutate({
+                        text: lastPromptText,
+                        mode: "queue",
+                        contextRefs: lastPromptRefs,
+                      })
+                    }
+                  >
+                    {t("build.retrySend")}
+                  </button>
+                  <button
+                    type="button"
+                    className="a-btn a-btn-ghost !px-2 !py-0.5 text-[10px]"
+                    onClick={() => {
+                      setInput(lastPromptText);
+                      setContextRefs(lastPromptRefs);
+                      setSlashOpen(false);
+                    }}
+                  >
+                    {t("build.editLast")}
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : undefined;
         messages.push({
           role: "user",
           content: eventText(event),
-          footer: meta.length ? <AttachmentChips items={meta} compact /> : undefined,
+          footer,
+        });
+      } else if (event.type === "ametrine/command") {
+        messages.push({
+          role: "user",
+          content: eventText(event),
+          label: t("build.commandLabel"),
         });
       } else if (event.type === "assistant/message") {
         const text = eventText(event);
@@ -899,7 +1136,7 @@ export default function BuildPage() {
       });
     }
     return messages;
-  }, [events, live.data, t]);
+  }, [events, live.data, t, lastPromptEvent, lastPromptText, lastPromptRefs, busy, send]);
 
   if (isPlugins) {
     return <PluginStudio />;
@@ -955,6 +1192,9 @@ export default function BuildPage() {
         </div>
       )}
       {send.isError && <ErrorNotice message={(send.error as Error).message} />}
+      {runCommand.isError && (
+        <ErrorNotice message={(runCommand.error as Error).message} />
+      )}
       {continueTurn.isError && (
         <ErrorNotice message={(continueTurn.error as Error).message} />
       )}
@@ -980,6 +1220,7 @@ export default function BuildPage() {
     problems.length > 0 ||
     activeSession?.status === "interrupted" ||
     send.isError ||
+    runCommand.isError ||
     continueTurn.isError ||
     respond.isError ||
     saveSessionModel.isError ||
@@ -1028,6 +1269,45 @@ export default function BuildPage() {
   const sendText = () =>
     input.trim() || (attachments.length ? t("chat.attachmentOnlyPrompt") : "");
 
+  const submitComposer = (mode: "queue" | "steer") => {
+    const text = sendText();
+    if (!text) return;
+    const command =
+      attachments.length === 0 && contextRefs.length === 0 ? slashCommandOf(text) : null;
+    if (command) {
+      runCommand.mutate(command);
+      return;
+    }
+    send.mutate({ text, mode, contextRefs });
+  };
+
+  const addContextRef = (ref: BuildContextRef) => {
+    setContextRefs((current) => {
+      const key = contextRefKey(ref);
+      if (current.some((item) => contextRefKey(item) === key)) return current;
+      return [...current, ref];
+    });
+    setRefsModalOpen(false);
+    setRefQuery("");
+  };
+
+  const removeContextRef = (index: number) => {
+    setContextRefs((current) => current.filter((_, i) => i !== index));
+  };
+
+  const candidateList = candidateRefs(refCandidates.data);
+  const selectedRefKeys = new Set(contextRefs.map(contextRefKey));
+  const importDatabases = refCandidates.data?.databases ?? [];
+  const effectiveImportDb =
+    importDb || importDatabases[0]?.name || "";
+  const importCollections = (refCandidates.data?.collections ?? []).filter(
+    (item) => item.database_name === effectiveImportDb,
+  );
+  const effectiveImportCollection =
+    (importCollections.some((item) => item.collection_name === importCollection)
+      ? importCollection
+      : importCollections[0]?.collection_name) || "";
+
   return (
     <div className="flex h-full flex-col bg-canvas">
       <InferenceModeBar />
@@ -1044,12 +1324,8 @@ export default function BuildPage() {
       <Composer
         value={input}
         onChange={setInput}
-        onSubmit={() => send.mutate({ text: sendText(), mode: "queue" })}
-        onBusySubmit={
-          busy
-            ? () => send.mutate({ text: sendText(), mode: sendMode })
-            : undefined
-        }
+        onSubmit={() => submitComposer("queue")}
+        onBusySubmit={busy ? () => submitComposer(sendMode) : undefined}
         busySubmitLabel={
           busy
             ? sendMode === "steer"
@@ -1057,16 +1333,80 @@ export default function BuildPage() {
               : t("build.modeQueue")
             : undefined
         }
+        onSlash={
+          activeSession && !busy ? () => setSlashOpen((open) => !open) : undefined
+        }
+        onMention={activeSession ? () => setRefsModalOpen(true) : undefined}
         onStop={busy ? () => cancel.mutate() : undefined}
         busy={!!busy}
         disabled={!activeSession}
         placeholder={activeSession ? t("build.composerPlaceholder") : t("build.needSession")}
         attachments={
-          <AttachmentChips
-            items={attachments}
-            uploading={uploading}
-            onRemove={removeAttachment}
-          />
+          <>
+            {slashOpen && activeSession && !busy && (
+              <div className="mb-1.5 flex flex-wrap items-center gap-1.5 rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-2 py-1.5">
+                <span className="text-[10px] text-ink-subtle">
+                  {t("build.commands")}
+                </span>
+                <button
+                  type="button"
+                  className="a-btn a-btn-outline !px-2 !py-0.5 text-[11px]"
+                  disabled={runCommand.isPending}
+                  onClick={() => runCommand.mutate("/compact")}
+                >
+                  {t("build.cmdCompact")}
+                </button>
+                <button
+                  type="button"
+                  className="a-btn a-btn-outline !px-2 !py-0.5 text-[11px]"
+                  onClick={() => {
+                    setInput("/plan ");
+                    setSlashOpen(false);
+                  }}
+                >
+                  {t("build.cmdPlan")}
+                </button>
+                <button
+                  type="button"
+                  className="a-btn a-btn-outline !px-2 !py-0.5 text-[11px]"
+                  onClick={() => {
+                    setInput("/goal ");
+                    setSlashOpen(false);
+                  }}
+                >
+                  {t("build.cmdGoal")}
+                </button>
+              </div>
+            )}
+            <ContextRefChips refs={contextRefs} onRemove={removeContextRef} />
+            <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+              <AttachmentChips
+                items={attachments}
+                uploading={uploading}
+                onRemove={removeAttachment}
+              />
+              {activeSession && (
+                <button
+                  type="button"
+                  className="a-btn a-btn-ghost !px-2 !py-0.5 text-[10px]"
+                  onClick={() => setRefsModalOpen(true)}
+                >
+                  @ {t("build.refsAdd")} · {contextRefs.length}
+                </button>
+              )}
+              {activeSession && !busy && (
+                <button
+                  type="button"
+                  className="a-btn a-btn-ghost !px-2 !py-0.5 text-[10px]"
+                  aria-label={t("build.commands")}
+                  title={t("build.commands")}
+                  onClick={() => setSlashOpen((open) => !open)}
+                >
+                  /
+                </button>
+              )}
+            </div>
+          </>
         }
         attachmentsReady={attachments.length > 0}
         onAttachFiles={(files) => void addFiles(files)}
@@ -1161,6 +1501,56 @@ export default function BuildPage() {
                   ))}
                 </select>
               </>
+            )}
+            {activeSession && contextUsage && (
+              <span
+                className="font-mono text-[10px] text-ink-subtle"
+                title={t("build.contextUsageTitle", {
+                  model: contextUsage.model || activeSession.model || "—",
+                })}
+              >
+                {t("build.contextUsage", {
+                  used: formatContextTokens(contextUsage.used),
+                  window: contextUsage.window
+                    ? formatContextTokens(contextUsage.window)
+                    : "—",
+                  percent: contextUsage.percent,
+                })}
+              </span>
+            )}
+            {activeSession && !busy && (
+              <button
+                type="button"
+                className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
+                disabled={runCommand.isPending}
+                onClick={() => runCommand.mutate("/compact")}
+              >
+                {t("build.compactNow")}
+              </button>
+            )}
+            {activeSession && (
+              <button
+                type="button"
+                className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
+                onClick={() => {
+                  setSelectedFilePath(null);
+                  setFilesOpen(true);
+                }}
+              >
+                {t("build.files")}
+              </button>
+            )}
+            {activeWorkspace && (
+              <button
+                type="button"
+                className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
+                onClick={() => {
+                  setDiffPath(null);
+                  setGitOpen(true);
+                }}
+              >
+                {t("build.changes")}
+              </button>
             )}
             {activeSession && (
               <button
@@ -1269,9 +1659,33 @@ export default function BuildPage() {
             <ul className="divide-y divide-line-subtle rounded-[--radius-md] border border-line-subtle">
               {artifacts.map((artifact) => (
                 <li key={artifact.id} className="px-3 py-2">
-                  <div className="truncate text-[11px] font-medium text-ink">{artifact.path}</div>
-                  <div className="mt-0.5 text-[10px] text-ink-subtle">
-                    {artifact.kind} · {Math.max(1, Math.round(artifact.size / 1024))} KB
+                  <div className="flex items-start gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[11px] font-medium text-ink">
+                        {artifact.path}
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-ink-subtle">
+                        {artifact.kind} · {formatBytes(artifact.size)}
+                        {artifact.kb_document_id ? (
+                          <span className="ml-2 text-success">
+                            · {t("build.importedKb")}
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="a-btn a-btn-outline !py-0.5 text-[10px]"
+                      disabled={!!artifact.kb_document_id}
+                      onClick={() => {
+                        setImportArtifact(artifact);
+                        setImportDb("");
+                        setImportCollection("");
+                        setImportConfirm(false);
+                      }}
+                    >
+                      {t("build.importKb")}
+                    </button>
                   </div>
                 </li>
               ))}
@@ -1744,6 +2158,420 @@ export default function BuildPage() {
           )}
           {saveSessionCaps.isError && (
             <ErrorNotice message={(saveSessionCaps.error as Error).message} />
+          )}
+        </div>
+      </Modal>
+
+      <Modal
+        open={filesOpen}
+        onClose={() => setFilesOpen(false)}
+        title={t("build.files")}
+        description={activeWorkspace?.root_path}
+        width="max-w-4xl"
+      >
+        {!activeWorkspaceId ? (
+          <p className="text-[11px] text-ink-subtle">{t("build.selectFileHint")}</p>
+        ) : (
+          <div className="grid gap-3 md:grid-cols-[16rem_1fr]">
+            <div className="max-h-[60vh] overflow-y-auto rounded-[--radius-md] border border-line-subtle">
+              {workspaceTree.isLoading && (
+                <p className="p-3 text-[11px] text-ink-subtle">{t("common.loading")}</p>
+              )}
+              {workspaceTree.isError && (
+                <div className="p-2">
+                  <ErrorNotice message={(workspaceTree.error as Error).message} />
+                </div>
+              )}
+              {workspaceTree.data &&
+                flattenTree(workspaceTree.data.children).map(({ node, depth }) =>
+                  node.kind === "dir" ? (
+                    <div
+                      key={node.path}
+                      className="truncate px-2 py-1 font-mono text-[11px] font-medium text-ink-muted"
+                      style={{ paddingLeft: `${8 + depth * 12}px` }}
+                    >
+                      {node.name}/
+                    </div>
+                  ) : (
+                    <button
+                      key={node.path}
+                      type="button"
+                      className={`flex w-full items-center gap-2 truncate px-2 py-1 text-left font-mono text-[11px] hover:bg-surface-sunken ${
+                        selectedFilePath === node.path
+                          ? "bg-surface-sunken text-ink"
+                          : "text-ink-muted"
+                      }`}
+                      style={{ paddingLeft: `${8 + depth * 12}px` }}
+                      onClick={() => setSelectedFilePath(node.path)}
+                    >
+                      <span className="min-w-0 flex-1 truncate">{node.name}</span>
+                      <span className="shrink-0 text-[10px] text-ink-subtle">
+                        {formatBytes(node.size)}
+                      </span>
+                    </button>
+                  ),
+                )}
+              {workspaceTree.data &&
+                flattenTree(workspaceTree.data.children).length === 0 && (
+                  <p className="p-3 text-[11px] text-ink-subtle">{t("build.noChanges")}</p>
+                )}
+            </div>
+            <div className="min-h-[16rem] max-h-[60vh] overflow-auto rounded-[--radius-md] border border-line-subtle bg-surface-sunken p-3">
+              {!selectedFilePath && (
+                <p className="text-[11px] text-ink-subtle">{t("build.selectFileHint")}</p>
+              )}
+              {selectedFilePath && fileContent.isLoading && (
+                <p className="text-[11px] text-ink-subtle">{t("common.loading")}</p>
+              )}
+              {selectedFilePath && fileContent.isError && (
+                <ErrorNotice message={(fileContent.error as Error).message} />
+              )}
+              {selectedFilePath && fileContent.data?.binary && (
+                <p className="text-[11px] text-ink-subtle">{t("build.binaryFile")}</p>
+              )}
+              {selectedFilePath && fileContent.data && !fileContent.data.binary && (
+                <>
+                  {fileContent.data.truncated && (
+                    <p className="mb-2 text-[10px] text-ink-subtle">
+                      {t("build.truncatedFile")}
+                    </p>
+                  )}
+                  <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-ink">
+                    {fileContent.data.content}
+                  </pre>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={gitOpen}
+        onClose={() => setGitOpen(false)}
+        title={t("build.changes")}
+        description={activeWorkspace?.root_path}
+        width="max-w-5xl"
+      >
+        <div className="max-h-[65vh] space-y-3 overflow-y-auto">
+          {gitStatus.isLoading && (
+            <p className="text-[11px] text-ink-subtle">{t("common.loading")}</p>
+          )}
+          {gitStatus.isError && (
+            <ErrorNotice message={(gitStatus.error as Error).message} />
+          )}
+          {commitGit.isError && (
+            <ErrorNotice message={(commitGit.error as Error).message} />
+          )}
+          {gitStatus.data && !gitStatus.data.is_repo && (
+            <p className="text-[11px] text-ink-subtle">{t("build.gitNotRepo")}</p>
+          )}
+          {gitStatus.data?.is_repo && (
+            <div className="grid gap-3 md:grid-cols-[18rem_1fr]">
+              <div className="space-y-3">
+                <div className="rounded-[--radius-md] border border-line-subtle p-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusBadge tone={gitStatus.data.dirty ? "warning" : "success"}>
+                      {gitStatus.data.dirty
+                        ? t("build.gitDirty")
+                        : t("build.gitClean")}
+                    </StatusBadge>
+                    <span className="font-mono text-[10px] text-ink-subtle">
+                      {t("build.gitBranch", {
+                        branch: gitStatus.data.branch || "HEAD",
+                      })}
+                    </span>
+                  </div>
+                  {gitStatus.data.files.length === 0 ? (
+                    <p className="mt-2 text-[11px] text-ink-subtle">
+                      {t("build.noChanges")}
+                    </p>
+                  ) : (
+                    <ul className="mt-2 space-y-0.5">
+                      <li>
+                        <button
+                          type="button"
+                          className="w-full rounded-[--radius-sm] px-1.5 py-0.5 text-left text-[11px] text-ink-muted hover:bg-surface-sunken"
+                          onClick={() => setDiffPath("")}
+                        >
+                          {t("build.viewAllDiff")}
+                        </button>
+                      </li>
+                      {gitStatus.data.files.map((file) => (
+                        <li key={`${file.status}-${file.path}`}>
+                          <button
+                            type="button"
+                            className={`flex w-full items-center gap-1.5 rounded-[--radius-sm] px-1.5 py-0.5 text-left font-mono text-[11px] hover:bg-surface-sunken ${
+                              diffPath === file.path ? "bg-surface-sunken" : ""
+                            }`}
+                            onClick={() => setDiffPath(file.path)}
+                          >
+                            <StatusBadge tone={gitStatusTone(file.status)}>
+                              {file.status}
+                            </StatusBadge>
+                            <span className="min-w-0 flex-1 truncate">{file.path}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+                <div className="rounded-[--radius-md] border border-line-subtle p-2">
+                  <h3 className="a-section-title mb-1.5">{t("build.commitLog")}</h3>
+                  {gitStatus.data.log.length === 0 ? (
+                    <p className="text-[11px] text-ink-subtle">—</p>
+                  ) : (
+                    <ul className="space-y-1.5">
+                      {gitStatus.data.log.map((entry) => (
+                        <li key={entry.hash} className="text-[10px] text-ink-muted">
+                          <span className="font-mono text-ink-subtle">{entry.hash}</span>{" "}
+                          {entry.subject}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+              <div className="space-y-3">
+                <div className="rounded-[--radius-md] border border-line-subtle bg-surface-sunken p-3">
+                  {diffPath === null ? (
+                    <p className="text-[11px] text-ink-subtle">{t("build.diffHint")}</p>
+                  ) : gitDiff.isLoading ? (
+                    <p className="text-[11px] text-ink-subtle">{t("common.loading")}</p>
+                  ) : gitDiff.isError ? (
+                    <ErrorNotice message={(gitDiff.error as Error).message} />
+                  ) : gitDiff.data?.binary ? (
+                    <p className="text-[11px] text-ink-subtle">{t("build.diffBinary")}</p>
+                  ) : (
+                    <pre className="max-h-[38vh] overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-ink">
+                      {gitDiff.data?.diff || "—"}
+                    </pre>
+                  )}
+                </div>
+                <div className="rounded-[--radius-md] border border-line-subtle p-3">
+                  <textarea
+                    className="a-input min-h-[4rem]"
+                    placeholder={t("build.commitPlaceholder")}
+                    value={commitMessage}
+                    onChange={(event) => setCommitMessage(event.target.value)}
+                  />
+                  <div className="mt-2 flex justify-end">
+                    <button
+                      type="button"
+                      className="a-btn a-btn-primary !py-1 text-[11px]"
+                      disabled={
+                        !commitMessage.trim() ||
+                        commitGit.isPending ||
+                        !gitStatus.data.dirty
+                      }
+                      onClick={async () => {
+                        const message = commitMessage.trim();
+                        const ok = await confirm({
+                          title: t("build.commitConfirmTitle"),
+                          message: t("build.commitConfirmMessage", {
+                            branch: gitStatus.data?.branch || "HEAD",
+                            message,
+                          }),
+                          confirmLabel: t("build.commitConfirm"),
+                          tone: "accent",
+                        });
+                        if (ok) commitGit.mutate(message);
+                      }}
+                    >
+                      {commitGit.isPending
+                        ? t("build.committing")
+                        : t("build.commitConfirm")}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      <Modal
+        open={refsModalOpen}
+        onClose={() => {
+          setRefsModalOpen(false);
+          setRefQuery("");
+        }}
+        title={t("build.refsTitle")}
+        description={t("build.refsPickHint")}
+        width="max-w-2xl"
+        footer={
+          <div className="flex justify-end">
+            <button
+              type="button"
+              className="a-btn a-btn-primary !py-1 text-[11px]"
+              onClick={() => {
+                setRefsModalOpen(false);
+                setRefQuery("");
+              }}
+            >
+              {t("build.refsDone")}
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <input
+            className="a-input"
+            placeholder={t("build.refsSearch")}
+            value={refQuery}
+            onChange={(event) => setRefQuery(event.target.value)}
+          />
+          {contextRefs.length > 0 && (
+            <ContextRefChips refs={contextRefs} onRemove={removeContextRef} />
+          )}
+          <div className="max-h-[55vh] space-y-3 overflow-y-auto">
+            {refCandidates.isLoading && (
+              <p className="text-[11px] text-ink-subtle">{t("common.loading")}</p>
+            )}
+            {refCandidates.isError && (
+              <ErrorNotice message={(refCandidates.error as Error).message} />
+            )}
+            {[
+              { title: t("build.refsKbDatabases"), type: "kb_database" as const },
+              { title: t("build.refsKbCollections"), type: "kb_collection" as const },
+              { title: t("build.refsKbDocuments"), type: "kb_document" as const },
+              { title: t("build.refsArtifacts"), type: "build_artifact" as const },
+            ].map((group) => {
+              const items = candidateList.filter((ref) => ref.type === group.type);
+              if (items.length === 0) return null;
+              return (
+                <div key={group.type}>
+                  <h3 className="a-section-title mb-1.5">{group.title}</h3>
+                  <ul className="divide-y divide-line-subtle rounded-[--radius-md] border border-line-subtle">
+                    {items.map((ref) => {
+                      const selected = selectedRefKeys.has(contextRefKey(ref));
+                      return (
+                        <li key={contextRefKey(ref)}>
+                          <button
+                            type="button"
+                            className="flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] hover:bg-surface-sunken disabled:opacity-60"
+                            disabled={selected}
+                            onClick={() => addContextRef(ref)}
+                          >
+                            <span className="min-w-0 flex-1 truncate text-ink">
+                              {contextRefLabel(ref)}
+                            </span>
+                            {selected && (
+                              <span className="shrink-0 text-[10px] text-success">
+                                {t("build.refsSelected")}
+                              </span>
+                            )}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              );
+            })}
+            {refCandidates.data && candidateList.length === 0 && (
+              <p className="text-[11px] text-ink-subtle">{t("build.refsEmpty")}</p>
+            )}
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={importArtifact !== null}
+        onClose={() => {
+          setImportArtifact(null);
+          setImportConfirm(false);
+        }}
+        title={t("build.importKbTitle")}
+        description={importArtifact?.path}
+        width="max-w-lg"
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              className="a-btn a-btn-outline !py-1 text-[11px]"
+              onClick={() => {
+                setImportArtifact(null);
+                setImportConfirm(false);
+              }}
+            >
+              {t("common.cancel")}
+            </button>
+            <button
+              type="button"
+              className="a-btn a-btn-primary !py-1 text-[11px]"
+              disabled={
+                !effectiveImportDb ||
+                !effectiveImportCollection ||
+                !importConfirm ||
+                importArtifactMutation.isPending
+              }
+              onClick={() => {
+                if (!importArtifact) return;
+                importArtifactMutation.mutate({
+                  artifactId: importArtifact.id,
+                  databaseName: effectiveImportDb,
+                  collectionName: effectiveImportCollection,
+                });
+              }}
+            >
+              {importArtifactMutation.isPending
+                ? t("build.importing")
+                : t("build.importKbSubmit")}
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <p className="text-[11px] text-ink-subtle">{t("build.importKbDesc")}</p>
+          <label className="block text-[11px] text-ink-subtle">
+            {t("build.importKbDatabase")}
+            <select
+              className="a-input mt-1"
+              value={effectiveImportDb}
+              onChange={(event) => {
+                setImportDb(event.target.value);
+                setImportCollection("");
+              }}
+            >
+              {importDatabases.length === 0 && (
+                <option value="">{t("build.importKbPick")}</option>
+              )}
+              {importDatabases.map((item) => (
+                <option key={item.name} value={item.name}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-[11px] text-ink-subtle">
+            {t("build.importKbCollection")}
+            <select
+              className="a-input mt-1"
+              value={effectiveImportCollection}
+              onChange={(event) => setImportCollection(event.target.value)}
+            >
+              {importCollections.length === 0 && (
+                <option value="">{t("build.importKbPick")}</option>
+              )}
+              {importCollections.map((item) => (
+                <option key={item.collection_name} value={item.collection_name}>
+                  {item.collection_name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex items-start gap-2 text-[11px] text-ink">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={importConfirm}
+              onChange={(event) => setImportConfirm(event.target.checked)}
+            />
+            <span>{t("build.importKbConfirmCheck")}</span>
+          </label>
+          {importArtifactMutation.isError && (
+            <ErrorNotice message={(importArtifactMutation.error as Error).message} />
           )}
         </div>
       </Modal>

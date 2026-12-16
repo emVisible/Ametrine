@@ -186,6 +186,8 @@ export function Composer({
   onChange,
   onSubmit,
   onBusySubmit,
+  onSlash,
+  onMention,
   busySubmitLabel,
   onStop,
   busy,
@@ -204,6 +206,9 @@ export function Composer({
   /** 运行中仍可提交（排队/追加指令）时的回调；不传则保持运行中禁发。 */
   onBusySubmit?: () => void;
   busySubmitLabel?: string;
+  /** 输入框里敲 `/` 或 `@` 时打开 Build 的命令/引用菜单。 */
+  onSlash?: () => void;
+  onMention?: () => void;
   onStop?: () => void;
   busy: boolean;
   disabled?: boolean;
@@ -335,6 +340,16 @@ export function Composer({
               }
             }}
             onKeyDown={(e) => {
+              if (e.key === "/" && onSlash && !value) {
+                e.preventDefault();
+                onSlash();
+                return;
+              }
+              if (e.key === "@" && onMention) {
+                e.preventDefault();
+                onMention();
+                return;
+              }
               if (e.key !== "Enter" || e.shiftKey) return;
               const composing =
                 composingRef.current ||

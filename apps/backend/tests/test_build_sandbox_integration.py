@@ -479,6 +479,110 @@ def test_real_wrapped_dsh_loads_production_overlay_and_runs_turn(monkeypatch):
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+def test_real_wrapped_dsh_loads_fixture_skill_and_agents(monkeypatch, tmp_path):
+    if runtime_sandbox.platform_kind() != "seatbelt":
+        pytest.skip("需要 macOS Seatbelt 外层沙箱")
+    if not lock.runtime_bin().exists():
+        pytest.skip(f"缺少 dsh runtime：{lock.runtime_bin()}")
+    active_profile = lock.profile_active()
+    if not (lock.profile_dir(active_profile) / "package.json").exists():
+        pytest.skip(f"缺少已安装 profile：{active_profile}")
+
+    skills = tmp_path / "skills"
+    fixture_skill = skills / "local" / "m3-fixture-skill"
+    fixture_skill.mkdir(parents=True)
+    (fixture_skill / "SKILL.md").write_text(
+        "---\nname: m3-fixture-skill\ndescription: M3_FIXTURE_SKILL_MARKER usable fixture skill\n---\n# M3 fixture\n",
+        encoding="utf-8",
+    )
+    agents = skills / "AGENTS.md"
+    agents.write_text("M3_AGENTS_MARKER: always verify before claiming done\n", encoding="utf-8")
+    monkeypatch.setenv(
+        "AMETRINE_BUILD_ASSET_ROOTS",
+        os.pathsep.join([str(skills), str(agents)]),
+    )
+
+    uid = 800000 + (int(uuid.uuid4().hex[:6], 16) % 100000)
+    sid = str(uuid.uuid4())
+    workspace = Path(os.environ.get("TMPDIR", "/tmp")) / f"ametrine-assets-{sid}"
+    workspace.mkdir(parents=True, exist_ok=True)
+    gateway = _FakeGateway()
+    overlay = None
+    user_home = lock.user_dsh_home(uid)
+    build_home = lock.user_build_home(uid)
+    tmp_dir = lock.user_tmp(uid)
+    proc: subprocess.Popen | None = None
+    try:
+        monkeypatch.setenv(
+            "AMETRINE_BUILD_GATEWAY_BASE",
+            f"http://127.0.0.1:{gateway.port}/api/build/gateway/v1",
+        )
+        supervisor = EngineSupervisor()
+        overlay = supervisor._session_overlay(sid, "build")
+        policy = runtime_sandbox.SandboxPolicy.for_user(
+            uid,
+            workspace,
+            user_home,
+            overlay_dir=overlay.parent,
+            asset_roots=lock.asset_roots(),
+        )
+        grant = GatewayGrant(token="assets-token", user_id=uid, tenant_id=1, session_id=sid)
+        env = supervisor._runtime_env(grant, None, None)
+        lock.sync_user_instructions(uid)
+        assert "M3_AGENTS_MARKER" in (user_home / "AGENTS.md").read_text(encoding="utf-8")
+
+        dump = subprocess.run(
+            runtime_sandbox.wrap_command(
+                [
+                    str(lock.runtime_bin()),
+                    "--profile",
+                    active_profile,
+                    "--patch",
+                    str(overlay),
+                    "--dump-config",
+                ],
+                policy,
+            ),
+            cwd=str(workspace),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert dump.returncode == 0, (dump.stderr or dump.stdout)[-1200:]
+        assert str(skills.resolve()) in dump.stdout
+
+        proc, client = _wrapped_process(
+            workspace, active_profile, overlay, policy, env
+        )
+        client.notifications.clear()
+        client.rpc(
+            "session/prompt",
+            {"sessionId": sid, "contentBlocks": [{"type": "text", "text": "say hi"}]},
+            timeout=60,
+        )
+        client.rpc("session/wait", {"sessionId": sid}, timeout=90)
+        assert gateway.requests, "dsh 没有请求假网关"
+        request_text = json.dumps(gateway.requests[0]["payload"], ensure_ascii=False)
+        assert "M3_AGENTS_MARKER" in request_text, request_text[:1500]
+        assert "M3_FIXTURE_SKILL_MARKER" in request_text, request_text[:1500]
+        assert "ametrine_kb_list" in request_text, request_text[:1500]
+        assert "ametrine_kb_search" in request_text, request_text[:1500]
+        assert "ametrine_kb_import" in request_text, request_text[:1500]
+        client.shutdown()
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        gateway.close()
+        if overlay is not None:
+            shutil.rmtree(overlay.parent, ignore_errors=True)
+        shutil.rmtree(workspace, ignore_errors=True)
+        shutil.rmtree(user_home, ignore_errors=True)
+        shutil.rmtree(build_home, ignore_errors=True)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 def _session_events(notifications: list[dict], sid: str) -> list[dict]:
     return [
         n["params"]["event"]
