@@ -40,6 +40,7 @@ RUNTIME_DIR = Path(os.path.expanduser(LOCK["runtime"]["dir"]))
 RUNTIME_BIN = RUNTIME_DIR / LOCK["runtime"]["bin"]
 
 sys.path.insert(0, str(ROOT / "apps" / "backend"))
+from src.build import lock, runtime_sandbox  # noqa: E402
 from src.build.preset_guard import guarded_preset_block  # noqa: E402
 
 FAILS: list[str] = []
@@ -797,6 +798,12 @@ def main() -> int:
         turn4 = rt_approval.turn("spike-session-approval", "approval test")
         approval_reqs = [m for m in rt_approval.server_requests if m.get("method") == "approval/request"]
         check("plugin_manager 调用触发 approval/request", len(approval_reqs) >= 1, str(approval_reqs[:1])[:160])
+        approval_params = approval_reqs[0].get("params", {}) if approval_reqs else {}
+        check(
+            "approval/request 携带 callId 与 toolName（可关联 tool/call 参数）",
+            bool(approval_params.get("callId")) and bool(approval_params.get("toolName")),
+            f"callId={approval_params.get('callId')}, toolName={approval_params.get('toolName')}",
+        )
         check("批准 allowed-once 后工具继续执行", "manager result ok" in event_texts(turn4["events"]), event_texts(turn4["events"])[:120])
         rt_approval.shutdown()
 
@@ -973,7 +980,69 @@ def main() -> int:
             except Exception:  # noqa: BLE001
                 probe_proc.kill()
 
-        section("8) 发现汇总")
+        section("8) 外层沙箱 wrapper 探针")
+        sandbox_kind = runtime_sandbox.platform_kind()
+        if sandbox_kind == "unavailable":
+            check("外层沙箱平台原语可用", False, "unavailable")
+        else:
+            sb_ws = tmp_root / "sandbox-ws"
+            sb_dsh = tmp_root / "sandbox-dsh"
+            sb_home = tmp_root / "sandbox-home"
+            sb_tmp = sb_home / "tmp"
+            for path in (sb_ws, sb_dsh, sb_home, sb_tmp):
+                path.mkdir(parents=True, exist_ok=True)
+            markers = [
+                sb_ws / "marker.txt",
+                sb_dsh / "marker.txt",
+                sb_home / "marker.txt",
+            ]
+            for marker in markers:
+                marker.write_text("probe", encoding="utf-8")
+            gateway_base = f"http://127.0.0.1:{gateway.port}/v1"
+            policy = runtime_sandbox.SandboxPolicy(
+                user_id=1,
+                workspace=sb_ws,
+                dsh_home=sb_dsh,
+                build_home=sb_home,
+                tmp_dir=sb_tmp,
+                runtime_dir=lock.runtime_dir().resolve(),
+                bundle_dir=lock.bundle_dir().resolve(),
+                repo_root=lock.ROOT.resolve(),
+                gateway_url=gateway_base,
+                user_home=Path.home().resolve(),
+                global_profiles=(lock.home() / "profiles").resolve(),
+                node_prefix=runtime_sandbox._node_prefix(),
+            )
+            try:
+                probe = runtime_sandbox.run_probe(
+                    policy,
+                    allowed_reads=markers,
+                    allowed_writes=[
+                        sb_ws / "probe-write",
+                        sb_dsh / "probe-write",
+                        sb_home / "probe-write",
+                    ],
+                    denied_reads=[
+                        ROOT / "apps" / "backend" / ".env",
+                        Path.home().resolve() / ".ssh",
+                    ],
+                    denied_writes=[ROOT / "AMETRINE_SELFCHECK_MUST_NOT_WRITE"],
+                    gateway_mode="http",
+                    gateway_token="probe-token",
+                    gateway_url=f"{gateway_base}/models",
+                    gateway_chat_url=f"{gateway_base}/chat/completions",
+                )
+            except Exception as exc:  # noqa: BLE001
+                probe = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            checks = probe.get("checks") or {}
+            failed = [name for name, item in checks.items() if not item.get("ok")]
+            check(
+                "真实 wrapper 内读/写/拒绝读/拒绝外网/网关 200/假模型对话通过",
+                bool(probe.get("ok")) and bool(checks),
+                (probe.get("error") or ", ".join(failed) or f"checks={len(checks)}")[:200],
+            )
+
+        section("9) 发现汇总")
         print(
             "  · SDK serverInfo:",
             json.dumps(init_res, ensure_ascii=False),

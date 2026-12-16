@@ -52,6 +52,22 @@ class SandboxPolicy:
     global_profiles: Path
     node_prefix: Path | None = None
 
+    def __post_init__(self) -> None:
+        for name in (
+            "workspace",
+            "dsh_home",
+            "build_home",
+            "tmp_dir",
+            "runtime_dir",
+            "bundle_dir",
+            "repo_root",
+            "user_home",
+            "global_profiles",
+        ):
+            object.__setattr__(self, name, Path(getattr(self, name)).resolve())
+        if self.node_prefix is not None:
+            object.__setattr__(self, "node_prefix", Path(self.node_prefix).resolve())
+
     @classmethod
     def for_user(cls, user_id: int, workspace: Path, dsh_home: Path) -> "SandboxPolicy":
         return cls(
