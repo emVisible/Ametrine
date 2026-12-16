@@ -20,7 +20,7 @@ from src.build.dsh import (EngineSupervisor, build_approval_payload,
                            sanitized_env)
 from src.build.gateway import GatewayGrant
 from src.build.preset_guard import guarded_preset_block
-from src.build.service import BuildService
+from src.build.service import BuildService, _scan_workspace
 
 
 def _user(role_id: int = 1, user_id: int = 7):
@@ -360,6 +360,44 @@ def test_ensure_profiles_refuses_when_startup_probe_fails(monkeypatch, tmp_path)
         asyncio.run(run())
     assert supervisor._profiles_ready is False
     assert "probe failed" in (supervisor._profile_error or "")
+
+
+def test_scan_workspace_skips_symlink_to_outside(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    (outside / "leak.md").write_text("# leak\n", encoding="utf-8")
+    (workspace / ".env").symlink_to(outside / ".env")
+    (workspace / "linked-dir").symlink_to(outside, target_is_directory=True)
+    (workspace / "real.md").write_text("# hi\n", encoding="utf-8")
+
+    found = {item["path"] for item in _scan_workspace(workspace)}
+    assert found == {"real.md"}
+
+
+def test_creator_guide_does_not_write_through_symlink(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "outside.md"
+    outside.write_text("EXTERNAL", encoding="utf-8")
+    guide = workspace / "AMETRINE_PLUGIN_GUIDE.md"
+    guide.symlink_to(outside)
+
+    BuildService._write_creator_guide(workspace)
+
+    assert outside.read_text(encoding="utf-8") == "EXTERNAL"
+    assert not guide.is_symlink()
+    assert "Ametrine 插件工坊" in guide.read_text(encoding="utf-8")
+
+    # 悬空软链同样不能被跟随创建外部文件
+    dangling_target = tmp_path / "should_not_exist.md"
+    guide.unlink()
+    guide.symlink_to(dangling_target)
+    BuildService._write_creator_guide(workspace)
+    assert not dangling_target.exists()
+    assert not guide.is_symlink()
 
 
 def test_project_key_matches_dsh_session_dir_name():

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat as stat_module
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -518,8 +519,13 @@ class BuildService:
 
     @staticmethod
     def _write_creator_guide(workspace: Path) -> None:
+        workspace = Path(workspace)
+        workspace.mkdir(parents=True, exist_ok=True)
         guide = workspace / "AMETRINE_PLUGIN_GUIDE.md"
-        if guide.exists():
+        if guide.is_symlink():
+            # 指向外部（或悬空）的软链不能被 write_text 跟随；换成本地文件。
+            guide.unlink()
+        elif guide.exists():
             return
         guide.write_text(
             "# Ametrine 插件工坊\n\n"
@@ -549,20 +555,45 @@ def _scan_workspace(root: Path) -> list[dict]:
     out: list[dict] = []
     if not root.exists():
         return out
+    root_resolved = root.resolve()
     count = 0
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".git")]
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        kept_dirs: list[str] = []
+        for dirname in dirnames:
+            if dirname in SKIP_DIRS or dirname.startswith(".git"):
+                continue
+            candidate = Path(dirpath) / dirname
+            if candidate.is_symlink():
+                continue
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if not resolved.is_relative_to(root_resolved):
+                continue
+            kept_dirs.append(dirname)
+        dirnames[:] = kept_dirs
         for name in filenames:
             if count >= 500:
                 return out
             if name.startswith(".DS_Store"):
                 continue
             path = Path(dirpath) / name
+            if path.is_symlink():
+                continue
             try:
-                stat = path.stat()
+                file_stat = path.lstat()
             except OSError:
                 continue
-            if stat.st_size > 4 * 1024 * 1024:
+            if not stat_module.S_ISREG(file_stat.st_mode):
+                continue
+            try:
+                resolved = path.resolve()
+            except OSError:
+                continue
+            if not resolved.is_relative_to(root_resolved):
+                continue
+            if file_stat.st_size > 4 * 1024 * 1024:
                 continue
             try:
                 digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -579,7 +610,7 @@ def _scan_workspace(root: Path) -> list[dict]:
                     "path": relative,
                     "title": path.name,
                     "kind": kind,
-                    "size": stat.st_size,
+                    "size": file_stat.st_size,
                     "sha256": digest,
                 }
             )
