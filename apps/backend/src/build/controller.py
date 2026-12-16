@@ -61,7 +61,14 @@ async def build_status(
 ):
     data = await supervisor.status()
     if not is_admin(user):
-        for key in ("runtime", "home", "bundle_dir", "gateway", "llm_model"):
+        for key in (
+            "runtime",
+            "home",
+            "bundle_dir",
+            "gateway",
+            "llm_model",
+            "active_runtimes",
+        ):
             data.pop(key, None)
     return data
 
@@ -255,6 +262,8 @@ async def build_context(
     user = await relation_db.get(User, grant.user_id)
     if user is None:
         raise HTTPException(status_code=404, detail="用户不存在")
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="账号已停用")
     personal = await PersonalService(relation_db).context_for(user)
     activity_items = await ActivityService(relation_db).list(user, limit=15)
     out: dict[str, Any] = {"user": user.name}

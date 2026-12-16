@@ -320,6 +320,10 @@ class BuildService:
         title = row.title
         await self.relation_db.delete(row)
         await self.relation_db.commit()
+        # 工作区文件保留；只清掉 dsh 侧会话日志，避免残留不属于任何会话的数据。
+        await anyio.to_thread.run_sync(
+            lock.remove_session_logs, user.id, str(session_id)
+        )
         await activity.record(
             user=user,
             kind="build",

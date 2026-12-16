@@ -563,6 +563,90 @@ def test_start_turn_reserves_session_and_cancel_cleans_up(monkeypatch, tmp_path)
     asyncio.run(run())
 
 
+def test_delete_session_removes_dsh_logs_but_keeps_workspace(monkeypatch, tmp_path):
+    import uuid
+
+    home = tmp_path / "dsh-home"
+    monkeypatch.setattr(lock, "home", lambda: home)
+    monkeypatch.setattr(lock, "workspaces_root", lambda: tmp_path / "workspaces")
+    user = _user(user_id=7)
+    workspace = tmp_path / "workspaces" / "u7" / "default"
+    workspace.mkdir(parents=True)
+    artifact = workspace / "result.txt"
+    artifact.write_text("keep", encoding="utf-8")
+
+    sid = uuid.uuid4()
+    project = lock.user_dsh_home(7) / "sessions" / "proj" / str(sid)
+    project.mkdir(parents=True)
+    (project / "session.v4.jsonl.zstd").write_text("log", encoding="utf-8")
+
+    class _Db:
+        def __init__(self):
+            self.deleted = None
+
+        async def get(self, model, key):
+            from src.models import BuildSession
+
+            if model is BuildSession:
+                return SimpleNamespace(id=sid, user_id=7, title="t")
+            return None
+
+        async def delete(self, row):
+            self.deleted = row
+
+        async def commit(self):
+            return None
+
+    async def _noop_record(**kwargs):
+        return None
+
+    from src.build import service as service_module
+
+    monkeypatch.setattr(service_module.activity, "record", _noop_record)
+    db = _Db()
+    asyncio.run(BuildService(db).delete_session(user, str(sid)))
+    assert db.deleted is not None
+    assert not project.exists()
+    assert artifact.read_text(encoding="utf-8") == "keep"
+
+
+def test_build_status_hides_active_runtimes_for_non_admin():
+    class _Supervisor:
+        async def status(self):
+            return {
+                "ready": True,
+                "active_runtimes": ["44444444-4444-4444-4444-444444444444"],
+                "runtime": "/x",
+            }
+
+    data = asyncio.run(build_controller.build_status(_user(role_id=1), _Supervisor()))
+    assert "active_runtimes" not in data
+    assert "runtime" not in data
+    admin_data = asyncio.run(build_controller.build_status(_user(role_id=3), _Supervisor()))
+    assert admin_data["active_runtimes"] == ["44444444-4444-4444-4444-444444444444"]
+
+
+def test_build_context_rejects_inactive_account(monkeypatch):
+    from src.build import gateway as gw
+
+    request = SimpleNamespace(headers={"authorization": "Bearer tok"})
+
+    class _Db:
+        async def get(self, model, uid):
+            return SimpleNamespace(id=7, name="n", is_active=False)
+
+    monkeypatch.setattr(
+        gw,
+        "grant_for",
+        lambda token: GatewayGrant(
+            token="tok", user_id=7, tenant_id=1, session_id="s1"
+        ),
+    )
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(build_controller.build_context(request, "all", _Db()))
+    assert exc.value.status_code == 403
+
+
 def test_approval_payload_without_tool_call_has_no_details():
     payload = build_approval_payload(
         {"sessionId": "s1", "toolName": "bash", "callId": "missing"}, None
