@@ -12,7 +12,10 @@
 dsh 是上游依赖，**不是 vendor、不是 fork**：
 
 - 运行时安装到 `~/.ametrine/dsh/runtimes/<version>/`，版本由 `config/dsh-lock.json` 锁定。
-- `DSH_HOME` 固定为 `~/.ametrine/dsh/home`，与个人日常 `~/.dsh` 完全隔离。
+- 全局 `DSH_HOME` 为 `~/.ametrine/dsh/home`（装 profile / 控制桥 / 管理员插件管理）；
+  会话 runtime 使用每用户 `~/.ametrine/dsh/home/users/u{id}`（与个人日常 `~/.dsh` 隔离）：
+  `sessions/`、`attachments/`、`storages/` 落在用户目录内；`profiles/<name>/` 为全局 profile
+  的元数据副本 + `node_modules` 只读链接 + 本地 `cordis.yml`（dsh boot 必写）；旧会话目录启动时幂等迁移。
 - 不修改安装目录里的 dsh 源码；Ametrine 的能力全部通过 **out-of-tree dsh bundle** 注入。
 - 升级只有一条路：换锁文件版本 → 安装新运行时到新目录 → 跑 `scripts/selfcheck_dsh.py` → 切换指针；
   失败就指回旧目录。禁止在旧运行时目录上原地打补丁。
@@ -22,7 +25,7 @@ dsh 是上游依赖，**不是 vendor、不是 fork**：
 | 项 | 值 |
 |---|---|
 | 运行时 | `~/.ametrine/dsh/runtimes/0.3.0-rc.2/node_modules/.bin/dsh` |
-| `DSH_HOME` | `~/.ametrine/dsh/home` |
+| `DSH_HOME` | 全局 `~/.ametrine/dsh/home`；会话 runtime 每用户 `~/.ametrine/dsh/home/users/u{id}` |
 | 基础模板 | `sdk-preset`（`dsh-base` + `dsh-sdk-app` + `dsh-sdk-preset`） |
 | 正式 profile | `ametrine-build`（`agent-preset-registry.default = standard`） |
 | 插件开发 profile | `ametrine-build-dev`（`agent-preset-registry.default = cordis`，Creator preset） |
@@ -43,7 +46,7 @@ session/resume        {sessionId, permissionMode?}
 session/wait          {sessionId}                                # 等到本 turn 空闲
 session.event         (server -> client 通知) {sessionId, event}
 session.status        (server -> client 通知) {sessionId, status}
-approval/request      (server -> client 请求) {sessionId, toolName, ...}
+approval/request      (server -> client 请求) {sessionId, toolName, callId?, reason?}
 user-question/ask     (server -> client 请求) {requestId, sessionId, questions}
 user-question.cancelled (server -> client 通知)
 shutdown
@@ -109,7 +112,7 @@ manifest 使用 `dsh.bundle.patch`，只通过 profile 安装，不写进 dsh �
 | 行 id | 作用 |
 |---|---|
 | `ametrine-context` | 注册 `ametrine_context` 工具，向 Ametrine 后端读取个人 brief / 今日活动 |
-| `ametrine-control` | 回环控制桥：把 `pluginManager` / `pluginMarket` 暴露给 Ametrine 后端（仅 127.0.0.1 + 每进程 token） |
+| `ametrine-control` | 回环控制桥：把 `pluginManager` / `pluginMarket` 暴露给 Ametrine 后端（仅 127.0.0.1 + 每进程 token，仅管理员 Plugin Studio 调用；每步写操作服务端要求 `confirm=true` 并写审计） |
 | `ametrine-stream` | 订阅 `agent/assistant-stream`，把 token/推理增量批量回传 `/api/build/stream`；只做显示，不落库 |
 | `llm-pi-ai-ametrine` | 由 launch patch 注入的 pi-ai provider 行（不在 bundle 内写死地址） |
 
@@ -127,8 +130,11 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
 - 支持的方法白名单：`pluginManager.listPlugins/listBundles/readBundleDetail/listVersionExemptions/
   setVersionExemption/setPluginEnabled/setBundleEnabled/installBundle/removeBundle/updateBundle/
   listVersions/waitForInstall/cancelInstall`；`pluginMarket.listIndexes/search/entry/readEntryDetail`。
-- 插件管理是**全局 profile** 操作。Ametrine 只允许管理员通过 Plugin Studio 修改正式 profile；
-  Creator 会话只能改自己的 dev profile（进程内 `plugin_manager` 工具，仍需 SDK 审批）。
+- 插件管理是**全局 profile** 操作。Ametrine 只允许管理员通过 Plugin Studio（control bridge）修改；
+  所有写操作请求必须带 `confirm: true`（`approved_builds` 非空还需 `confirm_build_scripts: true`），
+  服务端强制校验并把确认标记写入 `PluginAudit.detail`。
+- 会话 runtime 的 standard / Creator (`cordis`) preset 均通过 overlay 移除
+  `tool-plugin-manager` / `tool-plugin-market`；Creator 会话仅管理员可建，不再在会话内自装插件。
 
 ## 6. 会话生命周期（Ametrine 侧）
 
@@ -162,6 +168,14 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
 12. Build 的 gateway token、runtime 进程表、审批 Future 与 token 级增量都在后端进程内存里。
     多 worker 部署时必须让同一 Build 会话粘到同一个 worker（或后续换成共享 token/队列）；
     当前默认的单 worker 本地部署不受影响。
+13. 外层沙箱：macOS 依赖 `/usr/bin/sandbox-exec`（废弃但仍可用）；Linux bwrap 使用
+    `--unshare-all` 独立 netns，无法直连宿主 loopback 网关，启动探针会失败并拒绝启动
+    Build（需要后续 relay 才能启用）。本轮不实现容器 fallback，探针失败即 fail-closed。
+14. 外层沙箱阻止 agent 直接读宿主敏感文件与外联，但不防内核漏洞；本机管理员仍具全权。
+15. 审批动作参数依赖 dsh 在 `approval/request` 携带 `callId` 且对应 `tool/call` 已落
+    `build_event`；关联不到时前端禁用“允许一次”，服务端也拒绝批准。
+16. Build 配额沿用聊天相同的字符估算口径（assistant/message 文本），不是精确 BPE token；
+    日/月用量会把聊天 message 与 build_event 的 assistant/message 合并统计。
 
 ## 8. 升级流程
 
@@ -173,10 +187,76 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
 
 ## 9. 安全边界
 
-- Build runtime 的 workspace 在 `~/.ametrine/build/workspaces/<id>`，不指向用户主目录。
-- 网关 token 与控制桥 token 都是每进程随机值，不落库、不进日志。
-- 控制桥只绑 127.0.0.1；Ametrine API 侧再做一次管理员/所有权校验。
-- dsh 子进程不继承 Ametrine 的数据库口令、加密主密钥与 Provider API Key；
-  `sanitized_env()` 会剔除 `PROVIDER_KEY_ENCRYPTION_KEY`、`POSTGRE*`、`*_API_KEY` 等。
-- 插件安装可执行构建脚本，属于高风险动作：Plugin Studio 必须二次确认，并保留 profile 快照与审计。
-- 远端模式下 Provider 密钥只在 Ametrine 进程内解密；dsh 永远只看到本地网关地址和短期 token。
+> 本节每条声明都对应下面的测试/自检项；未实现或未验证的边界不写在这里。
+
+- **runtime 读/写/网络边界**（`apps/backend/src/build/runtime_sandbox.py`）：macOS 用
+  Seatbelt（deny default + 读白名单 + 写限 workspace/DSH_HOME/build HOME + 仅 loopback
+  网关端口），Linux 用 `bwrap --unshare-all`；`ensure_profiles` 启动前在真实 wrapper 内
+  跑 `verify_startup()` 探针，任一失败拒绝启动 Build（fail-closed）。
+  - 证据：`apps/backend/.venv/bin/python scripts/probe_build_sandbox.py`；
+    `pytest tests/test_build_security.py -k "seatbelt or wrap_command or startup_probe or other_user"`；
+    `scripts/selfcheck_dsh.py` §8。
+- **每用户 DSH_HOME 隔离**：会话 runtime 使用 `~/.ametrine/dsh/home/users/u{id}`；
+  `profiles/<name>/` 是全局 profile 的元数据副本 + `node_modules` 只读链接 + 本地
+  `cordis.yml`；旧会话目录启动时幂等迁移，profiles 仍只读可用。
+  - 证据：pytest `test_user_dsh_home_isolates_sessions_and_links_profiles`、
+    `test_legacy_sessions_migrate_into_user_dsh_home`、
+    `test_other_user_sessions_and_attachments_are_unreadable`。
+- **子进程环境 allowlist**：`sanitized_env()` 只保留 PATH/LANG/代理等运行项，
+  `DSH_*`、`GH_TOKEN`、`AWS_SECRET_ACCESS_KEY`、`*_PASSWORD`、`SSH_AUTH_SOCK`、
+  Provider/数据库密钥都不会进入 dsh 子进程；`HOME`/`TMPDIR` 指向每用户 build home 目录。
+  - 证据：pytest `test_sanitized_env_uses_allowlist_and_home_override`、
+    `test_runtime_env_keeps_required_values_and_uses_user_home`。
+- **权限固定**：session overlay 显式写死 `sandbox-policy.mode=workspace-write` 与
+  `approval.policy=ask`；`resume` 传 `permissionMode: "workspace-write"`；环境设
+  `DSH_PERMISSION_MODE=danger-full-access` 无效。
+  - 证据：pytest `test_session_overlay_pins_workspace_write_and_ask`、
+    `test_resume_pins_workspace_write_permission`；`selfcheck_dsh.py` 的 dump-config 与
+    真实运行 `sandbox/mode` / `approval/policy` 断言。
+- **Creator 仅管理员、会话工具面移除插件管理**：standard / `cordis` preset 都不含
+  `tool-plugin-manager` / `tool-plugin-market`；普通用户建 Creator 会话 403。
+  - 证据：pytest `test_non_admin_cannot_create_creator_session`、
+    `test_create_session_route_rejects_creator_for_non_admin`、
+    `test_guarded_presets_drop_plugin_manager_tools`；`selfcheck_dsh.py` 两个 preset 的
+    模型工具列表断言。
+- **审批展示真实动作**：后端用 `approval/request.callId` 从 `build_event` 的
+  `tool/call` 取回并解析参数写入 `payload.details`（`arguments`/`requested_mode`/`summary`）；
+  前端卡片展示 command/file_path 与模式徽标，模型 justification 单列；缺 details 时
+  “允许一次”禁用且服务端拒绝批准。
+  - 证据：pytest `test_approval_payload_carries_real_tool_call_details`、
+    `test_approval_payload_without_tool_call_has_no_details`；前端
+    `ApprovalDetails.test.tsx`；`selfcheck_dsh.py` 的 `callId`/`toolName` 断言。
+- **插件写操作二次确认与服务端校验**：Install/Enabled/Remove/Update/Rollback/
+  MarketIndexes/Exemption 未带 `confirm: true` 返回 422；`approved_builds` 非空还需
+  `confirm_build_scripts: true`；确认标记写入 `PluginAudit.detail`。索引 URL 拒绝私网/
+  本机（422）；`update_bundle` 相对路径逃逸工作区 400；回滚前校验快照路径与 sha256，
+  篡改返回 409。
+  - 证据：pytest `test_plugin_write_routes_require_confirm`、
+    `test_plugin_approved_builds_require_script_confirm`、
+    `test_plugin_install_audit_records_confirm`、`test_market_url_validation_blocks_private_and_accepts_public`、
+    `test_update_bundle_rejects_path_escape_400`、
+    `test_rollback_rejects_tampered_snapshot_409`；前端 `pluginConfirm.test.ts`。
+- **并发与生命周期**：`start_turn` 锁内占位；同会话并发只启动一个 runtime，第二个收到
+  “正在运行”（API 409）；取消杀进程并撤销网关 grant；删除会话清理对应 dsh 会话日志、
+  保留工作区文件。
+  - 证据：pytest `test_start_turn_reserves_session_and_cancel_cleans_up`、
+    `test_delete_session_removes_dsh_logs_but_keeps_workspace`；`selfcheck_dsh.py` 取消/resume 章节。
+- **配额与并发上限**：统一配额口径把聊天 `message` 与 Build 的 `assistant/message`
+  合并统计；Build 消息与网关双点校验配额，超额 429；每用户活跃 Build run 默认上限 2
+  （`AMETRINE_BUILD_MAX_ACTIVE_RUNS`）；管理员豁免。
+  - 证据：pytest `test_period_usage_sql_counts_build_assistant_events`、
+    `test_enforce_user_quota_429_and_admin_exempt`、
+    `test_build_concurrency_limit_and_admin_exemption`、
+    `test_build_message_route_quota_and_concurrency_gates`、
+    `test_gateway_quota_exhausted_returns_429`。
+- **状态/上下文/密钥收口**：非管理员 `/build/status` 不含 `active_runtimes` 等内部字段；
+  停用账号 `/build/context` 403；`.env`/`ametrine.log` 0600 且日志脱敏；dsh 子进程不继承
+  Ametrine 的数据库口令、加密主密钥与 Provider API Key。
+  - 证据：pytest `test_build_status_hides_active_runtimes_for_non_admin`、
+    `test_build_context_rejects_inactive_account`、`test_env_and_log_are_owner_only`、
+    `test_log_redaction_masks_db_password_and_secret_key`。
+- **网关与控制桥 token**：都是每进程随机值，不落库、不进日志；控制桥只绑 127.0.0.1，
+  Ametrine API 侧再做管理员/所有权校验；远端 Provider 密钥只在 Ametrine 进程内解密，
+  dsh 只看到本地网关地址与绑定 user/session 的短期 token。
+  - 证据：`selfcheck_dsh.py` 的 Bearer token 与控制桥 token 断言；pytest
+    `test_approval_payload_without_tool_call_has_no_details` 等网关与路由回归。
