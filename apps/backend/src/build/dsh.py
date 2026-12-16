@@ -287,7 +287,13 @@ class DshRuntime:
         )
 
     async def resume(self, session_id: str) -> Any:
-        return await self.request("session/resume", {"sessionId": session_id}, timeout=60)
+        # 权限不跨 resume 延续：即使会话之前被审批/模式改动过，重建进程后仍从
+        # workspace-write + ask 开始。
+        return await self.request(
+            "session/resume",
+            {"sessionId": session_id, "permissionMode": "workspace-write"},
+            timeout=60,
+        )
 
     async def prompt(
         self, session_id: str, text: str, images: list[dict] | None = None
@@ -519,7 +525,19 @@ class EngineSupervisor:
         if not control:
             preset = "cordis" if kind == "creator" else "standard"
             lines.append(guarded_preset_block(lock.runtime_dir(), preset).rstrip())
-            lines += ["- id: ametrine-control", "  disabled: true"]
+            # 环境里的 DSH_PERMISSION_MODE 不能静默关掉沙箱/审批：这两行在 launch
+            # patch 里显式覆盖 dsh-base 的环境表达式，最后一层 patch 胜出。
+            lines += [
+                "- id: sandbox-policy",
+                "  config:",
+                "    mode: workspace-write",
+                "    workspaceRoot: !!js process.cwd()",
+                "- id: approval",
+                "  config:",
+                "    policy: ask",
+                "- id: ametrine-control",
+                "  disabled: true",
+            ]
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def _session_overlay(self, session_id: str, kind: str) -> Path:

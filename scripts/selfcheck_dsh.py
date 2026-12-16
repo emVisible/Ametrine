@@ -55,9 +55,13 @@ def section(title: str) -> None:
     print(f"\n{title}")
 
 
-def run_dsh(home: Path, *args: str, timeout: int = 120) -> subprocess.CompletedProcess:
+def run_dsh(
+    home: Path, *args: str, timeout: int = 120, extra_env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     env["DSH_HOME"] = str(home)
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(
         [str(RUNTIME_BIN), *args],
         env=env,
@@ -439,6 +443,13 @@ class DshRuntime:
             },
         )
 
+    def resume(self, session_id: str) -> dict:
+        return self.rpc(
+            "session/resume",
+            {"sessionId": session_id, "permissionMode": "workspace-write"},
+            timeout=60,
+        )
+
     def turn(self, session_id: str, text: str, timeout: float = 90.0) -> dict:
         self.notifications.clear()
         prompt = self.rpc(
@@ -524,6 +535,16 @@ def write_overlay(path: Path, port: int, *, creator: bool = False, guard: bool =
     if guard:
         preset = "cordis" if creator else "standard"
         lines.append(guarded_preset_block(RUNTIME_DIR, preset).rstrip())
+    # 与生产 overlay 一致：环境变量不得关掉沙箱/审批。
+    lines += [
+        "- id: sandbox-policy",
+        "  config:",
+        "    mode: workspace-write",
+        "    workspaceRoot: !!js process.cwd()",
+        "- id: approval",
+        "  config:",
+        "    policy: ask",
+    ]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -676,6 +697,22 @@ def main() -> int:
             len(schema.stdout) > 100,
             f"rc={schema.returncode}, stdout_bytes={len(schema.stdout)}",
         )
+        dangerous_dump = run_dsh(
+            home,
+            "--profile",
+            "ametrine-build-spike",
+            "--patch",
+            str(overlay),
+            "--dump-config",
+            extra_env={"DSH_PERMISSION_MODE": "danger-full-access"},
+        )
+        check(
+            "DSH_PERMISSION_MODE=danger-full-access 时 overlay 仍固定 workspace-write + ask",
+            dangerous_dump.returncode == 0
+            and "mode: workspace-write" in dangerous_dump.stdout
+            and "policy: ask" in dangerous_dump.stdout,
+            (dangerous_dump.stderr or "")[:120],
+        )
 
         section("3) SDK 会话：纯文本 + 工具调用 + 用户提问 + 审批")
         rt = DshRuntime(
@@ -684,7 +721,11 @@ def main() -> int:
             overlay=overlay,
             workspace=workspace,
             gateway=gateway,
-            extra_env={"AMETRINE_SPIKE_OUT": str(pm_out)},
+            extra_env={
+                "AMETRINE_SPIKE_OUT": str(pm_out),
+                # 真实运行态也要证明环境变量关不掉沙箱/审批。
+                "DSH_PERMISSION_MODE": "danger-full-access",
+            },
         )
         runtimes.append(rt)
         init_res = rt.initialize(workspace)
@@ -697,6 +738,20 @@ def main() -> int:
         turn1 = rt.turn(sid, "say hi")
         types1 = event_types(turn1["events"])
         check("SDK 会话产生 turn/start、assistant/message、turn/end", "assistant/message" in types1 and "turn/end" in types1, ",".join(types1[:8]))
+        sandbox_mode = next(
+            (ev.get("data", {}).get("mode") for ev in turn1["events"] if ev.get("type") == "sandbox/mode"),
+            None,
+        )
+        approval_policy = next(
+            (ev.get("data", {}).get("policy") for ev in turn1["events"] if ev.get("type") == "approval/policy"),
+            None,
+        )
+        check(
+            "环境注入 danger-full-access 后实际 sandbox 模式仍 workspace-write",
+            sandbox_mode == "workspace-write",
+            str(sandbox_mode),
+        )
+        check("审批策略保持 ask", approval_policy == "ask", str(approval_policy))
         check("假网关收到带 Ametrine token 的请求（Bearer）", any(r["auth"] == "Bearer spike-token" for r in gateway.requests))
         check("请求使用 openai-completions route + model", any(r["payload"].get("model") == "ametrine-spike" and r["payload"].get("stream") for r in gateway.requests))
         check("纯文本回答来自假网关模型", "pong from fake model" in event_texts(turn1["events"]), event_texts(turn1["events"])[:80])
@@ -760,12 +815,18 @@ def main() -> int:
         )
         runtimes.append(rt2)
         rt2.initialize(workspace)
-        resumed = rt2.rpc("session/resume", {"sessionId": sid})
+        resumed = rt2.resume(sid)
         check("新进程 session/resume 成功恢复已持久化会话", resumed == {}, str(resumed))
         before = len(gateway.requests)
         turn5 = rt2.turn(sid, "say hi again")
         check("resume 后继续对话成功", "pong from fake model" in event_texts(turn5["events"]), event_texts(turn5["events"])[:80])
         resumed_req = gateway.requests[before]["payload"] if len(gateway.requests) > before else {}
+        resumed_text = json.dumps(resumed_req, ensure_ascii=False)
+        check(
+            "resume 后运行时上下文仍声明 workspace-write",
+            "workspace-write" in resumed_text,
+            resumed_text[:160],
+        )
         check("resume 后的模型请求携带历史消息（非全新会话）", len(resumed_req.get("messages") or []) > 5, str(len(resumed_req.get("messages") or [])))
         rt2.shutdown()
 

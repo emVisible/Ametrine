@@ -63,3 +63,35 @@ def test_guarded_presets_drop_plugin_manager_tools():
         # 其它工具与 !!js 表达式必须原样保留，否则 preset 会少东西。
         assert "id: tool-bash" in block
         assert "!!js" in block
+
+
+def test_session_overlay_pins_workspace_write_and_ask(tmp_path):
+    from src.build.dsh import EngineSupervisor
+
+    overlay = tmp_path / "overlay.yml"
+    EngineSupervisor()._write_overlay(overlay, kind="build", control=False)
+    text = overlay.read_text(encoding="utf-8")
+    assert "- id: sandbox-policy" in text
+    assert "mode: workspace-write" in text
+    assert "- id: approval" in text
+    assert "policy: ask" in text
+    assert "DSH_PERMISSION_MODE" not in text
+    # 控制探针只属于控制 runtime，不能出现在会话 overlay 里。
+    assert "id: ametrine-control\n  disabled: true" in text
+
+
+def test_resume_pins_workspace_write_permission():
+    from src.build.dsh import DshRuntime
+
+    calls: list[tuple[str, dict | None]] = []
+
+    class _Runtime(DshRuntime):
+        def __init__(self) -> None:  # noqa: D401 - 只测参数透传
+            pass
+
+        async def request(self, method, params=None, *, timeout=60.0):
+            calls.append((method, params))
+            return {}
+
+    asyncio.run(_Runtime().resume("s1"))
+    assert calls == [("session/resume", {"sessionId": "s1", "permissionMode": "workspace-write"})]
