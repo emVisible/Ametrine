@@ -1,0 +1,255 @@
+from __future__ import annotations
+
+from typing import Any, Optional
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.build import gateway
+from src.build.dsh import EngineSupervisor, get_supervisor
+from src.client import get_relation_db
+from src.middleware.tags import ControllerTag
+from src.models import BuildRun, BuildSession, PaTask, User
+from src.user.auth.service import get_current_user
+
+from .dto import (
+    AttentionRespondIn,
+    AttentionToolIn,
+    ContextReadIn,
+    EvidenceIn,
+    IslaMemoryIn,
+    IslaProposeIn,
+    TaskControlIn,
+    TaskReportIn,
+    TaskSpecIn,
+)
+from .service import PaTaskService
+
+route_pa = APIRouter(prefix="/pa", tags=[ControllerTag.agent])
+
+
+def get_pa_service(relation_db: AsyncSession = Depends(get_relation_db)) -> PaTaskService:
+    return PaTaskService(relation_db)
+
+
+@route_pa.post("/tasks", summary="[PA] Isla 创建并派发任务（TaskSpec）")
+async def pa_create_task(
+    body: TaskSpecIn,
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+):
+    task = await service._create_task(user, body, start=True, supervisor=supervisor)
+    return await service.get_task(user, str(task.id))
+
+
+@route_pa.get("/tasks", summary="[PA] 任务列表（阶段/项目/搜索/分页）")
+async def pa_list_tasks(
+    stage: Optional[str] = Query(None, max_length=32),
+    project_id: Optional[str] = Query(None, max_length=64),
+    q: str = Query("", max_length=200),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+):
+    return await service.list_tasks(
+        user, stage=stage, project_id=project_id, q=q, limit=limit, offset=offset
+    )
+
+
+@route_pa.get("/tasks/{task_id}", summary="[PA] 任务详情（含报告/注意力/证据/事件）")
+async def pa_get_task(
+    task_id: str,
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+):
+    return await service.get_task(user, task_id)
+
+
+@route_pa.get("/tasks/{task_id}/timeline", summary="[PA] 任务时间线")
+async def pa_task_timeline(
+    task_id: str,
+    before_seq: Optional[int] = Query(None, ge=1),
+    after_seq: Optional[int] = Query(None, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+):
+    return await service.timeline(
+        user, task_id, before_seq=before_seq, after_seq=after_seq, limit=limit
+    )
+
+
+@route_pa.post("/tasks/{task_id}/control", summary="[PA] 任务控制（continue/retry/stop/steer/done）")
+async def pa_control_task(
+    task_id: str,
+    body: TaskControlIn,
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+):
+    return await service.control_task(user, task_id, body, supervisor=supervisor)
+
+
+@route_pa.get("/tasks/{task_id}/summary", summary="[PA] Isla 读任务摘要（非全量 trace）")
+async def pa_task_summary(
+    task_id: str,
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+):
+    return await service.isla_task_summary(user, task_id)
+
+
+@route_pa.post("/isla/propose", summary="[PA] Isla 根据对话生成 TaskSpec 草稿（待确认）")
+async def pa_isla_propose(
+    body: IslaProposeIn,
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+):
+    return await service.isla_propose_task(user, body)
+
+
+@route_pa.post("/isla/memory", summary="[PA] Isla 用户确认后写个人记忆（记忆门）")
+async def pa_isla_memory(
+    body: IslaMemoryIn,
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+):
+    return await service.isla_memory_write(user, body)
+
+
+@route_pa.get("/attention", summary="[PA] 统一待你处理列表")
+async def pa_list_attention(
+    status: Optional[str] = Query(None, max_length=16),
+    task_id: Optional[str] = Query(None, max_length=64),
+    limit: int = Query(100, ge=1, le=200),
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+):
+    return await service.list_attention(user, status=status, task_id=task_id, limit=limit)
+
+
+@route_pa.post("/attention/{attention_id}/respond", summary="[PA] 回答注意力（同一来源：Isla / Build）")
+async def pa_respond_attention(
+    attention_id: str,
+    body: AttentionRespondIn,
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+):
+    return await service.respond_attention(
+        user, attention_id, body, supervisor=supervisor
+    )
+
+
+@route_pa.get("/notifications", summary="[PA] 通知 outbox 列表")
+async def pa_list_notifications(
+    status: Optional[str] = Query(None, max_length=16),
+    limit: int = Query(100, ge=1, le=200),
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+):
+    return await service.list_notifications(user, status=status, limit=limit)
+
+
+@route_pa.post("/notifications/{notification_id}/withdraw", summary="[PA] 撤回通知")
+async def pa_withdraw_notification(
+    notification_id: str,
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+):
+    return await service.withdraw_notification(user, notification_id)
+
+
+# ── agent 侧工具端点（runtime token 鉴权，供 out-of-tree pa-task 插件）──
+
+
+def _grant_token(request: Request) -> Optional[str]:
+    raw = request.headers.get("authorization") or ""
+    return raw[7:].strip() if raw.lower().startswith("bearer ") else None
+
+
+async def _agent_task(request: Request, db: AsyncSession) -> tuple[Any, User, BuildSession, PaTask]:
+    token = _grant_token(request)
+    grant = gateway.grant_for(token)
+    if grant is None or not grant.user_id or not grant.session_id:
+        raise HTTPException(status_code=401, detail="构建 token 无效或不属于 PA 任务")
+    user = await db.get(User, grant.user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=403, detail="构建账号不可用")
+    try:
+        sid = UUID(str(grant.session_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail="构建会话 id 不合法") from exc
+    session = await db.get(BuildSession, sid)
+    if session is None or not getattr(session, "task_id", None):
+        raise HTTPException(status_code=404, detail="当前构建会话不是 PA 任务")
+    task = await db.get(PaTask, session.task_id)
+    if task is None or task.user_id != user.id:
+        raise HTTPException(status_code=404, detail="PA 任务不存在")
+    return grant, user, session, task
+
+
+async def _current_run_id(db: AsyncSession, session_id: UUID) -> UUID | None:
+    return (
+        await db.execute(
+            select(BuildRun.id)
+            .where(BuildRun.session_id == session_id)
+            .order_by(BuildRun.started_at.desc(), BuildRun.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
+@route_pa.post("/tools/task_report", summary="[PA] worker 提交 TaskReport（runtime token）")
+async def pa_tool_task_report(
+    body: TaskReportIn,
+    request: Request,
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    _grant, _user, session, task = await _agent_task(request, relation_db)
+    service = PaTaskService(relation_db)
+    report = await service.submit_report(
+        task,
+        body,
+        run_id=await _current_run_id(relation_db, session.id),
+        source="worker",
+    )
+    return {"ok": True, "report": report}
+
+
+@route_pa.post("/tools/attention", summary="[PA] worker 创建注意力（runtime token）")
+async def pa_tool_attention(
+    body: AttentionToolIn,
+    request: Request,
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    _grant, _user, _session, task = await _agent_task(request, relation_db)
+    return await PaTaskService(relation_db).create_attention(task, body)
+
+
+@route_pa.post("/tools/context_read", summary="[PA] 分页读任务上下文（runtime token）")
+async def pa_tool_context_read(
+    body: ContextReadIn,
+    request: Request,
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    _grant, _user, _session, task = await _agent_task(request, relation_db)
+    return await PaTaskService(relation_db).context_read(task, body)
+
+
+@route_pa.post("/tools/evidence", summary="[PA] 追加任务证据（runtime token）")
+async def pa_tool_evidence(
+    body: EvidenceIn,
+    request: Request,
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    _grant, _user, session, task = await _agent_task(request, relation_db)
+    return await PaTaskService(relation_db).add_evidence(
+        task,
+        body,
+        run_id=await _current_run_id(relation_db, session.id),
+    )

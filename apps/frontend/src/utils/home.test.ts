@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { homePathFor } from "./home";
 
 describe("homePathFor", () => {
-  it("个人租户落在个人页", () => {
-    expect(homePathFor({ tenant_mode: "personal" })).toBe("/personal");
+  it("个人租户默认进入 Isla 统一入口", () => {
+    expect(homePathFor({ tenant_mode: "personal" })).toBe("/isla");
   });
 
   it("知识库租户与未加载用户落在概览", () => {

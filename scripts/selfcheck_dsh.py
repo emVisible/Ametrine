@@ -676,11 +676,12 @@ def main() -> int:
         check("profile 合成包含 Ametrine bundle 行", dump.returncode == 0 and "id: ametrine-spike" in dump.stdout)
         check("profile 合成包含 Ametrine pi-ai provider 行", "id: llm-pi-ai-ametrine" in dump.stdout)
         check(
-            "profile 合成包含 @ametrine/dsh-bundle 的 context/control/jobs/kb/stream 行",
+            "profile 合成包含 @ametrine/dsh-bundle 的 context/control/jobs/kb/pa-task/stream 行",
             "id: ametrine-context" in dump.stdout
             and "id: ametrine-control" in dump.stdout
             and "id: ametrine-jobs" in dump.stdout
             and "id: ametrine-kb" in dump.stdout
+            and "id: ametrine-pa-task" in dump.stdout
             and "id: ametrine-stream" in dump.stdout,
         )
         # 已知上游限制：--dump-config-schema 对 sdk-preset 的 insert 行会报
@@ -761,6 +762,11 @@ def main() -> int:
         first_tools = {t.get("function", {}).get("name") for t in (gateway.requests[0]["payload"].get("tools") or [])}
         check("out-of-tree bundle 注册的 ametrine_ping 进入工具清单", "ametrine_ping" in first_tools)
         check("Ametrine context 插件注册 ametrine_context 工具", "ametrine_context" in first_tools)
+        check(
+            "PA task 插件注册 report/attention/context_read/evidence 工具",
+            {"pa_task_report", "pa_task_attention", "pa_context_read", "pa_evidence_add"}
+            <= first_tools,
+        )
         check(
             "Standard preset 不暴露 plugin_manager / plugin_market",
             "plugin_manager" not in first_tools and "plugin_market" not in first_tools,

@@ -621,6 +621,12 @@ class BuildSession(Base):
     # build = 正式 build profile；creator = 插件开发（cordis preset，dev profile）
     kind = Column(String(16), nullable=False, default="build")
     preset = Column(String(32), nullable=False, default="standard")
+    task_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("pa_task.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     status = Column(String(16), nullable=False, default="idle")
     model = Column(String(160), nullable=False, default="")
     pinned = Column(Boolean, nullable=False, default=False, server_default=text("false"))
@@ -647,6 +653,12 @@ class BuildRun(Base):
         index=True,
     )
     status = Column(String(16), nullable=False, default="running")
+    task_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("pa_task.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     started_at = Column(DateTime(timezone=True), server_default=func.now())
     finished_at = Column(DateTime(timezone=True), nullable=True)
     error = Column(Text, nullable=True)
@@ -782,6 +794,206 @@ class Artifact(Base):
 
     __table_args__ = (
         UniqueConstraint("session_id", "path", name="uq_artifact_session_path"),
+    )
+
+
+class PaTask(Base):
+    """PA 任务聚合根：TaskSpec/状态投影/关联 BuildSession；任务事实只在这里。"""
+
+    __tablename__ = "pa_task"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    title = Column(String(200), nullable=False, default="Task")
+    goal = Column(Text, nullable=False, default="")
+    acceptance = Column(JSONB, nullable=False, default=list,
+                        server_default=text("'[]'::jsonb"))
+    origin = Column(JSONB, nullable=False, default=dict,
+                    server_default=text("'{}'::jsonb"))
+    project_ref = Column(JSONB, nullable=False, default=dict,
+                         server_default=text("'{}'::jsonb"))
+    context_refs = Column(JSONB, nullable=False, default=list,
+                          server_default=text("'[]'::jsonb"))
+    context_text = Column(Text, nullable=True)
+    capability_profile = Column(String(32), nullable=False, default="full")
+    model_binding = Column(String(32), nullable=False, default="build")
+    budget = Column(JSONB, nullable=False, default=dict,
+                    server_default=text("'{}'::jsonb"))
+    approval_policy = Column(String(16), nullable=False, default="standard")
+    proactive = Column(JSONB, nullable=True)
+    stage = Column(String(24), nullable=False, default="queued", index=True)
+    build_session_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    ended_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    meta = Column(JSONB, nullable=False, default=dict,
+                  server_default=text("'{}'::jsonb"))
+
+
+class PaTaskEvent(Base):
+    """任务 append-only 时间线（状态变化/报告/输入/注意力/证据/控制）。"""
+
+    __tablename__ = "pa_task_event"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    task_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("pa_task.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    seq = Column(BigInteger, nullable=False)
+    type = Column(String(64), nullable=False, index=True)
+    payload = Column(JSONB, nullable=False, default=dict,
+                     server_default=text("'{}'::jsonb"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("task_id", "seq", name="uq_pa_task_event_task_seq"),
+    )
+
+
+class PaTaskInput(Base):
+    """Isla/用户→任务输入；requestId 幂等与 delivered/read 跟踪。"""
+
+    __tablename__ = "pa_task_input"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    task_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("pa_task.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    request_id = Column(String(128), nullable=True, index=True)
+    kind = Column(String(16), nullable=False, default="message")
+    attachments = Column(JSONB, nullable=False, default=list,
+                         server_default=text("'[]'::jsonb"))
+    context_refs = Column(JSONB, nullable=False, default=list,
+                          server_default=text("'[]'::jsonb"))
+    status = Column(String(16), nullable=False, default="pending", index=True)
+    delivered_at = Column(DateTime(timezone=True), nullable=True)
+    read_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+    meta = Column(JSONB, nullable=False, default=dict,
+                  server_default=text("'{}'::jsonb"))
+    # 放在最后：同名的 SQLAlchemy text() 在本类体内会被这个名字遮蔽。
+    text = Column(Text, nullable=False, default="")
+
+    __table_args__ = (
+        UniqueConstraint("task_id", "request_id", name="uq_pa_task_input_request"),
+    )
+
+
+class PaTaskReport(Base):
+    """Build worker/适配层提交的结构化 TaskReport。"""
+
+    __tablename__ = "pa_task_report"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    task_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("pa_task.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    run_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    state = Column(String(16), nullable=False, default="progress")
+    summary = Column(Text, nullable=False, default="")
+    evidence = Column(JSONB, nullable=False, default=dict,
+                      server_default=text("'{}'::jsonb"))
+    attention_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    usage = Column(JSONB, nullable=False, default=dict,
+                   server_default=text("'{}'::jsonb"))
+    next_action = Column(Text, nullable=True)
+    source = Column(String(32), nullable=False, default="worker")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class PaAttention(Base):
+    """统一注意力台账：Build 审批/提问与任务级等待共用同一张表。"""
+
+    __tablename__ = "pa_attention"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    task_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("pa_task.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind = Column(String(32), nullable=False, index=True)
+    human_action = Column(Text, nullable=False, default="")
+    details = Column(JSONB, nullable=False, default=dict,
+                     server_default=text("'{}'::jsonb"))
+    options = Column(JSONB, nullable=False, default=list,
+                     server_default=text("'[]'::jsonb"))
+    status = Column(String(16), nullable=False, default="pending", index=True)
+    reply_to = Column(String(255), nullable=True, index=True)
+    response = Column(JSONB, nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    answered_at = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class PaEvidence(Base):
+    """append-only 证据：只存引用/摘要/hash，敏感原文不入库。"""
+
+    __tablename__ = "pa_evidence"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    task_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("pa_task.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    run_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    kind = Column(String(32), nullable=False, default="note")
+    ref = Column(String(1024), nullable=True)
+    hash = Column(String(64), nullable=True)
+    summary = Column(Text, nullable=True)
+    meta = Column(JSONB, nullable=False, default=dict,
+                  server_default=text("'{}'::jsonb"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class PaNotification(Base):
+    """通知 outbox：按 dedupe_key 幂等，注意力解决后可撤回/过期。"""
+
+    __tablename__ = "pa_notification"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    task_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    attention_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    kind = Column(String(32), nullable=False, default="attention")
+    dedupe_key = Column(String(255), nullable=False, unique=True, index=True)
+    status = Column(String(16), nullable=False, default="pending", index=True)
+    title = Column(String(200), nullable=False, default="")
+    body = Column(Text, nullable=False, default="")
+    payload = Column(JSONB, nullable=False, default=dict,
+                     server_default=text("'{}'::jsonb"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    sent_at = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
 

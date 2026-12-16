@@ -1,0 +1,94 @@
+import type { PaTask } from "../../api/pa";
+import { useI18n } from "../../i18n/context";
+import { PA_ACTION_KEY, PA_CONTROL_ACTIONS, paStageKey, paStageTone } from "../../utils/pa";
+
+export function TaskCard({
+  task,
+  busy = false,
+  onControl,
+}: {
+  task: PaTask;
+  busy?: boolean;
+  onControl?: (action: "continue" | "retry" | "stop" | "done") => void;
+}) {
+  const { t } = useI18n();
+  const report = task.latest_report;
+  const actions = (task.allowed_actions ?? []).filter((action) =>
+    PA_CONTROL_ACTIONS.has(action),
+  ) as ("continue" | "retry" | "stop" | "done")[];
+
+  return (
+    <article className="a-card p-3.5" data-testid="pa-task-card">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="min-w-0 flex-1 truncate text-[--text-sm] font-semibold text-ink">
+          {task.title}
+        </h3>
+        <span
+          className={`a-badge ${
+            paStageTone(task.stage) === "accent"
+              ? "border-accent/40 bg-accent-soft text-accent-ink"
+              : paStageTone(task.stage) === "warning"
+                ? "border-warning/40 bg-warning-soft text-warning"
+                : paStageTone(task.stage) === "danger"
+                  ? "border-danger-border bg-danger-soft text-danger"
+                  : paStageTone(task.stage) === "success"
+                    ? "border-success/40 bg-success-soft text-success"
+                    : "border-line bg-surface text-ink-muted"
+          }`}
+        >
+          {t(paStageKey(task.stage))}
+          {task.stage_detail ? ` · ${task.stage_detail}` : ""}
+        </span>
+      </div>
+
+      {task.pending_attention && (
+        <p className="mt-2 rounded-[--radius-md] border border-amber-300/60 bg-amber-50/60 px-2.5 py-1.5 text-[11px] text-ink-muted dark:border-amber-500/30 dark:bg-amber-950/20">
+          {task.pending_attention.human_action}
+        </p>
+      )}
+
+      <div className="mt-2">
+        <div className="text-[10px] text-ink-subtle">{t("isla.reportLabel")}</div>
+        {report ? (
+          <>
+            <p className="mt-0.5 whitespace-pre-wrap text-[11px] leading-relaxed text-ink-muted">
+              {report.summary}
+            </p>
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-ink-subtle">
+              <span className="font-mono">{report.state}</span>
+              {report.next_action && <span>· {report.next_action}</span>}
+            </div>
+          </>
+        ) : (
+          <p className="mt-0.5 text-[11px] text-ink-subtle">{t("isla.noReport")}</p>
+        )}
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        {task.build_session_id && (
+          <a
+            href={`/build/${task.build_session_id}`}
+            className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
+          >
+            {t("isla.viewSession")}
+          </a>
+        )}
+        <span className="flex-1" />
+        {onControl &&
+          actions.map((action) => (
+            <button
+              key={action}
+              type="button"
+              className={`a-btn !py-1 text-[11px] ${
+                action === "stop" ? "a-btn-outline text-danger" : "a-btn-primary"
+              }`}
+              disabled={busy}
+              onClick={() => onControl(action)}
+            >
+              {t(PA_ACTION_KEY[action] ?? "isla.actionContinue")}
+            </button>
+          ))}
+      </div>
+    </article>
+  );
+}

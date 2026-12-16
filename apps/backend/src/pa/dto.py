@@ -1,0 +1,125 @@
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal, Optional
+
+from pydantic import BaseModel, Field, model_validator
+
+TASK_STAGES = (
+    "queued",
+    "working",
+    "needs_you",
+    "blocked",
+    "failed",
+    "interrupted",
+    "review_ready",
+    "done",
+    "cancelled",
+)
+REPORT_STATES = ("progress", "waiting", "ready", "blocked", "failed", "dropped")
+ATTENTION_KINDS = (
+    "question",
+    "approval",
+    "review",
+    "blocked",
+    "failed",
+    "proactive_candidate",
+)
+CONTROL_ACTIONS = ("continue", "retry", "stop", "steer", "done")
+
+
+class TaskSpecIn(BaseModel):
+    title: Optional[str] = Field(None, max_length=200)
+    goal: str = Field(..., min_length=1, max_length=20000)
+    acceptance: list[str] = Field(default_factory=list, max_length=40)
+    origin: dict[str, Any] = Field(default_factory=dict)
+    project_ref: dict[str, Any] = Field(default_factory=dict)
+    context_refs: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
+    capability_profile: Literal["full"] = "full"
+    model_binding: Literal["build"] = "build"
+    budget: dict[str, Any] = Field(default_factory=dict)
+    approval_policy: Literal["standard", "strict"] = "standard"
+    proactive: Optional[dict[str, Any]] = None
+
+    @model_validator(mode="after")
+    def _defaults(self):
+        if not (self.title or "").strip():
+            line = next(
+                (part.strip() for part in self.goal.splitlines() if part.strip()), "任务"
+            )
+            self.title = (" ".join(line.split()))[:60]
+        self.acceptance = [
+            str(item).strip() for item in self.acceptance if str(item).strip()
+        ]
+        return self
+
+
+class TaskControlIn(BaseModel):
+    action: Literal["continue", "retry", "stop", "steer", "done"]
+    text: Optional[str] = Field(None, max_length=20000)
+    request_id: Optional[str] = Field(None, max_length=128)
+    meta: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _steer_needs_text(self):
+        if self.action == "steer" and not (self.text or "").strip():
+            raise ValueError("steer 需要 text")
+        return self
+
+
+class TaskReportIn(BaseModel):
+    state: Literal["progress", "waiting", "ready", "blocked", "failed", "dropped"]
+    summary: str = Field("", max_length=20000)
+    evidence: dict[str, Any] = Field(default_factory=dict)
+    attention_id: Optional[str] = Field(None, max_length=64)
+    usage: dict[str, Any] = Field(default_factory=dict)
+    next_action: Optional[str] = Field(None, max_length=2000)
+
+
+class AttentionToolIn(BaseModel):
+    kind: Literal[
+        "question",
+        "approval",
+        "review",
+        "blocked",
+        "failed",
+        "proactive_candidate",
+    ] = "question"
+    human_action: str = Field(..., min_length=1, max_length=2000)
+    details: dict[str, Any] = Field(default_factory=dict)
+    options: list[Any] = Field(default_factory=list, max_length=20)
+    reply_to: Optional[str] = Field(None, max_length=255)
+    expires_at: Optional[datetime] = None
+
+
+class AttentionRespondIn(BaseModel):
+    response: Optional[dict[str, Any]] = None
+    answers: Optional[list[dict[str, Any]]] = None
+    answer: Optional[str] = Field(None, max_length=4000)
+    option: Optional[str] = Field(None, max_length=200)
+    outcome: Optional[str] = Field(None, max_length=32)
+
+
+class ContextReadIn(BaseModel):
+    offset: int = Field(0, ge=0)
+    limit: int = Field(4000, ge=1, le=20000)
+
+
+class EvidenceIn(BaseModel):
+    kind: str = Field("note", max_length=32)
+    ref: Optional[str] = Field(None, max_length=1024)
+    hash: Optional[str] = Field(None, max_length=64)
+    summary: Optional[str] = Field(None, max_length=4000)
+    meta: dict[str, Any] = Field(default_factory=dict)
+
+
+class IslaProposeIn(BaseModel):
+    message: str = Field(..., min_length=1, max_length=20000)
+    project_id: Optional[str] = Field(None, max_length=64)
+    title: Optional[str] = Field(None, max_length=200)
+
+
+class IslaMemoryIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=4000)
+    why: str = Field("", max_length=500)
+    confirm: bool = False

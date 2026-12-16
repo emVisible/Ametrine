@@ -10,5 +10,7 @@
       name: '@ametrine/dsh-bundle/jobs'
     - id: ametrine-kb
       name: '@ametrine/dsh-bundle/kb'
+    - id: ametrine-pa-task
+      name: '@ametrine/dsh-bundle/pa-task'
     - id: ametrine-control
       name: '@ametrine/dsh-bundle/control'

@@ -781,6 +781,7 @@ class EngineSupervisor:
         env["AMETRINE_CONTEXT_URL"] = origin + "/api/build/context"
         env["AMETRINE_STREAM_URL"] = origin + "/api/build/stream"
         env["AMETRINE_TOOLS_URL"] = origin + "/api/build/tools"
+        env["AMETRINE_PA_URL"] = origin + "/api/pa"
         if grant.session_id:
             env["AMETRINE_SESSION_ID"] = str(grant.session_id)
             env["AMETRINE_JOBS_CONTROL_URL"] = (
@@ -1375,6 +1376,13 @@ class EngineSupervisor:
                 if session is not None and user is not None:
                     created = await BuildService(db).sync_artifacts(session, user)
                 await BuildService(db).finish_run(run_id, status="done")
+            try:
+                if session is not None and getattr(session, "task_id", None):
+                    from src.pa import bridge as pa_bridge  # noqa: PLC0415
+
+                    await pa_bridge.on_run_finished(sid, run_id, status="done")
+            except Exception as exc:  # noqa: BLE001
+                config_logger.warning("pa run-finished hook failed: %s", exc)
             completed_ok = True
             if user is not None:
                 await activity.record(
@@ -1411,6 +1419,14 @@ class EngineSupervisor:
                         )
                 except Exception:  # noqa: BLE001
                     pass
+            try:
+                from src.pa import bridge as pa_bridge  # noqa: PLC0415
+
+                await pa_bridge.on_run_finished(
+                    sid, run_id, status="failed", error=reason_of(exc)
+                )
+            except Exception as hook_exc:  # noqa: BLE001
+                config_logger.warning("pa run-failed hook failed: %s", hook_exc)
             await notify.notify_local("构建失败", reason_of(exc)[:120])
         finally:
             live.clear(sid)
@@ -1551,6 +1567,12 @@ class EngineSupervisor:
             interaction = await BuildService(db).create_interaction(
                 UUID(session_id), run_id, kind=kind, request_id=request_id, payload=payload
             )
+        try:
+            from src.pa import bridge as pa_bridge  # noqa: PLC0415
+
+            await pa_bridge.on_interaction_created(session_id, interaction)
+        except Exception as exc:  # noqa: BLE001
+            config_logger.warning("pa interaction hook failed: %s", exc)
         async with self._event_lock:
             async with async_session() as db:
                 await BuildService(db).append_event(
@@ -1589,6 +1611,14 @@ class EngineSupervisor:
                 row = await db.get(type(interaction), interaction.id)
                 if row is not None and row.status == "pending":
                     await BuildService(db).timeout_interaction(row)
+            try:
+                from src.pa import bridge as pa_bridge  # noqa: PLC0415
+
+                await pa_bridge.on_interaction_closed(
+                    session_id, interaction.id, status="timed_out"
+                )
+            except Exception as exc:  # noqa: BLE001
+                config_logger.warning("pa interaction timeout hook failed: %s", exc)
             async with self._event_lock:
                 async with async_session() as db:
                     await BuildService(db).append_event(
@@ -1647,6 +1677,12 @@ class EngineSupervisor:
                         }
                     },
                 )
+        try:
+            from src.pa import bridge as pa_bridge  # noqa: PLC0415
+
+            await pa_bridge.on_interaction_answered(session.id, row, normalized)
+        except Exception as exc:  # noqa: BLE001
+            config_logger.warning("pa interaction answered hook failed: %s", exc)
         future.set_result(normalized)
         return {"ok": True, "response": normalized}
 
@@ -1689,6 +1725,12 @@ class EngineSupervisor:
                 await service.finish_run(run_id, status="cancelled", error="用户取消")
             async with self._event_lock:
                 await service.append_event(UUID(sid), run_id, "ametrine/cancelled", {"data": {}})
+        try:
+            from src.pa import bridge as pa_bridge  # noqa: PLC0415
+
+            await pa_bridge.on_session_cancelled(sid, "用户取消")
+        except Exception as exc:  # noqa: BLE001
+            config_logger.warning("pa session-cancelled hook failed: %s", exc)
         await activity.record(
             user=user,
             kind="build",

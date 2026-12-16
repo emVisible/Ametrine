@@ -1,0 +1,78 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const backing = new Map<string, string>();
+vi.stubGlobal("localStorage", {
+  getItem: (k: string) => backing.get(k) ?? null,
+  setItem: (k: string, v: string) => void backing.set(k, String(v)),
+  removeItem: (k: string) => void backing.delete(k),
+  clear: () => backing.clear(),
+  key: () => null,
+  length: 0,
+});
+
+const { paAPI } = await import("./pa");
+const originalFetch = globalThis.fetch;
+
+afterEach(() => {
+  vi.stubGlobal("fetch", originalFetch);
+});
+
+interface FetchCall {
+  url: string;
+  init?: RequestInit;
+}
+
+function mockFetch(data: unknown): FetchCall[] {
+  const calls: FetchCall[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ code: 0, message: "ok", data }),
+      };
+    }),
+  );
+  return calls;
+}
+
+describe("pa API", () => {
+  it("creates/lists/controls tasks with expected endpoints and payloads", async () => {
+    const calls = mockFetch({ items: [], total: 0, has_more: false, limit: 50, offset: 0 });
+    await paAPI.proposeTask({ message: "修复登录" });
+    await paAPI.createTask({ goal: "修复登录", title: "修复登录" });
+    await paAPI.listTasks({ stage: "working", q: "登录", limit: 20 });
+    await paAPI.controlTask("t1", { action: "stop" });
+    await paAPI.timeline("t1", { after_seq: 5, limit: 50 });
+    expect(calls[0]?.url).toContain("/pa/isla/propose");
+    expect(calls[0]?.init?.method).toBe("POST");
+    expect(calls[1]?.url).toContain("/pa/tasks");
+    expect(JSON.parse(String(calls[1]?.init?.body))).toMatchObject({
+      goal: "修复登录",
+      title: "修复登录",
+    });
+    expect(calls[2]?.url).toContain("/pa/tasks?");
+    expect(calls[2]?.url).toContain("stage=working");
+    expect(calls[2]?.url).toContain("q=%E7%99%BB%E5%BD%95");
+    expect(calls[3]?.url).toContain("/pa/tasks/t1/control");
+    expect(JSON.parse(String(calls[3]?.init?.body))).toEqual({ action: "stop" });
+    expect(calls[4]?.url).toContain("/pa/tasks/t1/timeline?after_seq=5&limit=50");
+  });
+
+  it("lists/answers attention and notifications", async () => {
+    const calls = mockFetch({ items: [], total: 0 });
+    await paAPI.listAttention({ status: "pending", task_id: "t1" });
+    await paAPI.respondAttention("a1", { outcome: "allowed-once" });
+    await paAPI.listNotifications({ status: "pending" });
+    await paAPI.withdrawNotification("n1");
+    expect(calls[0]?.url).toContain("/pa/attention?");
+    expect(calls[0]?.url).toContain("status=pending");
+    expect(calls[0]?.url).toContain("task_id=t1");
+    expect(calls[1]?.url).toContain("/pa/attention/a1/respond");
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({ outcome: "allowed-once" });
+    expect(calls[2]?.url).toContain("/pa/notifications?status=pending");
+    expect(calls[3]?.url).toContain("/pa/notifications/n1/withdraw");
+  });
+});

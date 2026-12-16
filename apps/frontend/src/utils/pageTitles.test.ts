@@ -7,6 +7,7 @@ import { pageTitleForPath } from "./pageTitles";
 describe("pageTitleForPath", () => {
   it.each([
     ["/dashboard", "page.dashboard"],
+    ["/isla", "page.isla"],
     ["/personal", "page.personal"],
     ["/personal/house", "page.house"],
     ["/personal/day", "page.day"],

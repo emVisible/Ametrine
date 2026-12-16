@@ -685,6 +685,7 @@ class BuildService:
             "kind": row.kind,
             "preset": row.preset,
             "status": row.status,
+            "task_id": str(row.task_id) if getattr(row, "task_id", None) else None,
             "model": row.model,
             "pinned": bool(getattr(row, "pinned", False)),
             "archived": bool(getattr(row, "archived", False)),
@@ -888,6 +889,13 @@ class BuildService:
         await self.append_event(
             sid, None, "ametrine/interrupted", {"message": reason}
         )
+        if getattr(session, "task_id", None):
+            try:
+                from src.pa import bridge as pa_bridge  # noqa: PLC0415
+
+                await pa_bridge.on_session_interrupted(sid, reason)
+            except Exception:  # noqa: BLE001 桥接失败不影响构建恢复
+                pass
         return True
 
     async def delete_session(self, user: User, session_id: str) -> None:
@@ -969,7 +977,11 @@ class BuildService:
         try:
             await self._lock_user(user.id)
             enforce_active_run_limit(user, await self.count_active_runs(user.id))
-            run = BuildRun(session_id=session.id, status="running")
+            run = BuildRun(
+                session_id=session.id,
+                status="running",
+                task_id=getattr(session, "task_id", None),
+            )
             session.status = "running"
             meta = {**(session.meta or {}), "last_prompt": prompt[:400]}
             meta.pop("last_error", None)
@@ -1491,6 +1503,7 @@ def serialize_run(row: BuildRun) -> dict:
     return {
         "id": str(row.id),
         "status": row.status,
+        "task_id": str(row.task_id) if getattr(row, "task_id", None) else None,
         "started_at": _iso(row.started_at),
         "finished_at": _iso(row.finished_at),
         "error": row.error,

@@ -1,0 +1,203 @@
+import { apiClient } from "./client";
+import type { BuildContextRef } from "./build";
+
+export interface PaTaskReport {
+  id: string;
+  task_id: string;
+  run_id: string | null;
+  state: "progress" | "waiting" | "ready" | "blocked" | "failed" | "dropped" | string;
+  summary: string;
+  evidence: Record<string, unknown>;
+  attention_id: string | null;
+  usage: Record<string, unknown>;
+  next_action: string | null;
+  source: string;
+  created_at: string;
+}
+
+export interface PaAttention {
+  id: string;
+  task_id: string;
+  user_id: number;
+  kind: "question" | "approval" | "review" | "blocked" | "failed" | "proactive_candidate" | string;
+  human_action: string;
+  details: Record<string, unknown>;
+  options: unknown[];
+  status: "pending" | "answered" | "expired" | "cancelled" | string;
+  reply_to: string | null;
+  response: Record<string, unknown> | null;
+  expires_at: string | null;
+  created_at: string;
+  answered_at: string | null;
+  task_title?: string;
+  task_stage?: string;
+  build_session_id?: string | null;
+}
+
+export interface PaTaskSpec {
+  title?: string | null;
+  goal: string;
+  acceptance: string[];
+  origin: Record<string, unknown>;
+  project_ref: Record<string, unknown>;
+  context_refs: BuildContextRef[];
+  capability_profile: "full";
+  model_binding: "build";
+  budget: Record<string, unknown>;
+  approval_policy: "standard" | "strict";
+  proactive?: Record<string, unknown> | null;
+}
+
+export interface PaTask {
+  id: string;
+  title: string;
+  goal: string;
+  acceptance: string[];
+  origin: Record<string, unknown>;
+  project_ref: Record<string, unknown>;
+  context_refs: BuildContextRef[];
+  context_truncated?: boolean;
+  capability_profile: string;
+  model_binding: string;
+  budget: Record<string, unknown>;
+  approval_policy: string;
+  proactive: Record<string, unknown> | null;
+  stage: string;
+  stage_detail: string;
+  allowed_actions: string[];
+  build_session_id: string | null;
+  build_session_status: string | null;
+  latest_report: PaTaskReport | null;
+  pending_attention: PaAttention | null;
+  created_at: string;
+  updated_at: string;
+  ended_at: string | null;
+  meta: Record<string, unknown>;
+  reports?: PaTaskReport[];
+  attentions?: PaAttention[];
+  events?: PaTaskEvent[];
+  inputs?: unknown[];
+  evidence?: PaTaskEvidence[];
+}
+
+export interface PaTaskEvent {
+  id: number;
+  seq: number;
+  type: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface PaTaskEvidence {
+  id: string;
+  task_id: string;
+  run_id: string | null;
+  kind: string;
+  ref: string | null;
+  hash: string | null;
+  summary: string | null;
+  meta: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface PaTaskList {
+  items: PaTask[];
+  total: number;
+  has_more: boolean;
+  limit: number;
+  offset: number;
+}
+
+export interface PaTaskTimeline {
+  task: PaTask;
+  events: PaTaskEvent[];
+  has_more: boolean;
+}
+
+export interface PaAttentionList {
+  items: PaAttention[];
+  total: number;
+}
+
+export interface PaNotification {
+  id: string;
+  task_id: string | null;
+  attention_id: string | null;
+  kind: string;
+  dedupe_key: string;
+  status: string;
+  title: string;
+  body: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+  sent_at: string | null;
+}
+
+export interface PaNotificationList {
+  items: PaNotification[];
+  total: number;
+}
+
+export interface PaProposeResult {
+  spec: PaTaskSpec;
+  project: { id: string; name: string; root_path: string };
+}
+
+export interface PaAttentionRespond {
+  response?: Record<string, unknown>;
+  answers?: Record<string, unknown>[];
+  answer?: string;
+  option?: string;
+  outcome?: string;
+}
+
+export const paAPI = {
+  listTasks: (params: { stage?: string; project_id?: string; q?: string; limit?: number; offset?: number } = {}) => {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== "") search.set(key, String(value));
+    }
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return apiClient<PaTaskList>(`/pa/tasks${suffix}`);
+  },
+  getTask: (id: string) => apiClient<PaTask>(`/pa/tasks/${id}`),
+  createTask: (spec: Partial<PaTaskSpec> & { goal: string }) =>
+    apiClient<PaTask>("/pa/tasks", { method: "POST", body: spec }),
+  controlTask: (
+    id: string,
+    body: { action: "continue" | "retry" | "stop" | "steer" | "done"; text?: string; request_id?: string },
+  ) =>
+    apiClient<PaTask>(`/pa/tasks/${id}/control`, {
+      method: "POST",
+      body,
+    }),
+  timeline: (id: string, params: { before_seq?: number; after_seq?: number; limit?: number } = {}) => {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined) search.set(key, String(value));
+    }
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return apiClient<PaTaskTimeline>(`/pa/tasks/${id}/timeline${suffix}`);
+  },
+  proposeTask: (body: { message: string; project_id?: string; title?: string }) =>
+    apiClient<PaProposeResult>("/pa/isla/propose", { method: "POST", body }),
+  listAttention: (params: { status?: string; task_id?: string; limit?: number } = {}) => {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== "") search.set(key, String(value));
+    }
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return apiClient<PaAttentionList>(`/pa/attention${suffix}`);
+  },
+  respondAttention: (id: string, body: PaAttentionRespond) =>
+    apiClient<PaAttention>(`/pa/attention/${id}/respond`, {
+      method: "POST",
+      body,
+    }),
+  listNotifications: (params: { status?: string; limit?: number } = {}) =>
+    apiClient<PaNotificationList>(
+      `/pa/notifications${params.status ? `?status=${encodeURIComponent(params.status)}` : ""}`,
+    ),
+  withdrawNotification: (id: string) =>
+    apiClient<PaNotification>(`/pa/notifications/${id}/withdraw`, { method: "POST" }),
+};

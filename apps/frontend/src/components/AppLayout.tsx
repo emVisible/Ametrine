@@ -58,6 +58,7 @@ interface NavEntry {
 
 const NAV: NavEntry[] = [
   { to: "/dashboard", labelKey: "page.dashboard", Icon: GaugeIcon, exact: true },
+  { to: "/isla", labelKey: "page.isla", Icon: ChatIcon, exact: true, personalOnly: true },
   { to: "/personal", labelKey: "page.personal", Icon: SparkIcon, exact: true, personalOnly: true },
   { to: "/admin/vector", labelKey: "page.vector", Icon: LibraryIcon },
   // 回答质量队列是管理员的日常入口：先看哪些回答不值得信，再回知识库修它

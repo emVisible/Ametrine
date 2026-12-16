@@ -12,6 +12,7 @@ import {
   loadBuildPage,
   loadDashboard,
   loadForbidden,
+  loadIslaPage,
   loadPersonal,
   loadInferencePage,
   loadProfile,
@@ -38,6 +39,7 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: <HomeRedirect /> },
           { path: "/dashboard", element: pageView(loadDashboard) },
+          { path: "/isla", element: pageView(loadIslaPage) },
           { path: "/personal", element: pageView(loadPersonal) },
           { path: "/personal/house", element: pageView(loadPersonalHousePage) },
           { path: "/personal/day", element: pageView(loadPersonalDayPage) },

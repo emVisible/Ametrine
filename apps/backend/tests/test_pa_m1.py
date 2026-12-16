@@ -1,0 +1,774 @@
+"""PA M1: TaskSpec/TaskReport/TaskState/Attention、Build 适配、Isla 入口、记忆边界、插件工具端点。"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import select, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from starlette.requests import Request
+
+from src.build import gateway
+from src.build.service import BuildService
+from src.config import postgre_addr
+from src.models import (
+    Artifact,
+    Base,
+    BuildEvent,
+    BuildInteraction,
+    BuildRun,
+    BuildSession,
+    BuildWorkspace,
+    Collection,
+    Database,
+    Document,
+    DocumentChunk,
+    PaAttention,
+    PaEvidence,
+    PaNotification,
+    PaTask,
+    PaTaskEvent,
+    PaTaskInput,
+    PaTaskReport,
+    PersonalLedger,
+    PluginAudit,
+    Role,
+    Tenant,
+    User,
+    UserDatabasePermission,
+)
+from src.pa import bridge as pa_bridge
+from src.pa.controller import _agent_task
+from src.pa.dto import AttentionRespondIn, ContextReadIn, EvidenceIn, IslaMemoryIn, IslaProposeIn, TaskControlIn, TaskReportIn, TaskSpecIn
+from src.pa.service import PaTaskService
+
+
+async def _noop_record(**kwargs):
+    return None
+
+
+def _with_db(monkeypatch, callback):
+    from src.build import service as build_service_module
+
+    monkeypatch.setattr(build_service_module.activity, "record", _noop_record)
+    schema = f"test_pa_m1_{uuid.uuid4().hex[:8]}"
+    base = make_url(postgre_addr)
+    admin = create_async_engine(base, poolclass=None)
+    engine = create_async_engine(
+        base,
+        connect_args={"server_settings": {"search_path": f"{schema},public"}},
+    )
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def run():
+        async with admin.begin() as conn:
+            await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
+                await conn.run_sync(
+                    lambda sync_conn: Base.metadata.create_all(
+                        sync_conn, checkfirst=False
+                    )
+                )
+            return await callback(factory)
+        finally:
+            await engine.dispose()
+            async with admin.begin() as conn:
+                await conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+            await admin.dispose()
+
+    return asyncio.run(run())
+
+
+class _Ctx:
+    def __init__(self, factory):
+        self.session = factory()
+
+    async def __aenter__(self):
+        return await self.session.__aenter__()
+
+    async def __aexit__(self, *args):
+        return await self.session.__aexit__(*args)
+
+
+class FakeSupervisor:
+    def __init__(self):
+        self.started: list[dict] = []
+        self.continued: list[str] = []
+        self.cancelled: list[str] = []
+        self.responded: list[tuple[str, str, dict]] = []
+
+    async def start_turn(self, user, session_id, prompt, attachments=None, *, mode="queue", **kwargs):
+        self.started.append(
+            {
+                "session_id": session_id,
+                "prompt": prompt,
+                "mode": mode,
+                "context_refs": kwargs.get("context_refs"),
+                "context_text": kwargs.get("context_text", ""),
+            }
+        )
+        return {"run_id": str(uuid.uuid4()), "session_id": session_id}
+
+    async def continue_session(self, user, session_id):
+        self.continued.append(session_id)
+        return {"run_id": str(uuid.uuid4()), "session_id": session_id}
+
+    async def cancel_session(self, user, session_id):
+        self.cancelled.append(session_id)
+        return {"ok": True, "cancelled": True}
+
+    async def respond_interaction(self, user, session_id, interaction_id, response):
+        self.responded.append((session_id, interaction_id, response))
+        return {"ok": True, "response": response}
+
+
+async def _seed(factory, tmp_path: Path, *, with_kb: bool = True):
+    async with factory() as db:
+        db.add(Role(id=1, name="user"))
+        await db.flush()
+        user = User(
+            name=f"pa-{uuid.uuid4().hex[:6]}",
+            password="x",
+            role_id=1,
+            is_active=True,
+            token_version=0,
+        )
+        db.add(user)
+        await db.flush()
+        workspace = BuildWorkspace(
+            user_id=user.id,
+            name="PA Repo",
+            path=str(tmp_path),
+            root_path=str(tmp_path),
+            slug=f"pa-{uuid.uuid4().hex[:6]}",
+            capabilities={},
+            meta={"managed": True},
+        )
+        db.add(workspace)
+        await db.flush()
+        kb_doc = None
+        kb_db = None
+        kb_col = None
+        if with_kb:
+            kb_db = Database(name=f"pa-kb-{uuid.uuid4().hex[:6]}", description="PA KB")
+            db.add(kb_db)
+            await db.flush()
+            kb_col = Collection(name=f"pa-col-{uuid.uuid4().hex[:6]}", database_id=kb_db.id)
+            db.add(kb_col)
+            await db.flush()
+            kb_doc = Document(
+                id=uuid.uuid4(),
+                title="pa-guide.md",
+                uploader=user.name,
+                collection_id=kb_col.id,
+                meta={"sha256": "kbhash"},
+            )
+            db.add(kb_doc)
+            await db.flush()
+            db.add(
+                DocumentChunk(
+                    doc_id=kb_doc.id,
+                    content="PA explicit context snippet for task",
+                    enabled=True,
+                )
+            )
+            db.add(
+                UserDatabasePermission(
+                    user_id=user.id,
+                    database_id=kb_db.id,
+                    can_read=True,
+                    can_write=False,
+                    can_manage=False,
+                )
+            )
+        await db.commit()
+        await db.refresh(user)
+        await db.refresh(workspace)
+        if kb_doc is not None:
+            await db.refresh(kb_doc)
+            await db.refresh(kb_db)
+            await db.refresh(kb_col)
+        return SimpleNamespace(
+            user=user,
+            workspace=workspace,
+            kb_doc=kb_doc,
+            kb_db=kb_db,
+            kb_col=kb_col,
+        )
+
+
+def test_pa_task_create_context_control_report_and_auto_report(monkeypatch, tmp_path):
+    # 个人账本里放一个标记，确认 Build 默认不会收到个人 brief/账本。
+    async def run(factory):
+        seed = await _seed(factory, tmp_path)
+        async with factory() as db:
+            tenant = Tenant(name=f"pa-personal-{uuid.uuid4().hex[:6]}", mode="personal")
+            db.add(tenant)
+            await db.flush()
+            now = datetime.now(timezone.utc)
+            db.add(
+                PersonalLedger(
+                    tenant_id=tenant.id,
+                    seq=1,
+                    id=f"ev-{uuid.uuid4().hex[:12]}",
+                    prev="0" * 64,
+                    hash="h" * 64,
+                    occurred_at=now,
+                    recorded_at=now,
+                    actor="owner",
+                    source="live",
+                    kind="ask",
+                    text="PERSONAL_BRIEF_SECRET_SHOULD_NOT_APPEAR",
+                    valid_from=now,
+                    payload={"id": "ev-x", "text": "PERSONAL_BRIEF_SECRET_SHOULD_NOT_APPEAR"},
+                )
+            )
+            user = await db.get(User, seed.user.id)
+            user.tenant_id = tenant.id
+            await db.commit()
+            await db.refresh(user)
+
+            service = PaTaskService(db)
+            sup = FakeSupervisor()
+            loaded_doc = await db.get(Document, seed.kb_doc.id)
+            spec = TaskSpecIn(
+                title="Fix M1",
+                goal="Implement PA task flow",
+                acceptance=["Tests pass", "Report ready"],
+                project_ref={"project_id": str(seed.workspace.id), "workspace_mode": "existing"},
+                context_refs=[
+                    {"type": "kb_document", "document_id": str(loaded_doc.id)},
+                ],
+                origin={"isla_chat_id": "chat-1", "message_id": "m-1"},
+            )
+            task = await service._create_task(user, spec, start=True, supervisor=sup)
+            detail = await service.get_task(user, str(task.id))
+            assert detail["stage"] == "working"
+            assert detail["build_session_id"]
+            assert "Fix M1" == detail["title"]
+            assert detail["acceptance"] == ["Tests pass", "Report ready"]
+            assert detail["context_refs"][0]["type"] == "kb_document"
+            assert detail["context_refs"][0]["source_hash"]
+            assert detail["context_refs"][0]["resolved_at"]
+            assert detail["allowed_actions"] == ["steer", "stop"]
+
+            # 任务适配：同一 BuildSession，带 task_id；模型提示含目标/验收与显式 ContextRef，不含个人账本
+            assert len(sup.started) == 1
+            call = sup.started[0]
+            assert call["session_id"] == detail["build_session_id"]
+            assert "Implement PA task flow" in call["prompt"]
+            assert "Tests pass" in call["prompt"]
+            assert "PA explicit context snippet" in call["context_text"]
+            assert "PERSONAL_BRIEF_SECRET_SHOULD_NOT_APPEAR" not in call["prompt"]
+            assert "PERSONAL_BRIEF_SECRET_SHOULD_NOT_APPEAR" not in call["context_text"]
+            assert call["context_refs"][0]["document_id"] == str(loaded_doc.id)
+
+            session_row = await db.get(BuildSession, uuid.UUID(detail["build_session_id"]))
+            assert session_row.task_id == task.id
+            assert BuildService.serialize_session(session_row)["task_id"] == str(task.id)
+            inputs = (
+                await db.execute(
+                    select(PaTaskInput).where(PaTaskInput.task_id == task.id)
+                )
+            ).scalars().all()
+            assert len(inputs) == 1 and inputs[0].status == "delivered"
+            events = (
+                await db.execute(
+                    select(PaTaskEvent)
+                    .where(PaTaskEvent.task_id == task.id)
+                    .order_by(PaTaskEvent.seq)
+                )
+            ).scalars().all()
+            assert "task/created" in [e.type for e in events]
+            assert "task/run_started" in [e.type for e in events]
+            assert any(
+                e.type == "task/created" and e.payload["context_refs"][0]["source_hash"]
+                for e in events
+            )
+
+            # 报告：progress -> working；ready -> review_ready；通知幂等
+            progress = await service.submit_report(
+                task, TaskReportIn(state="progress", summary="halfway"), source="worker"
+            )
+            assert progress["state"] == "progress"
+            assert (await service.get_task(user, str(task.id)))["stage"] == "working"
+            ready = await service.submit_report(
+                task,
+                TaskReportIn(
+                    state="ready",
+                    summary="all done",
+                    evidence={"tests": ["pytest -q"], "artifacts": ["out/report.md"]},
+                ),
+                source="worker",
+            )
+            assert ready["state"] == "ready"
+            detail = await service.get_task(user, str(task.id))
+            assert detail["stage"] == "review_ready"
+            assert detail["allowed_actions"] == ["continue", "done", "stop"]
+            assert detail["latest_report"]["summary"] == "all done"
+            assert detail["reports"][0]["state"] == "ready"
+
+            # 非法转换拒绝
+            with pytest.raises(HTTPException) as illegal:
+                await service.control_task(
+                    user, str(task.id), TaskControlIn(action="steer", text="x"), supervisor=sup
+                )
+            assert illegal.value.status_code == 409
+
+            # done 终止任务
+            done = await service.control_task(
+                user, str(task.id), TaskControlIn(action="done"), supervisor=sup
+            )
+            assert done["stage"] == "done" and done["allowed_actions"] == []
+            with pytest.raises(HTTPException) as terminal:
+                await service.control_task(
+                    user, str(task.id), TaskControlIn(action="stop"), supervisor=sup
+                )
+            assert terminal.value.status_code == 409
+
+            # waiting 报告自动建 attention；stop 取消任务与 pending 注意力/通知
+            task2 = await service._create_task(
+                user,
+                TaskSpecIn(title="Waiting task", goal="Wait for human", project_ref={"project_id": str(seed.workspace.id)}),
+                start=True,
+                supervisor=sup,
+            )
+            report_waiting = await service.submit_report(
+                task2,
+                TaskReportIn(state="waiting", summary="need confirm", next_action="confirm plan"),
+                source="worker",
+            )
+            assert report_waiting["attention_id"]
+            detail2 = await service.get_task(user, str(task2.id))
+            assert detail2["stage"] == "needs_you"
+            assert detail2["stage_detail"] == "review"
+            assert detail2["pending_attention"]["status"] == "pending"
+            attention_id = detail2["pending_attention"]["id"]
+            notifications = await service.list_notifications(user)
+            attention_notifs = [
+                item for item in notifications["items"] if item["attention_id"] == attention_id
+            ]
+            assert len(attention_notifs) == 1
+            stopped = await service.control_task(
+                user, str(task2.id), TaskControlIn(action="stop"), supervisor=sup
+            )
+            assert stopped["stage"] == "cancelled"
+            assert str(session_row.id) in sup.cancelled or len(sup.cancelled) >= 1
+            att_row = await db.get(PaAttention, uuid.UUID(attention_id))
+            assert att_row.status == "cancelled"
+            nrow = await db.get(PaNotification, uuid.UUID(attention_notifs[0]["id"]))
+            assert nrow.status == "withdrawn"
+
+            # failed 报告 -> failed -> retry 重新发送初始提示
+            task3 = await service._create_task(
+                user,
+                TaskSpecIn(title="Retry task", goal="Retry goal", project_ref={"project_id": str(seed.workspace.id)}),
+                start=True,
+                supervisor=sup,
+            )
+            before = len(sup.started)
+            await service.submit_report(
+                task3, TaskReportIn(state="failed", summary="boom"), source="worker"
+            )
+            detail3 = await service.get_task(user, str(task3.id))
+            assert detail3["stage"] == "failed"
+            assert detail3["allowed_actions"] == ["retry", "stop"]
+            retried = await service.control_task(
+                user, str(task3.id), TaskControlIn(action="retry"), supervisor=sup
+            )
+            assert retried["stage"] == "working"
+            assert len(sup.started) == before + 1
+            assert "Retry goal" in sup.started[-1]["prompt"]
+
+            # run 结束适配层自动产出结构化 ready 报告与 evidence
+            task4 = await service._create_task(
+                user,
+                TaskSpecIn(title="Auto report", goal="Auto report goal", project_ref={"project_id": str(seed.workspace.id)}),
+                start=True,
+                supervisor=sup,
+            )
+            s4 = await db.get(BuildSession, uuid.UUID((await service.get_task(user, str(task4.id)))["build_session_id"]))
+            run4 = BuildRun(session_id=s4.id, task_id=task4.id, status="running")
+            db.add(run4)
+            s4.status = "idle"
+            s4.meta = {**(s4.meta or {}), "last_assistant": "auto report summary"}
+            await db.commit()
+            await db.refresh(run4)
+            auto = await service.record_run_finished(
+                s4.id, run4.id, status="done"
+            )
+            assert auto is not None and auto["state"] == "ready" and auto["source"] == "adapter"
+            assert auto["summary"] == "auto report summary"
+            detail4 = await service.get_task(user, str(task4.id))
+            assert detail4["stage"] == "review_ready"
+
+            # 列表过滤/搜索/时间线
+            listed = await service.list_tasks(user, stage="review_ready", q="Auto")
+            assert listed["total"] == 1 and listed["items"][0]["title"] == "Auto report"
+            timeline = await service.timeline(user, str(task4.id))
+            assert timeline["events"][0]["type"] == "task/created"
+            assert timeline["has_more"] is False
+
+            # Isla 摘要只给摘要/证据/注意力，不给全量 trace/prompt
+            summary = await service.isla_task_summary(user, str(task4.id))
+            assert summary["title"] == "Auto report"
+            assert summary["summary"] == "auto report summary"
+            assert "events" not in summary and "goal" not in summary
+            assert summary["build_session_id"] == str(s4.id)
+
+    _with_db(monkeypatch, run)
+
+
+def test_pa_context_ref_permission_denied_and_attachment_context(monkeypatch, tmp_path):
+    async def run(factory):
+        seed = await _seed(factory, tmp_path)
+
+        async with factory() as db:
+            user = await db.get(User, seed.user.id)
+            # 另一个无权限用户创建任务引用该 KB 文档 -> 403
+            other = User(
+                name=f"pa-other-{uuid.uuid4().hex[:6]}",
+                password="x",
+                role_id=1,
+                is_active=True,
+                token_version=0,
+            )
+            db.add(other)
+            await db.flush()
+            other_ws = BuildWorkspace(
+                user_id=other.id,
+                name="Other Repo",
+                path=str(tmp_path / "other"),
+                root_path=str(tmp_path / "other"),
+                slug=f"pa-other-{uuid.uuid4().hex[:6]}",
+                capabilities={},
+                meta={"managed": True},
+            )
+            (tmp_path / "other").mkdir(parents=True, exist_ok=True)
+            db.add(other_ws)
+            await db.commit()
+            await db.refresh(other)
+            await db.refresh(other_ws)
+            service = PaTaskService(db)
+            with pytest.raises(HTTPException) as denied:
+                await service._create_task(
+                    other,
+                    TaskSpecIn(
+                        title="Denied",
+                        goal="Read other kb",
+                        project_ref={"project_id": str(other_ws.id)},
+                        context_refs=[{"type": "kb_document", "document_id": str(seed.kb_doc.id)}],
+                    ),
+                    start=False,
+                )
+            assert denied.value.status_code == 403
+            # 权限拒绝时不能留下任务行
+            count = (
+                await db.execute(
+                    select(PaTask).where(PaTask.title == "Denied")
+                )
+            ).scalars().all()
+            assert count == []
+
+            # 合法授权任务保存 context_refs + context_text，可走 context_read 分页
+            task = await service._create_task(
+                user,
+                TaskSpecIn(
+                    title="Read KB",
+                    goal="Use explicit doc",
+                    project_ref={"project_id": str(seed.workspace.id)},
+                    context_refs=[
+                        {"type": "kb_document", "document_id": str(seed.kb_doc.id)}
+                    ],
+                ),
+                start=False,
+            )
+            loaded = await db.get(PaTask, task.id)
+            assert loaded.context_refs[0]["type"] == "kb_document"
+            page = await service.context_read(loaded, ContextReadIn(offset=0, limit=20))
+            assert page["total"] > 20 and page["has_more"] is True
+            assert "PA explicit context snippet" in page["text"] + (
+                await service.context_read(loaded, ContextReadIn(offset=20, limit=4000))
+            )["text"]
+            assert page["refs"][0]["source_hash"]
+
+    _with_db(monkeypatch, run)
+
+
+def test_pa_attention_bridge_approval_question_timeout_and_isla_respond(monkeypatch, tmp_path):
+    async def run(factory):
+        seed = await _seed(factory, tmp_path, with_kb=False)
+        monkeypatch.setattr(pa_bridge, "async_session", lambda: _Ctx(factory))
+        async with factory() as db:
+            user = await db.get(User, seed.user.id)
+            service = PaTaskService(db)
+            sup = FakeSupervisor()
+            task = await service._create_task(
+                user,
+                TaskSpecIn(title="Needs approval", goal="Run risky tool", project_ref={"project_id": str(seed.workspace.id)}),
+                start=True,
+                supervisor=sup,
+            )
+            detail = await service.get_task(user, str(task.id))
+            sid = uuid.UUID(detail["build_session_id"])
+            build = BuildService(db)
+
+            approval = await build.create_interaction(
+                sid,
+                None,
+                kind="approval",
+                request_id="req-approval-1",
+                payload={
+                    "toolName": "bash",
+                    "callId": "call-1",
+                    "details": {
+                        "name": "bash",
+                        "arguments": {"command": "rm -rf build"},
+                        "summary": "rm -rf build",
+                    },
+                },
+            )
+            await pa_bridge.on_interaction_created(sid, approval)
+            await pa_bridge.on_interaction_created(sid, approval)  # 幂等
+            att_list = await service.list_attention(user, status="pending")
+            assert att_list["total"] == 1
+            attention = att_list["items"][0]
+            assert attention["kind"] == "approval"
+            assert "rm -rf build" in attention["human_action"]
+            assert attention["details"]["details"]["arguments"]["command"] == "rm -rf build"
+            assert attention["reply_to"] == str(approval.id)
+            assert attention["task_title"] == "Needs approval"
+            notifications = await service.list_notifications(user, status="pending")
+            assert sum(1 for n in notifications["items"] if n["attention_id"] == attention["id"]) == 1
+            detail = await service.get_task(user, str(task.id))
+            assert detail["stage"] == "needs_you"
+            assert detail["stage_detail"] == "approval"
+            assert detail["allowed_actions"] == ["answer", "stop"]
+
+            answered = await service.respond_attention(
+                user,
+                attention["id"],
+                AttentionRespondIn(outcome="allowed-once"),
+                supervisor=sup,
+            )
+            assert answered["status"] == "answered"
+            assert answered["response"] == {"outcome": "allowed-once"}
+            assert sup.responded[-1][0] == str(sid)
+            assert sup.responded[-1][1] == str(approval.id)
+            assert sup.responded[-1][2] == {"outcome": "allowed-once"}
+            notes_after = await service.list_notifications(user)
+            note = next(n for n in notes_after["items"] if n["attention_id"] == attention["id"])
+            assert note["status"] == "withdrawn"
+            # 再次回答 -> 409
+            with pytest.raises(HTTPException) as again:
+                await service.respond_attention(
+                    user, attention["id"], AttentionRespondIn(outcome="rejected"), supervisor=sup
+                )
+            assert again.value.status_code == 409
+
+            # 提问：结构化选项 + 自定义回答映射回 Build answers
+            question = await build.create_interaction(
+                sid,
+                None,
+                kind="question",
+                request_id="req-q-1",
+                payload={
+                    "questions": [
+                        {
+                            "id": "q1",
+                            "header": "Scope",
+                            "question": "Which branch?",
+                            "options": [{"label": "main"}, {"label": "dev"}],
+                        }
+                    ]
+                },
+            )
+            await pa_bridge.on_interaction_created(sid, question)
+            q_att = next(
+                item
+                for item in (await service.list_attention(user, status="pending"))["items"]
+                if item["reply_to"] == str(question.id)
+            )
+            assert q_att["kind"] == "question"
+            assert q_att["human_action"] == "Which branch?"
+            assert q_att["options"] == [{"label": "main"}, {"label": "dev"}]
+            await service.respond_attention(
+                user, q_att["id"], AttentionRespondIn(answer="feature-x"), supervisor=sup
+            )
+            assert sup.responded[-1][2] == {
+                "answers": [{"id": "q1", "selected": [], "custom": "feature-x"}]
+            }
+
+            # 超时 hook -> expired + 通知撤回
+            q2 = await build.create_interaction(
+                sid,
+                None,
+                kind="question",
+                request_id="req-q-timeout",
+                payload={"questions": [{"id": "q2", "question": "Continue?"}]},
+            )
+            await pa_bridge.on_interaction_created(sid, q2)
+            att2 = next(
+                item
+                for item in (await service.list_attention(user, status="pending"))["items"]
+                if item["reply_to"] == str(q2.id)
+            )
+            await pa_bridge.on_interaction_closed(sid, q2.id, status="timed_out")
+            row2 = await db.get(PaAttention, uuid.UUID(att2["id"]))
+            await db.refresh(row2)
+            assert row2.status == "expired"
+            n2 = next(
+                n for n in (await service.list_notifications(user))["items"] if n["attention_id"] == att2["id"]
+            )
+            assert n2["status"] == "withdrawn"
+
+            # Build UI 回答 hook 也写回同一注意力
+            q3 = await build.create_interaction(
+                sid,
+                None,
+                kind="approval",
+                request_id="req-build-ui",
+                payload={"toolName": "bash", "details": {"summary": "x"}},
+            )
+            await pa_bridge.on_interaction_created(sid, q3)
+            att3 = next(
+                item
+                for item in (await service.list_attention(user, status="pending"))["items"]
+                if item["reply_to"] == str(q3.id)
+            )
+            await pa_bridge.on_interaction_answered(sid, q3, {"outcome": "rejected"})
+            row3 = await db.get(PaAttention, uuid.UUID(att3["id"]))
+            await db.refresh(row3)
+            assert row3.status == "answered" and row3.response == {"outcome": "rejected"}
+
+            # 证据追加
+            evidence = await service.add_evidence(
+                task,
+                EvidenceIn(kind="test", ref="pytest -q", hash="a" * 64, summary="passed"),
+            )
+            assert evidence["kind"] == "test" and evidence["hash"] == "a" * 64
+            evs = (
+                await db.execute(
+                    select(PaEvidence).where(PaEvidence.task_id == task.id)
+                )
+            ).scalars().all()
+            assert len(evs) == 1
+
+    _with_db(monkeypatch, run)
+
+
+def test_pa_isla_memory_gate_and_agent_tool_auth(monkeypatch, tmp_path):
+    async def run(factory):
+        seed = await _seed(factory, tmp_path, with_kb=False)
+        async with factory() as db:
+            user = await db.get(User, seed.user.id)
+            # personal tenant/ledger for Isla memory gate
+            tenant = Tenant(name=f"pa-mem-{uuid.uuid4().hex[:6]}", mode="personal")
+            db.add(tenant)
+            await db.flush()
+            user.tenant_id = tenant.id
+            await db.commit()
+            await db.refresh(user)
+
+            service = PaTaskService(db)
+            proposed = await service.isla_propose_task(
+                user,
+                IslaProposeIn(message="修复登录问题\n需要跑测试", project_id=str(seed.workspace.id)),
+            )
+            assert proposed["spec"]["title"] == "修复登录问题"
+            assert proposed["spec"]["goal"].startswith("修复登录问题")
+            assert proposed["project"]["id"] == str(seed.workspace.id)
+
+            sup = FakeSupervisor()
+            task = await service._create_task(
+                user, TaskSpecIn.model_validate(proposed["spec"]), start=True, supervisor=sup
+            )
+            detail = await service.get_task(user, str(task.id))
+            assert detail["stage"] == "working"
+            assert detail["build_session_id"]
+            assert "PERSONAL" not in sup.started[-1]["prompt"]
+            assert sup.started[-1].get("context_text", "") == ""
+
+            # 记忆门：未确认拒绝；确认后只写 personal ledger 并留审计
+            with pytest.raises(HTTPException) as no_confirm:
+                await service.isla_memory_write(
+                    user, IslaMemoryIn(text="记住我喜欢 pytest", confirm=False)
+                )
+            assert no_confirm.value.status_code == 422
+            written = await service.isla_memory_write(
+                user, IslaMemoryIn(text="记住我喜欢 pytest", why="user said keep", confirm=True)
+            )
+            assert written["ok"] is True
+            assert written["event"]["source"] == "isla"
+            assert written["event"]["text"] == "记住我喜欢 pytest"
+            ledger = (
+                await db.execute(
+                    select(PersonalLedger).where(PersonalLedger.tenant_id == tenant.id)
+                )
+            ).scalars().all()
+            assert len(ledger) == 1
+            audits = (
+                await db.execute(
+                    select(PluginAudit).where(PluginAudit.profile == "pa-isla")
+                )
+            ).scalars().all()
+            assert len(audits) == 1 and audits[0].action == "memory_write"
+
+            # agent token 鉴权：grant 绑定 BuildSession -> task；无效 token 拒绝
+            sid = uuid.UUID(detail["build_session_id"])
+            grant = gateway.issue_grant(user_id=user.id, tenant_id=user.tenant_id, session_id=str(sid))
+
+            def _req(token: str) -> Request:
+                headers = [(b"authorization", f"Bearer {token}".encode())]
+                return Request({"type": "http", "headers": headers})
+
+            _g, _u, session, resolved = await _agent_task(_req(grant.token), db)
+            assert session.id == sid and resolved.id == task.id
+            with pytest.raises(HTTPException) as bad_token:
+                await _agent_task(_req("not-a-token"), db)
+            assert bad_token.value.status_code == 401
+            # 非任务会话的 token -> 404
+            plain = await BuildService(db).create_session(
+                user, title="plain", kind="build", workspace_id=str(seed.workspace.id)
+            )
+            plain_grant = gateway.issue_grant(
+                user_id=user.id, tenant_id=user.tenant_id, session_id=str(plain.id)
+            )
+            with pytest.raises(HTTPException) as not_task:
+                await _agent_task(_req(plain_grant.token), db)
+            assert not_task.value.status_code == 404
+            gateway.revoke_grant(grant.token)
+            gateway.revoke_grant(plain_grant.token)
+
+            # agent 侧工具对应 service 操作：报告/注意力/上下文分页读/证据 均落到 task
+            loaded_task = await db.get(PaTask, task.id)
+            report = await service.submit_report(
+                loaded_task, TaskReportIn(state="waiting", summary="need answer"), source="worker"
+            )
+            assert report["state"] == "waiting"
+            att = await service.create_attention(
+                loaded_task,
+                {"kind": "question", "human_action": "继续吗？", "options": ["yes", "no"]},
+            )
+            assert att["kind"] == "question" and att["status"] == "pending"
+            ctx = await service.context_read(loaded_task, ContextReadIn())
+            assert ctx["total"] == 0 and ctx["has_more"] is False
+            ev = await service.add_evidence(loaded_task, EvidenceIn(kind="note", summary="worker note"))
+            assert ev["kind"] == "note"
+            await service.withdraw_notification(user, (await service.list_notifications(user))["items"][0]["id"])
+            assert any(
+                item["status"] == "withdrawn"
+                for item in (await service.list_notifications(user))["items"]
+            )
+
+    _with_db(monkeypatch, run)

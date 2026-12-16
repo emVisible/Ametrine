@@ -1,0 +1,154 @@
+import { describe, expect, it } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { PaAttention, PaTask, PaTaskSpec } from "../../api/pa";
+import { I18nCtx } from "../../i18n/context";
+import { translate } from "../../i18n";
+import { TaskSpecCard } from "./TaskSpecCard";
+import { TaskCard } from "./TaskCard";
+import { AttentionCard } from "./AttentionCard";
+
+function wrap(node: React.ReactNode) {
+  return renderToStaticMarkup(
+    <I18nCtx.Provider
+      value={{
+        lang: "zh-CN",
+        setLang: () => {},
+        t: (path, vars) => translate("zh-CN", path, vars),
+      }}
+    >
+      {node}
+    </I18nCtx.Provider>,
+  );
+}
+
+const spec: PaTaskSpec = {
+  title: "修复登录问题",
+  goal: "修复登录失败并补测试",
+  acceptance: ["测试通过", "报告完成"],
+  origin: {},
+  project_ref: { project_id: "p1", project_name: "Ametrine" },
+  context_refs: [{ type: "kb_document", document_id: "d1", label: "guide.md" }],
+  capability_profile: "full",
+  model_binding: "build",
+  budget: {},
+  approval_policy: "standard",
+};
+
+const task: PaTask = {
+  id: "t1",
+  title: "修复登录问题",
+  goal: "修复登录失败并补测试",
+  acceptance: ["测试通过"],
+  origin: {},
+  project_ref: { project_id: "p1" },
+  context_refs: [],
+  capability_profile: "full",
+  model_binding: "build",
+  budget: {},
+  approval_policy: "standard",
+  proactive: null,
+  stage: "review_ready",
+  stage_detail: "",
+  allowed_actions: ["continue", "done", "stop"],
+  build_session_id: "s1",
+  build_session_status: "idle",
+  latest_report: {
+    id: "r1",
+    task_id: "t1",
+    run_id: "run1",
+    state: "ready",
+    summary: "修复完成，测试全过",
+    evidence: { tests: ["pytest"] },
+    attention_id: null,
+    usage: {},
+    next_action: null,
+    source: "worker",
+    created_at: "2026-12-16T00:00:00Z",
+  },
+  pending_attention: null,
+  created_at: "2026-12-16T00:00:00Z",
+  updated_at: "2026-12-16T00:00:00Z",
+  ended_at: null,
+  meta: {},
+};
+
+const approval: PaAttention = {
+  id: "a1",
+  task_id: "t1",
+  user_id: 1,
+  kind: "approval",
+  human_action: "批准执行 bash：rm -rf build",
+  details: {
+    toolName: "bash",
+    details: { name: "bash", arguments: { command: "rm -rf build" }, summary: "rm -rf build" },
+  },
+  options: [],
+  status: "pending",
+  reply_to: "interaction-1",
+  response: null,
+  expires_at: null,
+  created_at: "2026-12-16T00:00:00Z",
+  answered_at: null,
+  task_title: "修复登录问题",
+};
+
+describe("PA cards", () => {
+  it("TaskSpecCard shows spec details and confirm controls", () => {
+    const html = wrap(
+      <TaskSpecCard
+        spec={spec}
+        projects={[{ id: "p1", name: "Ametrine", root_path: "/tmp/ametrine" }]}
+        onConfirm={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+    expect(html).toContain("确认 TaskSpec");
+    expect(html).toContain("修复登录问题");
+    expect(html).toContain("修复登录失败并补测试");
+    expect(html).toContain("测试通过");
+    expect(html).toContain("@guide.md");
+    expect(html).toContain("Ametrine");
+    expect(html).toContain("确认并派发");
+    expect(html).toContain("取消");
+  });
+
+  it("TaskCard shows stage, report, session link and allowed controls", () => {
+    const html = wrap(<TaskCard task={task} onControl={() => {}} />);
+    expect(html).toContain("修复登录问题");
+    expect(html).toContain("待审阅");
+    expect(html).toContain("修复完成，测试全过");
+    expect(html).toContain("/build/s1");
+    expect(html).toContain("继续");
+    expect(html).toContain("完成");
+    expect(html).toContain("停止");
+  });
+
+  it("AttentionCard renders approval details and allow/reject actions", () => {
+    const html = wrap(<AttentionCard attention={approval} onRespond={() => {}} />);
+    expect(html).toContain("审批");
+    expect(html).toContain("批准执行 bash：rm -rf build");
+    expect(html).toContain("允许一次");
+    expect(html).toContain("拒绝");
+    expect(html).toContain("修复登录问题");
+  });
+
+  it("AttentionCard renders question options and custom answer input", () => {
+    const html = wrap(
+      <AttentionCard
+        attention={{
+          ...approval,
+          kind: "question",
+          human_action: "用哪个分支？",
+          details: { questions: [{ id: "q1", question: "用哪个分支？" }] },
+          options: [{ label: "main" }, { label: "dev" }],
+        }}
+        onRespond={() => {}}
+      />,
+    );
+    expect(html).toContain("提问");
+    expect(html).toContain("用哪个分支？");
+    expect(html).toContain("main");
+    expect(html).toContain("dev");
+    expect(html).toContain("回答");
+  });
+});

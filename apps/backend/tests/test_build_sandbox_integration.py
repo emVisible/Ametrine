@@ -569,6 +569,10 @@ def test_real_wrapped_dsh_loads_fixture_skill_and_agents(monkeypatch, tmp_path):
         assert "ametrine_kb_list" in request_text, request_text[:1500]
         assert "ametrine_kb_search" in request_text, request_text[:1500]
         assert "ametrine_kb_import" in request_text, request_text[:1500]
+        assert "pa_task_report" in request_text, request_text[:1500]
+        assert "pa_task_attention" in request_text, request_text[:1500]
+        assert "pa_context_read" in request_text, request_text[:1500]
+        assert "pa_evidence_add" in request_text, request_text[:1500]
         client.shutdown()
     finally:
         if proc is not None and proc.poll() is None:

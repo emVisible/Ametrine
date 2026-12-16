@@ -12,6 +12,7 @@ function under(path: string, prefix: string) {
 
 const TITLES: { match: (path: string) => boolean; key: MsgKey }[] = [
   { match: (p) => under(p, "/dashboard"), key: "page.dashboard" },
+  { match: (p) => under(p, "/isla"), key: "page.isla" },
   { match: (p) => under(p, "/personal/house"), key: "page.house" },
   { match: (p) => under(p, "/personal/day"), key: "page.day" },
   { match: (p) => under(p, "/personal/archive"), key: "page.archive" },

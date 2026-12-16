@@ -11,6 +11,7 @@
     "./control": "./control.js",
     "./jobs": "./jobs.js",
     "./kb": "./kb.js",
+    "./pa-task": "./pa-task.js",
     "./stream": "./stream.js"
   },
   "engines": {

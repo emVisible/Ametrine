@@ -12,6 +12,7 @@ import { lazy, type ComponentType } from "react";
  */
 export const loadDashboard = () => import("./pages/Dashboard");
 export const loadPersonal = () => import("./pages/Personal");
+export const loadIslaPage = () => import("./pages/Isla");
 export const loadProfile = () => import("./pages/Profile");
 export const loadSettings = () => import("./pages/Settings");
 export const loadBuildPage = () => import("./pages/Build");
@@ -32,6 +33,7 @@ export type PageLoader = () => Promise<{ default: ComponentType }>;
 export const pageLoaders: PageLoader[] = [
   loadDashboard,
   loadPersonal,
+  loadIslaPage,
   loadProfile,
   loadSettings,
   loadBuildPage,
