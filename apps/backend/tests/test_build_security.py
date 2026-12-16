@@ -24,7 +24,8 @@ from src.build.dsh import (EngineSupervisor, build_approval_payload,
 from src.build.gateway import GatewayGrant
 from src.build.preset_guard import guarded_preset_block
 from src.build.service import (BuildService, _scan_workspace,
-                               enforce_active_run_limit, max_active_runs)
+                               enforce_active_run_limit, enforce_session_limit,
+                               max_active_runs, max_sessions)
 from src.user import quota as quota_module
 
 
@@ -132,23 +133,47 @@ def test_log_redaction_masks_db_password_and_secret_key():
 
     text = redact_text(
         "postgresql+asyncpg://user:preview@localhost:5432/ametrine "
-        "SECRET_KEY=abcdef123 redis://:redispw@127.0.0.1:6379/0"
+        "SECRET_KEY=abcdef123 redis://:redispw@127.0.0.1:6379/0 "
+        "DB_PASSWORD=dbpw XINFERENCE_ADMIN_PASSWORD=xipw "
+        "PROVIDER_KEY_ENCRYPTION_KEY=enc-key"
     )
     assert "preview" not in text
     assert "abcdef123" not in text
     assert "redispw" not in text
-    assert text.count("****") >= 3
+    assert "dbpw" not in text
+    assert "xipw" not in text
+    assert "enc-key" not in text
+    assert text.count("****") >= 6
+
+
+def test_log_record_factory_redacts_handlers_added_after_import():
+    import io
+    import logging as logging_mod
+
+    from src.middleware.logger import config_logger
+
+    stream = io.StringIO()
+    handler = logging_mod.StreamHandler(stream)
+    handler.setFormatter(logging_mod.Formatter("%(message)s"))
+    config_logger.addHandler(handler)
+    try:
+        config_logger.error("XINFERENCE_ADMIN_PASSWORD=leaked-value")
+    finally:
+        config_logger.removeHandler(handler)
+    output = stream.getvalue()
+    assert "leaked-value" not in output
+    assert "****" in output
 
 
 def test_env_and_log_are_owner_only():
+    """验证启动副作用：import 时就该是 0600，而不是测试自己再 chmod 一次。"""
     import stat
     from pathlib import Path
 
+    # 导入 logger 即触发 _secure_file(ENV_FILE) 与 FileHandler + _secure_file(LOG_FILE)。
+    import src.middleware.logger  # noqa: F401
     from src.config import ENV_FILE, LOG_FILE
-    from src.middleware.logger import _secure_file
 
-    _secure_file(ENV_FILE)
-    _secure_file(LOG_FILE)
     for path in (ENV_FILE, LOG_FILE):
         assert stat.S_IMODE(Path(path).stat().st_mode) == 0o600
 
@@ -296,7 +321,7 @@ def test_plugin_install_audit_records_confirm(monkeypatch):
     assert captured["detail"]["confirm_build_scripts"] is False
 
 
-def test_period_usage_sql_counts_build_assistant_events():
+def test_period_usage_sql_counts_build_inference_usage_only():
     captured: dict = {}
 
     class _Result:
@@ -312,14 +337,17 @@ def test_period_usage_sql_counts_build_assistant_events():
     used = asyncio.run(quota_module.period_usage(_Db(), 7, "day"))
     assert used == 42
     sql = captured["sql"]
-    assert "build_event" in sql
+    # Build 用量只有 inference_usage 这一个来源：直连 token 与 dsh turn 同路径。
+    assert "inference_usage" in sql
     assert "build_session" in sql
-    assert "assistant/message" in sql
-    assert "json" not in sql.lower() or "#>>" in sql
+    assert "input_tokens" in sql and "output_tokens" in sql
+    # 不能同时统计 build_event.assistant/message，否则同一事实被计两次。
+    assert "build_event" not in sql
     assert captured["params"]["user_id"] == 7
     assert captured["params"]["part"] == "day"
     # 不限时间窗口也必须统计 Build
-    assert "build_event" in quota_module._USAGE_ALL_SQL.text
+    assert "inference_usage" in quota_module._USAGE_ALL_SQL.text
+    assert "build_event" not in quota_module._USAGE_ALL_SQL.text
 
 
 def test_enforce_user_quota_429_and_admin_exempt(monkeypatch):
@@ -365,15 +393,19 @@ def test_build_concurrency_limit_and_admin_exemption(monkeypatch):
         enforce_active_run_limit(user, 1)
 
 
-def test_build_message_route_quota_and_concurrency_gates(monkeypatch):
+def test_build_message_route_quota_gate(monkeypatch):
+    started: list[str] = []
+
     class _Service:
         relation_db = None
 
         async def get_session(self, user, session_id):
             return SimpleNamespace(id=session_id)
 
-        async def count_active_runs(self, user_id):
-            return 2
+    class _Supervisor:
+        async def start_turn(self, user, session_id, text, attachments=None):
+            started.append(session_id)
+            return {"run_id": "r", "session_id": session_id}
 
     body = build_controller.PromptIn(text="hi")
 
@@ -384,22 +416,23 @@ def test_build_message_route_quota_and_concurrency_gates(monkeypatch):
     with pytest.raises(HTTPException) as exc:
         asyncio.run(
             build_controller.build_session_message(
-                "s1", body, user=_user(), service=_Service(), supervisor=None
+                "s1", body, user=_user(), service=_Service(), supervisor=_Supervisor()
             )
         )
     assert exc.value.status_code == 429
+    assert started == []
 
     async def allow_quota(db, user):
         return None
 
     monkeypatch.setattr(build_controller, "enforce_user_quota", allow_quota)
-    with pytest.raises(HTTPException) as exc:
-        asyncio.run(
-            build_controller.build_session_message(
-                "s1", body, user=_user(), service=_Service(), supervisor=None
-            )
+    result = asyncio.run(
+        build_controller.build_session_message(
+            "s1", body, user=_user(), service=_Service(), supervisor=_Supervisor()
         )
-    assert exc.value.status_code == 429
+    )
+    assert result["session_id"] == "s1"
+    assert started == ["s1"]
 
 
 def test_gateway_quota_exhausted_returns_429(monkeypatch):
@@ -477,7 +510,7 @@ def test_start_turn_reserves_session_and_cancel_cleans_up(monkeypatch, tmp_path)
                 id=sid, workspace_id="w", kind="build", meta={}
             )
 
-        async def begin_run(self, session, prompt, attachments=None):
+        async def begin_run(self, user, session, prompt, attachments=None):
             return SimpleNamespace(id=uuid.uuid4())
 
         async def finish_run(self, *args, **kwargs):
@@ -849,6 +882,47 @@ def test_seatbelt_profile_denies_home_repo_and_limits_network(tmp_path):
     assert "127.0.0.1:3000" not in profile
 
 
+def test_seatbelt_profile_allows_only_current_session_overlay_dir(tmp_path):
+    policy = _sandbox_policy(tmp_path)
+    overlay_dir = tmp_path / "overlay-session-a"
+    overlay_dir.mkdir()
+    other_overlay_dir = tmp_path / "overlay-session-b"
+    other_overlay_dir.mkdir()
+    policy_with_overlay = runtime_sandbox.SandboxPolicy(
+        user_id=policy.user_id,
+        workspace=policy.workspace,
+        dsh_home=policy.dsh_home,
+        build_home=policy.build_home,
+        tmp_dir=policy.tmp_dir,
+        runtime_dir=policy.runtime_dir,
+        bundle_dir=policy.bundle_dir,
+        repo_root=policy.repo_root,
+        gateway_url=policy.gateway_url,
+        user_home=policy.user_home,
+        global_profiles=policy.global_profiles,
+        overlay_dir=overlay_dir,
+        node_prefix=policy.node_prefix,
+    )
+    profile = runtime_sandbox.seatbelt_profile(policy_with_overlay)
+    read_line = next(line for line in profile.splitlines() if line.startswith("(allow file-read* "))
+    assert f'(subpath "{overlay_dir.resolve()}")' in read_line
+    assert str(other_overlay_dir.resolve()) not in read_line
+    # 没有 overlay_dir 时不应把整个 runtime 根放行
+    plain = runtime_sandbox.seatbelt_profile(policy)
+    assert str(lock.runtimes_root().resolve()) not in plain
+
+
+def test_linux_build_fails_closed_with_explicit_reason(monkeypatch, tmp_path):
+    monkeypatch.setattr(runtime_sandbox, "platform_kind", lambda: "linux-unsupported")
+    with pytest.raises(RuntimeError) as exc:
+        runtime_sandbox.wrap_command(["dsh"], _sandbox_policy(tmp_path))
+    assert "Linux" in str(exc.value)
+    assert "暂不支持" in str(exc.value)
+    with pytest.raises(RuntimeError) as exc2:
+        runtime_sandbox.verify_startup()
+    assert "暂不支持" in str(exc2.value)
+
+
 def test_wrap_command_fails_closed_without_platform_sandbox(monkeypatch, tmp_path):
     monkeypatch.setattr(runtime_sandbox, "platform_kind", lambda: "unavailable")
     with pytest.raises(RuntimeError) as exc:
@@ -1040,3 +1114,285 @@ def test_other_user_sessions_and_attachments_are_unreadable(tmp_path):
     assert checks[f"read:{marker_a}"]["ok"] is True
     assert checks[f"deny-read:{session_b}"]["ok"] is True
     assert checks[f"deny-read:{attachment_b}"]["ok"] is True
+
+
+def test_gateway_concurrency_gate_limits_third_route_and_admin_is_exempt(monkeypatch):
+    monkeypatch.setenv("AMETRINE_BUILD_GATEWAY_MAX_CONCURRENCY", "2")
+    monkeypatch.setenv("AMETRINE_BUILD_GATEWAY_RATE_PER_MIN", "1000")
+    gateway_module._GATE.reset()
+    regular = _user(role_id=1, user_id=11)
+    admin = _user(role_id=3, user_id=12)
+    try:
+        assert gateway_module.gateway_gate_acquire(regular) is None
+        assert gateway_module.gateway_gate_acquire(regular) is None
+        blocked = gateway_module.gateway_gate_acquire(regular)
+        assert blocked is not None and blocked.status_code == 429
+        assert b"rate_limit_error" in blocked.body
+        # 管理员不受并发闸门影响（沿用配额的管理员豁免语义）
+        assert gateway_module.gateway_gate_acquire(admin) is None
+        gateway_module.gateway_gate_release(regular)
+        assert gateway_module.gateway_gate_acquire(regular) is None
+    finally:
+        gateway_module._GATE.reset()
+
+
+def test_gateway_rate_gate_rejects_burst(monkeypatch):
+    monkeypatch.setenv("AMETRINE_BUILD_GATEWAY_MAX_CONCURRENCY", "10")
+    monkeypatch.setenv("AMETRINE_BUILD_GATEWAY_RATE_PER_MIN", "1")
+    gateway_module._GATE.reset()
+    regular = _user(role_id=1, user_id=13)
+    try:
+        assert gateway_module.gateway_gate_acquire(regular) is None
+        gateway_module.gateway_gate_release(regular)
+        blocked = gateway_module.gateway_gate_acquire(regular)
+        assert blocked is not None and blocked.status_code == 429
+        assert b"rate_limit_error" in blocked.body
+    finally:
+        gateway_module._GATE.reset()
+
+
+def test_gateway_direct_requests_grow_quota_and_finally_429(monkeypatch):
+    import time
+
+    from src.inference import usage as inference_usage
+    from src.inference.bindings import BindingSpec
+
+    ledger: list[dict] = []
+
+    async def fake_write_records(db, records):
+        ledger.extend(records)
+        return len(records)
+
+    class _Db:
+        async def get(self, model, uid):
+            return SimpleNamespace(id=7, role_id=1, is_active=True)
+
+    class _Ctx:
+        async def __aenter__(self):
+            return _Db()
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(gateway_module, "async_session", lambda: _Ctx())
+    monkeypatch.setattr(inference_usage, "write_records", fake_write_records)
+    limit = 100
+
+    async def quota_from_ledger(db, user):
+        used = sum(
+            (row.get("input_tokens") or 0) + (row.get("output_tokens") or 0)
+            for row in ledger
+            if row.get("role") == "llm"
+        )
+        if used >= limit:
+            raise HTTPException(status_code=429, detail="今日 token 用量已达上限")
+
+    monkeypatch.setattr(gateway_module, "enforce_user_quota", quota_from_ledger)
+    spec = BindingSpec(role="llm", model="bound", provider_kind="openai")
+
+    async def run():
+        with inference_usage.scope(user_id=7, conversation_id="s1"):
+            for attempt in range(10):
+                _user_row, error = await gateway_module._authorize_user(7)
+                if error is not None:
+                    assert error.status_code == 429
+                    return attempt
+                await gateway_module._usage_record(
+                    spec,
+                    {"prompt_tokens": 40, "completion_tokens": 20},
+                    time.monotonic(),
+                    payload={"messages": [{"role": "user", "content": "hi"}]},
+                    completion_text="ok",
+                )
+        return None
+
+    denied_at = asyncio.run(run())
+    # 每次 60 token；第 1、2 次成功（120 ≥ 100），第 3 次请求被 429。
+    assert denied_at == 2
+    assert len(ledger) == 2
+    assert all(row["role"] == "llm" for row in ledger)
+    assert all(row["conversation_id"] == "s1" for row in ledger)
+
+
+def test_gateway_estimates_usage_when_provider_returns_none(monkeypatch):
+    import time
+
+    from src.inference import usage as inference_usage
+    from src.inference.bindings import BindingSpec
+
+    ledger: list[dict] = []
+
+    async def fake_write_records(db, records):
+        ledger.extend(records)
+        return len(records)
+
+    class _Ctx:
+        async def __aenter__(self):
+            return object()
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(gateway_module, "async_session", lambda: _Ctx())
+    monkeypatch.setattr(inference_usage, "write_records", fake_write_records)
+    spec = BindingSpec(role="llm", model="bound", provider_kind="openai")
+
+    async def run():
+        with inference_usage.scope(user_id=7, conversation_id="s1"):
+            await gateway_module._usage_record(
+                spec,
+                None,
+                time.monotonic(),
+                payload={"messages": [{"role": "user", "content": "x" * 400}]},
+                completion_text="y" * 400,
+            )
+
+    asyncio.run(run())
+    assert len(ledger) == 1
+    row = ledger[0]
+    assert row["usage_source"] == "estimated"
+    assert row["input_tokens"] and row["input_tokens"] > 0
+    assert row["output_tokens"] and row["output_tokens"] > 0
+
+
+class _RowLockDb:
+    """模拟 Postgres 用户行锁：execute 拿锁，commit/rollback 释放。"""
+
+    def __init__(self, active_runs: int = 0) -> None:
+        self._lock = asyncio.Lock()
+        self.active_runs = active_runs
+        self.pending = None
+        self.commits = 0
+        self.rollbacks = 0
+
+    async def execute(self, stmt):
+        await self._lock.acquire()
+        return SimpleNamespace()
+
+    async def scalar(self, stmt):
+        return self.active_runs
+
+    def add(self, row):
+        self.pending = row
+
+    async def commit(self):
+        if self.pending is not None:
+            self.active_runs += 1
+            self.pending = None
+        self.commits += 1
+        if self._lock.locked():
+            self._lock.release()
+
+    async def rollback(self):
+        self.pending = None
+        self.rollbacks += 1
+        if self._lock.locked():
+            self._lock.release()
+
+    async def refresh(self, row):
+        return None
+
+
+def test_reserve_run_is_atomic_across_sessions_default_two(monkeypatch):
+    import uuid
+
+    monkeypatch.delenv("AMETRINE_BUILD_MAX_ACTIVE_RUNS", raising=False)
+    db = _RowLockDb()
+    service = BuildService(db)
+    user = _user(role_id=1, user_id=7)
+
+    async def attempt(index: int):
+        session = SimpleNamespace(id=uuid.uuid4(), status="idle", meta={})
+        try:
+            await service.reserve_run(user, session, f"p{index}")
+            return "ok"
+        except HTTPException as exc:
+            return exc.status_code
+
+    async def run():
+        return await asyncio.gather(*(attempt(i) for i in range(5)))
+
+    outcomes = asyncio.run(run())
+    assert outcomes.count("ok") == 2
+    assert outcomes.count(429) == 3
+    assert db.active_runs == 2
+
+
+def test_reserve_run_admin_is_exempt_from_active_limit(monkeypatch):
+    import uuid
+
+    monkeypatch.setenv("AMETRINE_BUILD_MAX_ACTIVE_RUNS", "1")
+    db = _RowLockDb(active_runs=5)
+    service = BuildService(db)
+    admin = _user(role_id=3, user_id=8)
+    session = SimpleNamespace(id=uuid.uuid4(), status="idle", meta={})
+
+    asyncio.run(service.reserve_run(admin, session, "admin"))
+    assert db.active_runs == 6
+
+
+def test_build_session_limit_default_and_admin_exemption(monkeypatch):
+    monkeypatch.delenv("AMETRINE_BUILD_MAX_SESSIONS", raising=False)
+    assert max_sessions() == 10
+    user = SimpleNamespace(id=7, role_id=1)
+    enforce_session_limit(user, 9)
+    with pytest.raises(HTTPException) as exc:
+        enforce_session_limit(user, 10)
+    assert exc.value.status_code == 429
+    admin = SimpleNamespace(id=8, role_id=3)
+    enforce_session_limit(admin, 99)
+
+
+def test_create_session_enforces_limit_in_transaction(monkeypatch):
+    import uuid
+
+    from src.build import service as service_module
+
+    class _Db:
+        def __init__(self, count: int) -> None:
+            self.count = count
+            self.added = []
+            self.rolled_back = 0
+
+        async def execute(self, stmt):
+            return SimpleNamespace()
+
+        async def scalar(self, stmt):
+            return self.count
+
+        def add(self, row):
+            self.added.append(row)
+
+        async def commit(self):
+            return None
+
+        async def refresh(self, row):
+            if row.id is None:
+                row.id = uuid.uuid4()
+
+        async def rollback(self):
+            self.rolled_back += 1
+
+    async def fake_ensure_workspace(self, user):
+        return SimpleNamespace(id=uuid.uuid4(), path="/tmp/does-not-matter")
+
+    async def _noop_record(**kwargs):
+        return None
+
+    monkeypatch.setattr(BuildService, "ensure_workspace", fake_ensure_workspace)
+    monkeypatch.setattr(service_module.bindings, "current", lambda role: "bound")
+    monkeypatch.setattr(service_module.activity, "record", _noop_record)
+    user = _user(role_id=1, user_id=7)
+
+    monkeypatch.setenv("AMETRINE_BUILD_MAX_SESSIONS", "2")
+    full = _Db(count=2)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(BuildService(full).create_session(user, title="x"))
+    assert exc.value.status_code == 429
+    assert full.added == []
+    assert full.rolled_back == 1
+
+    below = _Db(count=1)
+    row = asyncio.run(BuildService(below).create_session(user, title="x"))
+    assert row.title == "x"
+    assert len(below.added) == 1
