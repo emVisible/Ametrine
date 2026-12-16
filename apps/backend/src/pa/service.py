@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import difflib
 import functools
+import json
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -36,6 +37,7 @@ from src.models import (
 from src.user.auth.service import is_admin
 
 from . import worktree
+from .export import parse_export_records, redact, replay_summary
 from .dto import (
     AttentionRespondIn,
     AttentionToolIn,
@@ -500,6 +502,7 @@ class PaTaskService:
             "allowed_actions": actions,
             "build_session_id": str(task.build_session_id) if task.build_session_id else None,
             "build_session_status": session.status if session else None,
+            "prompt_revision": (task.meta or {}).get("prompt_revision"),
             "latest_report": serialize_report(latest_report) if latest_report else None,
             "pending_attention": serialize_attention(pending[0]) if pending else None,
             "created_at": _iso(task.created_at),
@@ -1235,10 +1238,34 @@ class PaTaskService:
             has_more = len(rows) > limit
             rows = list(reversed(rows[:limit]))
         task_out = await self._serialize_task(task)
+        reports = (
+            await self.db.execute(
+                select(PaTaskReport)
+                .where(PaTaskReport.task_id == task.id)
+                .order_by(PaTaskReport.created_at.asc(), PaTaskReport.id.asc())
+            )
+        ).scalars().all()
+        evidence = (
+            await self.db.execute(
+                select(PaEvidence)
+                .where(PaEvidence.task_id == task.id)
+                .order_by(PaEvidence.created_at.asc(), PaEvidence.id.asc())
+            )
+        ).scalars().all()
+        attentions = (
+            await self.db.execute(
+                select(PaAttention)
+                .where(PaAttention.task_id == task.id)
+                .order_by(PaAttention.created_at.asc(), PaAttention.id.asc())
+            )
+        ).scalars().all()
         return {
             "task": task_out,
             "events": [serialize_task_event(row) for row in rows],
             "has_more": has_more,
+            "reports": [redact(serialize_report(row)) for row in reports],
+            "evidence": [redact(serialize_evidence(row)) for row in evidence],
+            "attentions": [redact(serialize_attention(row)) for row in attentions],
         }
 
     # ── 报告 / 注意力 / 证据 ─────────────────────────────────────────
@@ -2424,6 +2451,149 @@ class PaTaskService:
             "degraded" if bad else "ok"
         )
         return {"status": overall, "items": items, "generated_at": _iso(now)}
+
+    # ── 数据中台：导出 / 回放 / 清理 ────────────────────────────────
+    async def export_task(self, user: User, task_id: str) -> str:
+        task = await self._load_task(user, task_id)
+        reports = (
+            await self.db.execute(
+                select(PaTaskReport)
+                .where(PaTaskReport.task_id == task.id)
+                .order_by(PaTaskReport.created_at.asc(), PaTaskReport.id.asc())
+            )
+        ).scalars().all()
+        evidence = (
+            await self.db.execute(
+                select(PaEvidence)
+                .where(PaEvidence.task_id == task.id)
+                .order_by(PaEvidence.created_at.asc(), PaEvidence.id.asc())
+            )
+        ).scalars().all()
+        attentions = (
+            await self.db.execute(
+                select(PaAttention)
+                .where(PaAttention.task_id == task.id)
+                .order_by(PaAttention.created_at.asc(), PaAttention.id.asc())
+            )
+        ).scalars().all()
+        lines: list[dict[str, Any]] = []
+        spec = {
+            "id": str(task.id),
+            "title": task.title,
+            "goal": task.goal,
+            "acceptance": task.acceptance or [],
+            "origin": task.origin or {},
+            "project_ref": task.project_ref or {},
+            "context_refs": [
+                {
+                    key: value
+                    for key, value in (ref or {}).items()
+                    if key in ("type", "label", "source_hash", "resolved_at", "truncated", "document_id", "artifact_id", "session_id", "url", "name")
+                }
+                for ref in (task.context_refs or [])
+            ],
+            "capability_profile": task.capability_profile,
+            "model_binding": task.model_binding,
+            "budget": task.budget or {},
+            "approval_policy": task.approval_policy,
+            "proactive": task.proactive,
+            "prompt_revision": (task.meta or {}).get("prompt_revision"),
+            "created_at": _iso(task.created_at),
+            "updated_at": _iso(task.updated_at),
+            "ended_at": _iso(task.ended_at),
+        }
+        lines.append({"type": "task", "spec": redact(spec)})
+        for ref in spec["context_refs"]:
+            lines.append({"type": "context_ref", "ref": redact(ref)})
+        for row in reports:
+            report = serialize_report(row)
+            lines.append({
+                "type": "report",
+                "report": redact({
+                    "state": report["state"],
+                    "summary": report["summary"],
+                    "evidence": report["evidence"],
+                    "usage": report["usage"],
+                    "next_action": report["next_action"],
+                    "source": report["source"],
+                    "created_at": report["created_at"],
+                }),
+            })
+        for row in evidence:
+            ev = serialize_evidence(row)
+            lines.append({
+                "type": "evidence",
+                "evidence": redact({
+                    "kind": ev["kind"],
+                    "ref": ev["ref"],
+                    "hash": ev["hash"],
+                    "summary": ev["summary"],
+                    "meta": ev["meta"],
+                    "created_at": ev["created_at"],
+                }),
+            })
+        for row in attentions:
+            att = serialize_attention(row)
+            lines.append({
+                "type": "attention",
+                "attention": redact({
+                    "kind": att["kind"],
+                    "human_action": att["human_action"],
+                    "status": att["status"],
+                    "options": att["options"],
+                    "response": att["response"],
+                    "created_at": att["created_at"],
+                    "answered_at": att["answered_at"],
+                }),
+            })
+        feedback = (task.meta or {}).get("feedback")
+        if feedback:
+            lines.append({"type": "feedback", "feedback": redact(feedback)})
+        lines.append({
+            "type": "summary",
+            "reports": len(reports),
+            "evidence": len(evidence),
+            "attentions": len(attentions),
+            "has_context_text": bool(task.context_text),
+        })
+        return "\n".join(json.dumps(line, ensure_ascii=False) for line in lines) + "\n"
+
+    async def delete_task_data(self, user: User, task_id: str) -> dict[str, Any]:
+        task = await self._load_task(user, task_id)
+        tid = str(task.id)
+        title = task.title
+        await self.db.delete(task)
+        self.db.add(
+            PluginAudit(
+                tenant_id=user.tenant_id,
+                user_id=user.id,
+                profile="pa-retention",
+                action="task_data_delete",
+                target=tid[:255],
+                status="ok",
+                detail={"task_id": tid, "title": title[:200]},
+            )
+        )
+        await self.db.commit()
+        return {"ok": True, "deleted_task_id": tid}
+
+    async def purge_expired_tasks(self, user: User, days: int) -> dict[str, Any]:
+        if int(days) <= 0:
+            raise HTTPException(status_code=422, detail="days 必须大于 0")
+        cutoff = _now() - timedelta(days=int(days))
+        rows = (
+            await self.db.execute(
+                select(PaTask).where(
+                    PaTask.user_id == user.id,
+                    PaTask.created_at < cutoff,
+                )
+            )
+        ).scalars().all()
+        deleted = []
+        for task in rows:
+            deleted.append(str(task.id))
+            await self.delete_task_data(user, str(task.id))
+        return {"ok": True, "deleted": len(deleted), "task_ids": deleted}
 
     # ── 提示词版本（不可变、baseRevision、preview/diff/rollback）────────
     async def _active_prompt(self, scope: str = "default") -> PaPromptVersion | None:

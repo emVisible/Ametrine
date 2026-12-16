@@ -16,6 +16,7 @@ export const loadIslaPage = () => import("./pages/Isla");
 export const loadProfile = () => import("./pages/Profile");
 export const loadSettings = () => import("./pages/Settings");
 export const loadBuildPage = () => import("./pages/Build");
+export const loadBuildWorkbenchPage = () => import("./pages/BuildWorkbench");
 export const loadRagChat = () => import("./pages/RAGChat");
 export const loadVectorPage = () => import("./pages/AdminVector");
 export const loadAccessPage = () => import("./pages/AdminAccess");
@@ -37,6 +38,7 @@ export const pageLoaders: PageLoader[] = [
   loadProfile,
   loadSettings,
   loadBuildPage,
+  loadBuildWorkbenchPage,
   loadRagChat,
   loadVectorPage,
   loadAccessPage,

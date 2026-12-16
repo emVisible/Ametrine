@@ -67,6 +67,7 @@ export interface PaTask {
   allowed_actions: string[];
   build_session_id: string | null;
   build_session_status: string | null;
+  prompt_revision?: number | null;
   latest_report: PaTaskReport | null;
   pending_attention: PaAttention | null;
   created_at: string;

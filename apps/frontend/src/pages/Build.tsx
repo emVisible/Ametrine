@@ -1636,6 +1636,9 @@ export default function BuildPage() {
                 <TrashIcon className="h-3.5 w-3.5" />
               </button>
             )}
+            <Link to="/build/workbench" className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]">
+              {t("build.workbenchLink")}
+            </Link>
             {user?.permissions?.includes("admin") && (
               <Link to="/build/plugins" className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]">
                 {t("build.pluginsLink")}

@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -182,6 +182,29 @@ async def pa_task_summary(
     service: PaTaskService = Depends(get_pa_service),
 ):
     return await service.isla_task_summary(user, task_id)
+
+
+@route_pa.get("/tasks/{task_id}/export", summary="[PA] 导出单任务 JSONL 评测集（脱敏）")
+async def pa_export_task(
+    task_id: str,
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+):
+    content = await service.export_task(user, task_id)
+    return Response(
+        content=content,
+        media_type="application/x-ndjson",
+        headers={"Content-Disposition": f'attachment; filename="pa-task-{task_id}.jsonl"'},
+    )
+
+
+@route_pa.delete("/tasks/{task_id}/data", summary="[PA] 删除任务数据并留审计")
+async def pa_delete_task_data(
+    task_id: str,
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+):
+    return await service.delete_task_data(user, task_id)
 
 
 @route_pa.post("/isla/propose", summary="[PA] Isla 根据对话生成 TaskSpec 草稿（待确认）")

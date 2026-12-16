@@ -5,6 +5,7 @@ import { I18nCtx } from "../../i18n/context";
 import { translate } from "../../i18n";
 import { TaskSpecCard } from "./TaskSpecCard";
 import { PaHealthBanner } from "./PaHealthBanner";
+import { PaWorkbenchView } from "./PaWorkbenchView";
 import { ProactiveCandidateCard } from "./ProactiveCandidateCard";
 import { TaskCard } from "./TaskCard";
 import { AttentionCard } from "./AttentionCard";
@@ -155,6 +156,82 @@ describe("PA cards", () => {
         />,
       ),
     ).toBe("");
+  });
+
+  it("PaWorkbenchView shows stage board, slots/health, task detail timeline/evidence/attention", () => {
+    const selected: PaTask = {
+      ...task,
+      id: "t-work",
+      title: "修复支付回调",
+      stage: "needs_you",
+      stage_detail: "answer",
+      allowed_actions: ["answer", "stop"],
+      build_session_id: "s-work",
+      prompt_revision: 3,
+      latest_report: {
+        ...task.latest_report!,
+        summary: "等待确认方案",
+        usage: { inputTokens: 120, model: "m1" },
+      },
+      pending_attention: {
+        ...approval,
+        id: "a-work",
+        task_id: "t-work",
+      },
+      attentions: [],
+      evidence: [
+        {
+          id: "ev1",
+          task_id: "t-work",
+          run_id: "r1",
+          kind: "test",
+          ref: "pytest -q",
+          hash: "a".repeat(64),
+          summary: "pytest 全绿",
+          meta: {},
+          created_at: "2026-12-16T00:00:00Z",
+        },
+      ],
+    };
+    const waiting: PaTask = { ...task, id: "t-wait", title: "排队任务", stage: "queued", latest_report: null };
+    const html = wrap(
+      <PaWorkbenchView
+        tasks={[selected, waiting, { ...task, id: "t-end", title: "已完成任务", stage: "done" }]}
+        health={{
+          status: "degraded",
+          generated_at: "2026-12-16T00:00:00Z",
+          items: [
+            { key: "worker", status: "ready", detail: "worker 槽位 1/2", fix: "", actionable: "" },
+            { key: "effect", status: "error", detail: "1 个 effect 已终止失败", fix: "查看 /api/pa/effects", actionable: "restart_fix" },
+            { key: "attention", status: "ready", detail: "1 条待你处理", fix: "", actionable: "" },
+          ],
+        }}
+        selected={selected}
+        events={[
+          { id: 1, seq: 1, type: "task/created", payload: {}, created_at: "2026-12-16T00:00:00Z" },
+          { id: 2, seq: 2, type: "task/report", payload: {}, created_at: "2026-12-16T00:00:00Z" },
+        ]}
+        onSelect={() => {}}
+        onControl={() => {}}
+        onRespond={() => {}}
+      />,
+    );
+    expect(html).toContain("需要你");
+    expect(html).toContain("执行中");
+    expect(html).toContain("待审阅");
+    expect(html).toContain("已结束");
+    expect(html).toContain("修复支付回调");
+    expect(html).toContain("排队任务");
+    expect(html).toContain("已完成任务");
+    expect(html).toContain("worker 槽位 1/2");
+    expect(html).toContain("1 个 effect 已终止失败");
+    expect(html).toContain("任务详情 · 修复支付回调");
+    expect(html).toContain("提示词版本：3");
+    expect(html).toContain("pytest 全绿");
+    expect(html).toContain("task/created");
+    expect(html).toContain("批准执行 bash：rm -rf build");
+    expect(html).toContain("允许一次");
+    expect(html).toContain("拒绝");
   });
 
   it("ProactiveCandidateCard shows source/why/suggested spec and dispatch/ignore/observe", () => {

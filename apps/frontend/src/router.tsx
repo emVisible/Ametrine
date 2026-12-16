@@ -10,6 +10,7 @@ import LegacyChatRedirect from "./components/LegacyChatRedirect";
 import {
   loadAccessPage,
   loadBuildPage,
+  loadBuildWorkbenchPage,
   loadDashboard,
   loadForbidden,
   loadIslaPage,
@@ -50,6 +51,7 @@ export const router = createBrowserRouter([
           { path: "/rag/:convId?", element: pageView(loadRagChat) },
           // 构建页复用同一个 loader：/build、会话子路径与插件工坊是同一份分片。
           { path: "/build", element: pageView(loadBuildPage) },
+          { path: "/build/workbench", element: pageView(loadBuildWorkbenchPage) },
           { path: "/build/plugins", element: pageView(loadBuildPage) },
           { path: "/build/:sessionId", element: pageView(loadBuildPage) },
           // 知识库控制台的三级下钻由 URL 承载，刷新与分享都能回到同一位置。

@@ -333,6 +333,8 @@ def test_project_routes_registered():
     assert "post" in paths["/api/pa/triggers/{trigger_id}/{action}"]
     assert "get" in paths["/api/pa/policy"]
     assert "post" in paths["/api/pa/policy"]
+    assert "get" in paths["/api/pa/tasks/{task_id}/export"]
+    assert "delete" in paths["/api/pa/tasks/{task_id}/data"]
     assert "post" in paths["/api/pa/tools/task_report"]
     assert "post" in paths["/api/pa/tools/attention"]
     assert "post" in paths["/api/pa/tools/context_read"]

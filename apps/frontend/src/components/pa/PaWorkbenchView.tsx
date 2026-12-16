@@ -1,0 +1,214 @@
+import type {
+  PaAttention,
+  PaAttentionRespond,
+  PaHealth,
+  PaTask,
+  PaTaskEvent,
+} from "../../api/pa";
+import { useI18n } from "../../i18n/context";
+import {
+  PA_ACTION_KEY,
+  PA_CONTROL_ACTIONS,
+  PA_BOARD_COLUMNS,
+  groupTasksByBoard,
+  paStageKey,
+} from "../../utils/pa";
+import { AttentionCard } from "./AttentionCard";
+import { PaHealthBanner } from "./PaHealthBanner";
+
+export function PaWorkbenchView({
+  tasks,
+  health,
+  selected = null,
+  events = [],
+  busy = false,
+  onSelect,
+  onControl,
+  onRespond,
+}: {
+  tasks: PaTask[];
+  health?: PaHealth | null;
+  selected?: PaTask | null;
+  events?: PaTaskEvent[];
+  busy?: boolean;
+  onSelect?: (id: string) => void;
+  onControl?: (id: string, action: "continue" | "retry" | "stop" | "done") => void;
+  onRespond?: (id: string, body: PaAttentionRespond) => void;
+}) {
+  const { t } = useI18n();
+  const board = groupTasksByBoard(tasks);
+  const worker = health?.items.find((item) => item.key === "worker");
+  const actions = (selected?.allowed_actions ?? []).filter((action) =>
+    PA_CONTROL_ACTIONS.has(action),
+  ) as ("continue" | "retry" | "stop" | "done")[];
+  const pendingAttentions: PaAttention[] = (selected?.attentions ?? []).filter(
+    (item) => item.status === "pending",
+  );
+  if (selected?.pending_attention && !pendingAttentions.some((a) => a.id === selected.pending_attention?.id)) {
+    pendingAttentions.unshift(selected.pending_attention);
+  }
+  const timeline = events.length > 0 ? events : selected?.events ?? [];
+  const evidence = selected?.evidence ?? [];
+
+  return (
+    <div className="space-y-4">
+      {health && <PaHealthBanner items={health.items} />}
+      <div className="flex flex-wrap items-center gap-3 text-[10px] text-ink-subtle">
+        {worker && <span className="font-mono">{worker.detail}</span>}
+        <span className="font-mono">
+          {t("isla.attentionTitle")} ·{" "}
+          {health?.items.find((item) => item.key === "attention")?.detail ?? "—"}
+        </span>
+      </div>
+
+      <div className="grid gap-3 lg:grid-cols-4">
+        {PA_BOARD_COLUMNS.map((column) => (
+          <section key={column.key} className="min-w-0" data-testid={`board-${column.key}`}>
+            <div className="mb-1.5 flex items-center gap-2">
+              <h2 className="a-section-title">{t(column.labelKey)}</h2>
+              <span className="a-badge border-line bg-surface text-ink-muted tnum">
+                {board[column.key].length}
+              </span>
+            </div>
+            <div className="space-y-2">
+              {board[column.key].map((task) => (
+                <button
+                  key={task.id}
+                  type="button"
+                  onClick={() => onSelect?.(task.id)}
+                  className={`w-full rounded-[--radius-md] border p-2.5 text-left transition-colors ${
+                    selected?.id === task.id
+                      ? "border-accent/60 bg-surface-sunken"
+                      : "border-line-subtle bg-surface hover:border-line"
+                  }`}
+                >
+                  <div className="truncate text-[11px] font-medium text-ink">
+                    {task.title}
+                  </div>
+                  <div className="mt-0.5 flex items-center gap-2 text-[10px] text-ink-subtle">
+                    <span>{t(paStageKey(task.stage))}</span>
+                    {task.latest_report?.summary && (
+                      <span className="min-w-0 flex-1 truncate">
+                        · {task.latest_report.summary}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </section>
+        ))}
+      </div>
+
+      {selected ? (
+        <section className="a-card p-3.5" data-testid="pa-workbench-detail">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="min-w-0 flex-1 truncate text-[--text-sm] font-semibold text-ink">
+              {t("isla.detailTitle")} · {selected.title}
+            </h2>
+            <span className="font-mono text-[10px] text-ink-subtle">
+              {t(paStageKey(selected.stage))}
+              {selected.stage_detail ? ` · ${selected.stage_detail}` : ""}
+            </span>
+          </div>
+          <p className="mt-1.5 whitespace-pre-wrap text-[11px] text-ink-muted">
+            {selected.goal}
+          </p>
+          <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-ink-subtle">
+            <span>{String(selected.project_ref?.project_name ?? selected.project_ref?.project_id ?? "—")}</span>
+            <span>
+              {t("isla.promptRevLabel", {
+                version: selected.prompt_revision != null ? String(selected.prompt_revision) : "—",
+              })}
+            </span>
+            <span>{selected.model_binding} · {selected.capability_profile}</span>
+            {selected.build_session_id && (
+              <a href={`/build/${selected.build_session_id}`} className="text-accent-ink hover:underline">
+                {t("isla.backToBuild")}
+              </a>
+            )}
+          </div>
+
+          <div className="mt-3 flex flex-wrap gap-2">
+            {onControl &&
+              actions.map((action) => (
+                <button
+                  key={action}
+                  type="button"
+                  className={`a-btn !py-1 text-[11px] ${
+                    action === "stop" ? "a-btn-outline text-danger" : "a-btn-primary"
+                  }`}
+                  disabled={busy}
+                  onClick={() => onControl(selected.id, action)}
+                >
+                  {t(PA_ACTION_KEY[action] ?? "isla.actionContinue")}
+                </button>
+              ))}
+          </div>
+
+          {selected.latest_report && (
+            <div className="mt-3 rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-2.5 py-2">
+              <div className="text-[10px] text-ink-subtle">{t("isla.reportLabel")}</div>
+              <p className="mt-0.5 whitespace-pre-wrap text-[11px] text-ink-muted">
+                {selected.latest_report.summary}
+              </p>
+              {Object.keys(selected.latest_report.usage ?? {}).length > 0 && (
+                <div className="mt-1 font-mono text-[10px] text-ink-subtle">
+                  {t("isla.usageLabel")}: {JSON.stringify(selected.latest_report.usage)}
+                </div>
+              )}
+            </div>
+          )}
+
+          {pendingAttentions.length > 0 && (
+            <div className="mt-3 space-y-2">
+              {pendingAttentions.map((attention) => (
+                <AttentionCard
+                  key={attention.id}
+                  attention={attention}
+                  busy={busy}
+                  onRespond={(body) => onRespond?.(attention.id, body)}
+                />
+              ))}
+            </div>
+          )}
+
+          <div className="mt-3 grid gap-3 md:grid-cols-2">
+            <div>
+              <h3 className="a-section-title mb-1.5">{t("isla.evidenceLabel")}</h3>
+              {evidence.length === 0 ? (
+                <p className="text-[11px] text-ink-subtle">—</p>
+              ) : (
+                <ul className="space-y-1">
+                  {evidence.map((item) => (
+                    <li key={item.id} className="text-[11px] text-ink-muted">
+                      <span className="font-mono text-[10px] text-ink-subtle">
+                        {item.kind}
+                      </span>{" "}
+                      {item.summary || item.ref || item.hash}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div>
+              <h3 className="a-section-title mb-1.5">{t("isla.timelineLabel")}</h3>
+              <ol className="max-h-48 space-y-1 overflow-y-auto">
+                {timeline.map((event) => (
+                  <li key={event.seq} className="flex gap-2 text-[10px] text-ink-muted">
+                    <span className="w-6 shrink-0 text-right font-mono text-ink-subtle">
+                      {event.seq}
+                    </span>
+                    <span className="font-mono">{event.type}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          </div>
+        </section>
+      ) : (
+        <p className="text-[11px] text-ink-subtle">{t("isla.noTaskSelected")}</p>
+      )}
+    </div>
+  );
+}

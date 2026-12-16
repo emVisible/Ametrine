@@ -48,3 +48,38 @@ export const PA_ACTION_KEY: Record<string, MsgKey> = {
 };
 
 export const PA_CONTROL_ACTIONS = new Set(["continue", "retry", "stop", "done"]);
+
+export interface PaBoardColumn {
+  key: "needs_you" | "working" | "review" | "ended";
+  labelKey: MsgKey;
+  stages: string[];
+}
+
+export const PA_BOARD_COLUMNS: PaBoardColumn[] = [
+  {
+    key: "needs_you",
+    labelKey: "isla.boardNeedsYou",
+    stages: ["needs_you", "blocked", "failed", "interrupted"],
+  },
+  { key: "working", labelKey: "isla.boardWorking", stages: ["queued", "working"] },
+  { key: "review", labelKey: "isla.boardReview", stages: ["review_ready"] },
+  { key: "ended", labelKey: "isla.boardEnded", stages: ["done", "cancelled"] },
+];
+
+export function groupTasksByBoard<T extends { stage: string }>(
+  tasks: T[],
+): Record<PaBoardColumn["key"], T[]> {
+  const out: Record<PaBoardColumn["key"], T[]> = {
+    needs_you: [],
+    working: [],
+    review: [],
+    ended: [],
+  };
+  for (const task of tasks) {
+    const column =
+      PA_BOARD_COLUMNS.find((item) => item.stages.includes(task.stage)) ??
+      PA_BOARD_COLUMNS[2]!;
+    out[column.key].push(task);
+  }
+  return out;
+}
