@@ -346,6 +346,23 @@ export const en: Messages = {
     enableConfirmMessage: "profile: {profile} · {name} → {state}",
     indexesConfirmTitle: "Confirm market index update",
     indexesConfirmMessage: "Will write {n} market index URL(s)",
+    projectSwitch: "Project",
+    projectNone: "No project",
+    projects: "Projects",
+    projectCurrent: "Current",
+    projectManaged: "Managed",
+    projectSelect: "Use",
+    projectUseNewSession: "New session here",
+    projectEmpty: "No projects yet",
+    newProject: "New project",
+    projectName: "Project name",
+    projectPath: "Existing repository path (optional)",
+    projectPathHint:
+      "Leave the path empty to create a managed project under the first allowed root. Binding an existing repo only mounts that repo root; other paths stay blocked.",
+    projectRoots: "Allowed roots: {roots}",
+    projectCreate: "Create project",
+    projectHint:
+      "The selected project root is mounted as the session cwd; other projects and sensitive paths remain denied by the outer sandbox.",
   },
   activity: {
     today: "Today's activity",

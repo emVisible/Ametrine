@@ -99,6 +99,7 @@ class RuntimeEntry:
     user_id: int
     tenant_id: int | None
     workspace: Path
+    workspace_id: str
     profile: str
     kind: str
     runtime: "DshRuntime"
@@ -724,6 +725,7 @@ class EngineSupervisor:
             user_id=user.id,
             tenant_id=user.tenant_id,
             workspace=workspace_path,
+            workspace_id=str(getattr(session, "workspace_id", "")),
             profile=profile,
             kind=kind,
             runtime=runtime,
@@ -1023,6 +1025,62 @@ class EngineSupervisor:
             payload={"action": "cancelled", "run_id": str(run_id) if run_id else None},
         )
         return {"ok": True, "cancelled": True}
+
+    async def _terminate_entries(self, entries: list[RuntimeEntry], reason: str) -> int:
+        stopped = 0
+        for entry in entries:
+            sid = entry.session_id
+            live.clear(sid)
+            entry.closing = True
+            if entry.idle_task is not None and not entry.idle_task.done():
+                entry.idle_task.cancel()
+            if entry.monitor_task is not None and not entry.monitor_task.done():
+                entry.monitor_task.cancel()
+            for key in [k for k in self._interactions if k[0] == sid]:
+                future = self._interactions.pop(key)
+                if not future.done():
+                    future.cancel()
+            await entry.runtime.kill()
+            run_id = entry.run_id
+            async with async_session() as db:
+                service = BuildService(db)
+                await service.cancel_interactions(UUID(sid))
+                if run_id is not None:
+                    await service.finish_run(run_id, status="failed", error=reason)
+                try:
+                    async with self._event_lock:
+                        await service.append_event(
+                            UUID(sid), run_id, "ametrine/error", {"message": reason}
+                        )
+                except Exception:  # noqa: BLE001
+                    pass
+            stopped += 1
+        return stopped
+
+    async def restart_workspace_sessions(self, workspace_id: str) -> int:
+        """项目能力变更后重启该项目下的全部 runtime（新策略在下次 start_turn 生效）。"""
+        wid = str(workspace_id)
+        async with self._lock:
+            entries = [
+                e for e in self._entries.values() if e.workspace_id == wid
+            ]
+            for entry in entries:
+                self._entries.pop(entry.session_id, None)
+        return await self._terminate_entries(
+            entries, "项目能力配置已变更，构建运行时已重启；请重新发送任务"
+        )
+
+    async def restart_session_runtime(self, session_id: str) -> bool:
+        """会话能力/模型变更后重启该会话 runtime。"""
+        sid = str(_session_uuid(session_id))
+        async with self._lock:
+            entry = self._entries.pop(sid, None)
+        if entry is None:
+            return False
+        await self._terminate_entries(
+            [entry], "会话配置已变更，构建运行时已重启；请重新发送任务"
+        )
+        return True
 
     async def drop_session(self, user: User, session_id: str) -> bool:
         """删除会话前先放掉 runtime；不写 run/event，因为调用方随后会删掉整行。"""

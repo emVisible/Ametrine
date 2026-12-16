@@ -342,6 +342,23 @@ export const zh = {
     enableConfirmMessage: "profile：{profile} · {name} → {state}",
     indexesConfirmTitle: "确认更新市场索引",
     indexesConfirmMessage: "将写入 {n} 个市场索引地址",
+    projectSwitch: "项目",
+    projectNone: "未选项目",
+    projects: "项目",
+    projectCurrent: "当前",
+    projectManaged: "托管",
+    projectSelect: "选用",
+    projectUseNewSession: "在此新建会话",
+    projectEmpty: "还没有项目",
+    newProject: "新建项目",
+    projectName: "项目名称",
+    projectPath: "现有仓库路径（可选）",
+    projectPathHint:
+      "路径留空会在第一个允许根下创建托管项目。绑定现有仓库时只挂载该仓库根，其他路径仍被沙箱拒绝。",
+    projectRoots: "允许的项目根：{roots}",
+    projectCreate: "创建项目",
+    projectHint:
+      "选中的项目根会作为会话 cwd 挂载；其他项目与敏感路径继续被外层沙箱拒绝。",
   },
   activity: {
     today: "今日活动",

@@ -1,0 +1,64 @@
+// src/utils/buildProjects.ts
+// Build 项目/能力的纯判断，集中在这里才有单测可钉。
+import type { BuildCapabilities, BuildWorkspace } from "../api/build";
+
+export function formatProjectRoots(roots: string[]): string {
+  return roots.length ? roots.join(" · ") : "—";
+}
+
+/** UI 侧的路径白名单提示：只做词法判断，最终仍由后端 resolve 后裁决。 */
+export function isPathWithinRoot(path: string, root: string): boolean {
+  const cleanPath = normalizePath(path);
+  const cleanRoot = normalizePath(root);
+  if (!cleanPath || !cleanRoot) return false;
+  if (cleanPath === cleanRoot) return false;
+  return cleanPath.startsWith(cleanRoot.endsWith("/") ? cleanRoot : `${cleanRoot}/`);
+}
+
+export function normalizePath(value: string): string {
+  const trimmed = value.trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  const absolute = trimmed.startsWith("/");
+  const parts: string[] = [];
+  for (const part of trimmed.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      parts.pop();
+      continue;
+    }
+    parts.push(part);
+  }
+  return `${absolute ? "/" : ""}${parts.join("/")}`;
+}
+
+export function chooseActiveWorkspace(
+  workspaces: BuildWorkspace[],
+  activeWorkspaceId?: string | null,
+  selectedId?: string | null,
+): BuildWorkspace | undefined {
+  if (activeWorkspaceId) {
+    const active = workspaces.find((w) => w.id === activeWorkspaceId);
+    if (active) return active;
+  }
+  if (selectedId) {
+    const selected = workspaces.find((w) => w.id === selectedId);
+    if (selected) return selected;
+  }
+  return workspaces[0];
+}
+
+export function capabilitySummary(caps: BuildCapabilities | undefined): string {
+  if (!caps) return "—";
+  const bits: string[] = [];
+  bits.push(caps.write ? "write" : "read-only");
+  if (caps.network?.mode === "allowlist" && (caps.network.hosts?.length ?? 0) > 0) {
+    bits.push(`net: ${caps.network.hosts.join(", ")}`);
+  } else {
+    bits.push("net: off");
+  }
+  if (caps.git?.enabled) bits.push(`git: ${caps.git.provider}`);
+  if ((caps.extra_read_roots?.length ?? 0) > 0) {
+    bits.push(`extra: ${caps.extra_read_roots.length}`);
+  }
+  return bits.join(" · ");
+}

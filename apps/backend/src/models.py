@@ -539,7 +539,12 @@ class ActivityEvent(Base):
 
 
 class BuildWorkspace(Base):
-    """一个构建工作区：dsh runtime 的 cwd 与产物的根目录。"""
+    """一个构建项目：dsh runtime 的 cwd 与产物的根目录。
+
+    `path` 保留为实际挂载/运行目录（兼容旧数据）；`root_path` 是用户选定并经白名单
+    校验的项目根（旧数据回填为 path）。`capabilities` 是项目默认能力（网络/额外只读根/
+    git/write），会话可在允许范围内覆盖。
+    """
 
     __tablename__ = "build_workspace"
 
@@ -552,6 +557,10 @@ class BuildWorkspace(Base):
     )
     name = Column(String(120), nullable=False, default="Build")
     path = Column(String(1024), nullable=False)
+    root_path = Column(String(1024), nullable=False, default="", server_default="")
+    slug = Column(String(120), nullable=False, default="", server_default="")
+    capabilities = Column(JSONB, nullable=False, default=dict,
+                          server_default=text("'{}'::jsonb"))
     status = Column(String(16), nullable=False, default="active")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(
@@ -559,6 +568,35 @@ class BuildWorkspace(Base):
     )
     meta = Column(JSONB, nullable=False, default=dict,
                   server_default=text("'{}'::jsonb"))
+
+
+class BuildGitCredential(Base):
+    """加密保存的 git 凭据（明文只在 broker 响应里出现，不进 env/文件/日志）。"""
+
+    __tablename__ = "build_git_credential"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    provider = Column(String(32), nullable=False, default="github")
+    host = Column(String(255), nullable=False)
+    credential_ciphertext = Column(LargeBinary, nullable=True)
+    credential_nonce = Column(LargeBinary, nullable=True)
+    credential_hint = Column(String(32), nullable=False, default="")
+    credential_key_version = Column(Integer, nullable=False, default=1)
+    created_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "provider", "host", name="uq_build_git_credential_host"),
+    )
 
 
 class BuildSession(Base):

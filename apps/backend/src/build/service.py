@@ -24,10 +24,10 @@ from src.attachments import attachment_metadata
 from src.client import async_session
 from src.inference import bindings
 from src.models import (Artifact, BuildEvent, BuildInteraction, BuildRun,
-                        BuildSession, BuildWorkspace, User)
+                        BuildSession, BuildWorkspace, PluginAudit, User)
 from src.user.auth.service import is_admin
 
-from . import lock
+from . import capabilities, lock
 
 SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".dsh", ".plugin-manager"}
 
@@ -114,14 +114,18 @@ class BuildService:
         ).scalar_one_or_none()
         if row is not None:
             return row
-        path = lock.workspaces_root() / f"u{user.id}" / "default"
+        slug = f"u{user.id}-default"
+        path = lock.projects_root() / slug
         path.mkdir(parents=True, exist_ok=True)
         row = BuildWorkspace(
             user_id=user.id,
             tenant_id=user.tenant_id,
             name="Build",
             path=str(path),
-            meta={"created_by": "ametrine"},
+            root_path=str(path),
+            slug=slug,
+            capabilities=capabilities.default_capabilities(),
+            meta={"created_by": "ametrine", "managed": True},
         )
         self.relation_db.add(row)
         await self.relation_db.commit()
@@ -138,13 +142,235 @@ class BuildService:
         ).scalars().all()
         return [self.serialize_workspace(row) for row in rows]
 
+    async def get_workspace(self, user: User, workspace_id: str) -> BuildWorkspace:
+        try:
+            parsed = UUID(str(workspace_id))
+        except ValueError:
+            raise HTTPException(status_code=404, detail="项目不存在")
+        row = await self.relation_db.get(BuildWorkspace, parsed)
+        if row is None or row.user_id != user.id:
+            raise HTTPException(status_code=404, detail="项目不存在")
+        return row
+
+    async def create_workspace(
+        self,
+        user: User,
+        *,
+        name: str = "",
+        path: Optional[str] = None,
+        slug: Optional[str] = None,
+    ) -> BuildWorkspace:
+        """新建项目：绑定白名单内的现有目录，或托管创建在 projects_root 下。"""
+        display_name = (name or "").strip()[:120]
+        raw_path = (path or "").strip()
+        managed = not raw_path
+        if managed:
+            chosen_slug = capabilities.normalize_slug(slug or display_name or "project")
+            candidate = lock.projects_root() / chosen_slug
+            # 同一用户已有同名 slug 直接拒绝，避免把两个项目指向同一目录。
+            existing_slug = (
+                await self.relation_db.execute(
+                    select(BuildWorkspace).where(
+                        BuildWorkspace.user_id == user.id,
+                        BuildWorkspace.slug == chosen_slug,
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing_slug is not None:
+                raise HTTPException(status_code=409, detail=f"项目 slug 已存在：{chosen_slug}")
+            if candidate.exists() and not candidate.is_dir():
+                raise HTTPException(status_code=422, detail=f"托管项目路径不是目录：{candidate}")
+            candidate.mkdir(parents=True, exist_ok=True)
+            try:
+                root = lock.validate_project_root(candidate, must_exist=True)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc))
+        else:
+            try:
+                root = lock.validate_project_root(raw_path, must_exist=True)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc))
+            chosen_slug = capabilities.normalize_slug(slug or display_name or root.name)
+
+        duplicate = (
+            await self.relation_db.execute(
+                select(BuildWorkspace).where(
+                    BuildWorkspace.user_id == user.id,
+                    BuildWorkspace.path == str(root),
+                )
+            )
+        ).scalar_one_or_none()
+        if duplicate is not None:
+            raise HTTPException(status_code=409, detail=f"该路径已是项目：{root}")
+        if not display_name:
+            display_name = root.name or chosen_slug
+        row = BuildWorkspace(
+            user_id=user.id,
+            tenant_id=user.tenant_id,
+            name=display_name,
+            path=str(root),
+            root_path=str(root),
+            slug=chosen_slug,
+            capabilities=capabilities.default_capabilities(),
+            meta={"created_by": "user", "managed": managed},
+        )
+        try:
+            self.relation_db.add(row)
+            await self.relation_db.commit()
+            await self.relation_db.refresh(row)
+        except Exception:
+            await self.relation_db.rollback()
+            raise
+        await activity.record(
+            user=user,
+            kind="build",
+            summary=f"新建构建项目：{row.name}",
+            ref_id=str(row.id),
+            payload={
+                "action": "project_created",
+                "root_path": row.root_path,
+                "managed": managed,
+            },
+        )
+        return row
+
+    async def update_workspace(
+        self,
+        user: User,
+        workspace_id: str,
+        *,
+        name: Optional[str] = None,
+        capabilities_raw: Optional[dict] = None,
+        confirm: bool = False,
+    ) -> BuildWorkspace:
+        row = await self.get_workspace(user, workspace_id)
+        if name is not None:
+            cleaned = name.strip()[:120]
+            if not cleaned:
+                raise HTTPException(status_code=422, detail="项目名称不能为空")
+            row.name = cleaned
+        if capabilities_raw is not None:
+            if confirm is not True:
+                raise HTTPException(
+                    status_code=422, detail="修改项目能力需要 confirm=true 二次确认"
+                )
+            allowed_roots = [str(p) for p in lock.project_roots()]
+            before = capabilities.normalize_capabilities(
+                row.capabilities, validate_paths=False
+            )
+            try:
+                after = capabilities.normalize_capabilities(
+                    capabilities_raw,
+                    allowed_project_roots=allowed_roots,
+                    validate_paths=True,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc))
+            row.capabilities = after
+            self.relation_db.add(
+                PluginAudit(
+                    tenant_id=user.tenant_id,
+                    user_id=user.id,
+                    profile="build",
+                    action="project_capabilities",
+                    target=str(row.id),
+                    status="ok",
+                    detail={
+                        "before": before,
+                        "after": after,
+                        "confirm": True,
+                    },
+                )
+            )
+            await activity.record(
+                user=user,
+                kind="build",
+                summary=f"更新项目能力：{row.name}",
+                ref_id=str(row.id),
+                payload={
+                    "action": "project_capabilities",
+                    "network": after.get("network"),
+                    "git_enabled": bool((after.get("git") or {}).get("enabled")),
+                    "extra_read_roots": after.get("extra_read_roots"),
+                    "write": after.get("write"),
+                },
+            )
+        await self.relation_db.commit()
+        await self.relation_db.refresh(row)
+        return row
+
+    async def update_session_capabilities(
+        self,
+        user: User,
+        session_id: str,
+        capabilities_raw: dict,
+        *,
+        confirm: bool = False,
+    ) -> BuildSession:
+        session = await self.get_session(user, session_id)
+        if confirm is not True:
+            raise HTTPException(
+                status_code=422, detail="修改会话能力需要 confirm=true 二次确认"
+            )
+        meta = dict(session.meta or {})
+        existing_override = meta.get("capabilities") or {}
+        allowed_roots = [str(p) for p in lock.project_roots()]
+        try:
+            override = capabilities.normalize_capabilities(
+                capabilities_raw,
+                base=existing_override,
+                allowed_project_roots=allowed_roots,
+                partial=True,
+                validate_paths=True,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        meta["capabilities"] = override
+        session.meta = meta
+        self.relation_db.add(
+            PluginAudit(
+                tenant_id=user.tenant_id,
+                user_id=user.id,
+                profile="build",
+                action="session_capabilities",
+                target=str(session.id),
+                status="ok",
+                detail={"capabilities": override, "confirm": True},
+            )
+        )
+        await activity.record(
+            user=user,
+            kind="build",
+            summary=f"更新会话能力：{session.title}",
+            session_id=str(session.id),
+            ref_id=str(session.id),
+            payload={"action": "session_capabilities"},
+        )
+        await self.relation_db.commit()
+        await self.relation_db.refresh(session)
+        return session
+
     @staticmethod
     def serialize_workspace(row: BuildWorkspace) -> dict:
+        try:
+            caps = capabilities.normalize_capabilities(
+                row.capabilities,
+                allowed_project_roots=[str(p) for p in lock.project_roots()],
+                validate_paths=False,
+            )
+        except Exception:  # noqa: BLE001 旧/损坏数据也要能显示
+            caps = capabilities.default_capabilities()
+        meta = row.meta or {}
+        root_path = row.root_path or row.path
         return {
             "id": str(row.id),
             "name": row.name,
             "path": row.path,
+            "root_path": root_path,
+            "slug": row.slug or "",
             "status": row.status,
+            "capabilities": caps,
+            "managed": bool(meta.get("managed")),
             "created_at": _iso(row.created_at),
             "updated_at": _iso(row.updated_at),
         }
@@ -152,19 +378,33 @@ class BuildService:
     # ── 会话 ────────────────────────────────────────────────────────────
 
     async def create_session(
-        self, user: User, *, title: str = "", kind: str = "build"
+        self,
+        user: User,
+        *,
+        title: str = "",
+        kind: str = "build",
+        workspace_id: Optional[str] = None,
+        model: Optional[str] = None,
+        reasoning_effort: Optional[str] = None,
     ) -> BuildSession:
         if kind not in ("build", "creator"):
             raise HTTPException(status_code=422, detail="kind 只能是 build 或 creator")
         if kind == "creator" and not is_admin(user):
             raise HTTPException(status_code=403, detail="Creator 会话仅管理员可用")
-        workspace = await self.ensure_workspace(user)
+        if workspace_id:
+            workspace = await self.get_workspace(user, workspace_id)
+        else:
+            workspace = await self.ensure_workspace(user)
         try:
-            model = bindings.current("llm")
+            bound_model = bindings.current("llm")
         except KeyError:
-            model = ""
+            bound_model = ""
+        chosen_model = (model or "").strip() or bound_model
         # 会话数上限与创建在同一事务里：先锁用户行，再计数、再插入。仅在 HTTP 层数一次
         # 会让并发新建同时看到 <limit 而超发。
+        meta: dict[str, Any] = {}
+        if reasoning_effort is not None:
+            meta["reasoning_effort"] = reasoning_effort
         try:
             await self._lock_user(user.id)
             enforce_session_limit(user, await self.count_sessions(user.id))
@@ -175,9 +415,9 @@ class BuildService:
                 title=(title or ("插件工坊" if kind == "creator" else "构建会话"))[:200],
                 kind=kind,
                 preset="cordis" if kind == "creator" else "standard",
-                model=model,
+                model=chosen_model,
                 status="idle",
-                meta={},
+                meta=meta,
             )
             self.relation_db.add(row)
             await self.relation_db.commit()
@@ -193,17 +433,24 @@ class BuildService:
             summary=f"新建{'插件工坊' if kind == 'creator' else '构建'}会话：{row.title}",
             session_id=str(row.id),
             ref_id=str(row.id),
-            payload={"action": "session_created", "kind": kind},
+            payload={
+                "action": "session_created",
+                "kind": kind,
+                "workspace_id": str(workspace.id),
+            },
         )
         return row
 
-    async def list_sessions(self, user: User, *, limit: int = 50) -> list[dict]:
+    async def list_sessions(
+        self, user: User, *, limit: int = 50, workspace_id: Optional[str] = None
+    ) -> list[dict]:
+        stmt = select(BuildSession).where(BuildSession.user_id == user.id)
+        if workspace_id:
+            workspace = await self.get_workspace(user, workspace_id)
+            stmt = stmt.where(BuildSession.workspace_id == workspace.id)
         rows = (
             await self.relation_db.execute(
-                select(BuildSession)
-                .where(BuildSession.user_id == user.id)
-                .order_by(BuildSession.updated_at.desc())
-                .limit(limit)
+                stmt.order_by(BuildSession.updated_at.desc()).limit(limit)
             )
         ).scalars().all()
         return [self.serialize_session(row) for row in rows]

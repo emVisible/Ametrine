@@ -68,6 +68,95 @@ def workspaces_root() -> Path:
     return root
 
 
+def projects_root() -> Path:
+    """托管项目的默认根：新项目按 slug 落在它下面。"""
+    root = Path(
+        os.path.expanduser(
+            os.environ.get(
+                "AMETRINE_BUILD_PROJECTS_ROOT", "~/.ametrine/build/projects"
+            )
+        )
+    )
+    root.mkdir(parents=True, exist_ok=True)
+    return root.resolve()
+
+
+def project_roots() -> list[Path]:
+    """宿主项目根白名单（默认只允许托管项目根与 ~/Self）。
+
+    可用 `AMETRINE_BUILD_PROJECT_ROOTS` 覆盖（用 os.pathsep 分隔，如冒号）。
+    白名单本身不挂载；只挂用户显式选定的项目子目录。
+    """
+    raw = (os.environ.get("AMETRINE_BUILD_PROJECT_ROOTS") or "").strip()
+    roots: list[Path] = []
+    if raw:
+        for part in raw.split(os.pathsep):
+            text = part.strip()
+            if not text:
+                continue
+            roots.append(Path(os.path.expanduser(text)).resolve())
+    else:
+        roots.extend(
+            [
+                projects_root(),
+                Path(os.path.expanduser("~/Self")).resolve(),
+            ]
+        )
+    deduped: list[Path] = []
+    for root in roots:
+        if root not in deduped:
+            deduped.append(root)
+    return deduped
+
+
+def describe_project_roots() -> str:
+    return "、".join(str(root) for root in project_roots())
+
+
+def validate_project_root(raw: str | os.PathLike[str], *, must_exist: bool = True) -> Path:
+    """校验项目根：必须绝对、位于白名单内且不能是白名单根本身。"""
+    text = str(raw).strip()
+    if not text:
+        raise ValueError("项目路径不能为空")
+    candidate = Path(os.path.expanduser(text))
+    if not candidate.is_absolute():
+        raise ValueError("项目路径必须是绝对路径（可用 ~ 开头）")
+    resolved = candidate.resolve(strict=False)
+    if must_exist:
+        if not resolved.exists():
+            raise ValueError(f"项目路径不存在：{resolved}")
+        if not resolved.is_dir():
+            raise ValueError(f"项目路径不是目录：{resolved}")
+    roots = project_roots()
+    for root in roots:
+        if resolved == root:
+            raise ValueError(
+                "不能直接把白名单根目录本身作为项目（只挂选定项目子目录）："
+                f"{resolved}。允许根：{describe_project_roots()}"
+            )
+        if resolved.is_relative_to(root):
+            return resolved
+    raise ValueError(
+        f"项目路径不在允许根白名单内：{resolved}。允许根：{describe_project_roots()}"
+    )
+
+
+def asset_roots() -> list[Path]:
+    """只读资产/技能目录（默认 Stoa 技能目录），不默认挂整个 home。"""
+    raw = (os.environ.get("AMETRINE_BUILD_ASSET_ROOTS") or "").strip()
+    items = (
+        [part.strip() for part in raw.split(os.pathsep) if part.strip()]
+        if raw
+        else ["~/Self/Stoa/skills"]
+    )
+    out: list[Path] = []
+    for item in items:
+        path = Path(os.path.expanduser(item)).resolve(strict=False)
+        if path.is_dir() and path not in out:
+            out.append(path)
+    return out
+
+
 def build_home_root() -> Path:
     root = Path(
         os.path.expanduser(

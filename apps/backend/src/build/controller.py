@@ -28,6 +28,24 @@ def get_build_service(relation_db: AsyncSession = Depends(get_relation_db)) -> B
 class SessionCreateIn(BaseModel):
     title: str = Field("", max_length=200)
     kind: str = Field("build", pattern="^(build|creator)$")
+    workspace_id: Optional[str] = Field(None, max_length=64)
+
+
+class WorkspaceCreateIn(BaseModel):
+    name: str = Field("", max_length=120)
+    path: Optional[str] = Field(None, max_length=1024)
+    slug: Optional[str] = Field(None, max_length=120)
+
+
+class WorkspacePatchIn(BaseModel):
+    name: Optional[str] = Field(None, max_length=120)
+    capabilities: Optional[dict] = None
+    confirm: bool = False
+
+
+class SessionCapabilitiesIn(BaseModel):
+    capabilities: dict
+    confirm: bool = False
 
 
 class PromptIn(BaseModel):
@@ -87,7 +105,19 @@ async def build_bootstrap(
     return await supervisor.status()
 
 
-@route_build.get("/workspaces", summary="[Build] 我的构建工作区")
+@route_build.get("/project-roots", summary="[Build] 允许的项目根白名单")
+async def build_project_roots(
+    user: User = Depends(get_current_user),
+):
+    from . import lock  # noqa: PLC0415
+
+    return {
+        "roots": [str(p) for p in lock.project_roots()],
+        "assets": [str(p) for p in lock.asset_roots()],
+    }
+
+
+@route_build.get("/workspaces", summary="[Build] 我的构建项目")
 async def build_workspaces(
     user: User = Depends(get_current_user),
     service: BuildService = Depends(get_build_service),
@@ -96,13 +126,51 @@ async def build_workspaces(
     return await service.list_workspaces(user)
 
 
-@route_build.get("/sessions", summary="[Build] 我的构建会话")
-async def build_sessions(
-    limit: int = Query(50, ge=1, le=200),
+@route_build.post("/workspaces", summary="[Build] 新建/绑定构建项目")
+async def build_workspace_create(
+    body: WorkspaceCreateIn,
     user: User = Depends(get_current_user),
     service: BuildService = Depends(get_build_service),
 ):
-    return await service.list_sessions(user, limit=limit)
+    row = await service.create_workspace(
+        user, name=body.name, path=body.path, slug=body.slug
+    )
+    return service.serialize_workspace(row)
+
+
+@route_build.patch("/workspaces/{workspace_id}", summary="[Build] 修改项目名称/能力")
+async def build_workspace_patch(
+    workspace_id: str,
+    body: WorkspacePatchIn,
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+):
+    row = await service.update_workspace(
+        user,
+        workspace_id,
+        name=body.name,
+        capabilities_raw=body.capabilities,
+        confirm=body.confirm,
+    )
+    restarted = 0
+    if body.capabilities is not None:
+        restarted = await supervisor.restart_workspace_sessions(workspace_id)
+    data = service.serialize_workspace(row)
+    data["restarted_sessions"] = restarted
+    return data
+
+
+@route_build.get("/sessions", summary="[Build] 我的构建会话")
+async def build_sessions(
+    limit: int = Query(50, ge=1, le=200),
+    workspace_id: Optional[str] = Query(None, max_length=64),
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+):
+    return await service.list_sessions(
+        user, limit=limit, workspace_id=workspace_id
+    )
 
 
 @route_build.post("/sessions", summary="[Build] 新建构建会话")
@@ -113,8 +181,30 @@ async def build_session_create(
 ):
     if body.kind == "creator" and not is_admin(user):
         raise HTTPException(status_code=403, detail="Creator 会话仅管理员可用")
-    row = await service.create_session(user, title=body.title, kind=body.kind)
+    row = await service.create_session(
+        user, title=body.title, kind=body.kind, workspace_id=body.workspace_id
+    )
     return service.serialize_session(row)
+
+
+@route_build.patch(
+    "/sessions/{session_id}/capabilities",
+    summary="[Build] 修改会话能力覆盖（需确认并重启 runtime）",
+)
+async def build_session_capabilities(
+    session_id: str,
+    body: SessionCapabilitiesIn,
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+):
+    row = await service.update_session_capabilities(
+        user, session_id, body.capabilities, confirm=body.confirm
+    )
+    restarted = await supervisor.restart_session_runtime(session_id)
+    data = service.serialize_session(row)
+    data["restarted"] = restarted
+    return data
 
 
 @route_build.delete("/sessions/{session_id}", summary="[Build] 删除构建会话")

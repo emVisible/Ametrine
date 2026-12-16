@@ -1,6 +1,32 @@
 import { apiClient } from "./client";
 import type { AttachmentPayload } from "./chat";
 
+export interface BuildCapabilities {
+  network: { mode: "off" | "allowlist"; hosts: string[] };
+  extra_read_roots: string[];
+  git: { enabled: boolean; provider: string; scopes: string[] };
+  write: boolean;
+}
+
+export interface BuildWorkspace {
+  id: string;
+  name: string;
+  path: string;
+  root_path: string;
+  slug: string;
+  status: string;
+  capabilities: BuildCapabilities;
+  managed?: boolean;
+  restarted_sessions?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BuildProjectRoots {
+  roots: string[];
+  assets: string[];
+}
+
 export interface BuildSession {
   id: string;
   workspace_id: string;
@@ -9,6 +35,7 @@ export interface BuildSession {
   preset: string;
   status: "idle" | "running" | "waiting" | "failed" | "cancelled" | string;
   model: string;
+  reasoning_effort?: string;
   last_message: string;
   last_prompt: string;
   created_at: string;
@@ -103,7 +130,23 @@ export interface MarketIndex {
 export const buildAPI = {
   status: () => apiClient<BuildStatus>("/build/status"),
   bootstrap: () => apiClient<BuildStatus>("/build/bootstrap", { method: "POST" }),
+  projectRoots: () => apiClient<BuildProjectRoots>("/build/project-roots"),
+  workspaces: () => apiClient<BuildWorkspace[]>("/build/workspaces"),
+  createWorkspace: (body: { name?: string; path?: string; slug?: string }) =>
+    apiClient<BuildWorkspace>("/build/workspaces", { method: "POST", body }),
+  patchWorkspace: (
+    id: string,
+    body: { name?: string; capabilities?: Partial<BuildCapabilities>; confirm?: boolean },
+  ) =>
+    apiClient<BuildWorkspace>(`/build/workspaces/${id}`, {
+      method: "PATCH",
+      body,
+    }),
   sessions: () => apiClient<BuildSession[]>("/build/sessions"),
+  sessionsInWorkspace: (workspaceId: string) =>
+    apiClient<BuildSession[]>(
+      `/build/sessions?workspace_id=${encodeURIComponent(workspaceId)}`,
+    ),
   session: (id: string) => apiClient<BuildDetail>(`/build/sessions/${id}`),
   live: (id: string) =>
     apiClient<{ text: string; reasoning: string; updated_at: string | null }>(
@@ -111,10 +154,10 @@ export const buildAPI = {
     ),
   deleteSession: (id: string) =>
     apiClient<{ ok: boolean }>(`/build/sessions/${id}`, { method: "DELETE" }),
-  createSession: (kind: "build" | "creator", title = "") =>
+  createSession: (kind: "build" | "creator", title = "", workspaceId?: string) =>
     apiClient<BuildSession>("/build/sessions", {
       method: "POST",
-      body: { kind, title },
+      body: { kind, title, ...(workspaceId ? { workspace_id: workspaceId } : {}) },
     }),
   send: (id: string, text: string, attachments: AttachmentPayload[] = []) =>
     apiClient<{ run_id: string; session_id: string }>(

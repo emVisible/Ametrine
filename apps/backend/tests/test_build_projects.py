@@ -1,0 +1,312 @@
+"""S1-T1: 项目工作区/能力白名单/会话绑定 与 迁移链。"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from src.build import capabilities, controller as build_controller, lock
+from src.build.service import BuildService
+from src.models import BuildWorkspace, PluginAudit
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def _user(user_id: int = 7):
+    return SimpleNamespace(id=user_id, role_id=1, tenant_id=1)
+
+
+@pytest.fixture()
+def allowed_root(tmp_path, monkeypatch):
+    root = tmp_path / "host-root"
+    root.mkdir()
+    monkeypatch.setenv("AMETRINE_BUILD_PROJECT_ROOTS", str(root))
+    monkeypatch.setenv("AMETRINE_BUILD_PROJECTS_ROOT", str(root / "managed"))
+    return root
+
+
+def test_capabilities_defaults_and_validation(allowed_root, tmp_path):
+    default = capabilities.default_capabilities()
+    assert default["network"] == {"mode": "off", "hosts": []}
+    assert default["git"]["enabled"] is False
+    assert default["write"] is True
+
+    extra = allowed_root / "shared"
+    extra.mkdir()
+    caps = capabilities.normalize_capabilities(
+        {
+            "network": {"mode": "allowlist", "hosts": ["registry.npmjs.org", "Registry.NPMJS.org", "*.github.com:443"]},
+            "extra_read_roots": [str(extra)],
+            "git": {"enabled": True, "provider": "github", "scopes": ["repo"]},
+            "write": False,
+        },
+        allowed_project_roots=[str(allowed_root)],
+    )
+    assert caps["network"]["hosts"] == [
+        "registry.npmjs.org",
+        "*.github.com:443",
+    ]
+    assert caps["extra_read_roots"] == [str(extra.resolve())]
+    assert caps["git"] == {"enabled": True, "provider": "github", "scopes": ["repo"]}
+    assert caps["write"] is False
+
+    for bad in (
+        {"network": {"mode": "open", "hosts": []}},
+        {"network": {"mode": "allowlist", "hosts": ["https://example.com/x"]}},
+        {"network": {"mode": "allowlist", "hosts": ["10.0.0.1:99999"]}},
+        {"git": {"provider": "gitlab"}},
+        {"unknown": 1},
+        {"write": "yes"},
+    ):
+        with pytest.raises(ValueError):
+            capabilities.normalize_capabilities(bad, allowed_project_roots=[str(allowed_root)])
+
+    with pytest.raises(ValueError):
+        capabilities.normalize_capabilities(
+            {"extra_read_roots": [str(tmp_path / "outside")]},
+            allowed_project_roots=[str(allowed_root)],
+        )
+
+
+def test_effective_capabilities_merges_session_override():
+    project = {
+        "network": {"mode": "allowlist", "hosts": ["registry.npmjs.org"]},
+        "extra_read_roots": [],
+        "git": {"enabled": True, "provider": "github", "scopes": ["repo"]},
+        "write": True,
+    }
+    effective = capabilities.effective_capabilities(
+        project,
+        {"network": {"mode": "off", "hosts": []}},
+        allowed_project_roots=[],
+    )
+    assert effective["network"]["mode"] == "off"
+    # 未在会话覆盖里出现的键保留项目默认
+    assert effective["git"]["enabled"] is True
+    assert effective["write"] is True
+
+    # partial 覆盖只记录显式字段，不会把项目能力重置成默认
+    partial = capabilities.normalize_capabilities(
+        {"write": False}, partial=True, allowed_project_roots=[]
+    )
+    assert partial == {"write": False}
+
+
+def test_validate_project_root_allows_subdir_and_rejects_root_and_outside(allowed_root, tmp_path):
+    repo = allowed_root / "repo"
+    repo.mkdir()
+    assert lock.validate_project_root(str(repo)) == repo.resolve()
+    assert str(allowed_root.resolve()) in lock.describe_project_roots()
+
+    with pytest.raises(ValueError, match="白名单根目录本身"):
+        lock.validate_project_root(str(allowed_root))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    with pytest.raises(ValueError, match="不在允许根白名单内"):
+        lock.validate_project_root(str(outside))
+    with pytest.raises(ValueError, match="不存在"):
+        lock.validate_project_root(str(allowed_root / "missing"))
+    with pytest.raises(ValueError, match="绝对路径"):
+        lock.validate_project_root("relative/repo")
+
+
+def test_asset_roots_default_to_stoa_skills_only(monkeypatch, tmp_path):
+    skills = tmp_path / "Stoa" / "skills"
+    skills.mkdir(parents=True)
+    monkeypatch.setenv("AMETRINE_BUILD_ASSET_ROOTS", str(skills))
+    assert lock.asset_roots() == [skills.resolve()]
+
+
+class _Result:
+    def __init__(self, value=None):
+        self.value = value
+
+    def scalar_one_or_none(self):
+        return self.value
+
+
+class _WorkspaceDb:
+    def __init__(self) -> None:
+        self.added: list = []
+        self.commits = 0
+        self.execute_results: list = []
+
+    async def execute(self, stmt):
+        return _Result(self.execute_results.pop(0) if self.execute_results else None)
+
+    def add(self, row):
+        self.added.append(row)
+
+    async def commit(self):
+        self.commits += 1
+
+    async def rollback(self):
+        return None
+
+    async def refresh(self, row):
+        if getattr(row, "id", None) is None:
+            row.id = uuid.uuid4()
+
+
+async def _noop_record(**kwargs):
+    return None
+
+
+def test_create_workspace_binds_existing_repo_and_rejects_outside(allowed_root, tmp_path, monkeypatch):
+    from src.build import service as service_module
+
+    monkeypatch.setattr(service_module.activity, "record", _noop_record)
+    repo = allowed_root / "real-repo"
+    repo.mkdir()
+    (repo / ".git").mkdir()
+    db = _WorkspaceDb()
+    row = asyncio.run(
+        BuildService(db).create_workspace(_user(), name="Real Repo", path=str(repo))
+    )
+    assert row.path == str(repo.resolve())
+    assert row.root_path == str(repo.resolve())
+    assert row.slug == "Real-Repo" or row.slug == "real-repo"
+    assert row.capabilities["network"]["mode"] == "off"
+    serialized = BuildService.serialize_workspace(row)
+    assert serialized["root_path"] == str(repo.resolve())
+    assert serialized["capabilities"]["write"] is True
+    assert serialized["managed"] is False
+
+    outside = tmp_path / "outside-repo"
+    outside.mkdir()
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            BuildService(_WorkspaceDb()).create_workspace(
+                _user(), name="bad", path=str(outside)
+            )
+        )
+    assert exc.value.status_code == 422
+
+    # 重复路径 409
+    dup_db = _WorkspaceDb()
+    dup_db.execute_results = [SimpleNamespace()]
+    with pytest.raises(HTTPException) as exc2:
+        asyncio.run(
+            BuildService(dup_db).create_workspace(_user(), name="dup", path=str(repo))
+        )
+    assert exc2.value.status_code == 409
+
+
+def test_create_workspace_managed_uses_projects_root(allowed_root, monkeypatch):
+    from src.build import service as service_module
+
+    monkeypatch.setattr(service_module.activity, "record", _noop_record)
+    db = _WorkspaceDb()
+    row = asyncio.run(
+        BuildService(db).create_workspace(_user(), name="My App", slug="my-app")
+    )
+    expected = (allowed_root / "managed" / "my-app").resolve()
+    assert row.path == str(expected)
+    assert expected.is_dir()
+    assert row.meta["managed"] is True
+    assert row.slug == "my-app"
+
+
+def test_update_workspace_capabilities_requires_confirm_and_audits(allowed_root, monkeypatch):
+    from src.build import service as service_module
+
+    monkeypatch.setattr(service_module.activity, "record", _noop_record)
+    workspace = BuildWorkspace(
+        user_id=7,
+        tenant_id=1,
+        name="Repo",
+        path=str(allowed_root / "repo"),
+        root_path=str(allowed_root / "repo"),
+        slug="repo",
+        capabilities=capabilities.default_capabilities(),
+    )
+    workspace.id = uuid.uuid4()
+
+    class _Db(_WorkspaceDb):
+        async def get(self, model, key):
+            return workspace
+
+    extra = allowed_root / "shared"
+    extra.mkdir()
+    payload = {
+        "network": {"mode": "allowlist", "hosts": ["registry.npmjs.org"]},
+        "extra_read_roots": [str(extra)],
+        "git": {"enabled": True, "provider": "github", "scopes": ["repo"]},
+        "write": True,
+    }
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            BuildService(_Db()).update_workspace(
+                _user(), str(workspace.id), capabilities_raw=payload
+            )
+        )
+    assert exc.value.status_code == 422
+
+    db = _Db()
+    row = asyncio.run(
+        BuildService(db).update_workspace(
+            _user(), str(workspace.id), capabilities_raw=payload, confirm=True
+        )
+    )
+    assert row.capabilities["network"]["hosts"] == ["registry.npmjs.org"]
+    audits = [item for item in db.added if isinstance(item, PluginAudit)]
+    assert audits and audits[0].action == "project_capabilities"
+    assert audits[0].detail["confirm"] is True
+    assert "https://" not in str(audits[0].detail)
+
+
+def test_create_session_binds_selected_workspace(monkeypatch):
+    from src.build import service as service_module
+
+    captured = {}
+
+    class _Db(_WorkspaceDb):
+        async def scalar(self, stmt):
+            return 0
+
+    async def fake_get_workspace(self, user, workspace_id):
+        captured["workspace_id"] = workspace_id
+        return SimpleNamespace(id=uuid.uuid4(), path="/tmp/project")
+
+    monkeypatch.setattr(BuildService, "get_workspace", fake_get_workspace)
+    monkeypatch.setattr(service_module.bindings, "current", lambda role: "bound")
+    monkeypatch.setattr(service_module.activity, "record", _noop_record)
+    db = _Db()
+    row = asyncio.run(
+        BuildService(db).create_session(
+            _user(), title="t", workspace_id="11111111-1111-1111-1111-111111111111"
+        )
+    )
+    assert captured["workspace_id"] == "11111111-1111-1111-1111-111111111111"
+    assert row.meta == {}
+    assert any(isinstance(item, type(row)) for item in db.added)
+
+
+def test_project_routes_registered():
+    from main import app
+
+    paths = app.openapi()["paths"]
+    assert "get" in paths["/api/build/project-roots"]
+    assert "post" in paths["/api/build/workspaces"]
+    assert "patch" in paths["/api/build/workspaces/{workspace_id}"]
+    assert "patch" in paths["/api/build/sessions/{session_id}/capabilities"]
+
+
+def test_m1_migrations_single_head_and_revises_previous_head():
+    versions = ROOT / "apps" / "backend" / "alembic" / "versions"
+    revisions: dict[str, str | None] = {}
+    for path in versions.glob("*.py"):
+        spec = importlib.util.spec_from_file_location(path.stem, path)
+        module = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(module)
+        revisions[module.revision] = module.down_revision
+    heads = [rev for rev in revisions if rev not in set(revisions.values())]
+    assert heads == ["a9b0c1d2e3f4"]
+    assert revisions["a9b0c1d2e3f4"] == "e1c2d3f4a5b6"

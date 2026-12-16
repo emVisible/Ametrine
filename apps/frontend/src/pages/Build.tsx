@@ -5,6 +5,7 @@ import {
   buildAPI,
   type BuildEvent,
   type BuildInteraction,
+  type BuildWorkspace,
 } from "../api/build";
 import {
   Composer,
@@ -27,6 +28,11 @@ import { LayersIcon, RefreshIcon, TrashIcon, WarningIcon } from "../components/i
 import { useCurrentUser } from "../hooks/useAuth";
 import { useConfirm } from "../hooks/useConfirm";
 import { useI18n } from "../i18n/context";
+import {
+  capabilitySummary,
+  chooseActiveWorkspace,
+  formatProjectRoots,
+} from "../utils/buildProjects";
 
 function statusLabelKey(status: string): "build.idle" | "build.running" | "build.waiting" | "build.failed" {
   if (status === "idle") return "build.idle";
@@ -308,6 +314,10 @@ export default function BuildPage() {
   const [input, setInput] = useState("");
   const [respondingId, setRespondingId] = useState<string | null>(null);
   const [artifactsOpen, setArtifactsOpen] = useState(false);
+  const [projectOpen, setProjectOpen] = useState(false);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [newProjectName, setNewProjectName] = useState("");
+  const [newProjectPath, setNewProjectPath] = useState("");
   const {
     attachments,
     uploading,
@@ -324,8 +334,18 @@ export default function BuildPage() {
   });
   const sessions = useQuery({
     queryKey: ["build", "sessions"],
-    queryFn: buildAPI.sessions,
+    queryFn: () => buildAPI.sessions(),
     refetchInterval: 15_000,
+  });
+  const workspaces = useQuery({
+    queryKey: ["build", "workspaces"],
+    queryFn: buildAPI.workspaces,
+    refetchInterval: 30_000,
+  });
+  const projectRoots = useQuery({
+    queryKey: ["build", "project-roots"],
+    queryFn: buildAPI.projectRoots,
+    staleTime: 60_000,
   });
   const detail = useQuery({
     queryKey: ["build", "session", sessionId],
@@ -357,11 +377,32 @@ export default function BuildPage() {
     lastLiveText.current = text;
   }, [detail, live.data]);
 
+  const activeWorkspace = chooseActiveWorkspace(
+    workspaces.data ?? [],
+    detail.data?.session.workspace_id,
+    selectedProjectId,
+  );
   const create = useMutation({
-    mutationFn: (kind: "build" | "creator") => buildAPI.createSession(kind),
+    mutationFn: (args: { kind: "build" | "creator"; workspace_id?: string }) =>
+      buildAPI.createSession(args.kind, "", args.workspace_id),
     onSuccess: (session) => {
       queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
+      setProjectOpen(false);
       navigate(`/build/${session.id}`);
+    },
+  });
+  const createProject = useMutation({
+    mutationFn: (body: { name: string; path: string }) =>
+      buildAPI.createWorkspace({
+        name: body.name.trim(),
+        ...(body.path.trim() ? { path: body.path.trim() } : {}),
+      }),
+    onSuccess: (workspace) => {
+      queryClient.invalidateQueries({ queryKey: ["build", "workspaces"] });
+      setSelectedProjectId(workspace.id);
+      setNewProjectName("");
+      setNewProjectPath("");
+      setProjectOpen(false);
     },
   });
   const confirm = useConfirm();
@@ -414,6 +455,10 @@ export default function BuildPage() {
       if (first) navigate(`/build/${first.id}`, { replace: true });
     }
   }, [isPlugins, navigate, sessionId, sessions.data]);
+
+  const projectList: BuildWorkspace[] = workspaces.data ?? [];
+  const createInWorkspace = (kind: "build" | "creator", workspaceId?: string) =>
+    create.mutate({ kind, workspace_id: workspaceId ?? activeWorkspace?.id });
 
   const events = useMemo(() => detail.data?.events ?? [], [detail.data]);
   const pending = (detail.data?.interactions ?? []).filter((item) => item.status === "pending");
@@ -542,7 +587,7 @@ export default function BuildPage() {
             type="button"
             className="a-btn a-btn-primary"
             disabled={create.isPending}
-            onClick={() => create.mutate("build")}
+            onClick={() => createInWorkspace("build")}
           >
             {t("build.newSession")}
           </button>
@@ -551,7 +596,7 @@ export default function BuildPage() {
               type="button"
               className="a-btn a-btn-ghost"
               disabled={create.isPending}
-              onClick={() => create.mutate("creator")}
+              onClick={() => createInWorkspace("creator")}
             >
               {t("build.creator")}
             </button>
@@ -599,6 +644,23 @@ export default function BuildPage() {
         attachBusy={uploading > 0}
         context={
           <>
+            <button
+              type="button"
+              className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
+              title={activeWorkspace?.root_path}
+              onClick={() => setProjectOpen(true)}
+            >
+              {t("build.projectSwitch")}:{" "}
+              {activeWorkspace?.name ?? t("build.projectNone")}
+            </button>
+            {activeWorkspace && (
+              <span
+                className="max-w-[16rem] truncate font-mono text-[10px] text-ink-subtle"
+                title={activeWorkspace.root_path}
+              >
+                {activeWorkspace.root_path}
+              </span>
+            )}
             {activeSession && (
               <>
                 <StatusBadge tone={statusTone(activeSession.status)} dot>
@@ -623,7 +685,7 @@ export default function BuildPage() {
                 type="button"
                 className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
                 disabled={create.isPending}
-                onClick={() => create.mutate("creator")}
+                onClick={() => createInWorkspace("creator")}
               >
                 + {t("build.creator")}
               </button>
@@ -712,6 +774,123 @@ export default function BuildPage() {
                 ))}
               </ul>
             )}
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={projectOpen}
+        onClose={() => setProjectOpen(false)}
+        title={t("build.projectSwitch")}
+        description={t("build.projectHint")}
+        width="max-w-2xl"
+      >
+        <div className="max-h-[60vh] space-y-4 overflow-y-auto">
+          <div>
+            <h3 className="a-section-title mb-1.5">{t("build.projects")}</h3>
+            {projectList.length === 0 ? (
+              <p className="text-[11px] text-ink-subtle">{t("build.projectEmpty")}</p>
+            ) : (
+              <ul className="divide-y divide-line-subtle rounded-[--radius-md] border border-line-subtle">
+                {projectList.map((project) => {
+                  const active = project.id === activeWorkspace?.id;
+                  return (
+                    <li key={project.id} className="px-3 py-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[--text-sm] text-ink">
+                            {project.name}
+                            {active && (
+                              <span className="ml-2 inline-flex align-middle">
+                                <StatusBadge tone="accent">
+                                  {t("build.projectCurrent")}
+                                </StatusBadge>
+                              </span>
+                            )}
+                            {project.managed && (
+                              <span className="ml-1 inline-flex align-middle">
+                                <StatusBadge tone="neutral">
+                                  {t("build.projectManaged")}
+                                </StatusBadge>
+                              </span>
+                            )}
+                          </p>
+                          <p
+                            className="mt-0.5 truncate font-mono text-[10px] text-ink-subtle"
+                            title={project.root_path}
+                          >
+                            {project.root_path}
+                          </p>
+                          <p className="mt-0.5 truncate text-[10px] text-ink-subtle">
+                            {capabilitySummary(project.capabilities)}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          className="a-btn a-btn-outline !py-1 text-[11px]"
+                          onClick={() => setSelectedProjectId(project.id)}
+                          disabled={active}
+                        >
+                          {t("build.projectSelect")}
+                        </button>
+                        <button
+                          type="button"
+                          className="a-btn a-btn-primary !py-1 text-[11px]"
+                          disabled={create.isPending}
+                          onClick={() => createInWorkspace("build", project.id)}
+                        >
+                          {t("build.projectUseNewSession")}
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+          <div className="rounded-[--radius-md] border border-line-subtle p-3">
+            <h3 className="a-section-title mb-2">{t("build.newProject")}</h3>
+            <div className="flex flex-col gap-2">
+              <input
+                className="a-input"
+                placeholder={t("build.projectName")}
+                value={newProjectName}
+                onChange={(event) => setNewProjectName(event.target.value)}
+              />
+              <input
+                className="a-input font-mono text-[11px]"
+                placeholder={t("build.projectPath")}
+                value={newProjectPath}
+                onChange={(event) => setNewProjectPath(event.target.value)}
+              />
+              <p className="text-[11px] text-ink-subtle">{t("build.projectPathHint")}</p>
+              <p className="truncate text-[11px] text-ink-subtle">
+                {t("build.projectRoots", {
+                  roots: formatProjectRoots(projectRoots.data?.roots ?? []),
+                })}
+              </p>
+              {createProject.isError && (
+                <ErrorNotice message={(createProject.error as Error).message} />
+              )}
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  className="a-btn a-btn-primary"
+                  disabled={
+                    createProject.isPending ||
+                    (!newProjectName.trim() && !newProjectPath.trim())
+                  }
+                  onClick={() =>
+                    createProject.mutate({
+                      name: newProjectName,
+                      path: newProjectPath,
+                    })
+                  }
+                >
+                  {t("build.projectCreate")}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </Modal>
