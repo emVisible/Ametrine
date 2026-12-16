@@ -23,10 +23,13 @@ import asyncio
 import importlib
 import json
 import os
+import plistlib
 import re
 import shutil
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -64,6 +67,13 @@ def guard(area: str, label: str, fn) -> None:
         fn()
     except Exception as exc:  # noqa: BLE001
         add(area, label, False, f"{type(exc).__name__}: {str(exc).splitlines()[0][:160]}")
+
+
+def alembic_head() -> str:
+    """从迁移脚本读当前 head，不再在 doctor / init_db 里硬编码某次快照。"""
+    from src.migration import alembic_head as current_head
+
+    return current_head(BACKEND)
 
 
 # ══════════════════════════════════════════════════════════════
@@ -282,8 +292,10 @@ def check_services() -> None:
     add(area, "role 表已播种（user/manager/admin）",
         {"user", "manager", "admin"} <= set(roles), ",".join(roles) or "（空）",
         "空 role 会让第一次注册撞外键违反（报错不提 role 表）：跑 scripts/init_db.py")
-    add(area, "alembic_version 在 head", alembic == "c7e2a58f1b34", str(alembic),
-        "缺 alembic_version → init_db.py 会 stamp；停在旧版本 → cd apps/backend && alembic upgrade head")
+    head = alembic_head()
+    add(area, "alembic_version 在 head", alembic == head, str(alembic),
+        "缺 alembic_version → init_db.py 会 stamp；停在旧版本 → cd apps/backend && alembic upgrade head"
+        f"（当前 head={head}）")
     add(area, "至少有一个 admin 账号", admins > 0, f"admin 数={admins}",
         "自助注册拿不到 admin（role_id 写死 1），/admin/* 会永远 403："
         "apps/backend/.venv/bin/python scripts/create_admin.py --name <你>")
@@ -338,21 +350,24 @@ def check_providers() -> None:
     async def load() -> tuple[list[dict], dict]:
         from sqlalchemy import select
 
-        from src.client import async_session
+        from src.client import async_session, engine
         from src.inference import bindings
         from src.models import InferenceProvider
 
-        async with async_session() as s:
-            await bindings.refresh(s)
-            rows = (await s.execute(select(InferenceProvider))).scalars().all()
-            bound = {}
-            for role in bindings.ROLES:
-                spec = bindings.current_spec(role)
-                bound[role] = spec.model if spec else ""
-            return [
-                {"name": r.name, "kind": r.kind, "enabled": bool(r.enabled), "has_key": r.credential_ciphertext is not None}
-                for r in rows
-            ], bound
+        try:
+            async with async_session() as s:
+                await bindings.refresh(s)
+                rows = (await s.execute(select(InferenceProvider))).scalars().all()
+                bound = {}
+                for role in bindings.ROLES:
+                    spec = bindings.current_spec(role)
+                    bound[role] = spec.model if spec else ""
+                return [
+                    {"name": r.name, "kind": r.kind, "enabled": bool(r.enabled), "has_key": r.credential_ciphertext is not None}
+                    for r in rows
+                ], bound
+        finally:
+            await engine.dispose()
 
     try:
         provider_rows, bound = asyncio.run(load())
@@ -400,10 +415,13 @@ def check_inference(live: bool) -> None:
     # 独立脚本里没人调过 refresh()，直接 snapshot() 会得到「全部来自 .env」的假答案
     # （而 .env 那三个 id 早就降级成第一次的种子了）。
     async def load_bindings() -> None:
-        from src.client import async_session
+        from src.client import async_session, engine
 
-        async with async_session() as s:
-            await bindings.refresh(s)
+        try:
+            async with async_session() as s:
+                await bindings.refresh(s)
+        finally:
+            await engine.dispose()
 
     try:
         asyncio.run(load_bindings())
@@ -500,6 +518,9 @@ LAUNCHER_FILES = [
     "scripts/init_db.py",
     "scripts/create_admin.py",
     "scripts/doctor.py",
+    "scripts/production_runner.py",
+    "scripts/launchd_ametrine.sh",
+    "scripts/backup_ametrine.py",
 ]
 
 
@@ -578,6 +599,263 @@ def check_version_meta() -> None:
         "发布要走：commit → git tag -a v<版本> → push --follow-tags" if latest != f"v{APP_VERSION}" else "")
 
 
+def check_build() -> None:
+    """Build 主力化关键配置：build 原生模型绑定、项目根/代理/凭据、生产化前置。"""
+    area = "Build 主力化"
+    from src.build import lock as build_lock
+
+    roots = build_lock.project_roots()
+    missing_roots = [str(r) for r in roots if not r.is_dir()]
+    add(area, "Build 项目根白名单可读", bool(roots) and not missing_roots,
+        "、".join(str(r) for r in roots) or "（空）",
+        "检查 AMETRINE_BUILD_PROJECT_ROOTS（系统路径分隔符分隔）指向存在的目录；"
+        "默认允许 ~/.ametrine/build/projects 与 ~/Self")
+
+    allow_local = os.environ.get("AMETRINE_BUILD_PROXY_ALLOW_LOCAL") == "1"
+    add(area, "Build 出网代理默认拒绝环回/私网", not allow_local,
+        "AMETRINE_BUILD_PROXY_ALLOW_LOCAL=1（仅测试用）" if allow_local
+        else "allowlist + DNS 解析后私网/元数据拒绝",
+        "取消 AMETRINE_BUILD_PROXY_ALLOW_LOCAL；生产代理不允许放行环回地址")
+
+    from src.inference import crypto
+    enc_ok = crypto.available()
+    add(area, "Build Git 凭据加密密钥可用", enc_ok,
+        "PROVIDER_KEY_ENCRYPTION_KEY 已配置" if enc_ok else "未配置或不可用",
+        "在 apps/backend/.env 配置 PROVIDER_KEY_ENCRYPTION_KEY"
+        "（python -c \"import os,base64;print(base64.urlsafe_b64encode(os.urandom(32)).decode())\"）"
+        "并重启后端；加密存 GitHub PAT 依赖它")
+
+    async def load() -> dict:
+        from sqlalchemy import select
+
+        from src.build import build_models
+        from src.client import async_session, engine
+        from src.inference import bindings
+        from src.models import BuildGitCredential, BuildWorkspace
+
+        try:
+            async with async_session() as s:
+                await bindings.refresh(s)
+                spec = bindings.current_spec("build")
+                info = None
+                if spec is not None:
+                    target = build_models.primary_target(spec)
+                    info = {
+                        "model": spec.model,
+                        "provider_kind": spec.provider_kind,
+                        "provider_name": spec.provider_name,
+                        "provider_enabled": bool(spec.provider_enabled),
+                        "degraded": bool(target.degraded),
+                        "degraded_reason": target.degraded_reason,
+                        "native_tools": bool(target.metadata.get("native_tools")),
+                        "context_window": target.metadata.get("context_window"),
+                        "max_tokens": target.metadata.get("max_tokens"),
+                    }
+                workspaces = (await s.execute(select(BuildWorkspace))).scalars().all()
+                ignored = [w for w in workspaces if (w.meta or {}).get("worktree_of")]
+                visible = [w for w in workspaces if w not in ignored]
+                creds = (
+                    await s.execute(select(BuildGitCredential))
+                ).scalars().all()
+                return {
+                    "build": info,
+                    "workspaces": [
+                        {
+                            "name": w.name,
+                            "root": str(w.root_path or w.path or ""),
+                            "caps": w.capabilities or {},
+                        }
+                        for w in visible
+                    ],
+                    "credentials": len(creds),
+                }
+        finally:
+            await engine.dispose()
+
+    try:
+        data = asyncio.run(load())
+    except Exception as exc:  # noqa: BLE001
+        add(area, "Build 配置表可读（迁移已跑到 head）", False,
+            f"{type(exc).__name__}: {str(exc).splitlines()[0][:120]}",
+            "cd apps/backend && .venv/bin/alembic upgrade head")
+        return
+
+    info = data["build"]
+    if info is None:
+        add(area, "build 角色绑定原生模型", False, "未绑定",
+            "到管理台「模型推理」手动绑定 build 角色，选择原生工具调用 provider"
+            "（不会自动回退 llm；OpenCode Go 仅显式 degraded 备选）")
+    elif not info["provider_enabled"]:
+        add(area, "build 角色绑定原生模型", False,
+            f"{info['model']} 的 provider {info['provider_name']} 已被禁用",
+            "在管理台启用该 Provider 或改绑可用 provider")
+    elif info["degraded"]:
+        add(area, "build 角色绑定原生模型", False,
+            f"{info['model']}（{info['provider_name']}）：{info['degraded_reason']}",
+            "到管理台「模型推理」把 build 角色改绑原生工具调用 provider（不要选 OpenCode Go）")
+    elif not info["native_tools"]:
+        add(area, "build 角色绑定原生模型", False,
+            f"{info['model']}（{info['provider_kind']}）metadata.native_tools=false",
+            "换支持原生 tool_calls 的 provider/model，或在模型配置里开启 native_tools")
+    else:
+        add(area, "build 角色绑定原生模型", True,
+            f"{info['model']}（{info['provider_name'] or info['provider_kind']}；"
+            f"context={info['context_window']} max={info['max_tokens']}）")
+
+    workspaces = data["workspaces"]
+    if not workspaces:
+        add(area, "Build 项目绑定", None, "还没有 Build 项目",
+            "到构建页新建/绑定一个真实仓库（必须在项目根白名单内）")
+    else:
+        missing_paths: list[str] = []
+        outside_paths: list[str] = []
+        empty_allowlist: list[str] = []
+        allowed = [p.resolve() for p in roots]
+        for item in workspaces:
+            root = Path(os.path.expanduser(item["root"])).resolve(strict=False)
+            if not root.is_dir():
+                missing_paths.append(f"{item['name']}（{root}）")
+                continue
+            if not any(root != base and root.is_relative_to(base) for base in allowed):
+                outside_paths.append(f"{item['name']}（{root}）")
+            net = item["caps"].get("network") if isinstance(item["caps"], dict) else {}
+            if isinstance(net, dict) and net.get("mode") == "allowlist" and not net.get("hosts"):
+                empty_allowlist.append(item["name"])
+        if missing_paths:
+            add(area, "Build 项目根目录存在", False, "；".join(missing_paths),
+                "恢复目录，或到构建页重新绑定/删除失效项目")
+        else:
+            add(area, "Build 项目根目录存在", True, f"{len(workspaces)} 个项目")
+        if outside_paths:
+            add(area, "Build 项目在白名单内", None, "；".join(outside_paths),
+                "到构建页新建白名单根内的项目；旧默认工作区只用于兼容，不是真实项目")
+        elif workspaces:
+            add(area, "Build 项目在白名单内", True, f"{len(workspaces)} 个项目")
+        if empty_allowlist:
+            add(area, "Build 网络 allowlist 有 hosts", None, "、".join(empty_allowlist),
+                "network.mode=allowlist 但 hosts 为空会拒绝全部出网；到项目设置里加域名或关闭网络")
+
+    creds = data["credentials"]
+    if creds:
+        add(area, "Build Git 凭据已保存", True, f"{creds} 条（仅密文，不显示 token）")
+    else:
+        add(area, "Build Git 凭据已保存", None, "尚未保存 GitHub PAT",
+            "需要私有仓库 https git fetch/push 时，到构建页配置 Git 凭据（加密保存）")
+
+
+def _launchd_info(plist: Path) -> dict:
+    data = plistlib.loads(plist.read_bytes())
+    args = [str(a) for a in (data.get("ProgramArguments") or [])]
+    envs = {str(k): str(v) for k, v in (data.get("EnvironmentVariables") or {}).items()}
+    port = "3000"
+    host = "127.0.0.1"
+    for flag in ("--port", "--host"):
+        if flag in args:
+            idx = args.index(flag)
+            if idx + 1 < len(args):
+                if flag == "--port":
+                    port = args[idx + 1]
+                else:
+                    host = args[idx + 1]
+    return {
+        "data": data,
+        "args": args,
+        "envs": envs,
+        "port": port,
+        "host": host,
+        "has_reload": "--reload" in args,
+        "has_workers": any(a == "--workers" or a.startswith("--workers=") for a in args),
+        "has_runner": any(a.endswith("production_runner.py") for a in args),
+        "keep_alive": bool(data.get("KeepAlive")),
+        "run_at_load": bool(data.get("RunAtLoad")),
+    }
+
+
+def check_production() -> None:
+    """生产模式：launchd plist、单 worker/无 reload、前端产物、/health 与页面。"""
+    area = "生产服务"
+    label = os.environ.get("AMETRINE_LAUNCHD_LABEL") or "com.ametrine.backend"
+    la_dir = Path(os.path.expanduser(os.environ.get("AMETRINE_LAUNCHD_DIR") or "~/Library/LaunchAgents"))
+    plist = la_dir / f"{label}.plist"
+    dist = Path(os.path.expanduser(
+        os.environ.get("AMETRINE_FRONTEND_DIST") or str(ROOT / "apps" / "frontend" / "dist")
+    ))
+    index = dist / "index.html"
+    installed = plist.is_file()
+    prod_env = (os.environ.get("AMETRINE_ENV") or "").lower() == "production" or (
+        os.environ.get("AMETRINE_SERVE_FRONTEND") or ""
+    ).lower() in ("1", "true", "yes")
+
+    if index.is_file():
+        add(area, "前端生产构建产物", True, str(index))
+    elif installed or prod_env:
+        add(area, "前端生产构建产物", False, f"缺少 {index}",
+            "cd apps/frontend && pnpm build，或 bash scripts/launchd_ametrine.sh install --build")
+    else:
+        add(area, "前端生产构建产物", None, f"尚未构建（{index} 不存在）",
+            "生产前先 cd apps/frontend && pnpm build")
+
+    if not installed:
+        add(area, "launchd 生产服务", None, f"未安装（{plist}）",
+            "bash scripts/launchd_ametrine.sh install --build（开发环境仍用 ./dev.sh；"
+            "生产服务无 --reload、单 worker、托管前端构建产物）")
+        if prod_env:
+            add(area, "生产模式配置", None, "当前进程是 production 但没有找到 launchd plist",
+                "用正式入口启动：bash scripts/launchd_ametrine.sh install --build")
+        return
+
+    try:
+        info = _launchd_info(plist)
+    except Exception as exc:  # noqa: BLE001
+        add(area, "launchd plist 可读", False, f"{type(exc).__name__}: {str(exc)[:120]}",
+            f"删除并重新安装：rm -f '{plist}' && bash scripts/launchd_ametrine.sh install --build")
+        return
+
+    problems: list[str] = []
+    if info["has_reload"]:
+        problems.append("ProgramArguments 含 --reload")
+    if info["has_workers"]:
+        problems.append("ProgramArguments 含 --workers（单 worker 保护要求不显式开多 worker）")
+    if not info["has_runner"]:
+        problems.append("未通过 scripts/production_runner.py 启动（缺日志轮转/优雅关停）")
+    if info["envs"].get("AMETRINE_ENV") != "production":
+        problems.append("EnvironmentVariables 缺 AMETRINE_ENV=production")
+    if info["envs"].get("AMETRINE_SERVE_FRONTEND") != "1":
+        problems.append("EnvironmentVariables 缺 AMETRINE_SERVE_FRONTEND=1")
+    if not info["keep_alive"]:
+        problems.append("KeepAlive 未开启（进程退出不会自动恢复）")
+    if not info["run_at_load"]:
+        problems.append("RunAtLoad 未开启（重启/登录后不会自动启动）")
+    add(area, "launchd 配置为单 worker 无 reload", not problems,
+        "；".join(problems) or f"{label}：production_runner.py，KeepAlive+RunAtLoad，日志轮转",
+        "重新安装：bash scripts/launchd_ametrine.sh install --build")
+
+    base = f"http://{info['host']}:{info['port']}"
+    health_ok = False
+    try:
+        with urllib.request.urlopen(f"{base}/health", timeout=4) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            health_ok = resp.status == 200
+        detail = raw[:180]
+        add(area, "生产 /health 200", health_ok, detail,
+            "bash scripts/launchd_ametrine.sh status；看日志 bash scripts/launchd_ametrine.sh logs；"
+            "必要时 bash scripts/launchd_ametrine.sh restart")
+    except Exception as exc:  # noqa: BLE001
+        add(area, "生产 /health 200", False, f"{type(exc).__name__}: {str(exc)[:120]}",
+            "bash scripts/launchd_ametrine.sh status；看日志 bash scripts/launchd_ametrine.sh logs；"
+            "必要时 bash scripts/launchd_ametrine.sh restart")
+    if health_ok:
+        try:
+            with urllib.request.urlopen(f"{base}/", timeout=4) as resp:
+                html = resp.read().decode("utf-8", "replace")
+                ok_page = resp.status == 200 and ('id="root"' in html or "<div id='root'" in html)
+            add(area, "生产页面可打开", ok_page, f"{base}/ HTTP 200",
+                "确认 apps/frontend/dist/index.html 存在并重新运行 install --build")
+        except Exception as exc:  # noqa: BLE001
+            add(area, "生产页面可打开", False, f"{type(exc).__name__}: {str(exc)[:120]}",
+                "确认 apps/frontend/dist 存在且服务已设置 AMETRINE_SERVE_FRONTEND=1")
+
+
 def check_pa() -> None:
     """PA 控制面：迁移表、build 角色绑定、outbox 死信（只读）。"""
     area = "PA 控制面"
@@ -585,55 +863,58 @@ def check_pa() -> None:
     async def load() -> dict:
         from sqlalchemy import func, select
 
-        from src.client import async_session
+        from src.client import async_session, engine
         from src.models import (
             InferenceRoleBinding,
             PaEffect,
             PaTask,
         )
 
-        async with async_session() as session:
-            task_counts = dict(
-                (stage, int(count))
-                for stage, count in (
-                    await session.execute(
-                        select(PaTask.stage, func.count()).group_by(PaTask.stage)
-                    )
-                ).all()
-            )
-            dead = int(
-                (
-                    await session.execute(
-                        select(func.count())
-                        .select_from(PaEffect)
-                        .where(PaEffect.status.in_(("dead", "failed")))
-                    )
-                ).scalar_one()
-                or 0
-            )
-            pending_retry = int(
-                (
-                    await session.execute(
-                        select(func.count())
-                        .select_from(PaEffect)
-                        .where(PaEffect.status == "pending", PaEffect.attempts > 0)
-                    )
-                ).scalar_one()
-                or 0
-            )
-            build_bound = (
-                await session.execute(
-                    select(InferenceRoleBinding).where(
-                        InferenceRoleBinding.role == "build"
-                    )
+        try:
+            async with async_session() as session:
+                task_counts = dict(
+                    (stage, int(count))
+                    for stage, count in (
+                        await session.execute(
+                            select(PaTask.stage, func.count()).group_by(PaTask.stage)
+                        )
+                    ).all()
                 )
-            ).scalar_one_or_none()
-            return {
-                "task_counts": task_counts,
-                "dead": dead,
-                "pending_retry": pending_retry,
-                "build_bound": build_bound is not None,
-            }
+                dead = int(
+                    (
+                        await session.execute(
+                            select(func.count())
+                            .select_from(PaEffect)
+                            .where(PaEffect.status.in_(("dead", "failed")))
+                        )
+                    ).scalar_one()
+                    or 0
+                )
+                pending_retry = int(
+                    (
+                        await session.execute(
+                            select(func.count())
+                            .select_from(PaEffect)
+                            .where(PaEffect.status == "pending", PaEffect.attempts > 0)
+                        )
+                    ).scalar_one()
+                    or 0
+                )
+                build_bound = (
+                    await session.execute(
+                        select(InferenceRoleBinding).where(
+                            InferenceRoleBinding.role == "build"
+                        )
+                    )
+                ).scalar_one_or_none()
+                return {
+                    "task_counts": task_counts,
+                    "dead": dead,
+                    "pending_retry": pending_retry,
+                    "build_bound": build_bound is not None,
+                }
+        finally:
+            await engine.dispose()
 
     try:
         data = asyncio.run(load())
@@ -665,8 +946,9 @@ def main() -> int:
     ap.add_argument("-v", "--verbose", action="store_true", help="连 OK 行一起打")
     args = ap.parse_args()
 
-    print(f"体检目标：{ROOT}")
-    print(f"Python：{sys.version.split()[0]}  驱动：{Path(sys.executable).parent}")
+    if not args.json:
+        print(f"体检目标：{ROOT}")
+        print(f"Python：{sys.version.split()[0]}  驱动：{Path(sys.executable).parent}")
     try:
         from src.config import settings
     except Exception as exc:  # noqa: BLE001
@@ -680,6 +962,8 @@ def main() -> int:
     guard("外部服务", "外部服务检查", check_services)
     guard("模型接入", "模型接入检查", check_providers)
     guard("推理面", "推理面检查", lambda: check_inference(args.live))
+    guard("Build 主力化", "Build 配置检查", check_build)
+    guard("生产服务", "生产服务检查", check_production)
     guard("PA 控制面", "PA 控制面检查", check_pa)
     guard("仓库与前端", "仓库检查", check_repo)
     guard("版本与 meta", "版本检查", check_version_meta)
