@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
+from src.build import control as control_module
 from src.build import controller as build_controller
 from src.build import gateway as gateway_module
 from src.build import lock, plugin_controller as pc, runtime_sandbox
@@ -645,6 +646,160 @@ def test_build_context_rejects_inactive_account(monkeypatch):
     with pytest.raises(HTTPException) as exc:
         asyncio.run(build_controller.build_context(request, "all", _Db()))
     assert exc.value.status_code == 403
+
+
+def test_market_url_validation_blocks_private_and_accepts_public(monkeypatch, tmp_path):
+    for bad in (
+        "http://127.0.0.1/index.json",
+        "http://localhost/index.json",
+        "http://10.0.0.12/index.json",
+        "http://192.168.1.4/index.json",
+        "http://169.254.169.254/latest",
+        "http://[::1]/index.json",
+        "http://foo.local/index.json",
+        "http://metadata.google.internal/x",
+        "file:///etc/passwd",
+        "git+file:///tmp/repo",
+    ):
+        with pytest.raises(HTTPException) as exc:
+            control_module.validate_market_url(bad)
+        assert exc.value.status_code == 422, bad
+
+    assert (
+        control_module.validate_market_url("https://93.184.216.34/index.json")
+        == "https://93.184.216.34/index.json"
+    )
+    assert control_module.validate_market_url(
+        "git+https://93.184.216.34/index.json"
+    ).startswith("git+https://")
+
+    # 非法 URL 在写文件/审计之前就被拒绝
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(control_module.set_market_indexes(["http://10.0.0.1/x"], _user()))
+    assert exc.value.status_code == 422
+
+    # 合法操作成功并写审计
+    monkeypatch.setattr(lock, "market_file", lambda: tmp_path / "market.json")
+    captured: dict = {}
+
+    class _Control:
+        async def stop(self):
+            return None
+
+    class _Db:
+        def add(self, row):
+            captured["row"] = row
+
+        async def commit(self):
+            return None
+
+    class _Ctx:
+        async def __aenter__(self):
+            return _Db()
+
+        async def __aexit__(self, *args):
+            return False
+
+    async def _noop_record(**kwargs):
+        return None
+
+    monkeypatch.setattr(control_module, "get_control", lambda: _Control())
+    monkeypatch.setattr(control_module, "async_session", lambda: _Ctx())
+    monkeypatch.setattr(control_module.activity, "record", _noop_record)
+    urls = asyncio.run(
+        control_module.set_market_indexes(["https://93.184.216.34/index.json"], _user())
+    )
+    assert urls == ["https://93.184.216.34/index.json"]
+    assert captured["row"].detail["confirm"] is True
+    assert "93.184.216.34" in (tmp_path / "market.json").read_text(encoding="utf-8")
+
+
+def test_update_bundle_rejects_path_escape_400(monkeypatch, tmp_path):
+    import uuid
+
+    from src.models import BuildSession, BuildWorkspace
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    sid = uuid.uuid4()
+
+    class _Db:
+        async def get(self, model, key):
+            if model is BuildSession:
+                return SimpleNamespace(id=sid, user_id=7, workspace_id=uuid.uuid4())
+            if model is BuildWorkspace:
+                return SimpleNamespace(path=str(workspace))
+            return None
+
+    body = pc.UpdateIn(
+        profile="active",
+        name="pkg",
+        version="1.0.0",
+        spec="../escape",
+        session_id=str(sid),
+        confirm=True,
+    )
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            pc.update_bundle(
+                body, user=_user(), supervisor=None, relation_db=_Db()
+            )
+        )
+    assert exc.value.status_code == 400
+
+    inside = pc.resolve_workspace_candidate(workspace, "./subdir/pkg")
+    assert inside == (workspace / "subdir" / "pkg").resolve()
+
+
+def test_rollback_rejects_tampered_snapshot_409(monkeypatch, tmp_path):
+    import uuid
+
+    snaps = tmp_path / "snapshots"
+    monkeypatch.setattr(lock, "snapshots_root", lambda: snaps)
+    profile_dir = snaps / "ametrine-build" / "snap1"
+    profile_dir.mkdir(parents=True)
+    package = profile_dir / "package.json"
+    package.write_text('{"name":"snap"}\n', encoding="utf-8")
+    files: dict = {
+        name: {"missing": True} for name in control_module.PROFILE_FILES
+    }
+    files["package.json"] = {
+        "sha256": control_module._hash_file(package),
+        "size": package.stat().st_size,
+    }
+    # 未篡改时通过校验
+    control_module.verify_snapshot_files(profile_dir, files)
+    # 篡改内容后回滚必须 409
+    package.write_text('{"name":"tampered"}\n', encoding="utf-8")
+    with pytest.raises(HTTPException) as exc:
+        control_module.verify_snapshot_files(profile_dir, files)
+    assert exc.value.status_code == 409
+
+    row = SimpleNamespace(
+        id=uuid.uuid4(),
+        profile="ametrine-build",
+        path=str(profile_dir),
+        files=files,
+        meta={"key": "active"},
+    )
+
+    class _Db:
+        async def get(self, model, key):
+            return row
+
+    class _Ctx:
+        async def __aenter__(self):
+            return _Db()
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(control_module, "async_session", lambda: _Ctx())
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            control_module.rollback_profile(str(row.id), _user())
+        )
+    assert exc.value.status_code == 409
 
 
 def test_approval_payload_without_tool_call_has_no_details():

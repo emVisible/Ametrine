@@ -16,7 +16,8 @@ from src.user.auth.service import get_admin_user
 from . import lock
 from .control import (ControlError, audit_plugin_action, get_control,
                       list_snapshots, profile_name, read_market_indexes,
-                      rollback_profile, set_market_indexes, snapshot_profile)
+                      rollback_profile, set_market_indexes, snapshot_profile,
+                      validate_market_url)
 from .dsh import EngineSupervisor, get_supervisor
 from .service import BuildService
 
@@ -341,12 +342,16 @@ async def update_bundle(
     body: UpdateIn,
     user: User = Depends(get_admin_user),
     supervisor: EngineSupervisor = Depends(get_supervisor),
+    relation_db: AsyncSession = Depends(get_relation_db),
 ):
     require_confirm(body.confirm, "更新 bundle")
+    spec = body.spec
+    if spec and spec.startswith(("./", "../")):
+        spec = await _resolve_spec(spec, body.session_id, user, relation_db)
     snapshot = await snapshot_profile(body.profile, user, label=f"update:{body.name}@{body.version}")
     options: dict[str, Any] = {}
-    if body.spec:
-        options["spec"] = body.spec
+    if spec:
+        options["spec"] = spec
     try:
         result = await get_control(supervisor).call(
             body.profile,
@@ -407,6 +412,8 @@ async def market(
     user: User = Depends(get_admin_user),
     supervisor: EngineSupervisor = Depends(get_supervisor),
 ):
+    if url:
+        validate_market_url(url)
     control = get_control(supervisor)
     try:
         indexes = await control.call("dev", "pluginMarket.listIndexes", [], timeout=60)
@@ -438,6 +445,16 @@ async def market_indexes(
     return {"ok": True, "indexes": urls}
 
 
+def resolve_workspace_candidate(workspace_path: str | Path, spec: str) -> Path:
+    root = Path(workspace_path).resolve()
+    candidate = (root / spec).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="插件路径不能离开构建工作区")
+    return candidate
+
+
 async def _resolve_spec(
     spec: str, session_id: Optional[str], user: User, db: AsyncSession
 ) -> str:
@@ -450,12 +467,7 @@ async def _resolve_spec(
     workspace = await db.get(BuildWorkspace, session.workspace_id)
     if workspace is None:
         raise HTTPException(status_code=404, detail="工作区不存在")
-    root = Path(workspace.path).resolve()
-    candidate = (root / spec).resolve()
-    try:
-        candidate.relative_to(root)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="插件路径不能离开构建工作区")
+    candidate = resolve_workspace_candidate(workspace.path, spec)
     if not candidate.exists():
         raise HTTPException(status_code=404, detail=f"路径不存在：{spec}")
     return str(candidate)

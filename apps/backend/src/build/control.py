@@ -9,14 +9,17 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import json
 import os
 import secrets
 import shutil
+import socket
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
 import httpx
@@ -310,6 +313,27 @@ async def list_snapshots(profile: str | None = None) -> list[dict]:
         ]
 
 
+def verify_snapshot_files(path: Path, files: dict[str, Any]) -> None:
+    snap_root = lock.snapshots_root().resolve()
+    try:
+        resolved_path = path.resolve()
+        resolved_path.relative_to(snap_root)
+    except (OSError, ValueError):
+        raise HTTPException(status_code=409, detail="快照路径不在快照目录内")
+    for name in PROFILE_FILES:
+        meta = files.get(name) or {}
+        if meta.get("missing"):
+            continue
+        expected = meta.get("sha256")
+        src = path / name
+        if not expected or not src.exists():
+            raise HTTPException(status_code=409, detail=f"快照文件缺失或不完整：{name}")
+        if _hash_file(src) != expected:
+            raise HTTPException(
+                status_code=409, detail=f"快照文件校验失败（sha256 不符）：{name}"
+            )
+
+
 async def rollback_profile(
     snapshot_id: str, user: User, *, supervisor: EngineSupervisor | None = None
 ) -> dict:
@@ -329,6 +353,7 @@ async def rollback_profile(
         )
     if not path.exists():
         raise HTTPException(status_code=409, detail="快照文件已被清理，无法回滚")
+    verify_snapshot_files(path, files)
     await get_control().stop()
     sup = supervisor or get_supervisor()
     await sup.stop_profile_sessions(profile)
@@ -392,12 +417,66 @@ def read_market_indexes() -> list[str]:
         return []
 
 
+_BLOCKED_HOSTNAMES = {
+    "localhost",
+    "localhost.localdomain",
+    "ip6-localhost",
+    "metadata",
+    "metadata.google.internal",
+}
+
+
+def _is_private_ip(value: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return bool(
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def validate_market_url(url: str) -> str:
+    """市场索引 URL 校验：协议白名单 + 拒绝私网/回环/链路本地地址。"""
+    if not isinstance(url, str) or not url or url != url.strip() or " " in url:
+        raise HTTPException(status_code=422, detail=f"索引地址不合法：{url}")
+    candidate = url[4:] if url.startswith("git+") else url
+    if not (candidate.startswith("http://") or candidate.startswith("https://")):
+        raise HTTPException(status_code=422, detail=f"索引地址不合法：{url}")
+    parsed = urlparse(candidate)
+    host = (parsed.hostname or "").strip("[]").lower().rstrip(".")
+    if not host:
+        raise HTTPException(status_code=422, detail=f"索引地址缺少主机名：{url}")
+    if (
+        host in _BLOCKED_HOSTNAMES
+        or host.endswith(".localhost")
+        or host.endswith(".local")
+        or host.endswith(".internal")
+        or _is_private_ip(host)
+    ):
+        raise HTTPException(status_code=422, detail=f"索引地址不能指向私网或本机：{url}")
+    if not _is_private_ip(host):
+        try:
+            infos = socket.getaddrinfo(host, None)
+        except OSError:
+            infos = []
+        for info in infos:
+            address = str(info[4][0])
+            if _is_private_ip(address):
+                raise HTTPException(
+                    status_code=422, detail=f"索引地址解析到私网或本机地址：{url}"
+                )
+    return url
+
+
 async def set_market_indexes(urls: list[str], user: User) -> list[str]:
     for url in urls:
-        if not (url.startswith("http://") or url.startswith("https://") or url.startswith("git+")):
-            raise HTTPException(status_code=422, detail=f"索引地址不合法：{url}")
-        if url != url.strip() or " " in url:
-            raise HTTPException(status_code=422, detail=f"索引地址不能包含空白：{url}")
+        validate_market_url(url)
     if len(set(urls)) != len(urls):
         raise HTTPException(status_code=422, detail="索引地址不能重复")
     lock.market_file().write_text(
