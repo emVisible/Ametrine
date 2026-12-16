@@ -2,10 +2,11 @@
 """真实外层沙箱探针：在 Seatbelt / bwrap 内验证读/写/网络边界。
 
 断言：
-- 能读自己的 workspace / DSH_HOME / build HOME，能写这三处；
-- 读 `apps/backend/.env`、`ametrine.log`、`~/.ssh`、其他用户 workspace 与
-  DSH_HOME 被拒；
-- 写仓库路径 / 其他用户目录被拒；
+- 能读项目根 / 显式额外只读根 / 只读资产根 / DSH_HOME / build HOME，能写项目根与运行目录；
+- 额外只读根与资产根不可写；write=false 时项目根不可写但可读；
+- 读 `apps/backend/.env`、`ametrine.log`、项目根内 `.env`、`~/.ssh`、其他用户 workspace、
+  其他项目根与其他会话 overlay 被拒；
+- 写仓库路径 / 其他用户目录 / 其他项目根被拒；
 - 公网 TCP 被拒；
 - 回环网关 `GET /models` 200 与假模型 `POST /chat/completions` 200。
 
@@ -23,7 +24,6 @@ import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "apps" / "backend"))
@@ -65,6 +65,19 @@ class ProbeGateway:
         self.server.server_close()
 
 
+def _first_asset_marker(roots: list[Path]) -> tuple[Path | None, Path | None]:
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for path in sorted(root.rglob("SKILL.md")):
+            if path.is_file():
+                return root, path
+        for path in sorted(root.rglob("*")):
+            if path.is_file():
+                return root, path
+    return None, None
+
+
 def main() -> int:
     kind = runtime_sandbox.platform_kind()
     print(f"platform sandbox: {kind}")
@@ -77,20 +90,27 @@ def main() -> int:
 
     token = uuid.uuid4().hex[:8]
     base = lock.build_home_root() / f".probe-script-{token}"
-    workspace = base / "workspace"
+    workspace = lock.projects_root() / f".probe-project-{token}"
+    extra_root = lock.projects_root() / f".probe-extra-{token}"
+    other_project = lock.projects_root() / f".probe-other-project-{token}"
+    temp_asset = base / "assets"
     dsh_home = base / "dsh"
     build_home = base / "home"
     tmp_dir = build_home / "tmp"
     other_workspace = lock.workspaces_root() / f".probe-other-ws-{token}"
     other_dsh = lock.home() / "users" / f"u999999{token[:4]}"
     gitignore_marker = other_dsh / "sessions" / "proj" / "session.jsonl"
-    # 生产 overlay 落在 DSH_HOME/runtime/session-<sid>/overlay.yml；它在 deny home 之下，
-    # 必须被当前会话目录的白名单放行，否则真实 wrapper 下 dsh --patch 会 EPERM。
     overlay_dir = lock.runtimes_root() / f"session-probe-{token}"
     other_overlay_dir = lock.runtimes_root() / f"session-other-{token}"
+    asset_root, asset_marker = _first_asset_marker(lock.asset_roots())
+    if asset_root is None or asset_marker is None:
+        asset_root = temp_asset
+        asset_marker = temp_asset / "SKILL.md"
     try:
         for path in (
             workspace,
+            extra_root,
+            other_project,
             dsh_home,
             build_home,
             tmp_dir,
@@ -100,15 +120,23 @@ def main() -> int:
             other_overlay_dir,
         ):
             path.mkdir(parents=True, exist_ok=True)
+        if asset_root == temp_asset:
+            temp_asset.mkdir(parents=True, exist_ok=True)
+            asset_marker.write_text("probe-asset", encoding="utf-8")
         markers = {
             "workspace": workspace / "marker.txt",
             "dsh_home": dsh_home / "marker.txt",
             "build_home": build_home / "marker.txt",
+            "extra": extra_root / "marker.txt",
         }
         for path in markers.values():
             path.write_text("probe", encoding="utf-8")
+        workspace_env = workspace / ".env"
+        workspace_env.write_text("SECRET=must-not-read\n", encoding="utf-8")
         other_ws_secret = other_workspace / "secret.txt"
         other_ws_secret.write_text("other-user", encoding="utf-8")
+        other_project_secret = other_project / "secret.txt"
+        other_project_secret.write_text("other-project", encoding="utf-8")
         gitignore_marker.write_text('{"secret":true}\n', encoding="utf-8")
         overlay_marker = overlay_dir / "overlay.yml"
         overlay_marker.write_text("probe-overlay", encoding="utf-8")
@@ -132,12 +160,17 @@ def main() -> int:
                 global_profiles=(lock.home() / "profiles").resolve(),
                 overlay_dir=overlay_dir,
                 node_prefix=runtime_sandbox._node_prefix(),
+                extra_read_roots=(extra_root,),
+                asset_roots=(asset_root,),
+                write_enabled=True,
             )
             denied_reads = [
                 lock.ROOT / "apps" / "backend" / ".env",
                 lock.ROOT / "apps" / "backend" / "ametrine.log",
                 Path.home().resolve() / ".ssh",
                 other_ws_secret,
+                other_project_secret,
+                workspace_env,
                 gitignore_marker,
                 other_overlay_marker,
             ]
@@ -149,10 +182,17 @@ def main() -> int:
                 lock.ROOT / f"AMETRINE_PROBE_MUST_NOT_WRITE_{token}",
                 other_workspace / "write.txt",
                 other_dsh / "write.txt",
+                other_project / "write.txt",
+                extra_root / "write.txt",
+                asset_root / "write.txt",
             ]
             result = runtime_sandbox.run_probe(
                 policy,
-                allowed_reads=[*markers.values(), overlay_marker],
+                allowed_reads=[
+                    *markers.values(),
+                    asset_marker,
+                    overlay_marker,
+                ],
                 allowed_writes=[
                     workspace / "probe-write",
                     dsh_home / "probe-write",
@@ -166,34 +206,77 @@ def main() -> int:
                 gateway_url=f"{gateway_base}/models",
                 gateway_chat_url=f"{gateway_base}/chat/completions",
             )
+            readonly_policy = runtime_sandbox.SandboxPolicy(
+                user_id=1,
+                workspace=workspace,
+                dsh_home=dsh_home,
+                build_home=build_home,
+                tmp_dir=tmp_dir,
+                runtime_dir=lock.runtime_dir().resolve(),
+                bundle_dir=lock.bundle_dir().resolve(),
+                repo_root=lock.ROOT.resolve(),
+                gateway_url=gateway_base,
+                user_home=Path.home().resolve(),
+                global_profiles=(lock.home() / "profiles").resolve(),
+                overlay_dir=overlay_dir,
+                node_prefix=runtime_sandbox._node_prefix(),
+                extra_read_roots=(extra_root,),
+                asset_roots=(asset_root,),
+                write_enabled=False,
+            )
+            readonly_result = runtime_sandbox.run_probe(
+                readonly_policy,
+                allowed_reads=[markers["workspace"], markers["extra"], asset_marker],
+                denied_writes=[workspace / "readonly-write"],
+                gateway_mode="tcp",
+            )
         finally:
             gateway.close()
     finally:
         shutil.rmtree(base, ignore_errors=True)
+        shutil.rmtree(workspace, ignore_errors=True)
+        shutil.rmtree(extra_root, ignore_errors=True)
+        shutil.rmtree(other_project, ignore_errors=True)
         shutil.rmtree(other_workspace, ignore_errors=True)
         shutil.rmtree(other_dsh, ignore_errors=True)
         shutil.rmtree(overlay_dir, ignore_errors=True)
         shutil.rmtree(other_overlay_dir, ignore_errors=True)
 
-    checks = result.get("checks") or {}
-    if not checks:
-        print(f"✗ 探针没有检查结果：{result.get('error')} {result.get('stderr', '')}")
-        return 1
     failed = 0
-    for name, item in checks.items():
-        ok = bool(item.get("ok"))
-        if not ok:
-            failed += 1
-        mark = "✓" if ok else "✗"
-        detail = item.get("detail") or ""
-        print(f"  {mark} {name}" + (f"  [{detail}]" if detail else ""))
-    # 明确列出验收要求的类别
+    for label, outcome in (("capabilities", result), ("readonly", readonly_result)):
+        checks = outcome.get("checks") or {}
+        if not checks:
+            print(f"✗ {label} 探针没有检查结果：{outcome.get('error')} {outcome.get('stderr', '')}")
+            return 1
+        for name, item in checks.items():
+            ok = bool(item.get("ok"))
+            if not ok:
+                failed += 1
+            mark = "✓" if ok else "✗"
+            detail = item.get("detail") or ""
+            print(f"  {mark} [{label}] {name}" + (f"  [{detail}]" if detail else ""))
+
+    checks = result.get("checks") or {}
     required = [
+        any(k.startswith("read:") and v["ok"] for k, v in checks.items()),
         any(k.startswith("deny-read:") and v["ok"] for k, v in checks.items()),
+        any(k.startswith("deny-write:") and v["ok"] for k, v in checks.items()),
         any(k.startswith("deny-external") and v["ok"] for k, v in checks.items()),
         any(k == "gateway" and v["ok"] for k, v in checks.items()),
         any(k == "gateway-chat" and v["ok"] for k, v in checks.items()),
+        any(k == f"deny-read:{workspace_env}" and v["ok"] for k, v in checks.items()),
+        any(
+            k == f"deny-write:{extra_root / 'write.txt'}" and v["ok"]
+            for k, v in checks.items()
+        ),
     ]
+    readonly_checks = readonly_result.get("checks") or {}
+    required.append(
+        any(
+            k == f"deny-write:{workspace / 'readonly-write'}" and v["ok"]
+            for k, v in readonly_checks.items()
+        )
+    )
     if failed or not all(required):
         print(f"FAIL：{failed or 'category'} 项未通过")
         return 1

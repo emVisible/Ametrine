@@ -26,7 +26,7 @@ from src.inference import bindings
 from src.middleware.logger import config_logger
 from src.models import BuildSession, BuildWorkspace, User
 
-from . import live, lock, runtime_sandbox
+from . import capabilities, live, lock, runtime_sandbox
 from .gateway import GatewayGrant, issue_grant, revoke_grant
 from .preset_guard import guarded_preset_block
 from .service import BuildService, reason_of
@@ -640,13 +640,25 @@ class EngineSupervisor:
         async with async_session() as db:
             service = BuildService(db)
             session = await service.get_session(user, sid)
+            workspace_row = await db.get(BuildWorkspace, session.workspace_id)
+            if workspace_row is None:
+                raise RuntimeError("项目不存在")
+            workspace_path = Path(
+                getattr(workspace_row, "root_path", "") or workspace_row.path
+            )
+            workspace_caps = getattr(workspace_row, "capabilities", None)
+            session_caps = (session.meta or {}).get("capabilities")
+            try:
+                effective_caps = capabilities.effective_capabilities(
+                    workspace_caps,
+                    session_caps,
+                    allowed_project_roots=[str(p) for p in lock.project_roots()],
+                )
+            except ValueError as exc:
+                raise RuntimeError(f"项目能力配置无效：{exc}") from exc
             live.clear(sid)
             run = await service.begin_run(user, session, prompt, attachments)
             run_id = run.id
-            workspace_row = await db.get(BuildWorkspace, session.workspace_id)
-            if workspace_row is None:
-                raise RuntimeError("构建工作区不存在")
-            workspace_path = Path(workspace_row.path)
             kind = session.kind
             previously_started = bool((session.meta or {}).get("dsh_started"))
 
@@ -708,6 +720,9 @@ class EngineSupervisor:
             # 生产 overlay 落在 lock.runtimes_root()/session-<sid>/，在 deny home 之下；
             # 只放行当前会话目录，否则真实 wrapper 下 dsh 打不开 --patch 直接 EPERM。
             overlay_dir=overlay.parent,
+            extra_read_roots=[Path(p) for p in effective_caps.get("extra_read_roots") or []],
+            asset_roots=lock.asset_roots(),
+            write_enabled=bool(effective_caps.get("write", True)),
         )
         runtime = DshRuntime(
             profile=profile,

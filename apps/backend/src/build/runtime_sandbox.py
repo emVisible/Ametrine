@@ -54,6 +54,10 @@ class SandboxPolicy:
     global_profiles: Path
     overlay_dir: Path | None = None
     node_prefix: Path | None = None
+    extra_read_roots: tuple[Path, ...] = ()
+    asset_roots: tuple[Path, ...] = ()
+    write_enabled: bool = True
+    proxy_port: int | None = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -72,6 +76,16 @@ class SandboxPolicy:
             object.__setattr__(self, "overlay_dir", Path(self.overlay_dir).resolve())
         if self.node_prefix is not None:
             object.__setattr__(self, "node_prefix", Path(self.node_prefix).resolve())
+        object.__setattr__(
+            self,
+            "extra_read_roots",
+            tuple(Path(path).expanduser().resolve() for path in self.extra_read_roots),
+        )
+        object.__setattr__(
+            self,
+            "asset_roots",
+            tuple(Path(path).expanduser().resolve() for path in self.asset_roots),
+        )
 
     @classmethod
     def for_user(
@@ -81,6 +95,10 @@ class SandboxPolicy:
         dsh_home: Path,
         *,
         overlay_dir: Path | None = None,
+        extra_read_roots: tuple[Path, ...] | list[Path] = (),
+        asset_roots: tuple[Path, ...] | list[Path] = (),
+        write_enabled: bool = True,
+        proxy_port: int | None = None,
     ) -> "SandboxPolicy":
         return cls(
             user_id=user_id,
@@ -96,6 +114,10 @@ class SandboxPolicy:
             global_profiles=(lock.home() / "profiles").resolve(),
             overlay_dir=Path(overlay_dir).expanduser().resolve() if overlay_dir else None,
             node_prefix=_node_prefix(),
+            extra_read_roots=tuple(extra_read_roots),
+            asset_roots=tuple(asset_roots),
+            write_enabled=bool(write_enabled),
+            proxy_port=proxy_port,
         )
 
 
@@ -159,8 +181,12 @@ def seatbelt_profile(policy: SandboxPolicy) -> str:
         read_allow.append(policy.overlay_dir)
     if policy.node_prefix is not None:
         read_allow.append(policy.node_prefix)
+    read_allow.extend(policy.extra_read_roots)
+    read_allow.extend(policy.asset_roots)
 
-    write_allow = [policy.workspace, policy.dsh_home, policy.build_home]
+    write_allow = [policy.dsh_home, policy.build_home]
+    if policy.write_enabled:
+        write_allow.insert(0, policy.workspace)
 
     # 路径解析需要 stat 祖先目录；只放 metadata，不放 read-data/list。
     metadata_literals: set[Path] = set()
@@ -181,6 +207,11 @@ def seatbelt_profile(policy: SandboxPolicy) -> str:
         "(allow file-read* "
         + " ".join(f'(subpath "{_quote(path)}")' for path in read_allow)
         + ")",
+        # 敏感文件即使在项目/额外根内也不可读：规则顺序上必须在 read allow 之后。
+        '(deny file-read* (regex #"^.*/\\.env(\\.[^/]+)?$"))',
+        f'(deny file-read* (subpath "{_quote(home / ".ssh")}"))',
+        f'(deny file-read* (subpath "{_quote(home / ".aws")}"))',
+        f'(deny file-read* (subpath "{_quote(home / ".gnupg")}"))',
         "(allow file-read-metadata "
         + " ".join(f'(literal "{_quote(path)}")' for path in sorted(metadata_literals))
         + ")",
@@ -191,6 +222,10 @@ def seatbelt_profile(policy: SandboxPolicy) -> str:
         # Seatbelt 的 remote ip 只接受 `localhost` 或 `*` 作为 host，不接受数字 IP。
         f'(allow network-outbound (remote ip "localhost:{port}"))',
     ]
+    if policy.proxy_port is not None and policy.proxy_port != port:
+        lines.append(
+            f'(allow network-outbound (remote ip "localhost:{policy.proxy_port}"))'
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -266,6 +301,22 @@ def main():
         except Exception as exc:  # noqa: BLE001
             record("deny-write:" + path, True, type(exc).__name__)
 
+    for port in cfg.get("allowed_local_ports", []):
+        try:
+            sock = socket.create_connection(("127.0.0.1", int(port)), timeout=2)
+            sock.close()
+            record("allow-port:" + str(port), True)
+        except Exception as exc:  # noqa: BLE001
+            record("allow-port:" + str(port), False, repr(exc))
+
+    for port in cfg.get("denied_local_ports", []):
+        try:
+            sock = socket.create_connection(("127.0.0.1", int(port)), timeout=2)
+            sock.close()
+            record("deny-port:" + str(port), False, "CONNECTED")
+        except Exception as exc:  # noqa: BLE001
+            record("deny-port:" + str(port), True, type(exc).__name__)
+
     host = cfg.get("external_host", "1.1.1.1")
     port = int(cfg.get("external_port", 443))
     try:
@@ -330,6 +381,8 @@ def run_probe(
     allowed_writes: list[Path] | None = None,
     denied_reads: list[Path] | None = None,
     denied_writes: list[Path] | None = None,
+    allowed_local_ports: list[int] | None = None,
+    denied_local_ports: list[int] | None = None,
     gateway_mode: str = "tcp",
     gateway_token: str | None = None,
     gateway_url: str | None = None,
@@ -345,6 +398,8 @@ def run_probe(
         "allowed_writes": [str(path) for path in (allowed_writes or [])],
         "denied_reads": [str(path) for path in (denied_reads or [])],
         "denied_writes": [str(path) for path in (denied_writes or [])],
+        "allowed_local_ports": [int(port) for port in (allowed_local_ports or [])],
+        "denied_local_ports": [int(port) for port in (denied_local_ports or [])],
         "gateway_mode": gateway_mode,
         "gateway_url": gateway_url or policy.gateway_url,
         "gateway_chat_url": gateway_chat_url or "",
@@ -451,13 +506,36 @@ def verify_startup() -> dict:
     dsh_home = base / "dsh"
     build_home = base / "home"
     tmp_dir = build_home / "tmp"
-    for path in (workspace, dsh_home, build_home, tmp_dir):
+    extra_root = base / "extra-root"
+    asset_root = base / "asset-root"
+    other_project = base / "other-project"
+    for path in (
+        workspace,
+        dsh_home,
+        build_home,
+        tmp_dir,
+        extra_root,
+        asset_root,
+        other_project,
+    ):
         path.mkdir(parents=True, exist_ok=True)
 
     workspace_marker = workspace / "marker.txt"
     dsh_marker = dsh_home / "marker.txt"
     home_marker = build_home / "marker.txt"
-    for marker in (workspace_marker, dsh_marker, home_marker):
+    extra_marker = extra_root / "marker.txt"
+    asset_marker = asset_root / "marker.txt"
+    workspace_env = workspace / ".env"
+    workspace_env.write_text("SECRET=must-not-read\n", encoding="utf-8")
+    other_project_marker = other_project / "secret.txt"
+    other_project_marker.write_text("other-project", encoding="utf-8")
+    for marker in (
+        workspace_marker,
+        dsh_marker,
+        home_marker,
+        extra_marker,
+        asset_marker,
+    ):
         marker.write_text("probe", encoding="utf-8")
 
     other_workspace = lock.workspaces_root() / "_sandbox_probe_other"
@@ -479,28 +557,69 @@ def verify_startup() -> dict:
             user_home=Path.home().resolve(),
             global_profiles=(lock.home() / "profiles").resolve(),
             node_prefix=_node_prefix(),
+            extra_read_roots=(extra_root,),
+            asset_roots=(asset_root,),
+            write_enabled=True,
         )
         denied_reads = [
             other_marker,
+            other_project_marker,
+            workspace_env,
             Path.home().resolve() / ".ssh",
             lock.ROOT / "apps" / "backend" / ".env",
             lock.ROOT / "apps" / "backend" / "ametrine.log",
         ]
         result = run_probe(
             policy,
-            allowed_reads=[workspace_marker, dsh_marker, home_marker],
+            allowed_reads=[
+                workspace_marker,
+                dsh_marker,
+                home_marker,
+                extra_marker,
+                asset_marker,
+            ],
             allowed_writes=[
                 workspace / ".probe-write",
                 dsh_home / ".probe-write",
                 build_home / ".probe-write",
             ],
             denied_reads=denied_reads,
-            denied_writes=[lock.ROOT / "AMETRINE_SANDBOX_PROBE_MUST_NOT_WRITE"],
+            denied_writes=[
+                lock.ROOT / "AMETRINE_SANDBOX_PROBE_MUST_NOT_WRITE",
+                other_project_marker,
+                extra_root / "must-not-write",
+                asset_root / "must-not-write",
+            ],
             gateway_mode="http",
             gateway_token="probe",
             gateway_url=gateway_url + "/models",
             gateway_chat_url=chat_url,
         )
+        readonly_result = None
+        if result.get("ok"):
+            readonly_policy = SandboxPolicy(
+                user_id=0,
+                workspace=workspace,
+                dsh_home=dsh_home,
+                build_home=build_home,
+                tmp_dir=tmp_dir,
+                runtime_dir=lock.runtime_dir().resolve(),
+                bundle_dir=lock.bundle_dir().resolve(),
+                repo_root=lock.ROOT.resolve(),
+                gateway_url=gateway_url,
+                user_home=Path.home().resolve(),
+                global_profiles=(lock.home() / "profiles").resolve(),
+                node_prefix=_node_prefix(),
+                extra_read_roots=(extra_root,),
+                asset_roots=(asset_root,),
+                write_enabled=False,
+            )
+            readonly_result = run_probe(
+                readonly_policy,
+                allowed_reads=[workspace_marker, extra_marker, asset_marker],
+                denied_writes=[workspace / ".probe-write-readonly"],
+                gateway_mode="tcp",
+            )
     if not result.get("ok"):
         failed = [
             name
@@ -509,4 +628,12 @@ def verify_startup() -> dict:
         ]
         detail = result.get("error") or ", ".join(failed) or "unknown"
         raise RuntimeError(f"外层沙箱启动探针失败：{detail}")
+    if readonly_result is not None and not readonly_result.get("ok"):
+        failed = [
+            name
+            for name, item in (readonly_result.get("checks") or {}).items()
+            if not item.get("ok")
+        ]
+        detail = readonly_result.get("error") or ", ".join(failed) or "unknown"
+        raise RuntimeError(f"外层沙箱只读能力探针失败：{detail}")
     return result
