@@ -38,7 +38,12 @@ from sqlalchemy import inspect, make_url, text  # noqa: E402
 from sqlalchemy.ext.asyncio import create_async_engine  # noqa: E402
 
 ROLES = [(1, "user"), (2, "manager"), (3, "admin")]
-HEAD = "d6e3a9c1f842"
+
+
+def alembic_head() -> str:
+    from src.migration import alembic_head as current_head
+
+    return current_head(BACKEND)
 # CREATE DATABASE 不接受绑定参数，库名只能白名单校验之后再拼进语句（PG 也没有 IF NOT EXISTS）
 _DB_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 
@@ -148,12 +153,13 @@ def main() -> int:
     info = asyncio.run(apply_schema(postgre_addr))
 
     current = info["version"]
+    head = alembic_head()
     if current is None:
         stamp_head()
-        print(f"  · 已 stamp 到 head（{HEAD}）")
-    elif current != HEAD:
+        print(f"  · 已 stamp 到 head（{head}）")
+    elif current != head:
         print(
-            f"  ✗ 这个库的迁移停在 {current}，不是 head {HEAD}。\n"
+            f"  ✗ 这个库的迁移停在 {current}，不是 head {head}。\n"
             "    这里**不**替你 stamp —— 那会把没跑过的迁移谎报成跑过。\n"
             "    该跑的是：cd apps/backend && .venv/bin/alembic upgrade head"
         )
