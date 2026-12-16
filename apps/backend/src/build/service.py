@@ -27,7 +27,7 @@ from src.models import (Artifact, BuildEvent, BuildInteraction, BuildRun,
                         BuildSession, BuildWorkspace, PluginAudit, User)
 from src.user.auth.service import is_admin
 
-from . import capabilities, lock
+from . import build_models, capabilities, lock
 
 SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".dsh", ".plugin-manager"}
 
@@ -299,6 +299,48 @@ class BuildService:
         await self.relation_db.refresh(row)
         return row
 
+    async def update_session_model(
+        self,
+        user: User,
+        session_id: str,
+        *,
+        model: Optional[str] = None,
+        reasoning_effort: Optional[str] = None,
+    ) -> tuple[BuildSession, bool]:
+        session = await self.get_session(user, session_id)
+        meta = dict(session.meta or {})
+        current_model = session.model or ""
+        new_model = current_model
+        new_meta = dict(meta)
+        changed = False
+        if model is not None:
+            cleaned = await self._validate_model_id(model)
+            if cleaned != current_model:
+                new_model = cleaned
+                changed = True
+        if reasoning_effort is not None:
+            effort = self._normalize_effort_input(reasoning_effort)
+            if effort:
+                if new_meta.get("reasoning_effort") != effort:
+                    new_meta["reasoning_effort"] = effort
+                    changed = True
+            elif new_meta.get("reasoning_effort", "") != "":
+                # 显式清空：存 "" 让网关知道要移除请求里的 reasoning_effort（而不是沿用旧值）。
+                new_meta["reasoning_effort"] = ""
+                changed = True
+        if changed and session.status in ("running", "waiting"):
+            raise HTTPException(
+                status_code=409,
+                detail="会话正在运行，请等待或取消后再切换模型/推理强度",
+            )
+        if changed:
+            session.model = new_model
+            session.meta = new_meta
+            session.updated_at = _now()
+            await self.relation_db.commit()
+            await self.relation_db.refresh(session)
+        return session, changed
+
     async def update_session_capabilities(
         self,
         user: User,
@@ -377,6 +419,39 @@ class BuildService:
 
     # ── 会话 ────────────────────────────────────────────────────────────
 
+    async def _validate_model_id(self, model: str) -> str:
+        cleaned = (model or "").strip()
+        if not cleaned:
+            raise HTTPException(status_code=422, detail="模型不能为空")
+        info = await build_models.list_build_models(self.relation_db)
+        if not info.get("bound"):
+            raise HTTPException(
+                status_code=422,
+                detail="Build 专用模型尚未绑定：请管理员到管理台「模型推理」绑定 build 角色",
+            )
+        allowed = {str(item.get("id") or "") for item in info.get("models") or []}
+        if cleaned not in allowed:
+            raise HTTPException(
+                status_code=422,
+                detail=f"模型「{cleaned}」不在当前 Build 模型候选列表内",
+            )
+        return cleaned
+
+    @staticmethod
+    def _normalize_effort_input(raw: Optional[str]) -> Optional[str]:
+        if raw is None:
+            return None
+        text = str(raw).strip().lower()
+        if not text:
+            return ""
+        normalized = build_models.normalize_effort(text)
+        if normalized is None:
+            raise HTTPException(
+                status_code=422,
+                detail="推理强度只能是 minimal / low / medium / high（或留空表示默认）",
+            )
+        return normalized
+
     async def create_session(
         self,
         user: User,
@@ -399,12 +474,18 @@ class BuildService:
             bound_model = bindings.current("build")
         except KeyError:
             bound_model = ""
-        chosen_model = (model or "").strip() or bound_model
+        requested_model = (model or "").strip()
+        if requested_model:
+            chosen_model = await self._validate_model_id(requested_model)
+        else:
+            chosen_model = bound_model
         # 会话数上限与创建在同一事务里：先锁用户行，再计数、再插入。仅在 HTTP 层数一次
         # 会让并发新建同时看到 <limit 而超发。
         meta: dict[str, Any] = {}
         if reasoning_effort is not None:
-            meta["reasoning_effort"] = reasoning_effort
+            effort = self._normalize_effort_input(reasoning_effort)
+            if effort:
+                meta["reasoning_effort"] = effort
         try:
             await self._lock_user(user.id)
             enforce_session_limit(user, await self.count_sessions(user.id))

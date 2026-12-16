@@ -524,6 +524,14 @@ async def sync_provider_models(
         models = list(result.get("models") or [])
         merged = dict(row.extra or {})
         merged["models"] = models
+        discovered_info = result.get("model_info")
+        if isinstance(discovered_info, dict) and discovered_info:
+            existing_info = dict(merged.get("model_info") or {})
+            for model_id, meta in discovered_info.items():
+                if isinstance(meta, dict):
+                    key = str(model_id)
+                    existing_info[key] = {**existing_info.get(key, {}), **meta}
+            merged["model_info"] = existing_info
         defaults = dict(merged.get("defaults") or {})
         defaults = {k: v for k, v in defaults.items() if v in models}
         merged["defaults"] = defaults

@@ -263,10 +263,15 @@ export const inferenceAPI = {
     apiClient<BindingSnapshot>("/inference/mode", { method: "PUT", body: { mode } }),
 
   /** 换绑。失败时后端会给出「维度对不上 / 要重建」这类成句的解释，直接透出。 */
-  bind: (role: InferenceRole, model_uid: string, model_name: string) =>
+  bind: (
+    role: InferenceRole,
+    model_uid: string,
+    model_name: string,
+    params?: Record<string, unknown>,
+  ) =>
     apiClient<BindingSnapshot>(`/inference/bindings/${role}`, {
       method: "PUT",
-      body: { model_uid, model_name },
+      body: { model_uid, model_name, ...(params ? { params } : {}) },
     }),
 
   bindPayload: (role: InferenceRole, body: BindPayload) =>

@@ -32,6 +32,8 @@ from src.models import User
 from src.user.auth.service import is_admin
 from src.user.quota import enforce_user_quota
 
+from . import build_models
+
 route_gateway = APIRouter(prefix="/build/gateway/v1")
 
 
@@ -399,7 +401,12 @@ def _flatten_tool_history(messages: list) -> list:
     return out
 
 
-def _upstream_payload(body: dict, spec: bindings.BindingSpec) -> dict:
+def _upstream_payload(
+    body: dict,
+    spec: bindings.BindingSpec,
+    *,
+    reasoning_effort: Optional[str] = None,
+) -> dict:
     payload = {k: body[k] for k in _FORWARD_FIELDS if k in body}
     raw_messages = body.get("messages") or []
     if providers.is_opencode_go_target(spec.provider_kind, spec.base_url or ""):
@@ -413,10 +420,88 @@ def _upstream_payload(body: dict, spec: bindings.BindingSpec) -> dict:
         ]
     payload["messages"] = messages
     payload["model"] = spec.model
+    if reasoning_effort is not None:
+        if reasoning_effort == "":
+            payload.pop("reasoning_effort", None)
+        else:
+            payload["reasoning_effort"] = reasoning_effort
     payload.setdefault("stream", False)
     if payload.get("stream"):
         payload.setdefault("stream_options", {"include_usage": True})
     return payload
+
+
+def _should_fallback_status(status: int) -> bool:
+    return status == 429 or 500 <= status <= 599
+
+
+def _attempt_error_line(target: build_models.BuildTarget, status: int | None, text: str = "") -> str:
+    label = f"{target.provider_name}/{target.model}"
+    if status is None:
+        return f"{label}: 连接失败"
+    snippet = " ".join((text or "").split())[:160]
+    return f"{label}: HTTP {status}" + (f"（{snippet}）" if snippet else "")
+
+
+def _exhausted_message(targets: list[build_models.BuildTarget], errors: list[str]) -> str:
+    detail = "；".join(errors) if errors else "未知错误"
+    return f"所有 Build 模型候选均失败（共 {len(targets)} 个）：{detail}"
+
+
+def _final_failure_message(
+    targets: list[build_models.BuildTarget],
+    target: build_models.BuildTarget,
+    status: Optional[int],
+    text: str,
+    attempts: list[str],
+) -> str:
+    if len(targets) <= 1:
+        if status is None:
+            return f"连不上 Provider「{target.provider_name}」"
+        return _provider_error_message(target.spec, status, text)
+    return _exhausted_message(targets, attempts)
+
+
+def _anchor_headers(target: build_models.BuildTarget, attempt_index: int) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    if target.degraded:
+        headers["X-Ametrine-Degraded"] = "opencode-go"
+    if attempt_index > 0:
+        headers["X-Ametrine-Build-Model"] = target.model
+        headers["X-Ametrine-Fallback-Attempt"] = str(attempt_index + 1)
+    return headers
+
+
+def _note_attempt(target: build_models.BuildTarget, attempt_index: int, stage: str) -> None:
+    if attempt_index > 0:
+        config_logger.info(
+            "build gateway fallback %s attempt=%s provider=%s model=%s",
+            stage,
+            attempt_index + 1,
+            target.provider_name,
+            target.model,
+        )
+    if target.degraded:
+        config_logger.warning(
+            "build gateway using degraded OpenCode Go provider model=%s reason=%s",
+            target.model,
+            target.degraded_reason,
+        )
+
+
+async def _resolve_build_chain(
+    spec: bindings.BindingSpec, grant: GatewayGrant
+) -> build_models.BuildChain:
+    try:
+        chain = await build_models.resolve_chain_for_session_id(spec, grant.session_id)
+        if chain.chain:
+            return chain
+    except Exception as exc:  # noqa: BLE001
+        config_logger.warning(
+            "build gateway chain resolve failed for %s: %s", grant.session_id, exc
+        )
+    primary = build_models.primary_target(spec)
+    return build_models.BuildChain(selected=primary, chain=[primary], candidates=[primary])
 
 
 def _resolve_build_spec() -> tuple[Optional[bindings.BindingSpec], Optional[JSONResponse]]:
@@ -493,17 +578,40 @@ async def models(request: Request):
     if grant is None:
         return _openai_error(401, "Build gateway token 无效", kind="authentication_error")
     spec = bindings.current_spec("build")
-    degraded, degraded_reason = bindings.degraded_info("build", spec)
+    if spec is None:
+        return {
+            "object": "list",
+            "data": [
+                {
+                    "id": "ametrine-build",
+                    "object": "model",
+                    "owned_by": "ametrine",
+                    "degraded": False,
+                }
+            ],
+        }
+    targets = [build_models.primary_target(spec)]
+    try:
+        async with async_session() as db:
+            targets = await build_models.candidates_for_spec(db, spec)
+    except Exception as exc:  # noqa: BLE001
+        config_logger.warning("build gateway model list load failed: %s", exc)
     return {
         "object": "list",
         "data": [
             {
-                "id": "ametrine-build",
+                "id": target.model,
                 "object": "model",
                 "owned_by": "ametrine",
-                "degraded": degraded,
-                **({"degraded_reason": degraded_reason} if degraded else {}),
+                "degraded": target.degraded,
+                **(
+                    {"degraded_reason": target.degraded_reason}
+                    if target.degraded
+                    else {}
+                ),
+                "metadata": dict(target.metadata),
             }
+            for target in targets
         ],
     }
 
@@ -532,174 +640,251 @@ async def chat_completions(request: Request):
         spec, spec_error = _resolve_build_spec()
         if spec_error is not None or spec is None:
             return spec_error
-        build_degraded, build_degraded_reason = bindings.degraded_info("build", spec)
-        response_headers: dict[str, str] = {}
-        if build_degraded:
-            config_logger.warning(
-                "build gateway using degraded OpenCode Go provider model=%s reason=%s",
-                spec.model,
-                build_degraded_reason,
-            )
-            response_headers["X-Ametrine-Degraded"] = "opencode-go"
+        chain = await _resolve_build_chain(spec, grant)
+        targets = list(chain.chain or [chain.selected])
+        reasoning_effort = chain.reasoning_effort
+        stream = bool(body.get("stream"))
+        attempts: list[str] = []
+        last_status: Optional[int] = None
 
-        try:
-            base, headers = await _upstream_headers(spec, grant)
-        except provider_base.ProviderError as exc:
-            return _openai_error(503, str(exc), kind="service_unavailable")
-        except crypto.CryptoUnavailable as exc:
-            return _openai_error(503, str(exc), kind="service_unavailable")
-
-        url = f"{base}/chat/completions"
-        payload = _upstream_payload(body, spec)
-        stream = bool(payload.get("stream"))
-        t0 = time.monotonic()
-
-        if not stream:
+        for index, target in enumerate(targets):
             try:
-                async with _client(url) as client:
-                    response = await client.post(url, headers=headers, json=payload)
-            except Exception as exc:  # noqa: BLE001
-                with inference_usage.scope(
-                    user_id=grant.user_id, conversation_id=grant.session_id
-                ):
+                base, headers = await _upstream_headers(target.spec, grant)
+            except provider_base.ProviderError as exc:
+                return _openai_error(503, str(exc), kind="service_unavailable")
+            except crypto.CryptoUnavailable as exc:
+                return _openai_error(503, str(exc), kind="service_unavailable")
+            url = f"{base}/chat/completions"
+            payload = _upstream_payload(
+                body, target.spec, reasoning_effort=reasoning_effort
+            )
+            _note_attempt(target, index, "selected")
+            t0 = time.monotonic()
+            has_more = index + 1 < len(targets)
+
+            if not stream:
+                try:
+                    async with _client(url) as client:
+                        response = await client.post(url, headers=headers, json=payload)
+                except Exception as exc:  # noqa: BLE001
+                    with inference_usage.scope(
+                        user_id=grant.user_id, conversation_id=grant.session_id
+                    ):
+                        await _usage_record(
+                            target.spec,
+                            None,
+                            t0,
+                            payload=payload,
+                            status="error",
+                            error_class=type(exc).__name__,
+                        )
+                    attempts.append(_attempt_error_line(target, None))
+                    last_status = None
+                    config_logger.warning(
+                        "build gateway transport error for %s: %s",
+                        target.provider_name,
+                        exc,
+                    )
+                    if has_more:
+                        continue
+                    return _openai_error(
+                        503,
+                        _final_failure_message(targets, target, None, "", attempts),
+                        kind="service_unavailable",
+                    )
+                try:
+                    data = response.json()
+                except Exception:
+                    data = None
+                with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
                     await _usage_record(
-                        spec,
+                        target.spec,
+                        (data or {}).get("usage") if isinstance(data, dict) else None,
+                        t0,
+                        payload=payload,
+                        completion_text=_completion_text(data),
+                        status="ok" if response.status_code < 400 else "error",
+                        error_class=None if response.status_code < 400 else f"http_{response.status_code}",
+                        http_status=response.status_code,
+                    )
+                if response.status_code >= 400:
+                    if _should_fallback_status(response.status_code):
+                        attempts.append(
+                            _attempt_error_line(target, response.status_code, response.text)
+                        )
+                        last_status = response.status_code
+                        if has_more:
+                            config_logger.warning(
+                                "build gateway upstream HTTP %s from %s/%s; trying fallback",
+                                response.status_code,
+                                target.provider_name,
+                                target.model,
+                            )
+                            continue
+                        return _openai_error(
+                            429 if last_status == 429 else 502,
+                            _final_failure_message(
+                                targets, target, last_status, response.text, attempts
+                            ),
+                            kind="provider_error",
+                        )
+                    message = _provider_error_message(
+                        target.spec, response.status_code, response.text
+                    )
+                    return _openai_error(
+                        response.status_code if response.status_code in (400, 401, 403, 404, 409, 422, 429) else 502,
+                        message,
+                        kind="provider_error",
+                    )
+                if data is None:
+                    return _openai_error(502, "Provider 返回了非 JSON 响应", kind="provider_error")
+                return JSONResponse(
+                    status_code=200,
+                    content=data,
+                    headers=_anchor_headers(target, index) or None,
+                )
+
+            # 流式：先建立上游连接，拿到状态码后再决定是否进入 SSE。
+            client = _client(url)
+            try:
+                upstream_request = client.build_request("POST", url, headers=headers, json=payload)
+                response = await client.send(upstream_request, stream=True)
+            except Exception as exc:  # noqa: BLE001
+                await client.aclose()
+                with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
+                    await _usage_record(
+                        target.spec,
                         None,
                         t0,
                         payload=payload,
                         status="error",
                         error_class=type(exc).__name__,
                     )
-                return _openai_error(503, f"连不上 Provider「{spec.provider_name}」", kind="service_unavailable")
-            try:
-                data = response.json()
-            except Exception:
-                data = None
-            with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
-                await _usage_record(
-                    spec,
-                    (data or {}).get("usage") if isinstance(data, dict) else None,
-                    t0,
-                    payload=payload,
-                    completion_text=_completion_text(data),
-                    status="ok" if response.status_code < 400 else "error",
-                    error_class=None if response.status_code < 400 else f"http_{response.status_code}",
-                    http_status=response.status_code,
+                attempts.append(_attempt_error_line(target, None))
+                last_status = None
+                if has_more:
+                    continue
+                return _openai_error(
+                    503,
+                    _final_failure_message(targets, target, None, "", attempts),
+                    kind="service_unavailable",
                 )
+
             if response.status_code >= 400:
-                message = _provider_error_message(spec, response.status_code, response.text)
+                try:
+                    text = (await response.aread()).decode("utf-8", "replace")
+                finally:
+                    await response.aclose()
+                    await client.aclose()
+                if response.status_code == 400:
+                    config_logger.warning("build gateway upstream 400 shape: %s", _shape(payload.get("messages") or []))
+                with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
+                    await _usage_record(
+                        target.spec,
+                        None,
+                        t0,
+                        payload=payload,
+                        status="error",
+                        error_class=f"http_{response.status_code}",
+                        http_status=response.status_code,
+                    )
+                if _should_fallback_status(response.status_code):
+                    attempts.append(
+                        _attempt_error_line(target, response.status_code, text)
+                    )
+                    last_status = response.status_code
+                    if has_more:
+                        continue
+                    return _openai_error(
+                        429 if last_status == 429 else 502,
+                        _final_failure_message(
+                            targets, target, last_status, text, attempts
+                        ),
+                        kind="provider_error",
+                    )
                 return _openai_error(
                     response.status_code if response.status_code in (400, 401, 403, 404, 409, 422, 429) else 502,
-                    message,
+                    _provider_error_message(target.spec, response.status_code, text),
                     kind="provider_error",
                 )
-            if data is None:
-                return _openai_error(502, "Provider 返回了非 JSON 响应", kind="provider_error")
-            return JSONResponse(
-                status_code=200, content=data, headers=response_headers or None
-            )
 
-        # 流式：先建立上游连接，拿到状态码后再决定是否进入 SSE。
-        client = _client(url)
-        try:
-            upstream_request = client.build_request("POST", url, headers=headers, json=payload)
-            response = await client.send(upstream_request, stream=True)
-        except Exception as exc:  # noqa: BLE001
-            await client.aclose()
-            with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
-                await _usage_record(
-                    spec,
-                    None,
-                    t0,
-                    payload=payload,
-                    status="error",
-                    error_class=type(exc).__name__,
-                )
-            return _openai_error(503, f"连不上 Provider「{spec.provider_name}」", kind="service_unavailable")
-
-        if response.status_code >= 400:
-            try:
-                text = (await response.aread()).decode("utf-8", "replace")
-            finally:
-                await response.aclose()
-                await client.aclose()
-            if response.status_code == 400:
-                config_logger.warning("build gateway upstream 400 shape: %s", _shape(payload.get("messages") or []))
-            with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
-                await _usage_record(
-                    spec,
-                    None,
-                    t0,
-                    payload=payload,
-                    status="error",
-                    error_class=f"http_{response.status_code}",
-                    http_status=response.status_code,
-                )
-            return _openai_error(
-                response.status_code if response.status_code in (400, 401, 403, 404, 409, 422, 429) else 502,
-                _provider_error_message(spec, response.status_code, text),
-                kind="provider_error",
-            )
-
-        async def passthrough():
-            raw_usage: Any = None
-            stream_text: list[str] = []
-            failed = False
-            try:
-                with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
-                    try:
-                        async for line in response.aiter_lines():
-                            if line.startswith("data: "):
-                                chunk = line[6:].strip()
-                                if chunk and chunk != "[DONE]":
-                                    try:
-                                        parsed = json.loads(chunk)
-                                        if isinstance(parsed, dict):
-                                            if parsed.get("usage"):
-                                                raw_usage = parsed["usage"]
-                                            for choice in parsed.get("choices") or []:
-                                                delta = (choice or {}).get("delta") or {}
-                                                piece = delta.get("content")
-                                                if isinstance(piece, str):
-                                                    stream_text.append(piece)
-                                    except Exception:  # noqa: BLE001
-                                        pass
-                            yield (line + "\n").encode("utf-8")
-                    except Exception as exc:  # noqa: BLE001
-                        failed = True
-                        config_logger.warning("build gateway stream interrupted: %s", exc)
-                        yield (
-                            "data: "
-                            + json.dumps(
-                                {"error": {"message": "构建模型流中断", "type": "provider_error"}},
-                                ensure_ascii=False,
-                            )
-                            + "\n\n"
-                        ).encode("utf-8")
-                    finally:
-                        await _usage_record(
-                            spec,
-                            raw_usage,
-                            t0,
-                            payload=payload,
-                            completion_text="".join(stream_text),
-                            status="error" if failed else "ok",
-                            error_class="stream_interrupted" if failed else None,
-                        )
-            finally:
-                await response.aclose()
-                await client.aclose()
-                gateway_gate_release(user)
-
-        handed_to_stream = True
-        return StreamingResponse(
-            passthrough(),
-            media_type="text/event-stream",
-            headers={
+            response_headers = {
                 "Cache-Control": "no-cache",
                 "X-Accel-Buffering": "no",
-                **response_headers,
-            },
+                **_anchor_headers(target, index),
+            }
+
+            def build_passthrough(
+                *,
+                response_obj: httpx.Response = response,
+                client_obj: httpx.AsyncClient = client,
+                target_spec: bindings.BindingSpec = target.spec,
+                target_payload: dict = payload,
+                started: float = t0,
+            ):
+                async def passthrough():
+                    raw_usage: Any = None
+                    stream_text: list[str] = []
+                    failed = False
+                    try:
+                        with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
+                            try:
+                                async for line in response_obj.aiter_lines():
+                                    if line.startswith("data: "):
+                                        chunk = line[6:].strip()
+                                        if chunk and chunk != "[DONE]":
+                                            try:
+                                                parsed = json.loads(chunk)
+                                                if isinstance(parsed, dict):
+                                                    if parsed.get("usage"):
+                                                        raw_usage = parsed["usage"]
+                                                    for choice in parsed.get("choices") or []:
+                                                        delta = (choice or {}).get("delta") or {}
+                                                        piece = delta.get("content")
+                                                        if isinstance(piece, str):
+                                                            stream_text.append(piece)
+                                            except Exception:  # noqa: BLE001
+                                                pass
+                                    yield (line + "\n").encode("utf-8")
+                            except Exception as exc:  # noqa: BLE001
+                                failed = True
+                                config_logger.warning("build gateway stream interrupted: %s", exc)
+                                yield (
+                                    "data: "
+                                    + json.dumps(
+                                        {"error": {"message": "构建模型流中断", "type": "provider_error"}},
+                                        ensure_ascii=False,
+                                    )
+                                    + "\n\n"
+                                ).encode("utf-8")
+                            finally:
+                                await _usage_record(
+                                    target_spec,
+                                    raw_usage,
+                                    started,
+                                    payload=target_payload,
+                                    completion_text="".join(stream_text),
+                                    status="error" if failed else "ok",
+                                    error_class="stream_interrupted" if failed else None,
+                                )
+                    finally:
+                        await response_obj.aclose()
+                        await client_obj.aclose()
+                        gateway_gate_release(user)
+
+                return passthrough()
+
+            handed_to_stream = True
+            return StreamingResponse(
+                build_passthrough(),
+                media_type="text/event-stream",
+                headers=response_headers,
+            )
+
+        return _openai_error(
+            502,
+            _exhausted_message(targets, attempts),
+            kind="provider_error",
         )
     finally:
         if not handed_to_stream:

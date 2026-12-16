@@ -602,6 +602,7 @@ export type BindArgs = {
   provider_id?: number | null;
   model?: string;
   acknowledge_degraded?: boolean;
+  params?: Record<string, unknown>;
 };
 
 export function useBindModel() {
@@ -612,8 +613,14 @@ export function useBindModel() {
             provider_id: args.provider_id,
             model: args.model,
             acknowledge_degraded: args.acknowledge_degraded,
+            ...(args.params ? { params: args.params } : {}),
           })
-        : inferenceAPI.bind(args.role, args.uid ?? "", args.name ?? args.uid ?? ""),
+        : inferenceAPI.bind(
+            args.role,
+            args.uid ?? "",
+            args.name ?? args.uid ?? "",
+            args.params,
+          ),
     successKey: "admin.inference.bound",
     // 换 embedding 被拦时，后端给的是成句的解释（维度、影响面、该怎么办）—— 原样透出
     errorKey: "admin.inference.bindFailed",

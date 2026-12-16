@@ -28,6 +28,7 @@ import { LayersIcon, RefreshIcon, TrashIcon, WarningIcon } from "../components/i
 import { useCurrentUser } from "../hooks/useAuth";
 import { useConfirm } from "../hooks/useConfirm";
 import { useI18n } from "../i18n/context";
+import type { MsgKey } from "../i18n";
 import {
   buildCapabilityPayload,
   capabilityFormFrom,
@@ -36,6 +37,18 @@ import {
   formatProjectRoots,
   type CapabilityForm,
 } from "../utils/buildProjects";
+import {
+  buildEffortOptions,
+  buildModelMetaLabel,
+  selectedBuildModel,
+} from "../utils/buildModels";
+
+const EFFORT_LABEL_KEY: Record<string, MsgKey> = {
+  minimal: "build.effortMinimal",
+  low: "build.effortLow",
+  medium: "build.effortMedium",
+  high: "build.effortHigh",
+};
 
 function statusLabelKey(status: string): "build.idle" | "build.running" | "build.waiting" | "build.failed" {
   if (status === "idle") return "build.idle";
@@ -353,6 +366,11 @@ export default function BuildPage() {
     queryFn: buildAPI.workspaces,
     refetchInterval: 30_000,
   });
+  const buildModels = useQuery({
+    queryKey: ["build", "models"],
+    queryFn: buildAPI.models,
+    staleTime: 30_000,
+  });
   const projectRoots = useQuery({
     queryKey: ["build", "project-roots"],
     queryFn: buildAPI.projectRoots,
@@ -451,6 +469,23 @@ export default function BuildPage() {
       queryClient.invalidateQueries({ queryKey: ["build", "session", sessionId] });
       queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
       setSessionCapsOpen(false);
+    },
+  });
+  const saveSessionModel = useMutation({
+    mutationFn: ({
+      id,
+      model,
+      reasoning_effort,
+    }: {
+      id: string;
+      model?: string;
+      reasoning_effort?: string;
+    }) => buildAPI.patchSessionModel(id, { model, reasoning_effort }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["build", "session", sessionId] });
+      queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
+      queryClient.invalidateQueries({ queryKey: ["build", "status"] });
+      queryClient.invalidateQueries({ queryKey: ["build", "models"] });
     },
   });
   const saveGitCred = useMutation({
@@ -580,6 +615,13 @@ export default function BuildPage() {
   const runs = detail.data?.runs ?? [];
   const ready = status.data?.ready !== false;
   const busy = activeSession?.status === "running" || activeSession?.status === "waiting";
+  const modelOptions = buildModels.data?.models ?? [];
+  const selectedModelValue = activeSession
+    ? selectedBuildModel(activeSession.model, modelOptions)
+    : "";
+  const selectedModelOption = modelOptions.find((item) => item.id === selectedModelValue);
+  const effortOptions = buildEffortOptions(buildModels.data?.efforts);
+  const modelSwitchDisabled = !activeSession || busy || saveSessionModel.isPending;
 
   const transcript = useMemo<ChatMessage[]>(() => {
     const messages: ChatMessage[] = [];
@@ -691,6 +733,13 @@ export default function BuildPage() {
       )}
       {send.isError && <ErrorNotice message={(send.error as Error).message} />}
       {respond.isError && <ErrorNotice message={(respond.error as Error).message} />}
+      {saveSessionModel.isError && (
+        <ErrorNotice
+          message={t("build.modelSaveFailed", {
+            msg: (saveSessionModel.error as Error).message,
+          })}
+        />
+      )}
       {pending.map((interaction) => (
         <InteractionCard
           key={interaction.id}
@@ -702,7 +751,11 @@ export default function BuildPage() {
     </div>
   );
   const hasBanner =
-    problems.length > 0 || send.isError || respond.isError || pending.length > 0;
+    problems.length > 0 ||
+    send.isError ||
+    respond.isError ||
+    saveSessionModel.isError ||
+    pending.length > 0;
 
   const empty = !sessionId ? (
     <EmptyState
@@ -804,6 +857,61 @@ export default function BuildPage() {
                 >
                   {t("build.capsSession")}
                 </button>
+                <select
+                  className="a-input !w-auto !py-1 text-[11px]"
+                  aria-label={t("build.modelSelect")}
+                  title={
+                    selectedModelOption
+                      ? `${buildModelMetaLabel(selectedModelOption.metadata)}${
+                          selectedModelOption.degraded
+                            ? ` · ${selectedModelOption.degraded_reason}`
+                            : ""
+                        }`
+                      : undefined
+                  }
+                  value={selectedModelValue}
+                  disabled={modelSwitchDisabled || modelOptions.length === 0}
+                  onChange={(event) =>
+                    saveSessionModel.mutate({
+                      id: activeSession.id,
+                      model: event.target.value,
+                    })
+                  }
+                >
+                  {modelOptions.length === 0 ? (
+                    <option value={selectedModelValue}>
+                      {selectedModelValue || t("build.modelNone")}
+                    </option>
+                  ) : (
+                    modelOptions.map((option) => (
+                      <option key={option.id} value={option.id}>
+                        {option.id}
+                        {option.provider_name ? ` · ${option.provider_name}` : ""}
+                        {option.degraded ? ` · ${t("build.modelDegradedBadge")}` : ""}
+                      </option>
+                    ))
+                  )}
+                </select>
+                <select
+                  className="a-input !w-auto !py-1 text-[11px]"
+                  aria-label={t("build.effortSelect")}
+                  value={activeSession.reasoning_effort || ""}
+                  disabled={modelSwitchDisabled}
+                  onChange={(event) =>
+                    saveSessionModel.mutate({
+                      id: activeSession.id,
+                      reasoning_effort: event.target.value,
+                    })
+                  }
+                >
+                  {effortOptions.map((effort) => (
+                    <option key={effort} value={effort}>
+                      {effort
+                        ? t(EFFORT_LABEL_KEY[effort] ?? "build.effortSelect")
+                        : t("build.effortDefault")}
+                    </option>
+                  ))}
+                </select>
               </>
             )}
             {activeSession && (

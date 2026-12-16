@@ -70,6 +70,10 @@ import type { ProviderInfo } from "../api/inference";
 import type { MsgKey } from "../i18n";
 import { useConfirm } from "../hooks/useConfirm";
 import {
+  formatBuildBindingParams,
+  parseBuildBindingParams,
+} from "../utils/buildModels";
+import {
   describeChoice,
   filterRegistrations,
   instanceLabel,
@@ -260,6 +264,7 @@ function BindingRow({
   saving = false,
   degraded = false,
   degradedReason = "",
+  params,
   onPick,
   onPickRemote,
 }: {
@@ -275,8 +280,14 @@ function BindingRow({
   saving?: boolean;
   degraded?: boolean;
   degradedReason?: string;
-  onPick: (uid: string, name: string) => void;
-  onPickRemote: (providerId: number, model: string, acknowledgeDegraded?: boolean) => void;
+  params?: Record<string, unknown>;
+  onPick: (uid: string, name: string, params?: Record<string, unknown>) => void;
+  onPickRemote: (
+    providerId: number,
+    model: string,
+    acknowledgeDegraded?: boolean,
+    params?: Record<string, unknown>,
+  ) => void;
 }) {
   const { t } = useI18n();
   const confirm = useConfirm();
@@ -285,7 +296,13 @@ function BindingRow({
   const [remoteModel, setRemoteModel] = useState("");
   const [remoteModels, setRemoteModels] = useState<string[]>([]);
   const [remoteErr, setRemoteErr] = useState("");
+  const [paramsText, setParamsText] = useState("");
   const [fetching, setFetching] = useState(false);
+  const parsedParams = parseBuildBindingParams(paramsText);
+  const paramsError =
+    role === "build" && parsedParams.ok === false ? parsedParams.code : null;
+  const pickedParams =
+    role === "build" && parsedParams.ok ? parsedParams.value : undefined;
   const candidates = modelsForRole(models, role);
   const current = models.find((m) => uidOf(m) === currentUid);
   const name = current?.model_name || currentUid;
@@ -363,6 +380,7 @@ function BindingRow({
         ? currentUid
         : (providerDefaults(preferredProvider)[role] ?? "");
     setRemoteModel(preferredModel);
+    setParamsText(formatBuildBindingParams(params));
     setPicking(true);
   };
 
@@ -435,8 +453,16 @@ function BindingRow({
                   <button
                     type="button"
                     aria-pressed={selected}
+                    disabled={Boolean(paramsError)}
+                    title={
+                      paramsError
+                        ? paramsError === "invalidJson"
+                          ? t("admin.inference.buildParamsInvalidJson")
+                          : t("admin.inference.buildParamsNotObject")
+                        : undefined
+                    }
                     onClick={() => {
-                      onPick(uid, m.model_name || uid);
+                      onPick(uid, m.model_name || uid, pickedParams);
                       setPicking(false);
                     }}
                     className={`flex w-full items-center gap-2 rounded-[--radius-sm] border px-3 py-2 text-left transition-ui ${
@@ -506,7 +532,7 @@ function BindingRow({
               <button
                 type="button"
                 className="a-btn a-btn-primary !py-1"
-                disabled={!remoteId || !remoteModel.trim() || saving}
+                disabled={!remoteId || !remoteModel.trim() || saving || Boolean(paramsError)}
                 onClick={async () => {
                   if (degradedCandidate) {
                     const ok = await confirm({
@@ -516,9 +542,9 @@ function BindingRow({
                       tone: "danger",
                     });
                     if (!ok) return;
-                    onPickRemote(Number(remoteId), remoteModel.trim(), true);
+                    onPickRemote(Number(remoteId), remoteModel.trim(), true, pickedParams);
                   } else {
-                    onPickRemote(Number(remoteId), remoteModel.trim(), false);
+                    onPickRemote(Number(remoteId), remoteModel.trim(), false, pickedParams);
                   }
                   setPicking(false);
                 }}
@@ -555,6 +581,30 @@ function BindingRow({
             description={t("admin.inference.remoteNoProvidersDesc")}
           />
         ))}
+        {role === "build" && (
+          <div className="mt-3 rounded-[--radius-md] border border-line-subtle p-3">
+            <p className="text-[--text-sm] font-medium text-ink">
+              {t("admin.inference.buildParamsTitle")}
+            </p>
+            <TextArea
+              className="mt-2 min-h-24 font-mono text-[11px]"
+              value={paramsText}
+              onChange={(event) => setParamsText(event.target.value)}
+              placeholder='{"context_window": 200000, "max_tokens": 8192, "fallback": ["gpt-4.1-mini"]}'
+              aria-label={t("admin.inference.buildParamsTitle")}
+              error={
+                paramsError
+                  ? paramsError === "invalidJson"
+                    ? t("admin.inference.buildParamsInvalidJson")
+                    : t("admin.inference.buildParamsNotObject")
+                  : undefined
+              }
+            />
+            <p className="mt-1 text-[11px] text-ink-subtle">
+              {t("admin.inference.buildParamsHint")}
+            </p>
+          </div>
+        )}
       </Modal>
     </>
   );
@@ -1580,13 +1630,15 @@ export default function AdminInference() {
                 saving={bind.isPending && bind.variables?.role === role}
                 degraded={Boolean(b?.degraded)}
                 degradedReason={b?.degraded_reason}
-                onPick={(uid, name) => bind.mutate({ role, uid, name })}
-                onPickRemote={(providerId, model, acknowledgeDegraded) =>
+                params={b?.params}
+                onPick={(uid, name, params) => bind.mutate({ role, uid, name, params })}
+                onPickRemote={(providerId, model, acknowledgeDegraded, params) =>
                   bind.mutate({
                     role,
                     provider_id: providerId,
                     model,
                     acknowledge_degraded: acknowledgeDegraded,
+                    params,
                   })
                 }
               />

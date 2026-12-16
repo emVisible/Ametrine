@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import secrets
 from collections import deque
 from dataclasses import dataclass, field
@@ -26,8 +27,8 @@ from src.inference import bindings
 from src.middleware.logger import config_logger
 from src.models import BuildSession, BuildWorkspace, User
 
-from . import (capabilities, git_broker, live, lock, proxy as proxy_module,
-               runtime_sandbox)
+from . import (build_models, capabilities, git_broker, live, lock,
+               proxy as proxy_module, runtime_sandbox)
 from .gateway import GatewayGrant, issue_grant, revoke_grant
 from .preset_guard import guarded_preset_block
 from .service import BuildService, reason_of
@@ -128,6 +129,7 @@ class DshRuntime:
         on_notification: Callable[[dict], Coroutine[Any, Any, None]],
         on_server_request: Callable[[dict], Coroutine[Any, Any, Any]],
         label: str,
+        model: str = "ametrine-build",
     ) -> None:
         self.profile = profile
         self.overlay = overlay
@@ -138,6 +140,7 @@ class DshRuntime:
         self.on_notification = on_notification
         self.on_server_request = on_server_request
         self.label = label
+        self.model = model or "ametrine-build"
         self.proc: asyncio.subprocess.Process | None = None
         self._pending: dict[int, asyncio.Future] = {}
         self._next_id = 0
@@ -304,7 +307,7 @@ class DshRuntime:
             {
                 "cwd": str(self.workspace),
                 "provider": "ametrine",
-                "model": "ametrine-build",
+                "model": self.model,
                 "approvalRequests": True,
                 "capabilities": {"userQuestions": True},
             },
@@ -523,7 +526,23 @@ class EngineSupervisor:
         path.mkdir(parents=True, exist_ok=True)
         return path / "overlay.yml"
 
-    def _write_overlay(self, path: Path, *, kind: str, control: bool) -> None:
+    def _write_overlay(
+        self,
+        path: Path,
+        *,
+        kind: str,
+        control: bool,
+        model_row: dict[str, Any] | None = None,
+    ) -> None:
+        row = dict(model_row or build_models.overlay_model_config(bindings.current_spec("build")))
+        model_id = str(row.get("id") or "ametrine-build")
+        model_name = str(row.get("name") or "Ametrine Build")
+        context_window = int(
+            row.get("context_window") or build_models.DEFAULT_CONTEXT_WINDOW
+        )
+        max_tokens = int(row.get("max_tokens") or build_models.DEFAULT_MAX_TOKENS)
+        reasoning = bool(row.get("reasoning"))
+        vision = bool(row.get("vision"))
         lines = [
             "- insert:",
             "    - id: llm-pi-ai-ametrine",
@@ -535,12 +554,12 @@ class EngineSupervisor:
             "        api: openai-completions",
             f"        baseURL: {json.dumps(lock.gateway_base())}",
             "        models:",
-            "          - id: ametrine-build",
-            "            name: Ametrine Build",
-            "            contextWindow: 131072",
-            "            maxTokens: 8192",
-            "            reasoning: true",
-            "            input: [text, image]",
+            f"          - id: {_yaml_scalar(model_id)}",
+            f"            name: {_yaml_scalar(model_name)}",
+            f"            contextWindow: {context_window}",
+            f"            maxTokens: {max_tokens}",
+            f"            reasoning: {'true' if reasoning else 'false'}",
+            f"            input: [{'text, image' if vision else 'text'}]",
         ]
         if kind == "creator":
             lines += [
@@ -583,9 +602,14 @@ class EngineSupervisor:
             ]
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    def _session_overlay(self, session_id: str, kind: str) -> Path:
+    def _session_overlay(
+        self,
+        session_id: str,
+        kind: str,
+        model_row: dict[str, Any] | None = None,
+    ) -> Path:
         path = self._overlay_path(f"session-{session_id}")
-        self._write_overlay(path, kind=kind, control=False)
+        self._write_overlay(path, kind=kind, control=False, model_row=model_row)
         return path
 
     def control_overlay(self, profile_key: str) -> Path:
@@ -714,6 +738,26 @@ class EngineSupervisor:
             run_id = run.id
             kind = session.kind
             previously_started = bool((session.meta or {}).get("dsh_started"))
+            build_spec = bindings.current_spec("build")
+            if build_spec is None:
+                overlay_model = build_models.overlay_model_config(None)
+            else:
+                try:
+                    chain = await build_models.resolve_chain_with_meta(
+                        db,
+                        build_spec,
+                        dict(session.meta or {}),
+                        session.model,
+                    )
+                    overlay_model = build_models.overlay_model_config(
+                        build_spec, chain.selected
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    config_logger.warning(
+                        "build model chain resolve failed for %s: %s", sid, exc
+                    )
+                    overlay_model = build_models.overlay_model_config(build_spec)
+            runtime_model = str(overlay_model.get("id") or "ametrine-build")
 
         model_prompt = prompt
         attachment_text = attachment_context(attachments or [])
@@ -756,7 +800,7 @@ class EngineSupervisor:
         profile = lock.profile_dev() if kind == "creator" else lock.profile_active()
         lock.migrate_legacy_sessions(user.id)
         grant = issue_grant(user_id=user.id, tenant_id=user.tenant_id, session_id=sid)
-        overlay = self._session_overlay(sid, kind)
+        overlay = self._session_overlay(sid, kind, overlay_model)
         control_token = secrets.token_urlsafe(24)
         control_info = lock.runtimes_root() / f"session-{sid}" / "control.json"
 
@@ -807,6 +851,7 @@ class EngineSupervisor:
                 on_notification=on_notification,
                 on_server_request=on_server_request,
                 label=f"session-{sid[:8]}",
+                model=runtime_model,
             )
             entry = RuntimeEntry(
                 session_id=sid,
@@ -1179,10 +1224,9 @@ class EngineSupervisor:
         )
         return True
 
-    async def drop_session(self, user: User, session_id: str) -> bool:
-        """删除会话前先放掉 runtime；不写 run/event，因为调用方随后会删掉整行。"""
+    async def reset_session_runtime(self, session_id: str) -> bool:
+        """会话模型/能力变更后的静默重启：停掉旧 runtime，不写失败事件。"""
         sid = str(_session_uuid(session_id))
-        live.clear(sid)
         async with self._lock:
             entry = self._entries.pop(sid, None)
         if entry is None:
@@ -1198,6 +1242,12 @@ class EngineSupervisor:
                 future.cancel()
         await self._stop_entry_runtime(entry)
         return True
+
+    async def drop_session(self, user: User, session_id: str) -> bool:
+        """删除会话前先放掉 runtime；不写 run/event，因为调用方随后会删掉整行。"""
+        sid = str(_session_uuid(session_id))
+        live.clear(sid)
+        return await self.reset_session_runtime(sid)
 
     async def stop_profile_sessions(self, profile: str) -> int:
         """插件/profile 变更前停掉该 profile 的会话进程；下次提示会自动 resume。"""
@@ -1221,6 +1271,13 @@ class EngineSupervisor:
             if entry.monitor_task is not None and not entry.monitor_task.done():
                 entry.monitor_task.cancel()
             await self._stop_entry_runtime(entry)
+
+
+def _yaml_scalar(value: str) -> str:
+    text = str(value)
+    if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._/:@+-]*", text):
+        return text
+    return json.dumps(text, ensure_ascii=False)
 
 
 def parse_tool_arguments(raw: Any) -> Any:

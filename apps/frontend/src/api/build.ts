@@ -46,11 +46,40 @@ export interface BuildSession {
   status: "idle" | "running" | "waiting" | "failed" | "cancelled" | string;
   model: string;
   reasoning_effort?: string;
+  restarted?: boolean;
   capabilities_override?: Partial<BuildCapabilities>;
   last_message: string;
   last_prompt: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface BuildModelMetadata {
+  context_window: number;
+  max_tokens: number;
+  vision: boolean;
+  reasoning: boolean;
+  native_tools: boolean;
+}
+
+export interface BuildModelOption {
+  id: string;
+  provider_id: number | null;
+  provider_name: string;
+  provider_kind: string;
+  is_primary: boolean;
+  degraded: boolean;
+  degraded_reason: string;
+  metadata: BuildModelMetadata;
+}
+
+export interface BuildModelsResponse {
+  bound: boolean;
+  degraded: boolean;
+  degraded_reason: string;
+  models: BuildModelOption[];
+  efforts: string[];
+  metadata: BuildModelMetadata;
 }
 
 export interface BuildEvent {
@@ -176,6 +205,7 @@ export const buildAPI = {
       method: "DELETE",
     }),
   sessions: () => apiClient<BuildSession[]>("/build/sessions"),
+  models: () => apiClient<BuildModelsResponse>("/build/models"),
   sessionsInWorkspace: (workspaceId: string) =>
     apiClient<BuildSession[]>(
       `/build/sessions?workspace_id=${encodeURIComponent(workspaceId)}`,
@@ -191,6 +221,14 @@ export const buildAPI = {
     apiClient<BuildSession>("/build/sessions", {
       method: "POST",
       body: { kind, title, ...(workspaceId ? { workspace_id: workspaceId } : {}) },
+    }),
+  patchSessionModel: (
+    sessionId: string,
+    body: { model?: string; reasoning_effort?: string },
+  ) =>
+    apiClient<BuildSession>(`/build/sessions/${sessionId}/model`, {
+      method: "PATCH",
+      body,
     }),
   send: (id: string, text: string, attachments: AttachmentPayload[] = []) =>
     apiClient<{ run_id: string; session_id: string }>(

@@ -425,6 +425,53 @@ async def delete_provider(session, provider_id: int) -> None:
     await session.commit()
 
 
+_MODEL_META_SCALAR_KEYS = (
+    "context_window",
+    "contextWindow",
+    "context_length",
+    "max_context_length",
+    "context_size",
+    "max_model_len",
+    "max_tokens",
+    "maxTokens",
+    "max_output_tokens",
+    "max_completion_tokens",
+    "vision",
+    "supports_vision",
+    "supportsVision",
+    "reasoning",
+    "supports_reasoning",
+    "supportsReasoning",
+    "native_tools",
+    "supports_tools",
+    "supportsTools",
+)
+_MODEL_META_SEQ_KEYS = ("input", "modalities", "input_modalities")
+
+
+def extract_model_metadata(entry: Any) -> Dict[str, Any]:
+    """从模型发现条目里提取可用的元数据；不认识/非结构化字段不抄。"""
+    if not isinstance(entry, dict):
+        return {}
+    out: Dict[str, Any] = {}
+    for key in _MODEL_META_SCALAR_KEYS:
+        if key not in entry:
+            continue
+        value = entry[key]
+        if isinstance(value, (bool, int, float, str)):
+            out[key] = value
+    for key in _MODEL_META_SEQ_KEYS:
+        if key not in entry:
+            continue
+        value = entry[key]
+        if isinstance(value, (str, list, tuple, set)):
+            out[key] = list(value) if isinstance(value, (list, tuple, set)) else value
+    for key in ("model_info", "capabilities"):
+        if isinstance(entry.get(key), dict):
+            out[key] = dict(entry[key])
+    return out
+
+
 def probe_models(base_url: str, api_key: Optional[str], extra: Optional[dict] = None, timeout: float = 10.0) -> Dict[str, Any]:
     """GET {base}/models。返回 {"ok", "latency_ms", "models": [...], "detail"}；不抛网络异常。"""
     url = (base_url or "").rstrip("/") + "/models"
@@ -446,13 +493,21 @@ def probe_models(base_url: str, api_key: Optional[str], extra: Optional[dict] = 
         body = resp.json()
         data = body.get("data") if isinstance(body, dict) else body
         models = []
+        model_info: Dict[str, Dict[str, Any]] = {}
         if isinstance(data, list):
             for item in data:
                 if isinstance(item, dict) and item.get("id"):
-                    models.append(str(item["id"]))
+                    mid = str(item["id"])
+                    models.append(mid)
+                    meta = extract_model_metadata(item)
+                    if meta:
+                        model_info[mid] = meta
                 elif isinstance(item, str):
                     models.append(item)
-        return {"ok": True, "latency_ms": ms, "models": sorted(models), "detail": f"{len(models)} 个模型"}
+        out = {"ok": True, "latency_ms": ms, "models": sorted(models), "detail": f"{len(models)} 个模型"}
+        if model_info:
+            out["model_info"] = model_info
+        return out
     except httpx.TimeoutException:
         return {"ok": False, "latency_ms": int((time.monotonic() - t0) * 1000), "models": [], "detail": "连接超时"}
     except Exception as exc:  # noqa: BLE001
@@ -464,14 +519,10 @@ def probe_models(base_url: str, api_key: Optional[str], extra: Optional[dict] = 
         }
 
 
-def _parse_opencode_go_models(body: Any) -> List[str]:
-    """从 /inference/go/v1/models 提取可绑定模型（对话 + 向量）。
-
-    decision 模型（jev / gemini-decision / gpt-6-luna-decision）走的是 System One
-    / Decisions 协议，不是 chat completions，留在下拉里只会让人绑上之后报错。
-    """
+def _parse_opencode_go_entries(body: Any) -> tuple[List[str], Dict[str, Dict[str, Any]]]:
     data = body.get("data") if isinstance(body, dict) else body
     out: List[str] = []
+    info: Dict[str, Dict[str, Any]] = {}
     if isinstance(data, list):
         for item in data:
             if not isinstance(item, dict):
@@ -484,7 +535,20 @@ def _parse_opencode_go_models(body: Any) -> List[str]:
                 continue
             if str(mid) not in out:
                 out.append(str(mid))
-    return out
+            meta = extract_model_metadata(item)
+            if meta:
+                info[str(mid)] = meta
+    return out, info
+
+
+def _parse_opencode_go_models(body: Any) -> List[str]:
+    """从 /inference/go/v1/models 提取可绑定模型（对话 + 向量）。
+
+    decision 模型（jev / gemini-decision / gpt-6-luna-decision）走的是 System One
+    / Decisions 协议，不是 chat completions，留在下拉里只会让人绑上之后报错。
+    """
+    models, _info = _parse_opencode_go_entries(body)
+    return models
 
 
 def probe_opencode_go_models(
@@ -518,13 +582,16 @@ def probe_opencode_go_models(
                 "models": [],
                 "detail": f"HTTP {resp.status_code}：{resp.text[:160]}",
             }
-        models = _parse_opencode_go_models(resp.json())
-        return {
+        models, model_info = _parse_opencode_go_entries(resp.json())
+        out = {
             "ok": True,
             "latency_ms": ms,
             "models": models,
             "detail": f"{len(models)} 个对话/向量模型",
         }
+        if model_info:
+            out["model_info"] = model_info
+        return out
     except httpx.TimeoutException:
         return {"ok": False, "latency_ms": int((time.monotonic() - t0) * 1000), "models": [], "detail": "连接超时"}
     except Exception as exc:  # noqa: BLE001

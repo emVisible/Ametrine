@@ -15,7 +15,7 @@ from src.personal.service import PersonalService
 from src.user.auth.service import get_current_user, is_admin
 from src.user.quota import enforce_user_quota
 
-from . import gateway, git_broker, live
+from . import build_models, gateway, git_broker, live
 from .dsh import EngineSupervisor, get_supervisor
 from .service import BuildService
 
@@ -30,6 +30,13 @@ class SessionCreateIn(BaseModel):
     title: str = Field("", max_length=200)
     kind: str = Field("build", pattern="^(build|creator)$")
     workspace_id: Optional[str] = Field(None, max_length=64)
+    model: Optional[str] = Field(None, max_length=100)
+    reasoning_effort: Optional[str] = Field(None, max_length=32)
+
+
+class SessionModelIn(BaseModel):
+    model: Optional[str] = Field(None, max_length=100)
+    reasoning_effort: Optional[str] = Field(None, max_length=32)
 
 
 class WorkspaceCreateIn(BaseModel):
@@ -174,6 +181,14 @@ async def build_workspace_patch(
     return data
 
 
+@route_build.get("/models", summary="[Build] 可选 Build 模型与推理强度（来自 build 绑定与 fallback）")
+async def build_models_list(
+    user: User = Depends(get_current_user),
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    return await build_models.list_build_models(relation_db)
+
+
 @route_build.get("/sessions", summary="[Build] 我的构建会话")
 async def build_sessions(
     limit: int = Query(50, ge=1, le=200),
@@ -195,9 +210,39 @@ async def build_session_create(
     if body.kind == "creator" and not is_admin(user):
         raise HTTPException(status_code=403, detail="Creator 会话仅管理员可用")
     row = await service.create_session(
-        user, title=body.title, kind=body.kind, workspace_id=body.workspace_id
+        user,
+        title=body.title,
+        kind=body.kind,
+        workspace_id=body.workspace_id,
+        model=body.model,
+        reasoning_effort=body.reasoning_effort,
     )
     return service.serialize_session(row)
+
+
+@route_build.patch(
+    "/sessions/{session_id}/model",
+    summary="[Build] 切换会话模型/推理强度（持久化并重置空闲 runtime）",
+)
+async def build_session_model(
+    session_id: str,
+    body: SessionModelIn,
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+):
+    if body.model is None and body.reasoning_effort is None:
+        raise HTTPException(status_code=422, detail="至少需要提供 model 或 reasoning_effort")
+    row, changed = await service.update_session_model(
+        user,
+        session_id,
+        model=body.model,
+        reasoning_effort=body.reasoning_effort,
+    )
+    restarted = await supervisor.reset_session_runtime(session_id) if changed else False
+    data = service.serialize_session(row)
+    data["restarted"] = restarted
+    return data
 
 
 @route_build.patch(
