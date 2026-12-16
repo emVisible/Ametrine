@@ -27,6 +27,16 @@ export interface BuildProjectRoots {
   assets: string[];
 }
 
+export interface BuildGitCredential {
+  id: number;
+  provider: string;
+  host: string;
+  credential_hint: string;
+  has_token: boolean;
+  credential_key_version: number;
+  updated_at: string | null;
+}
+
 export interface BuildSession {
   id: string;
   workspace_id: string;
@@ -150,6 +160,16 @@ export const buildAPI = {
     apiClient<BuildSession>(`/build/sessions/${sessionId}/capabilities`, {
       method: "PATCH",
       body,
+    }),
+  gitCredentials: () => apiClient<BuildGitCredential[]>("/build/git-credentials"),
+  saveGitCredential: (body: { provider?: string; host: string; token: string }) =>
+    apiClient<BuildGitCredential>("/build/git-credentials", {
+      method: "PUT",
+      body: { provider: "github", ...body },
+    }),
+  deleteGitCredential: (id: number) =>
+    apiClient<{ id: number; deleted: boolean }>(`/build/git-credentials/${id}`, {
+      method: "DELETE",
     }),
   sessions: () => apiClient<BuildSession[]>("/build/sessions"),
   sessionsInWorkspace: (workspaceId: string) =>

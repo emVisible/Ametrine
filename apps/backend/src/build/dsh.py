@@ -26,7 +26,8 @@ from src.inference import bindings
 from src.middleware.logger import config_logger
 from src.models import BuildSession, BuildWorkspace, User
 
-from . import capabilities, live, lock, proxy as proxy_module, runtime_sandbox
+from . import (capabilities, git_broker, live, lock, proxy as proxy_module,
+               runtime_sandbox)
 from .gateway import GatewayGrant, issue_grant, revoke_grant
 from .preset_guard import guarded_preset_block
 from .service import BuildService, reason_of
@@ -597,6 +598,14 @@ class EngineSupervisor:
             origin = origin[: -len("/api/build/gateway/v1")]
         env["AMETRINE_CONTEXT_URL"] = origin + "/api/build/context"
         env["AMETRINE_STREAM_URL"] = origin + "/api/build/stream"
+        # git credential helper 只保存调用 broker 的脚本/配置，不含任何 PAT；
+        # PAT 由 helper 用会话 grant token 向后端换取（见 git_broker）。
+        build_home = lock.user_build_home(grant.user_id)
+        git_broker.ensure_git_helper(build_home)
+        env["AMETRINE_GIT_BROKER_URL"] = origin + "/api/build/git/credential"
+        env["GIT_CONFIG_GLOBAL"] = str(git_broker.git_config_path(build_home))
+        env["GIT_CONFIG_NOSYSTEM"] = "1"
+        env["GIT_TERMINAL_PROMPT"] = "0"
         # 出网只走每会话回环代理；未开启网络能力时清掉宿主代理变量，避免泄漏宿主配置。
         for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
             env.pop(key, None)

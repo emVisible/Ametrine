@@ -1,6 +1,7 @@
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,7 +15,7 @@ from src.personal.service import PersonalService
 from src.user.auth.service import get_current_user, is_admin
 from src.user.quota import enforce_user_quota
 
-from . import gateway, live
+from . import gateway, git_broker, live
 from .dsh import EngineSupervisor, get_supervisor
 from .service import BuildService
 
@@ -46,6 +47,18 @@ class WorkspacePatchIn(BaseModel):
 class SessionCapabilitiesIn(BaseModel):
     capabilities: dict
     confirm: bool = False
+
+
+class GitCredentialIn(BaseModel):
+    provider: str = Field("github", max_length=32)
+    host: str = Field("github.com", max_length=255)
+    token: str = Field(..., min_length=1, max_length=4096)
+
+
+class GitCredentialBrokerIn(BaseModel):
+    protocol: str = Field("", max_length=16)
+    host: str = Field("", max_length=255)
+    path: str = Field("", max_length=512)
 
 
 class PromptIn(BaseModel):
@@ -335,6 +348,74 @@ async def build_session_artifacts(
     service: BuildService = Depends(get_build_service),
 ):
     return await service.artifacts(user, session_id)
+
+
+@route_build.get("/git-credentials", summary="[Build] 我的 Git 凭据列表（不含 token）")
+async def build_git_credentials(
+    user: User = Depends(get_current_user),
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    return await git_broker.list_credentials(relation_db, user)
+
+
+@route_build.put("/git-credentials", summary="[Build] 保存/轮换 Git 凭据（加密存储）")
+async def build_git_credential_set(
+    body: GitCredentialIn,
+    user: User = Depends(get_current_user),
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    return await git_broker.set_credential(
+        relation_db,
+        user,
+        provider=body.provider,
+        host=body.host,
+        token=body.token,
+    )
+
+
+@route_build.delete(
+    "/git-credentials/{credential_id}", summary="[Build] 删除 Git 凭据"
+)
+async def build_git_credential_delete(
+    credential_id: int,
+    user: User = Depends(get_current_user),
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    return await git_broker.delete_credential(relation_db, user, credential_id)
+
+
+@route_build.post(
+    "/git/credential",
+    summary="[Build] Git 凭据 broker（会话 token 鉴权；响应不缓存不落日志）",
+)
+async def build_git_credential_broker(
+    body: GitCredentialBrokerIn,
+    request: Request,
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    raw = request.headers.get("authorization") or ""
+    token = raw[7:].strip() if raw.lower().startswith("bearer ") else None
+    grant = gateway.grant_for(token)
+    if grant is None or not grant.session_id:
+        raise HTTPException(status_code=401, detail="构建会话 token 无效")
+    user = await relation_db.get(User, grant.user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=403, detail="构建账号不可用")
+    result = await git_broker.broker_credential(
+        relation_db,
+        user,
+        session_id=grant.session_id,
+        protocol=body.protocol,
+        host=body.host,
+        path=body.path,
+    )
+    return JSONResponse(
+        content=result,
+        headers={
+            "Cache-Control": "no-store",
+            "Pragma": "no-cache",
+        },
+    )
 
 
 @route_build.get("/context", summary="[Build] 构建 runtime 上下文（token 鉴权）")

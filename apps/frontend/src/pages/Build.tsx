@@ -327,6 +327,8 @@ export default function BuildPage() {
   const [sessionCapForm, setSessionCapForm] = useState<CapabilityForm>(() =>
     capabilityFormFrom(undefined),
   );
+  const [gitHost, setGitHost] = useState("github.com");
+  const [gitToken, setGitToken] = useState("");
   const {
     attachments,
     uploading,
@@ -355,6 +357,11 @@ export default function BuildPage() {
     queryKey: ["build", "project-roots"],
     queryFn: buildAPI.projectRoots,
     staleTime: 60_000,
+  });
+  const gitCredentials = useQuery({
+    queryKey: ["build", "git-credentials"],
+    queryFn: buildAPI.gitCredentials,
+    staleTime: 30_000,
   });
   const detail = useQuery({
     queryKey: ["build", "session", sessionId],
@@ -444,6 +451,20 @@ export default function BuildPage() {
       queryClient.invalidateQueries({ queryKey: ["build", "session", sessionId] });
       queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
       setSessionCapsOpen(false);
+    },
+  });
+  const saveGitCred = useMutation({
+    mutationFn: (body: { host: string; token: string }) =>
+      buildAPI.saveGitCredential(body),
+    onSuccess: () => {
+      setGitToken("");
+      queryClient.invalidateQueries({ queryKey: ["build", "git-credentials"] });
+    },
+  });
+  const deleteGitCred = useMutation({
+    mutationFn: (id: number) => buildAPI.deleteGitCredential(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["build", "git-credentials"] });
     },
   });
   const confirm = useConfirm();
@@ -1099,6 +1120,83 @@ export default function BuildPage() {
                 setCapForm((f) => ({ ...f, gitScopesText: event.target.value }))
               }
             />
+          )}
+          {capForm.gitEnabled && (
+            <div className="rounded-[--radius-md] border border-line-subtle p-3">
+              <p className="text-[--text-sm] font-medium text-ink">
+                {t("build.gitCredTitle")}
+              </p>
+              <p className="mt-0.5 text-[11px] text-ink-subtle">
+                {t("build.gitCredDesc")}
+              </p>
+              {(gitCredentials.data ?? []).length > 0 && (
+                <ul className="mt-2 divide-y divide-line-subtle rounded-[--radius-sm] border border-line-subtle">
+                  {(gitCredentials.data ?? []).map((cred) => (
+                    <li key={cred.id} className="flex items-center gap-2 px-2 py-1.5 text-[11px]">
+                      <span className="min-w-0 flex-1 truncate font-mono">
+                        {cred.host} · {cred.credential_hint || "…"}
+                      </span>
+                      <button
+                        type="button"
+                        className="a-btn a-btn-ghost !px-2 !py-0.5 text-danger"
+                        disabled={deleteGitCred.isPending}
+                        onClick={async () => {
+                          const ok = await confirm({
+                            title: t("build.gitCredDeleteTitle", { host: cred.host }),
+                            message: t("build.gitCredDeleteMessage"),
+                            confirmLabel: t("build.gitCredDelete"),
+                            tone: "danger",
+                          });
+                          if (ok) deleteGitCred.mutate(cred.id);
+                        }}
+                      >
+                        {t("build.gitCredDelete")}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {(gitCredentials.data ?? []).length === 0 && (
+                <p className="mt-2 text-[11px] text-ink-subtle">{t("build.gitCredEmpty")}</p>
+              )}
+              <div className="mt-2 flex flex-col gap-2">
+                <input
+                  className="a-input font-mono text-[11px]"
+                  placeholder={t("build.gitCredHost")}
+                  value={gitHost}
+                  onChange={(event) => setGitHost(event.target.value)}
+                />
+                <input
+                  className="a-input font-mono text-[11px]"
+                  type="password"
+                  autoComplete="off"
+                  placeholder={t("build.gitCredToken")}
+                  value={gitToken}
+                  onChange={(event) => setGitToken(event.target.value)}
+                />
+                <p className="text-[11px] text-ink-subtle">{t("build.gitCredTokenHint")}</p>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    className="a-btn a-btn-outline !py-1 text-[11px]"
+                    disabled={saveGitCred.isPending || !gitHost.trim() || !gitToken.trim()}
+                    onClick={() =>
+                      saveGitCred.mutate({ host: gitHost.trim(), token: gitToken.trim() })
+                    }
+                  >
+                    {saveGitCred.isPending
+                      ? t("build.gitCredSaving")
+                      : t("build.gitCredSave")}
+                  </button>
+                </div>
+                {saveGitCred.isError && (
+                  <ErrorNotice message={(saveGitCred.error as Error).message} />
+                )}
+                {deleteGitCred.isError && (
+                  <ErrorNotice message={(deleteGitCred.error as Error).message} />
+                )}
+              </div>
+            </div>
           )}
           <p className="text-[11px] text-ink-subtle">{t("build.capsDesc")}</p>
           {saveProjectCaps.isError && (

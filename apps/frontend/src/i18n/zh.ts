@@ -380,6 +380,18 @@ export const zh = {
       "新能力：{summary}。保存会重启正在运行的 runtime 并立即生效。",
     capsSave: "确认并保存",
     capsSaving: "保存中…",
+    gitCredTitle: "Git 凭据",
+    gitCredDesc:
+      "PAT 加密存库，只有会话 broker 在 git 能力与域名 allowlist 同时满足时才发放；token 不进 env、文件或日志。",
+    gitCredHost: "主机（如 github.com）",
+    gitCredToken: "Personal Access Token（只写不读）",
+    gitCredTokenHint: "只保存密文与后 4 位；轮换时填写新 token，留空表示不修改。",
+    gitCredSave: "保存凭据",
+    gitCredSaving: "保存中…",
+    gitCredEmpty: "还没有保存 Git 凭据",
+    gitCredDelete: "删除",
+    gitCredDeleteTitle: "删除 {host} 的 Git 凭据？",
+    gitCredDeleteMessage: "删除后会话将失去 git 访问，直到重新保存 token。",
   },
   activity: {
     today: "今日活动",

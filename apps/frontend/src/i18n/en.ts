@@ -386,6 +386,19 @@ export const en: Messages = {
       "New capabilities: {summary}. Saving restarts running runtimes and takes effect immediately.",
     capsSave: "Save with confirmation",
     capsSaving: "Saving…",
+    gitCredTitle: "Git credentials",
+    gitCredDesc:
+      "PATs are encrypted at rest and only released by the session broker when git capability and the host allowlist both allow it. The token never enters env, files or logs.",
+    gitCredHost: "Host (e.g. github.com)",
+    gitCredToken: "Personal access token (write-only)",
+    gitCredTokenHint:
+      "Only the ciphertext and last 4 characters are stored; leave empty to keep existing.",
+    gitCredSave: "Save credential",
+    gitCredSaving: "Saving…",
+    gitCredEmpty: "No git credentials stored yet",
+    gitCredDelete: "Delete",
+    gitCredDeleteTitle: "Delete git credential for {host}?",
+    gitCredDeleteMessage: "Sessions will lose git access until a new token is saved.",
   },
   activity: {
     today: "Today's activity",
