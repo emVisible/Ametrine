@@ -24,6 +24,7 @@ from src.client import async_session
 from src.inference import bindings
 from src.models import (Artifact, BuildEvent, BuildInteraction, BuildRun,
                         BuildSession, BuildWorkspace, User)
+from src.user.auth.service import is_admin
 
 from . import lock
 
@@ -101,6 +102,8 @@ class BuildService:
     ) -> BuildSession:
         if kind not in ("build", "creator"):
             raise HTTPException(status_code=422, detail="kind 只能是 build 或 creator")
+        if kind == "creator" and not is_admin(user):
+            raise HTTPException(status_code=403, detail="Creator 会话仅管理员可用")
         workspace = await self.ensure_workspace(user)
         try:
             model = bindings.current("llm")

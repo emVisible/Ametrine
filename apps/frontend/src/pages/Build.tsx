@@ -285,6 +285,7 @@ export default function BuildPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { data: user } = useCurrentUser();
+  const isAdmin = user?.permissions?.includes("admin") ?? false;
   const [input, setInput] = useState("");
   const [respondingId, setRespondingId] = useState<string | null>(null);
   const [artifactsOpen, setArtifactsOpen] = useState(false);
@@ -526,14 +527,16 @@ export default function BuildPage() {
           >
             {t("build.newSession")}
           </button>
-          <button
-            type="button"
-            className="a-btn a-btn-ghost"
-            disabled={create.isPending}
-            onClick={() => create.mutate("creator")}
-          >
-            {t("build.creator")}
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              className="a-btn a-btn-ghost"
+              disabled={create.isPending}
+              onClick={() => create.mutate("creator")}
+            >
+              {t("build.creator")}
+            </button>
+          )}
         </div>
       }
     />
@@ -596,14 +599,16 @@ export default function BuildPage() {
                 {t("build.artifacts")} · {artifacts.length}
               </button>
             )}
-            <button
-              type="button"
-              className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
-              disabled={create.isPending}
-              onClick={() => create.mutate("creator")}
-            >
-              + {t("build.creator")}
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
+                disabled={create.isPending}
+                onClick={() => create.mutate("creator")}
+              >
+                + {t("build.creator")}
+              </button>
+            )}
             {activeSession && (
               <button
                 type="button"

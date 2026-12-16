@@ -103,6 +103,8 @@ async def build_session_create(
     user: User = Depends(get_current_user),
     service: BuildService = Depends(get_build_service),
 ):
+    if body.kind == "creator" and not is_admin(user):
+        raise HTTPException(status_code=403, detail="Creator 会话仅管理员可用")
     row = await service.create_session(user, title=body.title, kind=body.kind)
     return service.serialize_session(row)
 
