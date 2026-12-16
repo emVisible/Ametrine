@@ -5,6 +5,7 @@ import { I18nCtx } from "../../i18n/context";
 import { translate } from "../../i18n";
 import { TaskSpecCard } from "./TaskSpecCard";
 import { PaHealthBanner } from "./PaHealthBanner";
+import { ProactiveCandidateCard } from "./ProactiveCandidateCard";
 import { TaskCard } from "./TaskCard";
 import { AttentionCard } from "./AttentionCard";
 
@@ -154,6 +155,47 @@ describe("PA cards", () => {
         />,
       ),
     ).toBe("");
+  });
+
+  it("ProactiveCandidateCard shows source/why/suggested spec and dispatch/ignore/observe", () => {
+    const html = wrap(
+      <ProactiveCandidateCard
+        trigger={{
+          id: "tr1",
+          source_id: "src1",
+          kind: "file",
+          title: "note.md",
+          text: "Fix auth regression",
+          actor: "file-source",
+          refs: [],
+          meta: {
+            source_title: "Inbox",
+            why: "观察模式：命中规则 认证修复，本来会派发此任务",
+            would_create_task: true,
+            proposed_spec: {
+              title: "修复认证问题",
+              goal: "来自来源的任务：Fix auth regression",
+            },
+          },
+          cursor: "/tmp/note.md",
+          status: "would_create",
+          policy_version: 1,
+          task_id: null,
+          created_at: "2026-12-16T00:00:00Z",
+          updated_at: "2026-12-16T00:00:00Z",
+          processed_at: null,
+        }}
+        onAction={() => {}}
+      />,
+    );
+    expect(html).toContain("would_create");
+    expect(html).toContain("Fix auth regression");
+    expect(html).toContain("Inbox");
+    expect(html).toContain("本来会派发此任务");
+    expect(html).toContain("修复认证问题");
+    expect(html).toContain("派发");
+    expect(html).toContain("忽略");
+    expect(html).toContain("保持观察");
   });
 
   it("AttentionCard renders approval details and allow/reject actions", () => {

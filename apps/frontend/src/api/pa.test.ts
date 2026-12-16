@@ -89,4 +89,27 @@ describe("pa API", () => {
       request_id: "r1",
     });
   });
+
+  it("calls proactive source/trigger/policy endpoints", async () => {
+    const calls = mockFetch({ items: [], total: 0 });
+    await paAPI.listSources();
+    await paAPI.createSource({ kind: "file", title: "Inbox", config: { path: "/tmp/inbox" } });
+    await paAPI.pollSource("s1");
+    await paAPI.listTriggers({ status: "inbox", limit: 20 });
+    await paAPI.triggerAction("tr 1", "dispatch");
+    await paAPI.getPolicy();
+    await paAPI.updatePolicy({ accept_mode: "auto", rules: [], base_revision: 1, confirm: true });
+    expect(calls[0]?.url).toContain("/pa/sources");
+    expect(calls[1]?.url).toContain("/pa/sources");
+    expect(calls[1]?.init?.method).toBe("POST");
+    expect(calls[2]?.url).toContain("/pa/sources/s1/poll");
+    expect(calls[3]?.url).toContain("/pa/triggers?status=inbox&limit=20");
+    expect(calls[4]?.url).toContain("/pa/triggers/tr%201/dispatch");
+    expect(calls[5]?.url).toContain("/pa/policy");
+    expect(JSON.parse(String(calls[6]?.init?.body))).toMatchObject({
+      accept_mode: "auto",
+      base_revision: 1,
+      confirm: true,
+    });
+  });
 });

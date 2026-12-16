@@ -60,6 +60,7 @@ from src.middleware.exceptions import (
 from src.middleware.logger import config_logger, log_config
 from src.personal.controller import route_personal
 from src.pa.controller import route_pa
+from src.pa.proactive import source_poll_loop
 from src.middleware.response import IResponse
 from src.models import Base
 from src.relation.controller import route_relation
@@ -143,6 +144,7 @@ async def lifespan(app: FastAPI):
     await bootstrap_inference()
     refresher = asyncio.create_task(keep_bindings_fresh())
     usage_flusher = asyncio.create_task(inference_usage.flush_loop())
+    pa_source_poller = asyncio.create_task(source_poll_loop())
 
     async def warm_build_engine():
         # dsh profile 初始化会跑一次 pnpm；放到后台，别让 /health 等它。
@@ -158,6 +160,7 @@ async def lifespan(app: FastAPI):
     finally:
         refresher.cancel()
         usage_flusher.cancel()
+        pa_source_poller.cancel()
         build_warmer.cancel()
         # 先收掉 dsh runtime 与控制桥，再关数据库/GPU 资源；它们是子进程，不能随 uvicorn 一起失控。
         try:

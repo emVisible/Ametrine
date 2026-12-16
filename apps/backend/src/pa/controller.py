@@ -21,14 +21,17 @@ from .dto import (
     EvidenceIn,
     IslaMemoryIn,
     IslaProposeIn,
+    PolicyIn,
     PromptPreviewIn,
     PromptRollbackIn,
     PromptVersionIn,
+    SourceIn,
     TaskControlIn,
     TaskInputIn,
     TaskReportIn,
     TaskSpecIn,
 )
+from .proactive import PaSourceService
 from .service import PaTaskService
 
 route_pa = APIRouter(prefix="/pa", tags=[ControllerTag.agent])
@@ -258,6 +261,95 @@ async def pa_withdraw_notification(
     service: PaTaskService = Depends(get_pa_service),
 ):
     return await service.withdraw_notification(user, notification_id)
+
+
+# ── 主动信息入口（Source/Trigger/Policy/Candidates）──────────────────
+
+
+def get_pa_source_service(
+    relation_db: AsyncSession = Depends(get_relation_db),
+) -> PaSourceService:
+    return PaSourceService(relation_db)
+
+
+@route_pa.get("/sources", summary="[PA] 主动来源列表")
+async def pa_list_sources(
+    user: User = Depends(get_current_user),
+    service: PaSourceService = Depends(get_pa_source_service),
+):
+    return await service.list_sources(user)
+
+
+@route_pa.post("/sources", summary="[PA] 创建本地文件/定时测试来源")
+async def pa_create_source(
+    body: SourceIn,
+    user: User = Depends(get_current_user),
+    service: PaSourceService = Depends(get_pa_source_service),
+):
+    return await service.create_source(user, body)
+
+
+@route_pa.post("/sources/{source_id}/poll", summary="[PA] 轮询来源（稳定 id 幂等）")
+async def pa_poll_source(
+    source_id: str,
+    user: User = Depends(get_current_user),
+    service: PaSourceService = Depends(get_pa_source_service),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+):
+    return await service.poll_source(user, source_id, supervisor=supervisor)
+
+
+@route_pa.get("/triggers", summary="[PA] Trigger/主动候选列表")
+async def pa_list_triggers(
+    status: Optional[str] = Query(None, max_length=32),
+    source_id: Optional[str] = Query(None, max_length=64),
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: User = Depends(get_current_user),
+    service: PaSourceService = Depends(get_pa_source_service),
+):
+    return await service.list_triggers(
+        user, status=status, source_id=source_id, limit=limit, offset=offset
+    )
+
+
+@route_pa.get("/triggers/{trigger_id}", summary="[PA] Trigger 详情")
+async def pa_get_trigger(
+    trigger_id: str,
+    user: User = Depends(get_current_user),
+    service: PaSourceService = Depends(get_pa_source_service),
+):
+    return await service.get_trigger(user, trigger_id)
+
+
+@route_pa.post("/triggers/{trigger_id}/{action}", summary="[PA] Trigger 动作：dispatch/dismiss/ignore/observe/stop")
+async def pa_trigger_action(
+    trigger_id: str,
+    action: str,
+    user: User = Depends(get_current_user),
+    service: PaSourceService = Depends(get_pa_source_service),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+):
+    return await service.trigger_action(
+        user, trigger_id, action, supervisor=supervisor
+    )
+
+
+@route_pa.get("/policy", summary="[PA] 主动策略当前版本与历史")
+async def pa_get_policy(
+    user: User = Depends(get_current_user),
+    service: PaSourceService = Depends(get_pa_source_service),
+):
+    return await service.get_policy(user)
+
+
+@route_pa.post("/policy", summary="[PA] 保存策略版本（baseRevision/confirm）")
+async def pa_update_policy(
+    body: PolicyIn,
+    user: User = Depends(get_current_user),
+    service: PaSourceService = Depends(get_pa_source_service),
+):
+    return await service.update_policy(user, body)
 
 
 # ── agent 侧工具端点（runtime token 鉴权，供 out-of-tree pa-task 插件）──

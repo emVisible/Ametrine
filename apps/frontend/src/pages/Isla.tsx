@@ -9,6 +9,7 @@ import {
 } from "../api/pa";
 import { AttentionCard } from "../components/pa/AttentionCard";
 import { PaHealthBanner } from "../components/pa/PaHealthBanner";
+import { ProactiveCandidateCard } from "../components/pa/ProactiveCandidateCard";
 import { TaskCard } from "../components/pa/TaskCard";
 import { TaskSpecCard } from "../components/pa/TaskSpecCard";
 import { ErrorNotice } from "../components/chat";
@@ -45,10 +46,17 @@ export default function IslaPage() {
     queryFn: paAPI.health,
     refetchInterval: 10_000,
   });
+  const candidates = useQuery({
+    queryKey: ["pa", "candidates"],
+    queryFn: () => paAPI.listTriggers({ status: "inbox", limit: 50 }),
+    refetchInterval: 4000,
+  });
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["pa", "tasks"] });
     queryClient.invalidateQueries({ queryKey: ["pa", "attention"] });
+    queryClient.invalidateQueries({ queryKey: ["pa", "candidates"] });
+    queryClient.invalidateQueries({ queryKey: ["pa", "health"] });
   };
 
   const propose = useMutation({
@@ -88,8 +96,21 @@ export default function IslaPage() {
     onError: (error: Error) => toast(t("isla.taskFailed", { msg: error.message }), "error"),
   });
 
+  const candidateAction = useMutation({
+    mutationFn: ({
+      id,
+      action,
+    }: {
+      id: string;
+      action: "dispatch" | "dismiss" | "observe" | "stop";
+    }) => paAPI.triggerAction(id, action),
+    onSuccess: () => invalidate(),
+    onError: (error: Error) => toast(t("isla.taskFailed", { msg: error.message }), "error"),
+  });
+
   const items = tasks.data?.items ?? [];
   const attentionItems: PaAttention[] = pendingAttention.data?.items ?? [];
+  const candidateItems = candidates.data?.items ?? [];
   const projects = (workspaces.data ?? []).map((item) => ({
     id: item.id,
     name: item.name,
@@ -170,6 +191,31 @@ export default function IslaPage() {
                   busy={respond.isPending}
                   onRespond={(body) =>
                     respond.mutate({ id: item.id, body })
+                  }
+                />
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section>
+          <div className="mb-2 flex items-center gap-2">
+            <h2 className="a-section-title">{t("isla.candidatesTitle")}</h2>
+            <span className="a-badge border-line bg-surface text-ink-muted tnum">
+              {candidateItems.length}
+            </span>
+          </div>
+          {candidateItems.length === 0 ? (
+            <p className="text-[11px] text-ink-subtle">{t("isla.candidatesEmpty")}</p>
+          ) : (
+            <div className="space-y-2.5">
+              {candidateItems.map((candidate) => (
+                <ProactiveCandidateCard
+                  key={candidate.id}
+                  trigger={candidate}
+                  busy={candidateAction.isPending}
+                  onAction={(action) =>
+                    candidateAction.mutate({ id: candidate.id, action })
                   }
                 />
               ))}

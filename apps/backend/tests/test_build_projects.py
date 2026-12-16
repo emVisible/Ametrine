@@ -326,6 +326,13 @@ def test_project_routes_registered():
     assert "post" in paths["/api/pa/prompts/preview"]
     assert "post" in paths["/api/pa/prompts/rollback"]
     assert "get" in paths["/api/pa/prompts/diff"]
+    assert "get" in paths["/api/pa/sources"]
+    assert "post" in paths["/api/pa/sources"]
+    assert "post" in paths["/api/pa/sources/{source_id}/poll"]
+    assert "get" in paths["/api/pa/triggers"]
+    assert "post" in paths["/api/pa/triggers/{trigger_id}/{action}"]
+    assert "get" in paths["/api/pa/policy"]
+    assert "post" in paths["/api/pa/policy"]
     assert "post" in paths["/api/pa/tools/task_report"]
     assert "post" in paths["/api/pa/tools/attention"]
     assert "post" in paths["/api/pa/tools/context_read"]
@@ -342,7 +349,8 @@ def test_m1_migrations_single_head_and_revises_previous_head():
         spec.loader.exec_module(module)
         revisions[module.revision] = module.down_revision
     heads = [rev for rev in revisions if rev not in set(revisions.values())]
-    assert heads == ["f2a3b4c5d6e7"]
+    assert heads == ["g3b4c5d6e7f8"]
+    assert revisions["g3b4c5d6e7f8"] == "f2a3b4c5d6e7"
     assert revisions["f2a3b4c5d6e7"] == "e1f2a3b4c5d6"
     assert revisions["e1f2a3b4c5d6"] == "d9e4f6a1b3c5"
     assert revisions["d9e4f6a1b3c5"] == "c8f3d5e9a2b4"

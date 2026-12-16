@@ -151,6 +151,57 @@ export interface PaAttentionRespond {
   outcome?: string;
 }
 
+export interface PaPolicy {
+  id?: string;
+  version: number;
+  allowed: Record<string, unknown>;
+  rules: Record<string, unknown>[];
+  accept_mode: "observe" | "auto" | string;
+  active: boolean;
+  note: string;
+  created_by: number | null;
+  created_at: string | null;
+}
+
+export interface PaSource {
+  id: string;
+  kind: string;
+  title: string;
+  config: Record<string, unknown>;
+  status: string;
+  health: Record<string, unknown>;
+  cursor: Record<string, unknown>;
+  last_polled_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PaTrigger {
+  id: string;
+  source_id: string | null;
+  kind: string;
+  title: string;
+  text: string;
+  actor: string;
+  refs: unknown[];
+  meta: Record<string, unknown>;
+  cursor: string | null;
+  status: string;
+  policy_version: number | null;
+  task_id: string | null;
+  created_at: string;
+  updated_at: string;
+  processed_at: string | null;
+}
+
+export interface PaTriggerList {
+  items: PaTrigger[];
+  total: number;
+  has_more: boolean;
+  limit: number;
+  offset: number;
+}
+
 export interface PaHealthItem {
   key: string;
   status: "ready" | "warning" | "error" | "setup" | string;
@@ -210,6 +261,47 @@ export const paAPI = {
       body,
     }),
   health: () => apiClient<PaHealth>("/pa/health"),
+  listSources: () => apiClient<{ items: PaSource[]; total: number }>("/pa/sources"),
+  createSource: (body: { kind?: "file" | "local"; title?: string; config: Record<string, unknown> }) =>
+    apiClient<PaSource>("/pa/sources", { method: "POST", body }),
+  pollSource: (id: string) =>
+    apiClient<{
+      source: PaSource;
+      created: PaTrigger[];
+      processed: unknown[];
+      error: string | null;
+    }>(`/pa/sources/${id}/poll`, { method: "POST" }),
+  listTriggers: (
+    params: { status?: string; source_id?: string; limit?: number; offset?: number } = {},
+  ) => {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== "") search.set(key, String(value));
+    }
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return apiClient<PaTriggerList>(`/pa/triggers${suffix}`);
+  },
+  triggerAction: (
+    id: string,
+    action: "dispatch" | "dismiss" | "ignore" | "observe" | "stop",
+  ) =>
+    apiClient<{ trigger: PaTrigger; task?: PaTask }>(
+      `/pa/triggers/${encodeURIComponent(id)}/${action}`,
+      { method: "POST" },
+    ),
+  getPolicy: () =>
+    apiClient<{ active: PaPolicy; versions: PaPolicy[] }>("/pa/policy"),
+  updatePolicy: (body: {
+    allowed?: Record<string, unknown>;
+    rules?: Record<string, unknown>[];
+    accept_mode: "observe" | "auto";
+    note?: string;
+    base_revision?: number;
+    confirm: boolean;
+  }) => apiClient<{ active: PaPolicy; notified_tasks: number }>("/pa/policy", {
+    method: "POST",
+    body,
+  }),
   listEffects: (params: { status?: string; limit?: number } = {}) => {
     const search = new URLSearchParams();
     for (const [key, value] of Object.entries(params)) {

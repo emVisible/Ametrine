@@ -1047,6 +1047,93 @@ class PaEffect(Base):
     finished_at = Column(DateTime(timezone=True), nullable=True)
 
 
+class PaSource(Base):
+    """主动信息来源（v1：本地文件/定时测试 Source）。"""
+
+    __tablename__ = "pa_source"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind = Column(String(32), nullable=False, default="file")
+    title = Column(String(200), nullable=False, default="")
+    config = Column(JSONB, nullable=False, default=dict,
+                    server_default=text("'{}'::jsonb"))
+    status = Column(String(16), nullable=False, default="ready", index=True)
+    health = Column(JSONB, nullable=False, default=dict,
+                    server_default=text("'{}'::jsonb"))
+    cursor = Column(JSONB, nullable=False, default=dict,
+                    server_default=text("'{}'::jsonb"))
+    last_polled_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class PaTrigger(Base):
+    """稳定 id 的 Trigger；重复回放幂等，状态观察/派发/驳回/停止留痕。"""
+
+    __tablename__ = "pa_trigger"
+
+    id = Column(String(255), primary_key=True)
+    source_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("pa_source.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind = Column(String(32), nullable=False, default="file")
+    title = Column(String(255), nullable=False, default="")
+    actor = Column(String(120), nullable=False, default="source")
+    refs = Column(JSONB, nullable=False, default=list,
+                  server_default=text("'[]'::jsonb"))
+    meta = Column(JSONB, nullable=False, default=dict,
+                  server_default=text("'{}'::jsonb"))
+    cursor = Column(String(255), nullable=True)
+    status = Column(String(16), nullable=False, default="new", index=True)
+    policy_version = Column(Integer, nullable=True)
+    task_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    processed_at = Column(DateTime(timezone=True), nullable=True)
+    # 放最后：避免遮蔽本类体内前面用的 sqlalchemy.text()。
+    text = Column(Text, nullable=False, default="")
+
+
+class PaPolicy(Base):
+    """主动策略版本：allowed/rules/accept_mode（observe|auto）。"""
+
+    __tablename__ = "pa_policy"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version = Column(Integer, nullable=False, default=1)
+    allowed = Column(JSONB, nullable=False, default=dict,
+                     server_default=text("'{}'::jsonb"))
+    rules = Column(JSONB, nullable=False, default=list,
+                   server_default=text("'[]'::jsonb"))
+    accept_mode = Column(String(16), nullable=False, default="observe")
+    active = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    note = Column(String(200), nullable=False, default="")
+    created_by = Column(
+        Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "version", name="uq_pa_policy_user_version"),
+    )
+
+
 class PluginAudit(Base):
     """插件/配置变更审计。高风险动作必须能回放是谁、改了什么、结果如何。"""
 

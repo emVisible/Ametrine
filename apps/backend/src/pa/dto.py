@@ -119,6 +119,21 @@ class EvidenceIn(BaseModel):
     meta: dict[str, Any] = Field(default_factory=dict)
 
 
+class SourceIn(BaseModel):
+    kind: Literal["file", "local"] = "file"
+    title: str = Field("", max_length=200)
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class PolicyIn(BaseModel):
+    allowed: dict[str, Any] = Field(default_factory=dict)
+    rules: list[dict[str, Any]] = Field(default_factory=list, max_length=50)
+    accept_mode: Literal["observe", "auto"] = "observe"
+    note: str = Field("", max_length=200)
+    base_revision: Optional[int] = None
+    confirm: bool = False
+
+
 class IslaProposeIn(BaseModel):
     message: str = Field(..., min_length=1, max_length=20000)
     project_id: Optional[str] = Field(None, max_length=64)
