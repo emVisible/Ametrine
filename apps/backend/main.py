@@ -2,6 +2,7 @@ from os import path, getenv, environ
 from contextlib import asynccontextmanager
 
 import asyncio
+import socket
 import anyio
 from dotenv import load_dotenv
 from fastapi import FastAPI, APIRouter, Depends
@@ -12,11 +13,9 @@ from fastapi.openapi.docs import (
     get_swagger_ui_html,
     get_swagger_ui_oauth2_redirect_html,
 )
-from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from torch.cuda import empty_cache, ipc_collect, is_available
-from pymilvus import MilvusClient
 from redis import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,12 +31,19 @@ from src.chat.controller import route_chat
 from src.client import (
     async_session,
     engine,
-    get_milvus_service,
-    get_redis,
     get_relation_db,
     TokenizerUnavailable,
 )
-from src.config import ENV_FILE, cors_origins
+from src.config import (
+    ENV_FILE,
+    cors_origins,
+    milvus_host,
+    milvus_port,
+    redis_db,
+    redis_host,
+    redis_password,
+    redis_port,
+)
 from src.version import APP_VERSION
 from src.conversation.controller import route_conversation
 from src.inference import auth as inference_auth
@@ -61,6 +67,11 @@ from src.middleware.logger import config_logger, log_config
 from src.personal.controller import route_personal
 from src.pa.controller import route_pa
 from src.pa.proactive import source_poll_loop
+from src.production import (
+    acquire_single_worker_lock,
+    production_mode,
+    serve_frontend,
+)
 from src.middleware.response import IResponse
 from src.models import Base
 from src.relation.controller import route_relation
@@ -126,62 +137,69 @@ async def keep_bindings_fresh():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if is_available():
-        config_logger.critical("CUDA is available. Initializing...")
-    else:
-        config_logger.critical("CUDA not available. Proceeding without GPU.")
-    await create_all()
-    # 上一进程留下的 running/waiting 构建会话没有活 runtime 了；先收尾再对外服务，
-    # 否则界面会永久停在「运行中」，输入框也一直不可用。
+    # 单 worker 保护：同一台机器上 dev 与 launchd 生产服务共用一把锁；重复实例在
+    # 接管 DB/dsh runtime 之前就失败退出，而不是互相踩运行态。
+    worker_lock = acquire_single_worker_lock()
     try:
-        fixed = await reconcile_orphaned_build_state(
-            "Ametrine 服务重启，构建运行已中断；可以重新发送任务"
-        )
-        if fixed:
-            config_logger.warning("reconciled %s interrupted build session(s)", fixed)
-    except Exception as exc:  # noqa: BLE001
-        config_logger.warning("build state reconciliation failed: %s", exc)
-    await bootstrap_inference()
-    refresher = asyncio.create_task(keep_bindings_fresh())
-    usage_flusher = asyncio.create_task(inference_usage.flush_loop())
-    pa_source_poller = asyncio.create_task(source_poll_loop())
-
-    async def warm_build_engine():
-        # dsh profile 初始化会跑一次 pnpm；放到后台，别让 /health 等它。
-        try:
-            await get_supervisor().ensure_profiles()
-            config_logger.critical("dsh build profiles ready")
-        except Exception as exc:  # noqa: BLE001
-            config_logger.warning("dsh build profiles not ready: %s", exc)
-
-    build_warmer = asyncio.create_task(warm_build_engine())
-    try:
-        yield
-    finally:
-        refresher.cancel()
-        usage_flusher.cancel()
-        pa_source_poller.cancel()
-        build_warmer.cancel()
-        # 先收掉 dsh runtime 与控制桥，再关数据库/GPU 资源；它们是子进程，不能随 uvicorn 一起失控。
-        try:
-            await get_supervisor().close()
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            await get_control().stop()
-        except Exception:  # noqa: BLE001
-            pass
-        # 停机前把队列里剩的用量落一次库：不 await 的话最后 ≤1s 的请求会无声消失
-        try:
-            await inference_usage.flush_once()
-        except Exception:  # noqa: BLE001 收尾失败不阻止关停
-            pass
-        # 关连接池不该看 CUDA 的脸色：engine 是无条件建出来的，原来它写在
-        # `if is_available()` 里面 —— 没有 GPU 的部署每次关停都漏一个连接池。
-        await engine.dispose()
         if is_available():
-            empty_cache()
-            ipc_collect()
+            config_logger.critical("CUDA is available. Initializing...")
+        else:
+            config_logger.critical("CUDA not available. Proceeding without GPU.")
+        config_logger.critical("Ametrine mode=%s worker=single", "production" if production_mode() else "development")
+        await create_all()
+        # 上一进程留下的 running/waiting 构建会话没有活 runtime 了；先收尾再对外服务，
+        # 否则界面会永久停在「运行中」，输入框也一直不可用。
+        try:
+            fixed = await reconcile_orphaned_build_state(
+                "Ametrine 服务重启，构建运行已中断；可以重新发送任务"
+            )
+            if fixed:
+                config_logger.warning("reconciled %s interrupted build session(s)", fixed)
+        except Exception as exc:  # noqa: BLE001
+            config_logger.warning("build state reconciliation failed: %s", exc)
+        await bootstrap_inference()
+        refresher = asyncio.create_task(keep_bindings_fresh())
+        usage_flusher = asyncio.create_task(inference_usage.flush_loop())
+        pa_source_poller = asyncio.create_task(source_poll_loop())
+
+        async def warm_build_engine():
+            # dsh profile 初始化会跑一次 pnpm；放到后台，别让 /health 等它。
+            try:
+                await get_supervisor().ensure_profiles()
+                config_logger.critical("dsh build profiles ready")
+            except Exception as exc:  # noqa: BLE001
+                config_logger.warning("dsh build profiles not ready: %s", exc)
+
+        build_warmer = asyncio.create_task(warm_build_engine())
+        try:
+            yield
+        finally:
+            refresher.cancel()
+            usage_flusher.cancel()
+            pa_source_poller.cancel()
+            build_warmer.cancel()
+            # 先收掉 dsh runtime 与控制桥，再关数据库/GPU 资源；它们是子进程，不能随 uvicorn 一起失控。
+            try:
+                await get_supervisor().close()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                await get_control().stop()
+            except Exception:  # noqa: BLE001
+                pass
+            # 停机前把队列里剩的用量落一次库：不 await 的话最后 ≤1s 的请求会无声消失
+            try:
+                await inference_usage.flush_once()
+            except Exception:  # noqa: BLE001 收尾失败不阻止关停
+                pass
+            # 关连接池不该看 CUDA 的脸色：engine 是无条件建出来的，原来它写在
+            # `if is_available()` 里面 —— 没有 GPU 的部署每次关停都漏一个连接池。
+            await engine.dispose()
+            if is_available():
+                empty_cache()
+                ipc_collect()
+    finally:
+        worker_lock.release()
 
 
 load_dotenv(ENV_FILE)
@@ -260,11 +278,6 @@ async def create_all():
         await conn.run_sync(Base.metadata.create_all)
 
 
-@app.get("/")
-def root_page():
-    return RedirectResponse("/docs")
-
-
 static_dir = path.dirname(path.abspath(__file__))
 app.mount("/static", StaticFiles(directory=f"{static_dir}/static"), name="static")
 
@@ -297,10 +310,12 @@ async def redoc_html():
 @app.get("/health")
 async def health(
     db: AsyncSession = Depends(get_relation_db),
-    redis: Redis = Depends(get_redis),
-    milvus: MilvusClient = Depends(get_milvus_service),
 ):
     """外部探针用的存活检查：只回答 ok / 哪个组件不行。
+
+    这里不通过 Depends(get_milvus_service) 建 MilvusClient：Milvus 没起来时 pymilvus
+    会阻塞重试几十秒，探针读成「服务挂了」；也不在依赖阶段 ping Redis（失败直接 500）。
+    改成各自带短超时的独立探测，任何依赖挂掉都快速返回 HTTP 200 + status=degraded。
 
     原来这里把 str(e) 原样返回，而它是匿名可达的 —— psycopg / redis 的连接错误里
     通常带主机名与端口。带上下文的诊断信息挪到了登录后的 /api/system/overview。
@@ -310,27 +325,47 @@ async def health(
         # 读 src/version.py：这里以前自己写死一个字符串，于是 `/health`、OpenAPI 与
         # pyproject 三个地方可以各说一套（v0.2.0 那次就是这样）。
         "version": APP_VERSION,
+        "mode": "production" if production_mode() else "development",
+        "worker": "single",
         "services": {},
     }
 
-    def fail(key: str, err: Exception):
-        status["services"][key] = f"error:{type(err).__name__}"
+    def fail(key: str, err: Exception | str):
+        status["services"][key] = f"error:{err if isinstance(err, str) else type(err).__name__}"
         status["status"] = "degraded"
 
     try:
-        await db.execute(text("SELECT 1"))
+        await asyncio.wait_for(db.execute(text("SELECT 1")), timeout=2.0)
         status["services"]["postgres"] = "ok"
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         fail("postgres", e)
     try:
-        redis.ping()
+        client = Redis(
+            host=redis_host,
+            port=redis_port,
+            db=redis_db,
+            password=redis_password or None,
+            socket_connect_timeout=1,
+            socket_timeout=1,
+        )
+        client.ping()
+        client.close()
         status["services"]["redis"] = "ok"
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         fail("redis", e)
     try:
-        milvus.list_databases()
+        with socket.create_connection((milvus_host, int(milvus_port)), timeout=1.0):
+            pass
         status["services"]["milvus"] = "ok"
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         fail("milvus", e)
 
     return status
+
+
+# 必须最后注册：显式路由（/api、/health、/docs、/redoc、/static）先匹配，未匹配路径
+# 才交给生产静态托管 / SPA 回退 / 开发模式根跳转。
+@app.get("/{full_path:path}", include_in_schema=False)
+async def frontend_or_root(full_path: str):
+    """生产托管前端构建产物与 SPA 回退；开发模式 `/` 仍跳 `/docs`。"""
+    return serve_frontend(full_path)
