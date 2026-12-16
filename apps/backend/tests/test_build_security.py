@@ -339,7 +339,8 @@ def test_period_usage_sql_counts_build_inference_usage_only():
     sql = captured["sql"]
     # Build 用量只有 inference_usage 这一个来源：直连 token 与 dsh turn 同路径。
     assert "inference_usage" in sql
-    assert "build_session" in sql
+    assert "JOIN build_session" not in sql
+    assert "origin = 'build'" in sql
     assert "input_tokens" in sql and "output_tokens" in sql
     # 不能同时统计 build_event.assistant/message，否则同一事实被计两次。
     assert "build_event" not in sql
@@ -347,7 +348,155 @@ def test_period_usage_sql_counts_build_inference_usage_only():
     assert captured["params"]["part"] == "day"
     # 不限时间窗口也必须统计 Build
     assert "inference_usage" in quota_module._USAGE_ALL_SQL.text
+    assert "origin = 'build'" in quota_module._USAGE_ALL_SQL.text
     assert "build_event" not in quota_module._USAGE_ALL_SQL.text
+    by_user = quota_module._USAGE_BY_USER_SQL.text
+    assert "origin = 'build'" in by_user
+    assert "JOIN build_session" not in by_user
+
+
+def test_build_quota_survives_session_deletion_and_chat_not_double_counted(monkeypatch):
+    import uuid
+
+    from sqlalchemy import text
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.ext.asyncio import (async_sessionmaker,
+                                        create_async_engine)
+
+    from src.build import service as service_module
+    from src.config import postgre_addr
+    from src.models import (Base, BuildSession, BuildWorkspace, Conversation,
+                            InferenceUsage, Message, Role, User)
+
+    schema = f"test_build_quota_{uuid.uuid4().hex[:8]}"
+    base = make_url(postgre_addr)
+    admin_engine = create_async_engine(base, poolclass=None)
+    engine = create_async_engine(
+        base.set(database=base.database),
+        connect_args={"server_settings": {"search_path": f"{schema},public"}},
+    )
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def _noop_record(**kwargs):
+        return None
+
+    monkeypatch.setattr(service_module.activity, "record", _noop_record)
+    monkeypatch.setattr(lock, "remove_session_logs", lambda uid, sid: None)
+
+    async def run():
+        async with admin_engine.begin() as conn:
+            await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
+                await conn.run_sync(
+                    lambda sync_conn: Base.metadata.create_all(
+                        sync_conn, checkfirst=False
+                    )
+                )
+            async with session_factory() as db:
+                db.add(Role(id=1, name="user"))
+                await db.flush()
+                user = User(
+                    name=f"u-{uuid.uuid4().hex[:6]}",
+                    password="x",
+                    role_id=1,
+                    is_active=True,
+                    token_version=0,
+                    daily_token_limit=150,
+                    monthly_token_limit=150,
+                )
+                db.add(user)
+                await db.flush()
+                workspace = BuildWorkspace(
+                    user_id=user.id, name="Build", path="/tmp/build-quota"
+                )
+                db.add(workspace)
+                await db.flush()
+                build_session = BuildSession(
+                    workspace_id=workspace.id, user_id=user.id, title="quota"
+                )
+                db.add(build_session)
+                await db.flush()
+                conversation = Conversation(user_id=user.id, title="chat")
+                db.add(conversation)
+                await db.flush()
+                # 聊天口径按 message 正文计：4 字符 ≈ 1 token。
+                db.add(
+                    Message(
+                        conversation_id=conversation.id,
+                        role="assistant",
+                        content="abcd",
+                    )
+                )
+                db.add_all(
+                    [
+                        InferenceUsage(
+                            request_id="build-1",
+                            user_id=user.id,
+                            conversation_id=str(build_session.id),
+                            origin="build",
+                            role="llm",
+                            model="m",
+                            input_tokens=100,
+                            output_tokens=50,
+                            usage_source="reported",
+                            status="ok",
+                        ),
+                        # 聊天自身的 inference_usage 不能与 message 重复计入。
+                        InferenceUsage(
+                            request_id="chat-1",
+                            user_id=user.id,
+                            conversation_id=str(conversation.id),
+                            origin="chat",
+                            role="llm",
+                            model="m",
+                            input_tokens=900,
+                            output_tokens=99,
+                            usage_source="reported",
+                            status="ok",
+                        ),
+                    ]
+                )
+                await db.commit()
+                uid = user.id
+                sid = build_session.id
+
+                before = {
+                    part: await quota_module.period_usage(db, uid, part)
+                    for part in ("day", "month", "all")
+                }
+                before_by_user = {
+                    part: (await quota_module.usage_by_user(db, part)).get(uid, 0)
+                    for part in ("day", "month", "all")
+                }
+                assert before == {"day": 151, "month": 151, "all": 151}
+                assert before_by_user == before
+
+                await BuildService(db).delete_session(user, str(sid))
+                assert await db.get(BuildSession, sid) is None
+
+                after = {
+                    part: await quota_module.period_usage(db, uid, part)
+                    for part in ("day", "month", "all")
+                }
+                after_by_user = {
+                    part: (await quota_module.usage_by_user(db, part)).get(uid, 0)
+                    for part in ("day", "month", "all")
+                }
+                assert after == before
+                assert after_by_user == before_by_user
+
+                with pytest.raises(HTTPException) as exc:
+                    await quota_module.enforce_user_quota(db, user)
+                assert exc.value.status_code == 429
+        finally:
+            await engine.dispose()
+            async with admin_engine.begin() as conn:
+                await conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+            await admin_engine.dispose()
+
+    asyncio.run(run())
 
 
 def test_enforce_user_quota_429_and_admin_exempt(monkeypatch):
@@ -1250,6 +1399,7 @@ def test_gateway_estimates_usage_when_provider_returns_none(monkeypatch):
     asyncio.run(run())
     assert len(ledger) == 1
     row = ledger[0]
+    assert row["origin"] == "build"
     assert row["usage_source"] == "estimated"
     assert row["input_tokens"] and row["input_tokens"] > 0
     assert row["output_tokens"] and row["output_tokens"] > 0
