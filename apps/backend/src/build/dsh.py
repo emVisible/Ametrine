@@ -47,35 +47,48 @@ def _session_uuid(value: UUID | str) -> UUID:
     return value if isinstance(value, UUID) else UUID(str(value))
 
 
-_SENSITIVE_ENV = {
-    "PROVIDER_KEY_ENCRYPTION_KEY",
-    "SECRET_KEY",
-    "POSTGRE_ADDR",
-    "POSTGRE_LOG",
-    "REDIS_PASSWORD",
-    "XINFERENCE_ADMIN_USER",
-    "XINFERENCE_ADMIN_PASSWORD",
-    "XINFERENCE_API_KEY",
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "GOOGLE_API_KEY",
-    "GEMINI_API_KEY",
-    "DEEPSEEK_API_KEY",
+# dsh 子进程只需要运行环境本身：路径、语言、代理与证书。原先的「复制全部环境
+# 再按名字删敏感项」永远慢一步 —— 新加一个 GH_TOKEN / AWS_SECRET_ACCESS_KEY /
+# *_PASSWORD 就会漏进 agent shell。这里改成 allowlist，默认不继承任何东西。
+_ALLOWED_ENV = {
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "TERM",
+    "TZ",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "PATHEXT",
+    "WINDIR",
 }
 
 
-def sanitized_env() -> dict[str, str]:
-    """dsh 子进程不该继承 Ametrine 的数据库/Provider 密钥。
+def sanitized_env(*, home: str | os.PathLike[str] | None = None) -> dict[str, str]:
+    """按 allowlist 构造 dsh 子进程环境。
 
-    dsh 的模型调用只走本地网关；它需要的是 PATH/HOME/代理与 git 凭据助手。
-    Provider key、加密主密钥、PostgreSQL/Redis 口令一律剔除，避免插件构建脚本
-    或 agent shell 从环境里读到它们。
+    `DSH_*`、Provider/数据库密钥、SSH agent socket 与任何 token/password 变量
+    默认都不会出现；调用方只显式补上 DSH_HOME / AMETRINE_BUILD_TOKEN 等必需项。
+    `home` 用于会话 runtime 的每用户 HOME，避免继承宿主机的 shell 历史与凭据。
     """
-    env = os.environ.copy()
-    for key in list(env):
-        upper = key.upper()
-        if key in _SENSITIVE_ENV or upper.endswith("_API_KEY") or upper.startswith("POSTGRE"):
-            env.pop(key, None)
+    env = {key: value for key, value in os.environ.items() if key in _ALLOWED_ENV}
+    if home is not None:
+        env["HOME"] = str(home)
     return env
 
 
@@ -551,7 +564,8 @@ class EngineSupervisor:
         return path
 
     def _runtime_env(self, grant: GatewayGrant, control_info: Path | None, control_token: str | None) -> dict[str, str]:
-        env = sanitized_env()
+        env = sanitized_env(home=lock.user_build_home(grant.user_id))
+        env["TMPDIR"] = str(lock.user_tmp(grant.user_id))
         env["DSH_HOME"] = str(lock.home())
         env["AMETRINE_BUILD_TOKEN"] = grant.token
         env["AMETRINE_GATEWAY_URL"] = lock.gateway_base()

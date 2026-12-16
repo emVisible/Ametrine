@@ -67,6 +67,29 @@ def workspaces_root() -> Path:
     return root
 
 
+def build_home_root() -> Path:
+    root = Path(
+        os.path.expanduser(
+            os.environ.get("AMETRINE_BUILD_HOME_ROOT", "~/.ametrine/build/home")
+        )
+    )
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def user_build_home(user_id: int) -> Path:
+    """每个用户的 build HOME：dsh 子进程的 HOME，不共享 ~/.ssh 或 git 凭据。"""
+    path = build_home_root() / f"u{user_id}"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def user_tmp(user_id: int) -> Path:
+    path = user_build_home(user_id) / "tmp"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def runtimes_root() -> Path:
     root = home() / "runtime"
     root.mkdir(parents=True, exist_ok=True)

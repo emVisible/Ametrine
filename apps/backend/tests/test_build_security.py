@@ -15,6 +15,8 @@ from fastapi import HTTPException
 
 from src.build import lock
 from src.build.controller import SessionCreateIn, build_session_create
+from src.build.dsh import EngineSupervisor, sanitized_env
+from src.build.gateway import GatewayGrant
 from src.build.preset_guard import guarded_preset_block
 from src.build.service import BuildService
 
@@ -78,6 +80,43 @@ def test_session_overlay_pins_workspace_write_and_ask(tmp_path):
     assert "DSH_PERMISSION_MODE" not in text
     # 控制探针只属于控制 runtime，不能出现在会话 overlay 里。
     assert "id: ametrine-control\n  disabled: true" in text
+
+
+def test_sanitized_env_uses_allowlist_and_home_override(monkeypatch, tmp_path):
+    leaked = {
+        "GH_TOKEN": "gh",
+        "AWS_SECRET_ACCESS_KEY": "aws",
+        "DSH_PERMISSION_MODE": "danger-full-access",
+        "SSH_AUTH_SOCK": "/tmp/agent.sock",
+        "DB_PASSWORD": "pw",
+        "MY_SERVICE_TOKEN": "tok",
+        "POSTGRE_ADDR": "postgresql://x",
+        "OPENAI_API_KEY": "sk-x",
+    }
+    for key, value in leaked.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("PATH", "/usr/bin")
+    env = sanitized_env()
+    for key in leaked:
+        assert key not in env
+    assert env["PATH"] == "/usr/bin"
+    assert "DSH_HOME" not in env
+    assert sanitized_env(home=tmp_path)["HOME"] == str(tmp_path)
+
+
+def test_runtime_env_keeps_required_values_and_uses_user_home(monkeypatch, tmp_path):
+    monkeypatch.setattr(lock, "user_build_home", lambda uid: tmp_path / "home" / f"u{uid}")
+    monkeypatch.setattr(lock, "user_tmp", lambda uid: tmp_path / "tmp" / f"u{uid}")
+    monkeypatch.setenv("GH_TOKEN", "gh")
+    monkeypatch.setenv("DSH_HOME", "/should-not-leak")
+    grant = GatewayGrant(token="build-token", user_id=7, tenant_id=1, session_id="s1")
+    env = EngineSupervisor()._runtime_env(grant, None, None)
+    assert env["HOME"] == str(tmp_path / "home" / "u7")
+    assert env["TMPDIR"] == str(tmp_path / "tmp" / "u7")
+    assert env["AMETRINE_BUILD_TOKEN"] == "build-token"
+    assert env["DSH_HOME"] == str(lock.home())
+    assert "PATH" in env
+    assert "GH_TOKEN" not in env
 
 
 def test_resume_pins_workspace_write_permission():
