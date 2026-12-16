@@ -16,6 +16,11 @@ import {
 import { ErrorState, Loading, Modal, StatusBadge } from "../components/ui";
 import { InferenceModeBar } from "../components/InferenceModeBadge";
 import PluginStudio from "../components/build/PluginStudio";
+import { ApprovalDetails } from "../components/build/ApprovalDetails";
+import {
+  approvalDetailsPayload,
+  hasApprovalDetails,
+} from "../components/build/approvalFormat";
 import { AttachmentChips } from "../components/attachments";
 import { attachmentPayload, useChatAttachments } from "../hooks/useChatAttachments";
 import { LayersIcon, RefreshIcon, TrashIcon, WarningIcon } from "../components/icons";
@@ -77,13 +82,6 @@ function errorOf(event: BuildEvent): string | null {
     }
   }
   return null;
-}
-
-function interactionQuestionText(interaction: BuildInteraction): string {
-  const raw = interaction.payload?.raw as Record<string, unknown> | undefined;
-  const description = raw?.reason;
-  if (typeof description === "string" && description.trim()) return description;
-  return JSON.stringify(interaction.payload?.raw ?? interaction.payload, null, 2).slice(0, 800);
 }
 
 function ToolCallBody({ event }: { event: BuildEvent }) {
@@ -151,28 +149,41 @@ function InteractionCard({
   const [custom, setCustom] = useState<Record<string, string>>({});
   const [answers, setAnswers] = useState<Record<string, { selected: string[]; custom?: string }>>({});
   if (interaction.kind === "approval") {
+    const details = approvalDetailsPayload(interaction.payload);
+    const hasDetails = hasApprovalDetails(interaction.payload);
+    const reason =
+      typeof interaction.payload?.reason === "string" ? interaction.payload.reason.trim() : "";
+    const requestedMode =
+      details && typeof details.requested_mode === "string" ? details.requested_mode : "";
     return (
       <div className="rounded-[--radius-lg] border border-amber-300/60 bg-amber-50/70 px-3.5 py-2.5 dark:border-amber-500/30 dark:bg-amber-950/20">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <WarningIcon className="h-4 w-4 text-amber-600 dark:text-amber-400" />
           <span className="text-[--text-sm] font-medium text-ink">{t("build.approvalTitle")}</span>
-          <span className="text-[11px] text-ink-subtle">
+          <span className="font-mono text-[11px] text-ink-subtle">
             {String(interaction.payload?.toolName ?? "")}
           </span>
+          {requestedMode ? (
+            <span className="rounded-[--radius-sm] border border-amber-300/60 px-1.5 py-0.5 font-mono text-[10px] text-amber-700 dark:border-amber-500/30 dark:text-amber-300">
+              {t("build.approvalMode", { mode: requestedMode })}
+            </span>
+          ) : null}
         </div>
-        <p className="mt-1 whitespace-pre-wrap text-[11px] text-ink-muted">
-          {interactionQuestionText(interaction)}
-        </p>
+        {hasDetails && details ? (
+          <ApprovalDetails details={details} t={t} />
+        ) : (
+          <p className="mt-2 rounded-[--radius-md] border border-danger-border bg-danger-soft px-2.5 py-1.5 text-[11px] text-danger">
+            {t("build.approvalMissing")}
+          </p>
+        )}
+        {reason ? (
+          <div className="mt-2 rounded-[--radius-md] border border-line-subtle px-2.5 py-1.5 text-[11px] text-ink-muted">
+            <div className="text-[10px] text-ink-subtle">{t("build.modelReason")}</div>
+            <p className="mt-0.5 whitespace-pre-wrap">{reason}</p>
+          </div>
+        ) : null}
         <p className="mt-1 text-[11px] text-ink-subtle">{t("build.approvalDesc")}</p>
         <div className="mt-2 flex flex-wrap gap-2">
-          <button
-            type="button"
-            className="a-btn a-btn-primary !py-1 text-[11px]"
-            disabled={busy}
-            onClick={() => onRespond({ outcome: "allowed-once" })}
-          >
-            {t("build.allowOnce")}
-          </button>
           <button
             type="button"
             className="a-btn a-btn-ghost !py-1 text-[11px]"
@@ -180,6 +191,14 @@ function InteractionCard({
             onClick={() => onRespond({ outcome: "rejected" })}
           >
             {t("build.reject")}
+          </button>
+          <button
+            type="button"
+            className="a-btn a-btn-danger !py-1 text-[11px]"
+            disabled={busy || !hasDetails}
+            onClick={() => onRespond({ outcome: "allowed-once" })}
+          >
+            {t("build.allowOnce")}
           </button>
         </div>
       </div>

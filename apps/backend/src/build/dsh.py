@@ -17,6 +17,7 @@ from typing import Any, Callable, Coroutine, Optional
 from uuid import UUID
 
 import httpx
+from sqlalchemy import select
 
 from src.activity import service as activity
 from src.attachments import attachment_context, attachment_metadata
@@ -832,6 +833,35 @@ class EngineSupervisor:
                         UUID(session_id), run_id, "status", {"status": status}
                     )
 
+    async def _find_tool_call(
+        self, session_id: str, call_id: str, *, attempts: int = 20
+    ) -> dict | None:
+        """按 callId 从 build_event 的 tool/call 事件里取回真实参数。
+
+        `tool/call` 通知与 `approval/request` 是两条并发任务，事件落库可能慢一点；
+        这里短轮询几次，避免偶发拿不到参数而被当成「无法确认动作」。
+        """
+        sid = _session_uuid(session_id)
+        for attempt in range(attempts):
+            async with async_session() as db:
+                rows = (
+                    await db.execute(
+                        select(BuildEvent)
+                        .where(BuildEvent.session_id == sid, BuildEvent.type == "tool/call")
+                        .order_by(BuildEvent.seq.desc())
+                        .limit(100)
+                    )
+                ).scalars().all()
+            for row in rows:
+                data = (row.payload or {}).get("data") or {}
+                if isinstance(data, dict) and str(
+                    data.get("callId") or data.get("call_id") or ""
+                ) == call_id:
+                    return data
+            if attempt < attempts - 1:
+                await asyncio.sleep(0.1)
+        return None
+
     async def _handle_server_request(self, session_id: str, msg: dict) -> Any:
         method = msg.get("method")
         params = msg.get("params") or {}
@@ -840,11 +870,11 @@ class EngineSupervisor:
         run_id = entry.run_id if entry else None
         if method == "approval/request":
             kind = "approval"
-            payload = {
-                "toolName": params.get("toolName"),
-                "sessionId": params.get("sessionId"),
-                "raw": params,
-            }
+            call_id = params.get("callId")
+            tool_call_data = (
+                await self._find_tool_call(session_id, str(call_id)) if call_id else None
+            )
+            payload = build_approval_payload(params, tool_call_data)
         elif method == "user-question/ask":
             kind = "question"
             payload = {"questions": params.get("questions") or [], "raw": params}
@@ -902,6 +932,8 @@ class EngineSupervisor:
                 outcome = response.get("outcome")
                 if outcome not in ("allowed-once", "rejected", "cancelled"):
                     raise ValueError("审批结果只能是 allowed-once / rejected / cancelled")
+                if outcome == "allowed-once" and not (row.payload or {}).get("details"):
+                    raise ValueError("无法确认要执行的动作（缺少 tool/call 参数），拒绝批准")
                 normalized = {"outcome": outcome}
             else:
                 if response.get("cancelled") is True:
@@ -1013,6 +1045,51 @@ class EngineSupervisor:
             if entry.monitor_task is not None and not entry.monitor_task.done():
                 entry.monitor_task.cancel()
             await entry.runtime.kill()
+
+
+def parse_tool_arguments(raw: Any) -> Any:
+    if isinstance(raw, (dict, list)):
+        return raw
+    if isinstance(raw, str):
+        try:
+            return json.loads(raw)
+        except Exception:  # noqa: BLE001
+            return raw
+    return raw
+
+
+def _action_summary(name: str, arguments: Any) -> str:
+    if isinstance(arguments, dict):
+        for key in ("command", "file_path", "path", "url", "query"):
+            value = arguments.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()[:500]
+    if isinstance(arguments, str):
+        return arguments[:500]
+    if isinstance(arguments, (dict, list)):
+        return json.dumps(arguments, ensure_ascii=False)[:500]
+    return str(name or "")[:500]
+
+
+def build_approval_payload(params: dict, tool_call_data: dict | None) -> dict:
+    payload: dict[str, Any] = {
+        "toolName": params.get("toolName"),
+        "sessionId": params.get("sessionId"),
+        "callId": params.get("callId"),
+        "reason": params.get("reason"),
+        "raw": params,
+    }
+    if isinstance(tool_call_data, dict):
+        arguments = parse_tool_arguments(tool_call_data.get("arguments"))
+        name = tool_call_data.get("name") or params.get("toolName") or "tool"
+        payload["details"] = {
+            "call_id": params.get("callId") or tool_call_data.get("callId"),
+            "name": name,
+            "arguments": arguments,
+            "requested_mode": "danger-full-access",
+            "summary": _action_summary(str(name), arguments),
+        }
+    return payload
 
 
 def _interaction_result(kind: str, response: dict) -> dict:

@@ -16,7 +16,8 @@ from fastapi import HTTPException
 
 from src.build import lock, runtime_sandbox
 from src.build.controller import SessionCreateIn, build_session_create
-from src.build.dsh import EngineSupervisor, sanitized_env
+from src.build.dsh import (EngineSupervisor, build_approval_payload,
+                           sanitized_env)
 from src.build.gateway import GatewayGrant
 from src.build.preset_guard import guarded_preset_block
 from src.build.service import BuildService
@@ -162,6 +163,46 @@ def test_resume_pins_workspace_write_permission():
 
     asyncio.run(_Runtime().resume("s1"))
     assert calls == [("session/resume", {"sessionId": "s1", "permissionMode": "workspace-write"})]
+
+
+def test_approval_payload_carries_real_tool_call_details():
+    params = {
+        "sessionId": "s1",
+        "toolName": "bash",
+        "callId": "call_1",
+        "reason": "需要执行命令验证构建",
+    }
+    tool_call = {
+        "callId": "call_1",
+        "name": "bash",
+        "arguments": '{"command": "npm test", "workdir": "/workspace"}',
+    }
+    payload = build_approval_payload(params, tool_call)
+    details = payload["details"]
+    assert details["call_id"] == "call_1"
+    assert details["name"] == "bash"
+    assert details["arguments"] == {"command": "npm test", "workdir": "/workspace"}
+    assert details["requested_mode"] == "danger-full-access"
+    assert "npm test" in details["summary"]
+
+    write_call = {
+        "callId": "call_2",
+        "name": "write",
+        "arguments": '{"file_path": "/workspace/src/a.ts", "content": "x"}',
+    }
+    write_details = build_approval_payload(
+        {"sessionId": "s1", "toolName": "write", "callId": "call_2"}, write_call
+    )["details"]
+    assert write_details["arguments"]["file_path"] == "/workspace/src/a.ts"
+    assert write_details["summary"] == "/workspace/src/a.ts"
+
+
+def test_approval_payload_without_tool_call_has_no_details():
+    payload = build_approval_payload(
+        {"sessionId": "s1", "toolName": "bash", "callId": "missing"}, None
+    )
+    assert "details" not in payload
+    assert payload["callId"] == "missing"
 
 
 def _sandbox_policy(tmp_path):
