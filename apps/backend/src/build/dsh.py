@@ -384,6 +384,7 @@ class DshRuntime:
 class EngineSupervisor:
     def __init__(self) -> None:
         self._entries: dict[str, RuntimeEntry] = {}
+        self._starting: set[str] = set()
         self._lock = asyncio.Lock()
         self._interactions: dict[tuple[str, str], asyncio.Future] = {}
         self._profiles_ready = False
@@ -619,7 +620,22 @@ class EngineSupervisor:
                 and existing.run_id is not None
             ):
                 raise RuntimeError("该构建会话正在运行，请先等待或取消当前任务")
+            if sid in self._starting:
+                raise RuntimeError("该构建会话正在运行，请先等待或取消当前任务")
+            # 锁内占位：并发的第二个请求在释放锁后也看得到占位，不会双开 runtime。
+            self._starting.add(sid)
+        try:
+            return await self._start_reserved_turn(user, sid, prompt, attachments)
+        finally:
+            self._starting.discard(sid)
 
+    async def _start_reserved_turn(
+        self,
+        user: User,
+        sid: str,
+        prompt: str,
+        attachments: list | None = None,
+    ) -> dict:
         async with async_session() as db:
             service = BuildService(db)
             session = await service.get_session(user, sid)

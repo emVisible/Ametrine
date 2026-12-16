@@ -432,6 +432,137 @@ def test_gateway_quota_exhausted_returns_429(monkeypatch):
     assert response.status_code == 403
 
 
+def test_start_turn_reserves_session_and_cancel_cleans_up(monkeypatch, tmp_path):
+    import uuid
+
+    from src.build import dsh as dsh_module
+    from src.build.dsh import EngineSupervisor
+    from src.build.gateway import grant_for
+    from src.models import BuildSession, BuildWorkspace
+
+    sid = "44444444-4444-4444-4444-444444444444"
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setattr(lock, "runtimes_root", lambda: tmp_path / "runtimes")
+    monkeypatch.setattr(lock, "migrate_legacy_sessions", lambda uid: 0)
+    monkeypatch.setattr(lock, "user_build_home", lambda uid: tmp_path / "home" / f"u{uid}")
+    monkeypatch.setattr(lock, "user_tmp", lambda uid: tmp_path / "home" / f"u{uid}" / "tmp")
+    monkeypatch.setattr(lock, "user_dsh_home", lambda uid: tmp_path / "dsh" / f"u{uid}")
+
+    class _Db:
+        async def get(self, model, key):
+            if model is BuildWorkspace:
+                return SimpleNamespace(path=str(workspace))
+            if model is BuildSession:
+                return SimpleNamespace(meta={})
+            return None
+
+        async def commit(self):
+            return None
+
+    class _Ctx:
+        async def __aenter__(self):
+            return _Db()
+
+        async def __aexit__(self, *args):
+            return False
+
+    class _Service:
+        def __init__(self, db):
+            self.db = db
+
+        async def get_session(self, user, session_id):
+            return SimpleNamespace(
+                id=sid, workspace_id="w", kind="build", meta={}
+            )
+
+        async def begin_run(self, session, prompt, attachments=None):
+            return SimpleNamespace(id=uuid.uuid4())
+
+        async def finish_run(self, *args, **kwargs):
+            return None
+
+        async def cancel_interactions(self, *args, **kwargs):
+            return None
+
+        async def append_event(self, *args, **kwargs):
+            return None
+
+    async def _noop_activity(**kwargs):
+        return None
+
+    class _Proc:
+        def __init__(self):
+            self.returncode = None
+
+    class _Runtime:
+        created: list = []
+
+        def __init__(self, **kwargs):
+            self.proc = None
+            self.killed = False
+            self.grant = kwargs["grant"]
+            self.prompt_started = asyncio.Event()
+            self.release = asyncio.Event()
+            _Runtime.created.append(self)
+
+        async def start(self):
+            self.proc = _Proc()
+
+        async def initialize(self):
+            return None
+
+        async def resume(self, *args):
+            return None
+
+        async def prompt(self, *args, **kwargs):
+            self.prompt_started.set()
+            await self.release.wait()
+
+        async def wait_idle(self, *args, **kwargs):
+            await asyncio.Event().wait()
+
+        async def kill(self):
+            self.killed = True
+            if self.proc is not None:
+                self.proc.returncode = 0
+            dsh_module.revoke_grant(self.grant.token)
+
+    monkeypatch.setattr(dsh_module, "async_session", lambda: _Ctx())
+    monkeypatch.setattr(dsh_module, "BuildService", _Service)
+    monkeypatch.setattr(dsh_module.activity, "record", _noop_activity)
+    monkeypatch.setattr(dsh_module, "DshRuntime", _Runtime)
+
+    supervisor = EngineSupervisor()
+
+    async def fake_ensure_profiles():
+        return None
+
+    monkeypatch.setattr(supervisor, "ensure_profiles", fake_ensure_profiles)
+    user = _user(user_id=7)
+
+    async def run():
+        first = asyncio.create_task(supervisor.start_turn(user, sid, "hello"))
+        while not _Runtime.created or not _Runtime.created[0].prompt_started.is_set():
+            await asyncio.sleep(0.01)
+        with pytest.raises(RuntimeError, match="正在运行"):
+            await supervisor.start_turn(user, sid, "again")
+        assert len(_Runtime.created) == 1
+        _Runtime.created[0].release.set()
+        result = await first
+        assert result["session_id"] == sid
+        assert len(supervisor._entries) == 1
+        runtime = _Runtime.created[0]
+        assert grant_for(runtime.grant.token) is not None
+        await supervisor.cancel_session(user, sid)
+        assert runtime.killed is True
+        assert supervisor._entries == {}
+        assert supervisor._starting == set()
+        assert grant_for(runtime.grant.token) is None
+
+    asyncio.run(run())
+
+
 def test_approval_payload_without_tool_call_has_no_details():
     payload = build_approval_payload(
         {"sessionId": "s1", "toolName": "bash", "callId": "missing"}, None
