@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -107,6 +108,7 @@ def test_sanitized_env_uses_allowlist_and_home_override(monkeypatch, tmp_path):
 def test_runtime_env_keeps_required_values_and_uses_user_home(monkeypatch, tmp_path):
     monkeypatch.setattr(lock, "user_build_home", lambda uid: tmp_path / "home" / f"u{uid}")
     monkeypatch.setattr(lock, "user_tmp", lambda uid: tmp_path / "tmp" / f"u{uid}")
+    monkeypatch.setattr(lock, "user_dsh_home", lambda uid: tmp_path / "dsh" / f"u{uid}")
     monkeypatch.setenv("GH_TOKEN", "gh")
     monkeypatch.setenv("DSH_HOME", "/should-not-leak")
     grant = GatewayGrant(token="build-token", user_id=7, tenant_id=1, session_id="s1")
@@ -114,7 +116,7 @@ def test_runtime_env_keeps_required_values_and_uses_user_home(monkeypatch, tmp_p
     assert env["HOME"] == str(tmp_path / "home" / "u7")
     assert env["TMPDIR"] == str(tmp_path / "tmp" / "u7")
     assert env["AMETRINE_BUILD_TOKEN"] == "build-token"
-    assert env["DSH_HOME"] == str(lock.home())
+    assert env["DSH_HOME"] == str(tmp_path / "dsh" / "u7")
     assert "PATH" in env
     assert "GH_TOKEN" not in env
 
@@ -223,3 +225,134 @@ def test_ensure_profiles_refuses_when_startup_probe_fails(monkeypatch, tmp_path)
         asyncio.run(run())
     assert supervisor._profiles_ready is False
     assert "probe failed" in (supervisor._profile_error or "")
+
+
+def test_project_key_matches_dsh_session_dir_name():
+    assert (
+        lock.project_key("/Users/thawn/.ametrine/build/workspaces/u1/default")
+        == "--Users-thawn-.ametrine-build-workspaces-u1-default--"
+    )
+    assert lock.encode_segment("38419bba-5ef9-4139-a840-8ecaae111083") == (
+        "38419bba-5ef9-4139-a840-8ecaae111083"
+    )
+    assert lock.encode_segment("..") == "~002E~002E"
+
+
+def test_user_dsh_home_isolates_sessions_and_links_profiles(monkeypatch, tmp_path):
+    home = tmp_path / "dsh-home"
+    ws_root = tmp_path / "workspaces"
+    global_profile = home / "profiles" / "ametrine-build"
+    global_profile.mkdir(parents=True)
+    (global_profile / "package.json").write_text('{"name":"p"}\n', encoding="utf-8")
+    (global_profile / "cordis.patch.yml").write_text("[]\n", encoding="utf-8")
+    (global_profile / "node_modules").mkdir()
+    (global_profile / "cordis.yml").write_text("GLOBAL\n", encoding="utf-8")
+    monkeypatch.setattr(lock, "home", lambda: home)
+    monkeypatch.setattr(lock, "workspaces_root", lambda: ws_root)
+
+    u1 = lock.user_dsh_home(1)
+    u2 = lock.user_dsh_home(2)
+    assert u1 == home / "users" / "u1"
+    assert u2 == home / "users" / "u2"
+    assert u1 != u2
+    for user_home in (u1, u2):
+        profile = user_home / "profiles" / "ametrine-build"
+        assert profile.is_dir()
+        # 元数据是每用户副本，node_modules 指向全局，cordis.yml 是本地可写文件
+        assert (profile / "package.json").read_text(encoding="utf-8") == '{"name":"p"}\n'
+        assert not (profile / "package.json").is_symlink()
+        assert (profile / "node_modules").is_symlink()
+        assert (profile / "node_modules").resolve() == (global_profile / "node_modules").resolve()
+        assert (profile / "cordis.yml").is_file()
+        assert not (profile / "cordis.yml").is_symlink()
+    # boot 覆写本地 cordis.yml 不影响全局
+    (u1 / "profiles" / "ametrine-build" / "cordis.yml").write_text("[]\n", encoding="utf-8")
+    assert (global_profile / "cordis.yml").read_text(encoding="utf-8") == "GLOBAL\n"
+
+
+def test_legacy_sessions_migrate_into_user_dsh_home(monkeypatch, tmp_path):
+    home = tmp_path / "dsh-home"
+    ws_root = tmp_path / "workspaces"
+    (home / "profiles").mkdir(parents=True)
+    monkeypatch.setattr(lock, "home", lambda: home)
+    monkeypatch.setattr(lock, "workspaces_root", lambda: ws_root)
+
+    workspace = ws_root / "u1" / "default"
+    key = lock.project_key(workspace)
+    sid = "11111111-1111-1111-1111-111111111111"
+    legacy = home / "sessions" / key / sid
+    legacy.mkdir(parents=True)
+    (legacy / "session.v4.jsonl.zstd").write_text("blob", encoding="utf-8")
+    # 另一个用户的会话不能被搬进 u1
+    other_key = lock.project_key(ws_root / "u2" / "default")
+    other_sid = "22222222-2222-2222-2222-222222222222"
+    other_legacy = home / "sessions" / other_key / other_sid
+    other_legacy.mkdir(parents=True)
+    (other_legacy / "session.v4.jsonl.zstd").write_text("other", encoding="utf-8")
+
+    assert lock.migrate_legacy_sessions(1) == 1
+    target = lock.user_dsh_home(1) / "sessions" / key / sid
+    assert (target / "session.v4.jsonl.zstd").read_text(encoding="utf-8") == "blob"
+    assert not legacy.exists()
+    assert other_legacy.exists()
+    # 幂等
+    assert lock.migrate_legacy_sessions(1) == 0
+    assert (target / "session.v4.jsonl.zstd").exists()
+
+
+def _probe_policy(tmp_path, user_id: int):
+    base = tmp_path / "host-home"
+    workspace = base / "build" / "workspaces" / f"u{user_id}" / "default"
+    dsh_home = base / "dsh-homes" / f"u{user_id}"
+    build_home = base / "build-homes" / f"u{user_id}"
+    tmp_dir = build_home / "tmp"
+    for path in (workspace, dsh_home, build_home, tmp_dir):
+        path.mkdir(parents=True, exist_ok=True)
+    return workspace, dsh_home, build_home, tmp_dir
+
+
+def test_other_user_sessions_and_attachments_are_unreadable(tmp_path):
+    if runtime_sandbox.platform_kind() == "unavailable":
+        pytest.skip("no OS sandbox on this platform")
+    ws_a, dsh_a, bh_a, tmp_a = _probe_policy(tmp_path, 1)
+    _, dsh_b, _, _ = _probe_policy(tmp_path, 2)
+    sid_b = "33333333-3333-3333-3333-333333333333"
+    session_b = dsh_b / "sessions" / "proj" / sid_b / "session.v4.jsonl.zstd"
+    attachment_b = dsh_b / "attachments" / "abc" / "blob"
+    for path in (session_b, attachment_b):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("secret", encoding="utf-8")
+    marker_a = dsh_a / "marker.txt"
+    marker_a.write_text("mine", encoding="utf-8")
+
+    from src.build import lock as lock_mod
+
+    with runtime_sandbox._probe_gateway() as (gateway_url, chat_url):
+        policy = runtime_sandbox.SandboxPolicy(
+            user_id=1,
+            workspace=ws_a,
+            dsh_home=dsh_a,
+            build_home=bh_a,
+            tmp_dir=tmp_a,
+            runtime_dir=lock_mod.runtime_dir().resolve(),
+            bundle_dir=lock_mod.bundle_dir().resolve(),
+            repo_root=lock_mod.ROOT.resolve(),
+            gateway_url=gateway_url,
+            user_home=(tmp_path / "host-home").resolve(),
+            global_profiles=(lock_mod.home() / "profiles").resolve(),
+            node_prefix=runtime_sandbox._node_prefix(),
+        )
+        result = runtime_sandbox.run_probe(
+            policy,
+            allowed_reads=[marker_a],
+            denied_reads=[session_b, attachment_b],
+            gateway_mode="http",
+            gateway_token="probe",
+            gateway_url=f"{gateway_url}/models",
+            gateway_chat_url=chat_url,
+        )
+    assert result["ok"] is True, result
+    checks = result["checks"]
+    assert checks[f"read:{marker_a}"]["ok"] is True
+    assert checks[f"deny-read:{session_b}"]["ok"] is True
+    assert checks[f"deny-read:{attachment_b}"]["ok"] is True

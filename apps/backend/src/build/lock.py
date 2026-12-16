@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +89,181 @@ def user_tmp(user_id: int) -> Path:
     path = user_build_home(user_id) / "tmp"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+_SAFE_SEGMENT = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")
+
+
+def encode_segment(raw: str) -> str:
+    """对齐 dsh-session-persistence-jsonl 的 encodeSegment（目录段编码）。"""
+    if raw == ".":
+        return "~002E"
+    if raw == "..":
+        return "~002E~002E"
+    out: list[str] = []
+    for ch in raw:
+        if ch != "~" and ch in _SAFE_SEGMENT:
+            out.append(ch)
+        else:
+            out.append(f"~{ord(ch):04X}")
+    return "".join(out)
+
+
+def project_key(cwd: str | os.PathLike[str]) -> str:
+    """对齐 dsh 的 projectKey：cwd 映射成 sessions/<key> 目录名。"""
+    text = str(cwd)
+    if not text:
+        raise ValueError("cannot encode an empty project path")
+    readable: list[str] = []
+    separator_run = False
+    for ch in text:
+        if ch in "/\\:":
+            if not separator_run:
+                readable.append("-")
+            separator_run = True
+        elif ch != "~" and ch in _SAFE_SEGMENT:
+            readable.append(ch)
+            separator_run = False
+        else:
+            readable.append(f"~{ord(ch):04X}")
+            separator_run = False
+    joined = "".join(readable).lstrip("-") or "root"
+    return f"--{joined[:251]}--"
+
+
+def _sync_user_profile(global_dir: Path, user_dir: Path) -> None:
+    """把全局已安装 profile 的元数据镜像到每用户目录。
+
+    dsh boot 每次必写 profile 目录下的 `cordis.yml`，所以不能整体 symlink 到只读
+    全局目录：元数据用副本（小文件），依赖树 `node_modules` 用指向全局的只读
+    链接（沙箱里全局 profile 目录只有读权限）。
+    """
+    user_dir.mkdir(parents=True, exist_ok=True)
+    for entry in global_dir.iterdir():
+        name = entry.name
+        if name in ("node_modules", ".plugin-manager", "cordis.yml"):
+            continue
+        dest = user_dir / name
+        if entry.is_symlink():
+            target = entry.resolve()
+            if dest.is_symlink():
+                if dest.resolve() == target:
+                    continue
+                dest.unlink()
+            elif dest.exists():
+                continue
+            dest.symlink_to(target, target_is_directory=target.is_dir())
+            continue
+        if not entry.is_file():
+            continue
+        data = entry.read_bytes()
+        if dest.is_symlink():
+            dest.unlink()
+        elif dest.exists():
+            if dest.read_bytes() == data:
+                continue
+        dest.write_bytes(data)
+    modules_src = global_dir / "node_modules"
+    modules_dest = user_dir / "node_modules"
+    if modules_src.exists():
+        target = modules_src.resolve()
+        if modules_dest.is_symlink():
+            if modules_dest.resolve() != target:
+                modules_dest.unlink()
+                modules_dest.symlink_to(target, target_is_directory=True)
+        elif not modules_dest.exists():
+            modules_dest.symlink_to(target, target_is_directory=True)
+    cordis = user_dir / "cordis.yml"
+    if not cordis.exists() and not cordis.is_symlink():
+        src_cordis = global_dir / "cordis.yml"
+        if src_cordis.exists():
+            cordis.write_bytes(src_cordis.read_bytes())
+        else:
+            cordis.write_text(
+                "# dsh profile root — an empty entry list.\n[]\n", encoding="utf-8"
+            )
+
+
+def user_dsh_home(user_id: int) -> Path:
+    """每用户 DSH_HOME：sessions/attachments/storages 独立，profiles 镜像全局只读内容。"""
+    path = home() / "users" / f"u{user_id}"
+    path.mkdir(parents=True, exist_ok=True)
+    profiles = path / "profiles"
+    if profiles.is_symlink():
+        profiles.unlink()
+    profiles.mkdir(parents=True, exist_ok=True)
+    global_profiles = home() / "profiles"
+    if global_profiles.exists():
+        for global_profile in global_profiles.iterdir():
+            if global_profile.is_dir():
+                _sync_user_profile(global_profile, profiles / global_profile.name)
+    return path
+
+
+def _legacy_key_belongs_to_user(key: str, user_id: int) -> bool:
+    root_key = project_key(workspaces_root() / f"u{user_id}")
+    # root_key 形如 --...-u1--；子工作区 key 是 --...-u1-default--
+    prefix = root_key[:-2] + "-"
+    return key.startswith(prefix) or key == root_key
+
+
+def migrate_legacy_sessions(user_id: int) -> int:
+    """把旧共享 DSH_HOME 里属于该用户的会话目录搬到每用户 DSH_HOME。
+
+    幂等：旧目录里搬空后删除空 projectKey；目标已存在会话时跳过（不覆盖）。
+    """
+    old_root = home() / "sessions"
+    if not old_root.exists():
+        return 0
+    new_root = user_dsh_home(user_id) / "sessions"
+    moved = 0
+    for key_dir in list(old_root.iterdir()):
+        if not key_dir.is_dir() or not _legacy_key_belongs_to_user(key_dir.name, user_id):
+            continue
+        target_key = new_root / key_dir.name
+        for session_dir in list(key_dir.iterdir()):
+            if not session_dir.is_dir():
+                continue
+            target = target_key / session_dir.name
+            target_key.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                continue
+            shutil.move(str(session_dir), str(target))
+            moved += 1
+        try:
+            if not any(key_dir.iterdir()):
+                key_dir.rmdir()
+        except OSError:
+            pass
+    return moved
+
+
+def remove_session_logs(user_id: int, session_id: str) -> int:
+    """删除 Build 会话对应的 dsh 会话日志（保留工作区文件）。"""
+    encoded = encode_segment(str(session_id))
+    roots = [user_dsh_home(user_id) / "sessions", home() / "sessions"]
+    removed = 0
+    for root in roots:
+        if not root.exists():
+            continue
+        for key_dir in list(root.iterdir()):
+            if not key_dir.is_dir():
+                continue
+            if root == roots[1] and not _legacy_key_belongs_to_user(key_dir.name, user_id):
+                continue
+            for name in {str(session_id), encoded}:
+                target = key_dir / name
+                if target.is_dir():
+                    shutil.rmtree(target, ignore_errors=True)
+                    removed += 1
+        for empty in list(root.iterdir()):
+            if empty.is_dir():
+                try:
+                    if not any(empty.iterdir()):
+                        empty.rmdir()
+                except OSError:
+                    pass
+    return removed
 
 
 def runtimes_root() -> Path:

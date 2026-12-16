@@ -579,7 +579,7 @@ class EngineSupervisor:
     def _runtime_env(self, grant: GatewayGrant, control_info: Path | None, control_token: str | None) -> dict[str, str]:
         env = sanitized_env(home=lock.user_build_home(grant.user_id))
         env["TMPDIR"] = str(lock.user_tmp(grant.user_id))
-        env["DSH_HOME"] = str(lock.home())
+        env["DSH_HOME"] = str(lock.user_dsh_home(grant.user_id))
         env["AMETRINE_BUILD_TOKEN"] = grant.token
         env["AMETRINE_GATEWAY_URL"] = lock.gateway_base()
         origin = lock.gateway_base()
@@ -671,6 +671,7 @@ class EngineSupervisor:
             await entry.runtime.kill()
 
         profile = lock.profile_dev() if kind == "creator" else lock.profile_active()
+        lock.migrate_legacy_sessions(user.id)
         grant = issue_grant(user_id=user.id, tenant_id=user.tenant_id, session_id=sid)
         overlay = self._session_overlay(sid, kind)
         control_token = secrets.token_urlsafe(24)
@@ -682,7 +683,9 @@ class EngineSupervisor:
         async def on_server_request(msg: dict) -> Any:
             return await self._handle_server_request(sid, msg)
 
-        policy = runtime_sandbox.SandboxPolicy.for_user(user.id, workspace_path, lock.home())
+        policy = runtime_sandbox.SandboxPolicy.for_user(
+            user.id, workspace_path, lock.user_dsh_home(user.id)
+        )
         runtime = DshRuntime(
             profile=profile,
             overlay=overlay,
