@@ -75,6 +75,7 @@ import {
   instanceLabel,
   isRunning,
   lenRisk,
+  isDegradedBuildProvider,
   isRemoteProviderKind,
   modelsForRole,
   openLaunches,
@@ -95,10 +96,11 @@ import {
   type LaunchChoice,
 } from "../utils/inferenceFormat";
 
-const ROLES: InferenceRole[] = ["llm", "embedding", "rerank"];
+const ROLES: InferenceRole[] = ["llm", "build", "embedding", "rerank"];
 /** 存文案键而不是文案：切语言时这张表不需要重建（且写错的键在 tsc 阶段就红）。 */
 const ROLE_LABEL_KEY: Record<InferenceRole, MsgKey> = {
   llm: "admin.inference.roleLlm",
+  build: "admin.inference.roleBuild",
   embedding: "admin.inference.roleEmbedding",
   rerank: "admin.inference.roleRerank",
 };
@@ -256,6 +258,8 @@ function BindingRow({
   providers,
   mode,
   saving = false,
+  degraded = false,
+  degradedReason = "",
   onPick,
   onPickRemote,
 }: {
@@ -269,10 +273,13 @@ function BindingRow({
   providers: ProviderInfo[];
   mode: InferenceMode;
   saving?: boolean;
+  degraded?: boolean;
+  degradedReason?: string;
   onPick: (uid: string, name: string) => void;
-  onPickRemote: (providerId: number, model: string) => void;
+  onPickRemote: (providerId: number, model: string, acknowledgeDegraded?: boolean) => void;
 }) {
   const { t } = useI18n();
+  const confirm = useConfirm();
   const [picking, setPicking] = useState(false);
   const [remoteId, setRemoteId] = useState<string>("");
   const [remoteModel, setRemoteModel] = useState("");
@@ -287,6 +294,8 @@ function BindingRow({
   );
   const isRemote = isRemoteProviderKind(providerKind);
   const isRemoteMode = mode === "remote";
+  const selectedRemoteProvider = remoteProviders.find((p) => String(p.id) === remoteId);
+  const degradedCandidate = isDegradedBuildProvider(role, selectedRemoteProvider);
 
   const syncModels = useSyncProviderModels();
 
@@ -372,6 +381,14 @@ function BindingRow({
                 </span>
                 {isRemote && providerName && (
                   <StatusBadge tone="accent">{providerName}</StatusBadge>
+                )}
+                {degraded && (
+                  <StatusBadge
+                    tone="warning"
+                    title={degradedReason || t("admin.inference.degradedHint")}
+                  >
+                    {t("admin.inference.degradedBadge")}
+                  </StatusBadge>
                 )}
                 {!isRemote && !current && (
                   <StatusBadge tone="warning" title={t("admin.inference.notLoadedHint")}>
@@ -490,14 +507,31 @@ function BindingRow({
                 type="button"
                 className="a-btn a-btn-primary !py-1"
                 disabled={!remoteId || !remoteModel.trim() || saving}
-                onClick={() => {
-                  onPickRemote(Number(remoteId), remoteModel.trim());
+                onClick={async () => {
+                  if (degradedCandidate) {
+                    const ok = await confirm({
+                      title: t("admin.inference.degradedConfirmTitle"),
+                      message: t("admin.inference.degradedHint"),
+                      confirmLabel: t("admin.inference.degradedConfirmLabel"),
+                      tone: "danger",
+                    });
+                    if (!ok) return;
+                    onPickRemote(Number(remoteId), remoteModel.trim(), true);
+                  } else {
+                    onPickRemote(Number(remoteId), remoteModel.trim(), false);
+                  }
                   setPicking(false);
                 }}
               >
                 {t("admin.inference.remoteBind", { role: t(ROLE_LABEL_KEY[role]) })}
               </button>
             </div>
+            {degradedCandidate && (
+              <p className="mt-1 flex items-start gap-1.5 text-[11px] text-warning">
+                <WarningIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+                {t("admin.inference.degradedHint")}
+              </p>
+            )}
             {fetching && (
               <p className="mt-1 text-[11px] text-ink-subtle">
                 {t("admin.inference.providerTesting")}
@@ -1544,9 +1578,16 @@ export default function AdminInference() {
                 providers={providers}
                 mode={mode}
                 saving={bind.isPending && bind.variables?.role === role}
+                degraded={Boolean(b?.degraded)}
+                degradedReason={b?.degraded_reason}
                 onPick={(uid, name) => bind.mutate({ role, uid, name })}
-                onPickRemote={(providerId, model) =>
-                  bind.mutate({ role, provider_id: providerId, model })
+                onPickRemote={(providerId, model, acknowledgeDegraded) =>
+                  bind.mutate({
+                    role,
+                    provider_id: providerId,
+                    model,
+                    acknowledge_degraded: acknowledgeDegraded,
+                  })
                 }
               />
             );

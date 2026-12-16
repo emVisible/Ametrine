@@ -601,6 +601,7 @@ export type BindArgs = {
   name?: string;
   provider_id?: number | null;
   model?: string;
+  acknowledge_degraded?: boolean;
 };
 
 export function useBindModel() {
@@ -610,6 +611,7 @@ export function useBindModel() {
         ? inferenceAPI.bindPayload(args.role, {
             provider_id: args.provider_id,
             model: args.model,
+            acknowledge_degraded: args.acknowledge_degraded,
           })
         : inferenceAPI.bind(args.role, args.uid ?? "", args.name ?? args.uid ?? ""),
     successKey: "admin.inference.bound",

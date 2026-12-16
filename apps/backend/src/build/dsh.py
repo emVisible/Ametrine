@@ -472,6 +472,14 @@ class EngineSupervisor:
             llm = bindings.current("llm")
         except KeyError:
             llm = ""
+        try:
+            build_model = bindings.current("build")
+        except KeyError:
+            build_model = ""
+        build_spec = bindings.current_spec("build")
+        build_degraded, build_degraded_reason = bindings.degraded_info(
+            "build", build_spec
+        )
         profiles = {}
         for key, name in (("active", lock.profile_active()), ("dev", lock.profile_dev())):
             pdir = lock.profile_dir(name)
@@ -499,6 +507,10 @@ class EngineSupervisor:
             "profile_error": self._profile_error,
             "llm_bound": bool(llm),
             "llm_model": llm,
+            "build_bound": bool(build_model),
+            "build_model": build_model,
+            "build_degraded": build_degraded,
+            "build_degraded_reason": build_degraded_reason,
             "gateway": lock.gateway_base(),
             "active_runtimes": sorted(self._entries.keys()),
             "bundle_dir": str(lock.bundle_dir()),

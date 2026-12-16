@@ -396,7 +396,7 @@ class BuildService:
         else:
             workspace = await self.ensure_workspace(user)
         try:
-            bound_model = bindings.current("llm")
+            bound_model = bindings.current("build")
         except KeyError:
             bound_model = ""
         chosen_model = (model or "").strip() or bound_model

@@ -401,15 +401,41 @@ def _flatten_tool_history(messages: list) -> list:
 
 def _upstream_payload(body: dict, spec: bindings.BindingSpec) -> dict:
     payload = {k: body[k] for k in _FORWARD_FIELDS if k in body}
-    messages = _normalize_messages(body.get("messages") or [])
+    raw_messages = body.get("messages") or []
     if providers.is_opencode_go_target(spec.provider_kind, spec.base_url or ""):
-        messages = _normalize_messages(_flatten_tool_history(messages))
+        messages = _normalize_messages(
+            _flatten_tool_history(_normalize_messages(raw_messages))
+        )
+    else:
+        # 原生工具调用 provider：原样保留 assistant.tool_calls / tool 消息结构。
+        messages = [
+            dict(msg) if isinstance(msg, dict) else msg for msg in raw_messages
+        ]
     payload["messages"] = messages
     payload["model"] = spec.model
     payload.setdefault("stream", False)
     if payload.get("stream"):
         payload.setdefault("stream_options", {"include_usage": True})
     return payload
+
+
+def _resolve_build_spec() -> tuple[Optional[bindings.BindingSpec], Optional[JSONResponse]]:
+    """Build 只走 build 绑定；未绑定/停用时明确 503，不静默回退到 llm。"""
+    spec = bindings.current_spec("build")
+    if spec is None:
+        return None, _openai_error(
+            503,
+            "Build 专用模型尚未绑定；请管理员到管理台「模型推理」绑定 build 角色后再试"
+            "（Build 不会自动回退到 llm）。",
+            kind="service_unavailable",
+        )
+    if not spec.provider_enabled:
+        return None, _openai_error(
+            503,
+            f"Provider「{spec.provider_name}」已停用，Build 无法调用模型。",
+            kind="service_unavailable",
+        )
+    return spec, None
 
 
 def _client(url: str) -> httpx.AsyncClient:
@@ -466,6 +492,8 @@ async def models(request: Request):
     grant = grant_for(_bearer(request))
     if grant is None:
         return _openai_error(401, "Build gateway token 无效", kind="authentication_error")
+    spec = bindings.current_spec("build")
+    degraded, degraded_reason = bindings.degraded_info("build", spec)
     return {
         "object": "list",
         "data": [
@@ -473,6 +501,8 @@ async def models(request: Request):
                 "id": "ametrine-build",
                 "object": "model",
                 "owned_by": "ametrine",
+                "degraded": degraded,
+                **({"degraded_reason": degraded_reason} if degraded else {}),
             }
         ],
     }
@@ -499,19 +529,18 @@ async def chat_completions(request: Request):
         if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
             return _openai_error(400, "chat/completions 需要 messages 数组")
 
-        spec = bindings.current_spec("llm")
-        if spec is None:
-            return _openai_error(
-                503,
-                "远端模式下角色 llm 尚未绑定模型；到管理台「模型推理」绑定后再试。",
-                kind="service_unavailable",
+        spec, spec_error = _resolve_build_spec()
+        if spec_error is not None or spec is None:
+            return spec_error
+        build_degraded, build_degraded_reason = bindings.degraded_info("build", spec)
+        response_headers: dict[str, str] = {}
+        if build_degraded:
+            config_logger.warning(
+                "build gateway using degraded OpenCode Go provider model=%s reason=%s",
+                spec.model,
+                build_degraded_reason,
             )
-        if not spec.provider_enabled:
-            return _openai_error(
-                503,
-                f"Provider「{spec.provider_name}」已停用，构建无法调用模型。",
-                kind="service_unavailable",
-            )
+            response_headers["X-Ametrine-Degraded"] = "opencode-go"
 
         try:
             base, headers = await _upstream_headers(spec, grant)
@@ -566,7 +595,9 @@ async def chat_completions(request: Request):
                 )
             if data is None:
                 return _openai_error(502, "Provider 返回了非 JSON 响应", kind="provider_error")
-            return JSONResponse(status_code=200, content=data)
+            return JSONResponse(
+                status_code=200, content=data, headers=response_headers or None
+            )
 
         # 流式：先建立上游连接，拿到状态码后再决定是否进入 SSE。
         client = _client(url)
@@ -664,7 +695,11 @@ async def chat_completions(request: Request):
         return StreamingResponse(
             passthrough(),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+                **response_headers,
+            },
         )
     finally:
         if not handed_to_stream:

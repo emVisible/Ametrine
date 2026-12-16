@@ -159,6 +159,8 @@ class BindingBody(BaseModel):
     model_name: Optional[str] = None
     provider_id: Optional[int] = None
     params: Optional[Dict[str, Any]] = None
+    # build 角色若手动选 OpenCode Go，必须显式确认降级（工具历史会被压平）。
+    acknowledge_degraded: bool = False
 
     @model_validator(mode="after")
     def _model_present(self):

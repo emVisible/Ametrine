@@ -64,6 +64,7 @@ const EMPTY: FormState = {
 
 const ROLE_TEXT: Record<string, string> = {
   llm: "LLM",
+  build: "Build",
   embedding: "Embedding",
   rerank: "Rerank",
 };
@@ -118,7 +119,12 @@ export function InferenceProviders() {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<ProviderInfo | null>(null);
   const [form, setForm] = useState<FormState>(EMPTY);
-  const [defaults, setDefaults] = useState({ llm: "", embedding: "", rerank: "" });
+  const [defaults, setDefaults] = useState({
+    llm: "",
+    build: "",
+    embedding: "",
+    rerank: "",
+  });
   const [results, setResults] = useState<
     Record<number, ProviderTestResult | Error | "loading">
   >({});
@@ -133,7 +139,7 @@ export function InferenceProviders() {
   const openCreate = () => {
     setEditing(null);
     setForm(EMPTY);
-    setDefaults({ llm: "", embedding: "", rerank: "" });
+    setDefaults({ llm: "", build: "", embedding: "", rerank: "" });
     setFormOpen(true);
   };
 
@@ -150,6 +156,7 @@ export function InferenceProviders() {
     const d = providerDefaults(p);
     setDefaults({
       llm: d.llm ?? "",
+      build: d.build ?? "",
       embedding: d.embedding ?? "",
       rerank: d.rerank ?? "",
     });
@@ -163,6 +170,7 @@ export function InferenceProviders() {
         ...mergeProviderExtra(currentExtra, form.kind === "opencode_go" ? false : form.local),
         defaults: {
           llm: defaults.llm,
+          build: defaults.build,
           embedding: defaults.embedding,
           rerank: defaults.rerank,
         },
@@ -503,7 +511,7 @@ export function InferenceProviders() {
                       <p className="mt-2 text-[11px] text-ink-subtle">
                         {t("admin.inference.providerDefaultTitle")}
                       </p>
-                      <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                      <div className="mt-2 grid gap-2 sm:grid-cols-2">
                         <Select
                           label={t("admin.inference.providerDefaultLlm")}
                           value={defaults.llm || null}
@@ -511,6 +519,15 @@ export function InferenceProviders() {
                           options={modalModels.map((m) => ({ value: m, label: m }))}
                           onChange={(v) =>
                             setDefaults((d) => ({ ...d, llm: String(v ?? "") }))
+                          }
+                        />
+                        <Select
+                          label={t("admin.inference.providerDefaultBuild")}
+                          value={defaults.build || null}
+                          placeholder={t("admin.inference.providerDefaultUnset")}
+                          options={modalModels.map((m) => ({ value: m, label: m }))}
+                          onChange={(v) =>
+                            setDefaults((d) => ({ ...d, build: String(v ?? "") }))
                           }
                         />
                         <Select

@@ -8,7 +8,7 @@
 //   · autostart 条目实测是 `{enabled, priority, max_retries, retry_interval_seconds, launch:{…}}`。
 import { apiClient } from "./client";
 
-export type InferenceRole = "llm" | "embedding" | "rerank";
+export type InferenceRole = "llm" | "embedding" | "rerank" | "build";
 
 export interface RoleBinding {
   role: InferenceRole;
@@ -21,6 +21,8 @@ export interface RoleBinding {
   provider_kind?: ProviderKind;
   base_url?: string;
   params?: Record<string, unknown>;
+  degraded?: boolean;
+  degraded_reason?: string;
 }
 
 export type ProviderKind = "xinference" | "openai_compatible" | "opencode_go";
@@ -105,6 +107,7 @@ export interface BindPayload {
   model_uid?: string;
   model_name?: string;
   params?: Record<string, unknown>;
+  acknowledge_degraded?: boolean;
 }
 
 export interface RunningModel {

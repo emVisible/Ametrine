@@ -32,6 +32,7 @@ import {
   uidProblem,
   versionForSpec,
   isRemoteProviderKind,
+  isDegradedBuildProvider,
   mergeProviderExtra,
   defaultInferenceMode,
   providerModels,
@@ -181,6 +182,8 @@ describe("modelsForRole", () => {
 
   it("按服务器报的类型筛，大小写照服务器原样（LLM 是大写）", () => {
     expect(modelsForRole(rows, "llm").map(uidOf)).toEqual(["gemma-4"]);
+    // build 也是 LLM 候选，但它是独立绑定
+    expect(modelsForRole(rows, "build").map(uidOf)).toEqual(["gemma-4"]);
     expect(modelsForRole(rows, "embedding").map(uidOf)).toEqual(["bge-m3"]);
     expect(modelsForRole(rows, "rerank")).toEqual([]);
   });
@@ -520,6 +523,21 @@ describe("defaultInferenceMode", () => {
   });
 });
 
+describe("degraded build provider", () => {
+  it("只有 build 角色配 OpenCode Go 端点时才算降级", () => {
+    expect(isDegradedBuildProvider("build", { kind: "opencode_go" })).toBe(true);
+    expect(
+      isDegradedBuildProvider("build", {
+        kind: "openai_compatible",
+        base_url: "https://opencode.ai/inference/go/openai/v1",
+      }),
+    ).toBe(true);
+    expect(isDegradedBuildProvider("build", { kind: "openai_compatible", base_url: "https://api.example.com/v1" })).toBe(false);
+    expect(isDegradedBuildProvider("llm", { kind: "opencode_go" })).toBe(false);
+    expect(isDegradedBuildProvider("build", null)).toBe(false);
+  });
+});
+
 describe("provider model helpers", () => {
   it("只取字符串数组里的模型名，缺省给空数组", () => {
     expect(providerModels(undefined)).toEqual([]);
@@ -529,12 +547,12 @@ describe("provider model helpers", () => {
     ).toEqual(["a", "b"]);
   });
 
-  it("默认模型只认三个角色键", () => {
+  it("默认模型只认 llm/build/embedding/rerank 角色键", () => {
     expect(
       providerDefaults({
-        extra: { defaults: { llm: "chat-1", embedding: "emb-1", rerank: "rk-1", other: "x" } },
+        extra: { defaults: { llm: "chat-1", build: "chat-2", embedding: "emb-1", rerank: "rk-1", other: "x" } },
       }),
-    ).toEqual({ llm: "chat-1", embedding: "emb-1", rerank: "rk-1" });
+    ).toEqual({ llm: "chat-1", build: "chat-2", embedding: "emb-1", rerank: "rk-1" });
     expect(providerDefaults({ extra: { defaults: { llm: 3 } } })).toEqual({});
   });
 });

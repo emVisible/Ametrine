@@ -107,6 +107,10 @@ export interface BuildStatus {
   profile_error?: string | null;
   llm_bound?: boolean;
   llm_model?: string;
+  build_bound?: boolean;
+  build_model?: string;
+  build_degraded?: boolean;
+  build_degraded_reason?: string;
   active_runtimes?: string[];
   [key: string]: unknown;
 }

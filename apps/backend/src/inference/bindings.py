@@ -54,7 +54,9 @@ def _setting_model():
     return InferenceSetting
 
 
-ROLES: tuple[str, ...] = ("llm", "embedding", "rerank")
+ROLES: tuple[str, ...] = ("llm", "embedding", "rerank", "build")
+# build 没有 .env 兜底：未绑定时 Build 必须明确 503，不能悄悄回退到 llm。
+_SEED_ROLES: tuple[str, ...] = ("llm", "embedding", "rerank")
 MODES: tuple[str, ...] = ("local", "remote")
 
 # 快照多久算旧。
@@ -147,11 +149,27 @@ def current_mode() -> str:
         return _mode
 
 
+def degraded_info(
+    role: str, spec: "BindingSpec | None"
+) -> tuple[bool, str]:
+    """Build 若绑定到 OpenCode Go，必须显式标记 degraded（工具历史会被压平）。"""
+    if role != "build" or spec is None:
+        return False, ""
+    from . import providers  # noqa: PLC0415
+
+    if providers.is_opencode_go_target(spec.provider_kind, spec.base_url or ""):
+        return (
+            True,
+            "OpenCode Go 会把工具调用历史压平成文本，Build 工具循环会降级；需显式确认",
+        )
+    return False, ""
+
+
 def current(role: str) -> str:
     """同步读当前模式、当前角色绑定的 model id。
 
     本地模式没 refresh 过时回落到 .env 的值 —— 兼容路径，不是第二事实源。
-    远端模式下没有 env 兜底：未绑定就是未绑定。
+    远端模式下没有 env 兜底：未绑定就是未绑定。build 也永远没有 env 兜底。
     """
     with _lock:
         uid = _snapshot.get(role)
@@ -160,7 +178,9 @@ def current(role: str) -> str:
         return uid
     if mode == "local" and role in _SETTINGS_FALLBACK:
         return _SETTINGS_FALLBACK[role]
-    raise KeyError(f"远端模式下角色 {role} 尚未绑定模型" if mode == "remote" else f"未知的推理角色：{role}")
+    if role in ROLES:
+        raise KeyError(f"角色 {role} 尚未绑定模型")
+    raise KeyError(f"未知的推理角色：{role}")
 
 
 def current_spec(role: str) -> Optional[BindingSpec]:
@@ -188,6 +208,8 @@ def snapshot() -> Dict[str, Any]:
         if spec is None and mode == "local":
             spec = _fallback_spec(role)
         uid = rows.get(role) or (spec.model if spec else "")
+        has_env_fallback = role in _SETTINGS_FALLBACK
+        degraded, degraded_reason = degraded_info(role, spec)
         roles.append(
             {
                 "role": role,
@@ -195,13 +217,19 @@ def snapshot() -> Dict[str, Any]:
                 # 显示名可能为空（表里只存了 uid）；界面自己按 uid 去运行清单里找名字。
                 "model_name": names.get(role, ""),
                 # from_settings 是**诚实标记**：老 .env 兜底时界面要能显示「来自 .env」，
-                # 而不是让人以为已经在管理台配过了。远端模式没有 env 兜底。
-                "from_settings": (role not in rows) and mode == "local",
+                # 而不是让人以为已经在管理台配过了。远端模式/ build 角色没有 env 兜底。
+                "from_settings": (role not in rows) and mode == "local" and has_env_fallback,
                 "provider_id": spec.provider_id if spec else None,
-                "provider_name": spec.provider_name if spec else (XINFERENCE_PROVIDER_NAME if mode == "local" else ""),
-                "provider_kind": spec.provider_kind if spec else ("xinference" if mode == "local" else ""),
+                "provider_name": spec.provider_name if spec else (
+                    XINFERENCE_PROVIDER_NAME if mode == "local" and has_env_fallback else ""
+                ),
+                "provider_kind": spec.provider_kind if spec else (
+                    "xinference" if mode == "local" and has_env_fallback else ""
+                ),
                 "base_url": spec.base_url if spec else "",
                 "params": dict(spec.params) if spec else {},
+                "degraded": degraded,
+                "degraded_reason": degraded_reason,
             }
         )
     return {"mode": mode, "roles": roles}
@@ -330,8 +358,8 @@ async def bootstrap(session: AsyncSession) -> Dict[str, Any]:
         await session.execute(select(model).where(model.mode == "local"))
     ).scalars().all()
     existing = {r.role for r in existing_rows}
-    if not existing >= set(ROLES):
-        for role in ROLES:
+    if not existing >= set(_SEED_ROLES):
+        for role in _SEED_ROLES:
             uid = _SETTINGS_FALLBACK.get(role) or ""
             if role in existing or not uid:
                 continue

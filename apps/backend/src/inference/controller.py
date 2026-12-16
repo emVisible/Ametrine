@@ -272,6 +272,19 @@ async def put_binding(
             detail="远端模式只能绑定 OpenAI 兼容的远端 Provider；本地 Xinference 请在本地模式下使用。",
         )
 
+    if role == "build" and providers.is_opencode_go_target(
+        provider.kind, provider.base_url or ""
+    ):
+        if not body.acknowledge_degraded:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "OpenCode Go 会把工具调用历史压平成文本，Build 工具循环会降级，"
+                    "不能静默作为主力模型。若确认要以 degraded 模式使用，"
+                    "请传 acknowledge_degraded=true。"
+                ),
+            )
+
     if role == "embedding":
         candidate = bindings.BindingSpec(
             role="embedding",

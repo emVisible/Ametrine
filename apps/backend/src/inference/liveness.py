@@ -49,7 +49,7 @@ def _fail(role: str, uid: str, detail: str, ms: Optional[float] = None) -> Dict[
     return {"role": role, "model_uid": uid, "ok": False, "latency_ms": ms, "detail": detail}
 
 
-def _probe_llm(uid: str) -> Dict[str, Any]:
+def _probe_llm(uid: str, role: str = "llm") -> Dict[str, Any]:
     t0 = time.monotonic()
     try:
         body = service.post(
@@ -63,7 +63,7 @@ def _probe_llm(uid: str) -> Dict[str, Any]:
             timeout=90.0,
         )
     except Exception as exc:  # noqa: BLE001
-        return _fail("llm", uid, _reason(exc))
+        return _fail(role, uid, _reason(exc))
     ms = round((time.monotonic() - t0) * 1000)
     content = ""
     try:
@@ -72,10 +72,14 @@ def _probe_llm(uid: str) -> Dict[str, Any]:
         content = ""
     if not str(content).strip():
         # 这一条就是那次事故的形状：HTTP 200、没有异常、正文是空的
-        return _fail("llm", uid, "HTTP 200 但正文为空：worker 很可能已进 CUDA sticky 状态，"
+        return _fail(role, uid, "HTTP 200 但正文为空：worker 很可能已进 CUDA sticky 状态，"
                                 "需要在管理台 terminate 再 launch 才能恢复", ms)
-    return {"role": "llm", "model_uid": uid, "ok": True, "latency_ms": ms,
+    return {"role": role, "model_uid": uid, "ok": True, "latency_ms": ms,
             "detail": f"回了 {len(str(content).strip())} 字"}
+
+
+def _probe_build(uid: str) -> Dict[str, Any]:
+    return _probe_llm(uid, "build")
 
 
 def _probe_embedding(uid: str) -> Dict[str, Any]:
@@ -117,7 +121,12 @@ def _probe_rerank(uid: str) -> Dict[str, Any]:
             "detail": f"{len(results)} 条，分数区间 {min(scores):.4f}~{max(scores):.4f}"}
 
 
-_PROBES = {"llm": _probe_llm, "embedding": _probe_embedding, "rerank": _probe_rerank}
+_PROBES = {
+    "llm": _probe_llm,
+    "build": _probe_build,
+    "embedding": _probe_embedding,
+    "rerank": _probe_rerank,
+}
 
 
 def _probe_remote(role: str, spec) -> Dict[str, Any]:
@@ -138,7 +147,7 @@ def _probe_remote(role: str, spec) -> Dict[str, Any]:
 def _probe_remote_inner(role: str, spec, backend, t0: float) -> Dict[str, Any]:
     uid = spec.model
     try:
-        if role == "llm":
+        if role in ("llm", "build"):
             content = ""
             for chunk in backend.chat(
                 messages=[{"role": "user", "content": _LLM_PROMPT}],

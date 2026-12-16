@@ -654,16 +654,22 @@ export default function BuildPage() {
     return <PluginStudio />;
   }
 
+  const buildUnbound = status.data ? status.data.build_bound === false : false;
+  const buildDegraded = Boolean(status.data?.build_degraded);
+  const problems: string[] = [];
+  if (!ready) problems.push(status.data?.profile_error || t("build.runtimeMissing"));
+  if (buildUnbound) problems.push(t("build.buildUnbound"));
+  if (buildDegraded) {
+    problems.push(status.data?.build_degraded_reason || t("build.buildDegraded"));
+  }
+
   const banner = (
     <div className="space-y-2">
-      {!ready && (
+      {problems.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded-[--radius-lg] border border-amber-300/60 bg-amber-50/60 px-3 py-2 text-[11px] text-ink-muted dark:border-amber-500/30 dark:bg-amber-950/20">
           <WarningIcon className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-          <span className="min-w-0 flex-1">
-            {status.data?.profile_error || t("build.runtimeMissing")}
-            {status.data?.llm_bound === false ? " · llm 未绑定" : ""}
-          </span>
-          {user?.permissions?.includes("admin") && (
+          <span className="min-w-0 flex-1">{problems.join(" · ")}</span>
+          {user?.permissions?.includes("admin") && !ready && (
             <button
               type="button"
               className="a-btn a-btn-primary !py-1 text-[11px]"
@@ -672,6 +678,14 @@ export default function BuildPage() {
             >
               {t("build.bootstrap")}
             </button>
+          )}
+          {user?.permissions?.includes("admin") && buildUnbound && (
+            <Link
+              to="/admin/inference"
+              className="a-btn a-btn-outline !py-1 text-[11px]"
+            >
+              {t("build.adminInference")}
+            </Link>
           )}
         </div>
       )}
@@ -687,7 +701,8 @@ export default function BuildPage() {
       ))}
     </div>
   );
-  const hasBanner = !ready || send.isError || respond.isError || pending.length > 0;
+  const hasBanner =
+    problems.length > 0 || send.isError || respond.isError || pending.length > 0;
 
   const empty = !sessionId ? (
     <EmptyState

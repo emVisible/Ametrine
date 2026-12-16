@@ -40,9 +40,21 @@ export function ratioPercent(
 
 export const ROLE_MODEL_TYPE: Record<InferenceRole, string> = {
   llm: "LLM",
+  build: "LLM",
   embedding: "embedding",
   rerank: "rerank",
 };
+
+export function isDegradedBuildProvider(
+  role: InferenceRole | string,
+  provider?: { kind?: string | null; base_url?: string | null } | null,
+): boolean {
+  if (role !== "build") return false;
+  if (!provider) return false;
+  if (provider.kind === "opencode_go") return true;
+  const url = (provider.base_url || "").trim().toLowerCase();
+  return url === "https://opencode.ai/inference/go" || url.startsWith("https://opencode.ai/inference/go/");
+}
 
 /** 某个角色的候选模型：按服务器报的 model_type 筛，不靠 uid 猜。 */
 export function modelsForRole(
@@ -365,7 +377,7 @@ export function mergeProviderExtra(
 
 export type InferenceMode = "local" | "remote";
 
-export type InferenceRoleName = "llm" | "embedding" | "rerank";
+export type InferenceRoleName = "llm" | "build" | "embedding" | "rerank";
 export type ProviderDefaults = Partial<Record<InferenceRoleName, string>>;
 
 /** Provider 已保存的模型清单（测试连接成功并拉取后写进 extra.models）。 */
@@ -380,7 +392,7 @@ export function providerDefaults(provider?: { extra?: Record<string, unknown> } 
   const raw = provider?.extra?.defaults;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
   const out: ProviderDefaults = {};
-  for (const role of ["llm", "embedding", "rerank"] as const) {
+  for (const role of ["llm", "build", "embedding", "rerank"] as const) {
     const value = (raw as Record<string, unknown>)[role];
     if (typeof value === "string" && value) out[role] = value;
   }
