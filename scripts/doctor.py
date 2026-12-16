@@ -521,6 +521,7 @@ LAUNCHER_FILES = [
     "scripts/production_runner.py",
     "scripts/launchd_ametrine.sh",
     "scripts/backup_ametrine.py",
+    "scripts/selfcheck_production.py",
 ]
 
 

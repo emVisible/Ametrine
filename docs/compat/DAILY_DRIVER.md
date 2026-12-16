@@ -10,7 +10,7 @@
 - [ ] `apps/backend/.venv/bin/python scripts/backup_ametrine.py backup`，再 `restore` 临时库验证通过。
 - [ ] 在构建页绑定一个真实仓库为项目（项目根在白名单内），确认文件树/内容/diff/git 面板可用。
 - [ ] 若要 HTTPS fetch/push：在构建页保存 GitHub PAT（加密），打开项目 git 能力和对应域名 allowlist。
-- [ ] 先跑一遍 `scripts/selfcheck_dsh.py`、`scripts/probe_build_sandbox.py`、`pnpm check`。
+- [ ] 先跑一遍 `scripts/selfcheck_dsh.py`、`scripts/probe_build_sandbox.py`、`scripts/selfcheck_production.py`、`pnpm check`。
 - [ ] 记下当前主力工具与回退步骤（见下文 Orca 回退规则）；Orca 保留安装、配置与历史数据。
 
 ## 一日试点记录（按实际填写）

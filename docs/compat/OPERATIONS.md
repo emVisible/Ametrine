@@ -37,6 +37,18 @@ bash scripts/launchd_ametrine.sh uninstall
   HTTP 200 + `"status":"degraded"`，不再因 Milvus 连接阻塞导致探针超时。
 - 想回到开发模式：先 `bash scripts/launchd_ametrine.sh uninstall`（或停掉 launchd 进程），再 `./dev.sh`。
 
+### 生产自检（不改现有库/项目）
+
+```bash
+apps/backend/.venv/bin/python scripts/selfcheck_production.py
+```
+
+在隔离临时库、临时 smoker 用户（id 99999）和假原生 OpenAI 兼容 provider 上启动
+`production_runner.py`，验证 `/health` 200、生产页面 200、登录/项目/模型绑定，并通过真实
+Build runtime 完成一次 turn（回复取自假 provider）。需要 PostgreSQL、锁定 dsh runtime、
+macOS Seatbelt 与已构建的 `apps/frontend/dist`；结束自动删临时库、临时目录与 smoker 的
+build/dsh home/本次 session overlay，不碰现有数据库和项目。
+
 ## 2. 部署体检（doctor）
 
 ```bash
