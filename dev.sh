@@ -15,6 +15,8 @@
 #  1) 不在启动链里等模型：后端立即就绪，不再因为 Xinference 没装/没起被 wait_for_models 卡住十几分钟。
 #     需要等模型时显式 AMETRINE_WAIT_MODELS=1；远端推理模式自动跳过模型等待。
 #  2) 跨平台：找得到 macOS 的 open/lsof/sh（不再依赖 Linux 的 fnm/ss/wslview/xdg-open/bash4）。
+#     启动会话时记录 dev.sh 指纹；git pull 后再次 ./dev.sh up 若发现脚本变了会自动重建会话，
+#     ./dev.sh status 也会提示旧脚本会话。改脚本后不用手动记得 down/up。
 #     前端优先用当前 PATH 上的 node/pnpm；仅当 AMETRINE_USE_FNM=1 时才 fnm env && fnm use。
 #  3) 依赖按需安装：node_modules/.venv 缺失或锁文件更新时才 pnpm install / uv sync，不再每次启动都装。
 #  4) 数据库按需/复用：本机已有 PostgreSQL/Redis/Milvus 就直接复用（不跟原生服务抢 5432/6379 端口）；
@@ -123,6 +125,18 @@ wait_tcp() {  # host port timeout_s
 }
 
 tmux_session_up() { tmux has-session -t "$SESSION" 2>/dev/null; }
+script_hash() {
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$SELF" 2>/dev/null
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$SELF" | awk '{print $1}'
+    else
+        echo unknown
+    fi
+}
+session_script_hash() {
+    tmux show-environment -t "$SESSION" AMETRINE_DEV_SCRIPT_HASH 2>/dev/null | sed -n 's/^AMETRINE_DEV_SCRIPT_HASH=//p'
+}
 require_tmux() { command -v tmux >/dev/null 2>&1 || die "需要安装 tmux（macOS: brew install tmux；Debian/Ubuntu: apt install tmux）"; }
 require_python() { command -v python3 >/dev/null 2>&1 || die "需要 python3（健康探针与端口检查用）"; }
 
@@ -390,16 +404,23 @@ cmd_up() {
     done
     require_tmux
     if tmux_session_up; then
-        say "tmux 会话 '$SESSION' 已在运行。"
-        cmd_status || true
-        if [ "$_attach" = "1" ]; then tmux attach -t "$SESSION"; fi
-        return 0
+        if [ "$(session_script_hash)" != "$(script_hash)" ]; then
+            warn "dev.sh 已更新，运行中的会话仍使用旧脚本；正在重启会话加载最新脚本…"
+            tmux kill-session -t "$SESSION"
+        else
+            say "tmux 会话 '$SESSION' 已在运行。"
+            cmd_status || true
+            if [ "$_attach" = "1" ]; then tmux attach -t "$SESSION"; fi
+            return 0
+        fi
     fi
     preflight
     preflight_ports
     mkdir -p "$LOG_DIR"
 
     tmux new-session -d -s "$SESSION" -n frontend
+    # 记录启动时的脚本指纹：git pull 后再次运行 ./dev.sh up 会检测到变化并自动重建会话。
+    tmux set-environment -t "$SESSION" AMETRINE_DEV_SCRIPT_HASH "$(script_hash)" >/dev/null 2>&1 || true
     tmux set-option -w -t "$SESSION:frontend" remain-on-exit on >/dev/null 2>&1 || true
     send_window_cmd frontend frontend "$FRONTEND_DIR"
     start_window backend backend "$BACKEND_DIR"
@@ -483,6 +504,10 @@ cmd_status() {
 $_wins
 EOF
         status_row ok "tmux" "会话 '$SESSION' 运行中（窗口：$(printf '%s' "$_wins" | cut -d: -f1 | tr '\n' ' ')）"
+        if [ "$(session_script_hash)" != "$(script_hash)" ]; then
+            warn "dev.sh 已更新：运行中的窗口仍使用旧脚本，执行 ./dev.sh up 或 ./dev.sh restart 加载最新脚本"
+            _rc=1
+        fi
         if [ -n "$_dead" ]; then
             warn "有窗口进程已退出：$_dead —— ./dev.sh logs <服务> 或 ./dev.sh restart <服务>"
             _rc=1
