@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
-from src.build import lock
+from src.build import lock, runtime_sandbox
 from src.build.controller import SessionCreateIn, build_session_create
 from src.build.dsh import EngineSupervisor, sanitized_env
 from src.build.gateway import GatewayGrant
@@ -160,3 +160,66 @@ def test_resume_pins_workspace_write_permission():
 
     asyncio.run(_Runtime().resume("s1"))
     assert calls == [("session/resume", {"sessionId": "s1", "permissionMode": "workspace-write"})]
+
+
+def _sandbox_policy(tmp_path):
+    workspace = tmp_path / "workspace"
+    dsh_home = tmp_path / "dsh-home"
+    build_home = tmp_path / "build-home"
+    tmp_dir = build_home / "tmp"
+    for path in (workspace, dsh_home, build_home, tmp_dir):
+        path.mkdir(parents=True, exist_ok=True)
+    return runtime_sandbox.SandboxPolicy(
+        user_id=1,
+        workspace=workspace,
+        dsh_home=dsh_home,
+        build_home=build_home,
+        tmp_dir=tmp_dir,
+        runtime_dir=lock.runtime_dir().resolve(),
+        bundle_dir=lock.bundle_dir().resolve(),
+        repo_root=lock.ROOT.resolve(),
+        gateway_url="http://127.0.0.1:3000/api/build/gateway/v1",
+        user_home=tmp_path / "host-home",
+        global_profiles=(lock.home() / "profiles").resolve(),
+        node_prefix=None,
+    )
+
+
+def test_seatbelt_profile_denies_home_repo_and_limits_network(tmp_path):
+    policy = _sandbox_policy(tmp_path)
+    profile = runtime_sandbox.seatbelt_profile(policy)
+    assert "(deny default)" in profile
+    assert f'(deny file-read* (subpath "{policy.user_home}"))' in profile
+    assert f'(deny file-read* (subpath "{policy.repo_root}"))' in profile
+    assert "(allow file-read* " in profile
+    assert f'(subpath "{policy.workspace}")' in profile
+    assert "(allow file-write* " in profile
+    write_line = next(line for line in profile.splitlines() if line.startswith("(allow file-write*"))
+    assert f'(subpath "{policy.workspace}")' in write_line
+    # Seatbelt 只接受 localhost/* 作为远端 host
+    assert '(allow network-outbound (remote ip "localhost:3000"))' in profile
+    assert "127.0.0.1:3000" not in profile
+
+
+def test_wrap_command_fails_closed_without_platform_sandbox(monkeypatch, tmp_path):
+    monkeypatch.setattr(runtime_sandbox, "platform_kind", lambda: "unavailable")
+    with pytest.raises(RuntimeError) as exc:
+        runtime_sandbox.wrap_command(["dsh"], _sandbox_policy(tmp_path))
+    assert "拒绝" in str(exc.value)
+
+
+def test_ensure_profiles_refuses_when_startup_probe_fails(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        runtime_sandbox,
+        "verify_startup",
+        lambda: (_ for _ in ()).throw(RuntimeError("probe failed")),
+    )
+    supervisor = EngineSupervisor()
+
+    async def run():
+        await supervisor.ensure_profiles()
+
+    with pytest.raises(RuntimeError, match="probe failed"):
+        asyncio.run(run())
+    assert supervisor._profiles_ready is False
+    assert "probe failed" in (supervisor._profile_error or "")

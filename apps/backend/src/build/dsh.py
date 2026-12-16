@@ -25,7 +25,7 @@ from src.inference import bindings
 from src.middleware.logger import config_logger
 from src.models import BuildSession, BuildWorkspace, User
 
-from . import live, lock
+from . import live, lock, runtime_sandbox
 from .gateway import GatewayGrant, issue_grant, revoke_grant
 from .preset_guard import guarded_preset_block
 from .service import BuildService, reason_of
@@ -120,6 +120,7 @@ class DshRuntime:
         workspace: Path,
         env: dict[str, str],
         grant: GatewayGrant,
+        policy: runtime_sandbox.SandboxPolicy,
         on_notification: Callable[[dict], Coroutine[Any, Any, None]],
         on_server_request: Callable[[dict], Coroutine[Any, Any, Any]],
         label: str,
@@ -129,6 +130,7 @@ class DshRuntime:
         self.workspace = workspace
         self.env = env
         self.grant = grant
+        self.policy = policy
         self.on_notification = on_notification
         self.on_server_request = on_server_request
         self.label = label
@@ -148,12 +150,18 @@ class DshRuntime:
         if not binary.exists():
             raise RuntimeError(f"dsh runtime 不存在：{binary}（先按 docs/compat/DSH_INTEGRATION.md 安装锁定版本）")
         self.workspace.mkdir(parents=True, exist_ok=True)
+        argv = runtime_sandbox.wrap_command(
+            [
+                str(binary),
+                "--profile",
+                self.profile,
+                "--patch",
+                str(self.overlay),
+            ],
+            self.policy,
+        )
         self.proc = await asyncio.create_subprocess_exec(
-            str(binary),
-            "--profile",
-            self.profile,
-            "--patch",
-            str(self.overlay),
+            *argv,
             cwd=str(self.workspace),
             env=self.env,
             stdin=asyncio.subprocess.PIPE,
@@ -409,6 +417,11 @@ class EngineSupervisor:
         async with self._profile_lock:
             if self._profiles_ready:
                 return
+            try:
+                runtime_sandbox.verify_startup()
+            except RuntimeError as exc:
+                self._profile_error = str(exc)
+                raise
             binary = lock.runtime_bin()
             if not binary.exists():
                 self._profile_error = f"缺少 dsh runtime：{binary}"
@@ -669,12 +682,14 @@ class EngineSupervisor:
         async def on_server_request(msg: dict) -> Any:
             return await self._handle_server_request(sid, msg)
 
+        policy = runtime_sandbox.SandboxPolicy.for_user(user.id, workspace_path, lock.home())
         runtime = DshRuntime(
             profile=profile,
             overlay=overlay,
             workspace=workspace_path,
             env=self._runtime_env(grant, control_info, control_token),
             grant=grant,
+            policy=policy,
             on_notification=on_notification,
             on_server_request=on_server_request,
             label=f"session-{sid[:8]}",
