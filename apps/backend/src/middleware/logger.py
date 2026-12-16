@@ -1,13 +1,77 @@
 import inspect
+import os
+import re
+import stat
 from datetime import datetime, timezone
 from functools import wraps
-from logging import DEBUG, FileHandler, Formatter, INFO, StreamHandler, basicConfig, getLogger
+from logging import (DEBUG, FileHandler, Filter, Formatter, INFO, StreamHandler,
+                     basicConfig, getLogger)
 
 from colorlog import ColoredFormatter
 from pydantic import BaseModel
 
 from .tags import LoggerTag
 from ..config import LOG_FILE, ENV_FILE, settings
+
+
+def _secure_file(path: str) -> None:
+    """密钥文件与日志只允许属主读写。
+
+    FileHandler 按 umask 创建文件（实测 644），而 ametrine.log 会记录启动配置与
+    异常上下文；.env 里则是数据库口令与主密钥。两者都不该对同机其他账号可读。
+    """
+    try:
+        if os.path.exists(path):
+            os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+    except OSError:
+        pass
+
+
+# 连接串里的口令 / 显式密钥赋值。日志里出现这两种是最常见的两类泄露：
+# 启动异常会带出 POSTGRE_ADDR，调试打印会带出 SECRET_KEY=...。
+_REDACT_PATTERNS = (
+    # 整段 userinfo 都遮掉：历史日志里出现过 `://****@postgres:preview@host`
+    # 这种「旧脱敏把星号插在 scheme 后、真口令仍在」的形状，只遮 `user:pass`
+    # 会漏掉它。greedy 的 `[^/\s]+` 会一直吃到最后一个 `@`。
+    (
+        re.compile(
+            r"(\b(?:postgres(?:ql)?(?:\+\w+)?|redis|rediss|mysql|mongodb(?:\+srv)?)://)"
+            r"[^/\s]+@"
+        ),
+        r"\1****@",
+    ),
+    (
+        re.compile(r"(?i)(\bSECRET_KEY\s*[=:]\s*)([^\s,;]+)"),
+        r"\1****",
+    ),
+    (
+        re.compile(r"(?i)(\b(?:password|passwd|api[_-]?key|access[_-]?token)\s*[=:]\s*)([^\s,;]+)"),
+        r"\1****",
+    ),
+)
+
+
+def redact_text(text: str) -> str:
+    for pattern, replacement in _REDACT_PATTERNS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+class _RedactFilter(Filter):
+    def filter(self, record) -> bool:  # noqa: A003 - logging API
+        try:
+            message = record.getMessage()
+        except Exception:  # noqa: BLE001
+            return True
+        redacted = redact_text(message)
+        if redacted != message:
+            record.msg = redacted
+            record.args = ()
+        return True
+
+
+_REDACT_FILTER = _RedactFilter()
+_secure_file(ENV_FILE)
 
 # ─── 日志格式 ───
 formatter = ColoredFormatter(
@@ -45,6 +109,9 @@ _file_handler.setFormatter(
     Formatter("%(asctime)s - %(levelname)-8s - %(message)s")
 )
 config_logger.addHandler(_file_handler)
+_secure_file(LOG_FILE)
+for handler in (*config_logger.handlers, *getLogger().handlers):
+    handler.addFilter(_REDACT_FILTER)
 
 
 # ─── 配置项 → 标签映射 ───

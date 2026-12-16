@@ -119,6 +119,32 @@ def test_runtime_env_keeps_required_values_and_uses_user_home(monkeypatch, tmp_p
     assert "GH_TOKEN" not in env
 
 
+def test_log_redaction_masks_db_password_and_secret_key():
+    from src.middleware.logger import redact_text
+
+    text = redact_text(
+        "postgresql+asyncpg://user:preview@localhost:5432/ametrine "
+        "SECRET_KEY=abcdef123 redis://:redispw@127.0.0.1:6379/0"
+    )
+    assert "preview" not in text
+    assert "abcdef123" not in text
+    assert "redispw" not in text
+    assert text.count("****") >= 3
+
+
+def test_env_and_log_are_owner_only():
+    import stat
+    from pathlib import Path
+
+    from src.config import ENV_FILE, LOG_FILE
+    from src.middleware.logger import _secure_file
+
+    _secure_file(ENV_FILE)
+    _secure_file(LOG_FILE)
+    for path in (ENV_FILE, LOG_FILE):
+        assert stat.S_IMODE(Path(path).stat().st_mode) == 0o600
+
+
 def test_resume_pins_workspace_write_permission():
     from src.build.dsh import DshRuntime
 
