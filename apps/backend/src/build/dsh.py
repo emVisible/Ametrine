@@ -640,7 +640,7 @@ class EngineSupervisor:
             service = BuildService(db)
             session = await service.get_session(user, sid)
             live.clear(sid)
-            run = await service.begin_run(session, prompt, attachments)
+            run = await service.begin_run(user, session, prompt, attachments)
             run_id = run.id
             workspace_row = await db.get(BuildWorkspace, session.workspace_id)
             if workspace_row is None:
@@ -701,7 +701,12 @@ class EngineSupervisor:
             return await self._handle_server_request(sid, msg)
 
         policy = runtime_sandbox.SandboxPolicy.for_user(
-            user.id, workspace_path, lock.user_dsh_home(user.id)
+            user.id,
+            workspace_path,
+            lock.user_dsh_home(user.id),
+            # 生产 overlay 落在 lock.runtimes_root()/session-<sid>/，在 deny home 之下；
+            # 只放行当前会话目录，否则真实 wrapper 下 dsh 打不开 --patch 直接 EPERM。
+            overlay_dir=overlay.parent,
         )
         runtime = DshRuntime(
             profile=profile,

@@ -16,7 +16,7 @@ from src.user.quota import enforce_user_quota
 
 from . import gateway, live
 from .dsh import EngineSupervisor, get_supervisor
-from .service import BuildService, enforce_active_run_limit
+from .service import BuildService
 
 route_build = APIRouter(prefix="/build", tags=[ControllerTag.build])
 
@@ -190,12 +190,12 @@ async def build_session_message(
     service: BuildService = Depends(get_build_service),
     supervisor: EngineSupervisor = Depends(get_supervisor),
 ):
-    # 先做所有权与存在性检查，再启动 runtime
+    # 先做所有权与存在性检查，再启动 runtime。
+    # 活跃 run 上限不在这里 count-then-act：占位在 BuildService.reserve_run() 的
+    # DB 事务内完成，否则并发跨会话请求会同时看到旧计数而超发。
     await service.get_session(user, session_id)
     validate_attachment_budget(body.attachments)
     await enforce_user_quota(service.relation_db, user)
-    if not is_admin(user):
-        enforce_active_run_limit(user, await service.count_active_runs(user.id))
     text = body.text.strip() or "请阅读附件"
     try:
         result = await supervisor.start_turn(user, session_id, text, body.attachments)

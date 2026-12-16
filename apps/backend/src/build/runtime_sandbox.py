@@ -9,12 +9,14 @@ dsh 自带的 workspace-write 只限制写（bash/filesystem 的写路径），�
 
 策略口径：
 - 允许读：运行时目录、node 前缀、bundle、全局 profiles、当前用户 workspace、
-  当前用户 DSH_HOME、当前用户 build HOME、系统目录；
+  当前用户 DSH_HOME、当前用户 build HOME、**当前会话 overlay 目录**
+  (`DSH_HOME/runtime/session-<sid>/`)、系统目录；
 - 拒绝读：用户主目录其余内容（`.ssh`、仓库 `.env`/日志、其他用户 workspace
-  与 DSH_HOME 都在里面）；
+  与 DSH_HOME 都在里面）、其他会话的 overlay 目录；
 - 允许写：当前 workspace、当前用户 DSH_HOME、当前用户 build HOME（含 TMPDIR）；
-- 网络：macOS 仅允许 loopback 上配置的网关端口；Linux bwrap 使用独立 netns
-  （无法连宿主 loopback，启动探针会因此 fail-closed，需要后续 relay 才能启用）。
+- 网络：macOS 仅允许 loopback 上配置的网关端口。**Linux/WSL2 本轮不支持**：
+  `bwrap --unshare-all` 的独立 netns 无法访问宿主 loopback 网关，且不引入未安装
+  的 relay 依赖，因此启动直接 fail-closed 并说明原因。
 
 启动时 `verify_startup()` 在真实 wrapper 内跑一遍探针；任何一项不过就拒绝启动
 Build，绝不退回无隔离执行。
@@ -50,6 +52,7 @@ class SandboxPolicy:
     gateway_url: str
     user_home: Path
     global_profiles: Path
+    overlay_dir: Path | None = None
     node_prefix: Path | None = None
 
     def __post_init__(self) -> None:
@@ -65,11 +68,20 @@ class SandboxPolicy:
             "global_profiles",
         ):
             object.__setattr__(self, name, Path(getattr(self, name)).resolve())
+        if self.overlay_dir is not None:
+            object.__setattr__(self, "overlay_dir", Path(self.overlay_dir).resolve())
         if self.node_prefix is not None:
             object.__setattr__(self, "node_prefix", Path(self.node_prefix).resolve())
 
     @classmethod
-    def for_user(cls, user_id: int, workspace: Path, dsh_home: Path) -> "SandboxPolicy":
+    def for_user(
+        cls,
+        user_id: int,
+        workspace: Path,
+        dsh_home: Path,
+        *,
+        overlay_dir: Path | None = None,
+    ) -> "SandboxPolicy":
         return cls(
             user_id=user_id,
             workspace=Path(workspace).expanduser().resolve(),
@@ -82,6 +94,7 @@ class SandboxPolicy:
             gateway_url=lock.gateway_base(),
             user_home=Path.home().resolve(),
             global_profiles=(lock.home() / "profiles").resolve(),
+            overlay_dir=Path(overlay_dir).expanduser().resolve() if overlay_dir else None,
             node_prefix=_node_prefix(),
         )
 
@@ -95,11 +108,21 @@ def _node_prefix() -> Path | None:
     return resolved.parent.parent
 
 
+_LINUX_UNSUPPORTED = (
+    "Linux/WSL2 暂不支持 Build：bwrap --unshare-all 会创建独立网络命名空间，"
+    "无法访问宿主 loopback 网关（模型网关与 stream 回调都在 127.0.0.1），"
+    "而本轮不引入未安装的 relay 依赖。为避免 Build runtime 在不可用或无网络边界的"
+    "状态下启动，已在启动阶段 fail-closed；请在 macOS 使用 Build，或等待后续 relay 支持。"
+)
+
+
 def platform_kind() -> str:
     if sys.platform == "darwin":
         return "seatbelt" if Path("/usr/bin/sandbox-exec").exists() else "unavailable"
     if sys.platform.startswith("linux"):
-        return "bwrap" if shutil.which("bwrap") else "unavailable"
+        # bwrap 在独立 netns 里连不到宿主回环网关；本轮明确不支持，而不是“看起来支持、
+        # 启动就失败”。保留独立取值让启动错误能说清原因。
+        return "linux-unsupported"
     return "unavailable"
 
 
@@ -131,6 +154,9 @@ def seatbelt_profile(policy: SandboxPolicy) -> str:
         policy.bundle_dir,
         policy.global_profiles,
     ]
+    if policy.overlay_dir is not None:
+        # 只放行当前会话的 overlay 目录；其他会话的 overlay 仍在 deny home 之下。
+        read_allow.append(policy.overlay_dir)
     if policy.node_prefix is not None:
         read_allow.append(policy.node_prefix)
 
@@ -168,49 +194,16 @@ def seatbelt_profile(policy: SandboxPolicy) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _bwrap_command(command: list[str], policy: SandboxPolicy) -> list[str]:
-    bwrap = shutil.which("bwrap")
-    if not bwrap:
-        raise RuntimeError("Linux 沙箱需要 bubblewrap（bwrap），当前系统未安装；拒绝启动 Build")
-    args = [
-        bwrap,
-        "--unshare-all",
-        "--die-with-parent",
-        "--new-session",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
-    ]
-    for system_dir in ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt"):
-        if Path(system_dir).exists():
-            args += ["--ro-bind", system_dir, system_dir]
-    for path in (
-        policy.runtime_dir,
-        policy.bundle_dir,
-        policy.global_profiles,
-    ):
-        if path.exists():
-            args += ["--ro-bind", str(path), str(path)]
-    if policy.node_prefix is not None and policy.node_prefix.exists():
-        args += ["--ro-bind", str(policy.node_prefix), str(policy.node_prefix)]
-    for path in (policy.workspace, policy.dsh_home, policy.build_home):
-        path.mkdir(parents=True, exist_ok=True)
-        args += ["--bind", str(path), str(path)]
-    args += ["--chdir", str(policy.workspace), "--", *command]
-    return args
-
-
 def wrap_command(command: list[str], policy: SandboxPolicy) -> list[str]:
     kind = platform_kind()
     if kind == "seatbelt":
         profile = seatbelt_profile(policy)
         return ["/usr/bin/sandbox-exec", "-p", profile, *command]
-    if kind == "bwrap":
-        return _bwrap_command(command, policy)
+    if kind == "linux-unsupported":
+        raise RuntimeError(_LINUX_UNSUPPORTED)
     raise RuntimeError(
-        "当前平台没有可用的外层沙箱（macOS 需要 /usr/bin/sandbox-exec，"
-        "Linux 需要 bwrap）；拒绝在无隔离情况下启动 Build"
+        "当前平台没有可用的外层沙箱（macOS 需要 /usr/bin/sandbox-exec）；"
+        "拒绝在无隔离情况下启动 Build"
     )
 
 
@@ -445,9 +438,11 @@ def _probe_gateway():
 def verify_startup() -> dict:
     """在真实沙箱里验证读/写/外网/网关，任何失败都拒绝启动 Build。"""
     kind = platform_kind()
+    if kind == "linux-unsupported":
+        raise RuntimeError(_LINUX_UNSUPPORTED)
     if kind == "unavailable":
         raise RuntimeError(
-            "没有可用的外层沙箱：macOS 需要 /usr/bin/sandbox-exec，Linux 需要 bwrap；"
+            "没有可用的外层沙箱：macOS 需要 /usr/bin/sandbox-exec；"
             "为避免 Build runtime 无隔离运行，拒绝启动"
         )
 

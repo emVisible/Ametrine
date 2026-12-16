@@ -32,6 +32,7 @@ from . import lock
 SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".dsh", ".plugin-manager"}
 
 DEFAULT_BUILD_MAX_ACTIVE_RUNS = 2
+DEFAULT_BUILD_MAX_SESSIONS = 10
 
 
 def max_active_runs() -> int:
@@ -45,6 +46,17 @@ def max_active_runs() -> int:
     return value if value > 0 else DEFAULT_BUILD_MAX_ACTIVE_RUNS
 
 
+def max_sessions() -> int:
+    raw = os.environ.get("AMETRINE_BUILD_MAX_SESSIONS")
+    if raw is None:
+        return DEFAULT_BUILD_MAX_SESSIONS
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_BUILD_MAX_SESSIONS
+    return value if value > 0 else DEFAULT_BUILD_MAX_SESSIONS
+
+
 def enforce_active_run_limit(user, active_runs: int) -> None:
     if is_admin(user):
         return
@@ -55,6 +67,20 @@ def enforce_active_run_limit(user, active_runs: int) -> None:
             detail=(
                 f"构建并发运行数已达上限（{active_runs} / {limit}），"
                 "请等待当前任务结束或取消后再试"
+            ),
+        )
+
+
+def enforce_session_limit(user, session_count: int) -> None:
+    if is_admin(user):
+        return
+    limit = max_sessions()
+    if session_count >= limit:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"构建会话数已达上限（{session_count} / {limit}），"
+                "请删除不再使用的会话后再新建"
             ),
         )
 
@@ -137,20 +163,28 @@ class BuildService:
             model = bindings.current("llm")
         except KeyError:
             model = ""
-        row = BuildSession(
-            workspace_id=workspace.id,
-            tenant_id=user.tenant_id,
-            user_id=user.id,
-            title=(title or ("插件工坊" if kind == "creator" else "构建会话"))[:200],
-            kind=kind,
-            preset="cordis" if kind == "creator" else "standard",
-            model=model,
-            status="idle",
-            meta={},
-        )
-        self.relation_db.add(row)
-        await self.relation_db.commit()
-        await self.relation_db.refresh(row)
+        # 会话数上限与创建在同一事务里：先锁用户行，再计数、再插入。仅在 HTTP 层数一次
+        # 会让并发新建同时看到 <limit 而超发。
+        try:
+            await self._lock_user(user.id)
+            enforce_session_limit(user, await self.count_sessions(user.id))
+            row = BuildSession(
+                workspace_id=workspace.id,
+                tenant_id=user.tenant_id,
+                user_id=user.id,
+                title=(title or ("插件工坊" if kind == "creator" else "构建会话"))[:200],
+                kind=kind,
+                preset="cordis" if kind == "creator" else "standard",
+                model=model,
+                status="idle",
+                meta={},
+            )
+            self.relation_db.add(row)
+            await self.relation_db.commit()
+            await self.relation_db.refresh(row)
+        except Exception:
+            await self.relation_db.rollback()
+            raise
         if kind == "creator":
             self._write_creator_guide(Path(workspace.path))
         await activity.record(
@@ -343,15 +377,32 @@ class BuildService:
         )
         return int(total or 0)
 
+    async def count_sessions(self, user_id: int) -> int:
+        total = await self.relation_db.scalar(
+            select(func.count())
+            .select_from(BuildSession)
+            .where(BuildSession.user_id == user_id)
+        )
+        return int(total or 0)
+
+    async def _lock_user(self, user_id: int) -> None:
+        """锁住用户行，让同一用户的 run/session 占位在 DB 事务内串行。
+
+        Postgres 的行锁在 commit/rollback 时释放；并发请求在这里排队，后面的请求
+        才会看到前面已提交的 running 行，而不是同时读到旧计数。
+        """
+        await self.relation_db.execute(
+            select(User).where(User.id == user_id).with_for_update()
+        )
+
     async def begin_run(
-        self, session: BuildSession, prompt: str, attachments: list | None = None
+        self,
+        user: User,
+        session: BuildSession,
+        prompt: str,
+        attachments: list | None = None,
     ) -> BuildRun:
-        run = BuildRun(session_id=session.id, status="running")
-        session.status = "running"
-        session.meta = {**(session.meta or {}), "last_prompt": prompt[:400]}
-        self.relation_db.add(run)
-        await self.relation_db.commit()
-        await self.relation_db.refresh(run)
+        run = await self.reserve_run(user, session, prompt)
         await self.append_event(
             session.id,
             None,
@@ -362,6 +413,29 @@ class BuildService:
             },
         )
         return run
+
+    async def reserve_run(
+        self, user: User, session: BuildSession, prompt: str
+    ) -> BuildRun:
+        """原子占位：锁用户行 -> 计数 -> 插入 running run。
+
+        原先是 HTTP 层先 count 再 start_turn，两个并发会话请求会同时看到
+        `active < limit` 从而一起启动。现在计数与插入包在同一个事务里，失败回滚，
+        不会再出现超发。
+        """
+        try:
+            await self._lock_user(user.id)
+            enforce_active_run_limit(user, await self.count_active_runs(user.id))
+            run = BuildRun(session_id=session.id, status="running")
+            session.status = "running"
+            session.meta = {**(session.meta or {}), "last_prompt": prompt[:400]}
+            self.relation_db.add(run)
+            await self.relation_db.commit()
+            await self.relation_db.refresh(run)
+            return run
+        except Exception:
+            await self.relation_db.rollback()
+            raise
 
     async def append_event(
         self,

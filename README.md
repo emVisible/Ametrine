@@ -181,6 +181,11 @@ apps/backend/.venv/bin/python scripts/selfcheck_dsh.py
 - Ametrine's dsh integration is an out-of-tree bundle at `apps/dsh-bundle`; the dsh installation is
   never edited. See `docs/compat/DSH_INTEGRATION.md` for the verified contract, known upstream
   limits and upgrade/rollback procedure.
+- **Platform**: Build runs inside an outer OS sandbox. macOS uses Seatbelt (`/usr/bin/sandbox-exec`).
+  **Linux/WSL2 is not supported for Build in this round** and fails closed at startup with an
+  explicit error: `bwrap --unshare-all` creates an isolated network namespace that cannot reach the
+  host loopback model gateway (`127.0.0.1`), and no relay dependency is installed. Use Build on
+  macOS until a Linux relay is designed and verified.
 
 ## Checks
 

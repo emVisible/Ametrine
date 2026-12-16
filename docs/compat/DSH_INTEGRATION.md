@@ -16,6 +16,8 @@ dsh 是上游依赖，**不是 vendor、不是 fork**：
   会话 runtime 使用每用户 `~/.ametrine/dsh/home/users/u{id}`（与个人日常 `~/.dsh` 隔离）：
   `sessions/`、`attachments/`、`storages/` 落在用户目录内；`profiles/<name>/` 为全局 profile
   的元数据副本 + `node_modules` 只读链接 + 本地 `cordis.yml`（dsh boot 必写）；旧会话目录启动时幂等迁移。
+  旧共享 DSH_HOME 下全局 `attachments/`、`storages/` **不迁移**（保留原位只读，不做破坏性移动）：
+  新会话只写每用户目录；旧带图会话 resume 若仍引用旧全局附件，引用可能失效。
 - 不修改安装目录里的 dsh 源码；Ametrine 的能力全部通过 **out-of-tree dsh bundle** 注入。
 - 升级只有一条路：换锁文件版本 → 安装新运行时到新目录 → 跑 `scripts/selfcheck_dsh.py` → 切换指针；
   失败就指回旧目录。禁止在旧运行时目录上原地打补丁。
@@ -168,9 +170,11 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
 12. Build 的 gateway token、runtime 进程表、审批 Future 与 token 级增量都在后端进程内存里。
     多 worker 部署时必须让同一 Build 会话粘到同一个 worker（或后续换成共享 token/队列）；
     当前默认的单 worker 本地部署不受影响。
-13. 外层沙箱：macOS 依赖 `/usr/bin/sandbox-exec`（废弃但仍可用）；Linux bwrap 使用
-    `--unshare-all` 独立 netns，无法直连宿主 loopback 网关，启动探针会失败并拒绝启动
-    Build（需要后续 relay 才能启用）。本轮不实现容器 fallback，探针失败即 fail-closed。
+13. 外层沙箱：macOS 依赖 `/usr/bin/sandbox-exec`（废弃但仍可用）；**Linux/WSL2 本轮不支持
+    Build**——`bwrap --unshare-all` 创建独立 netns，无法访问宿主 loopback 网关（模型网关与
+    stream 回调都在 `127.0.0.1`），且本轮不引入未安装的 relay 依赖。Linux 下
+    `wrap_command`/`verify_startup` 直接 fail-closed 并给出“Linux 暂不支持 Build”的原因，
+    `scripts/probe_build_sandbox.py` 同样明确失败；不会伪装可用。容器 fallback 不在本轮范围。
 14. 外层沙箱阻止 agent 直接读宿主敏感文件与外联，但不防内核漏洞；本机管理员仍具全权。
 15. 审批动作参数依赖 dsh 在 `approval/request` 携带 `callId` 且对应 `tool/call` 已落
     `build_event`；关联不到时前端禁用“允许一次”，服务端也拒绝批准。
@@ -190,11 +194,18 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
 > 本节每条声明都对应下面的测试/自检项；未实现或未验证的边界不写在这里。
 
 - **runtime 读/写/网络边界**（`apps/backend/src/build/runtime_sandbox.py`）：macOS 用
-  Seatbelt（deny default + 读白名单 + 写限 workspace/DSH_HOME/build HOME + 仅 loopback
-  网关端口），Linux 用 `bwrap --unshare-all`；`ensure_profiles` 启动前在真实 wrapper 内
-  跑 `verify_startup()` 探针，任一失败拒绝启动 Build（fail-closed）。
-  - 证据：`apps/backend/.venv/bin/python scripts/probe_build_sandbox.py`；
-    `pytest tests/test_build_security.py -k "seatbelt or wrap_command or startup_probe or other_user"`；
+  Seatbelt：默认 `(deny default)`，先 `(allow file-read*)` 再 `(deny file-read* home)` 与
+  `(deny file-read* repo)`，然后对 home 内显式白名单放行——当前用户 workspace、DSH_HOME、
+  build HOME、运行时目录、node 前缀、bundle、全局 profiles，以及**当前会话 overlay 目录**
+  `~/.ametrine/dsh/home/runtime/session-<sid>/`（其他会话 overlay 目录仍被 deny home 挡住）。
+  因此并非“系统路径全列白名单”：home 与仓库之外的系统路径默认可读。写入仅限
+  workspace/DSH_HOME/build HOME + `/dev/null`、`/dev/tty`；网络仅允许 loopback 上配置的
+  网关端口。Linux/WSL2 明确不支持（见 §7.13），启动即 fail-closed。
+  `ensure_profiles` 启动前在真实 wrapper 内跑 `verify_startup()` 探针，任一失败拒绝启动 Build。
+  - 证据：`apps/backend/.venv/bin/python scripts/probe_build_sandbox.py`（含生产 overlay
+    可读/其他会话 overlay 被拒）；`pytest tests/test_build_sandbox_integration.py`（真实 wrapper
+    下生产 overlay 启动 dsh 并完成假网关 turn）；`pytest tests/test_build_security.py -k
+    "seatbelt or wrap_command or startup_probe or other_user or linux_build"`；
     `scripts/selfcheck_dsh.py` §8。
 - **每用户 DSH_HOME 隔离**：会话 runtime 使用 `~/.ametrine/dsh/home/users/u{id}`；
   `profiles/<name>/` 是全局 profile 的元数据副本 + `node_modules` 只读链接 + 本地
@@ -237,17 +248,30 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
     `test_update_bundle_rejects_path_escape_400`、
     `test_rollback_rejects_tampered_snapshot_409`；前端 `pluginConfirm.test.ts`。
 - **并发与生命周期**：`start_turn` 锁内占位；同会话并发只启动一个 runtime，第二个收到
-  “正在运行”（API 409）；取消杀进程并撤销网关 grant；删除会话清理对应 dsh 会话日志、
-  保留工作区文件。
+  “正在运行”（API 409）；活跃 run 上限在 `BuildService.reserve_run()` 的 DB 事务内对用户行
+  `SELECT … FOR UPDATE` 后计数并插入，失败回滚，跨会话并发不会超发（普通用户默认 2 个 run）；
+  新建会话在同一事务内校验每用户会话数上限（默认 10，`AMETRINE_BUILD_MAX_SESSIONS`）；取消杀进程
+  并撤销网关 grant；删除会话清理对应 dsh 会话日志、保留工作区文件。
   - 证据：pytest `test_start_turn_reserves_session_and_cancel_cleans_up`、
+    `test_reserve_run_is_atomic_across_sessions_default_two`、
+    `test_reserve_run_admin_is_exempt_from_active_limit`、
+    `test_build_session_limit_default_and_admin_exemption`、
+    `test_create_session_enforces_limit_in_transaction`、
     `test_delete_session_removes_dsh_logs_but_keeps_workspace`；`selfcheck_dsh.py` 取消/resume 章节。
-- **配额与并发上限**：统一配额口径把聊天 `message` 与 Build 的 `assistant/message`
-  合并统计；Build 消息与网关双点校验配额，超额 429；每用户活跃 Build run 默认上限 2
-  （`AMETRINE_BUILD_MAX_ACTIVE_RUNS`）；管理员豁免。
-  - 证据：pytest `test_period_usage_sql_counts_build_assistant_events`、
+- **配额与并发上限**：统一配额口径把聊天 `message` 与 Build 的网关 `inference_usage` 合并统计；
+  Build 只从 `inference_usage`（`role='llm'` 且 `conversation_id` 关联 `build_session`）取数，
+  不再统计 `build_event.assistant/message`，直连 token 请求与 dsh turn 走同一条记账路径，
+  provider 未回报 usage 时按字符估算补齐；Build 消息与网关双点校验配额，超额 429；网关每用户
+  并发（默认 2，`AMETRINE_BUILD_GATEWAY_MAX_CONCURRENCY`）与速率（默认 120/分钟，
+  `AMETRINE_BUILD_GATEWAY_RATE_PER_MIN`）超额 429；管理员豁免。
+  - 证据：pytest `test_period_usage_sql_counts_build_inference_usage_only`、
     `test_enforce_user_quota_429_and_admin_exempt`、
+    `test_gateway_direct_requests_grow_quota_and_finally_429`、
+    `test_gateway_estimates_usage_when_provider_returns_none`、
+    `test_gateway_concurrency_gate_limits_third_route_and_admin_is_exempt`、
+    `test_gateway_rate_gate_rejects_burst`、
     `test_build_concurrency_limit_and_admin_exemption`、
-    `test_build_message_route_quota_and_concurrency_gates`、
+    `test_build_message_route_quota_gate`、
     `test_gateway_quota_exhausted_returns_429`。
 - **状态/上下文/密钥收口**：非管理员 `/build/status` 不含 `active_runtimes` 等内部字段；
   停用账号 `/build/context` 403；`.env`/`ametrine.log` 0600 且日志脱敏；dsh 子进程不继承

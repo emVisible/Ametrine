@@ -11,6 +11,7 @@ dsh 只看到 `http://127.0.0.1:<port>/api/build/gateway/v1` 与一个短期 tok
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import threading
 import time
@@ -28,6 +29,7 @@ from src.inference import usage as inference_usage
 from src.inference.backends import base as provider_base
 from src.middleware.logger import config_logger
 from src.models import User
+from src.user.auth.service import is_admin
 from src.user.quota import enforce_user_quota
 
 route_gateway = APIRouter(prefix="/build/gateway/v1")
@@ -85,6 +87,144 @@ def _openai_error(status: int, message: str, *, kind: str = "invalid_request_err
         status_code=status,
         content={"error": {"message": message, "type": kind, "code": None}},
     )
+
+
+DEFAULT_GATEWAY_MAX_CONCURRENCY = 2
+DEFAULT_GATEWAY_RATE_PER_MIN = 120
+
+
+def _env_positive_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def gateway_limits() -> tuple[int, int]:
+    return (
+        _env_positive_int(
+            "AMETRINE_BUILD_GATEWAY_MAX_CONCURRENCY", DEFAULT_GATEWAY_MAX_CONCURRENCY
+        ),
+        _env_positive_int(
+            "AMETRINE_BUILD_GATEWAY_RATE_PER_MIN", DEFAULT_GATEWAY_RATE_PER_MIN
+        ),
+    )
+
+
+class _UserGate:
+    """每用户 in-flight 与请求速率闸门（单后端进程内存）。
+
+    配额管的是「已经用了多少」，这里管的是「同时/短时间能打多少」。两者都要有：
+    拿到 runtime token 的 agent 可以并发 curl，配额在请求前查不到还没落账的用量。
+    管理员豁免与配额一致：管理员要能在别人被限时继续诊断。
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._inflight: dict[int, int] = {}
+        self._tokens: dict[int, float] = {}
+        self._updated: dict[int, float] = {}
+
+    def try_acquire(
+        self, user_id: int, *, max_concurrency: int, rate_per_min: int
+    ) -> str | None:
+        now = time.monotonic()
+        with self._lock:
+            inflight = self._inflight.get(user_id, 0)
+            if inflight >= max_concurrency:
+                return "concurrency"
+            capacity = float(rate_per_min)
+            tokens = self._tokens.get(user_id, capacity)
+            last = self._updated.get(user_id, now)
+            tokens = min(capacity, tokens + (now - last) * (capacity / 60.0))
+            if tokens < 1.0:
+                self._tokens[user_id] = tokens
+                self._updated[user_id] = now
+                return "rate"
+            self._tokens[user_id] = tokens - 1.0
+            self._updated[user_id] = now
+            self._inflight[user_id] = inflight + 1
+            return None
+
+    def release(self, user_id: int) -> None:
+        with self._lock:
+            remaining = self._inflight.get(user_id, 0) - 1
+            if remaining > 0:
+                self._inflight[user_id] = remaining
+            else:
+                self._inflight.pop(user_id, None)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._inflight.clear()
+            self._tokens.clear()
+            self._updated.clear()
+
+
+_GATE = _UserGate()
+
+
+def gateway_gate_acquire(user) -> JSONResponse | None:
+    if is_admin(user):
+        return None
+    max_concurrency, rate_per_min = gateway_limits()
+    reason = _GATE.try_acquire(
+        int(user.id), max_concurrency=max_concurrency, rate_per_min=rate_per_min
+    )
+    if reason is None:
+        return None
+    if reason == "concurrency":
+        return _openai_error(
+            429,
+            f"构建网关并发数已达上限（{max_concurrency}），请等待当前请求结束",
+            kind="rate_limit_error",
+        )
+    return _openai_error(
+        429,
+        f"构建网关请求速率已达上限（{rate_per_min} 次/分钟），请稍后再试",
+        kind="rate_limit_error",
+    )
+
+
+def gateway_gate_release(user) -> None:
+    if is_admin(user):
+        return
+    _GATE.release(int(user.id))
+
+
+def _has_usage(raw_usage: Any) -> bool:
+    canonical, _source = inference_usage.normalize_usage(raw_usage)
+    return canonical is not None
+
+
+def _estimate_usage(payload: dict, completion_text: str = "") -> dict:
+    """provider 没回 usage 时的兜底计量。
+
+    没有它，直连 token 请求可以挑一个不返回 usage 的 provider 永远不增长配额；
+    估算口径与聊天配额一致（约 4 字符/token），宁可略高也不留零成本通道。
+    """
+    try:
+        prompt_text = json.dumps(payload.get("messages") or [], ensure_ascii=False)
+    except Exception:  # noqa: BLE001
+        prompt_text = ""
+    return {
+        "input_tokens": max(1, len(prompt_text) // 4),
+        "output_tokens": max(1, len(completion_text) // 4) if completion_text else 0,
+    }
+
+
+def _completion_text(data: Any) -> str:
+    if not isinstance(data, dict):
+        return ""
+    choices = data.get("choices") or []
+    if not choices or not isinstance(choices[0], dict):
+        return ""
+    message = choices[0].get("message") or {}
+    return _text_of(message.get("content")) if isinstance(message, dict) else ""
 
 
 async def _upstream_headers(spec: bindings.BindingSpec, grant: GatewayGrant) -> tuple[str, dict[str, str]]:
@@ -280,16 +420,28 @@ def _client(url: str) -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=timeout, trust_env=False)
 
 
-def _usage_record(
+async def _usage_record(
     spec: bindings.BindingSpec,
     raw_usage: Any,
     t0: float,
     *,
+    payload: dict | None = None,
+    completion_text: str = "",
     status: str = "ok",
     error_class: str | None = None,
     http_status: int | None = None,
 ) -> None:
-    inference_usage.record(
+    """同步写一条 `inference_usage`，让下一次请求的配额检查立刻看到它。
+
+    走 `inference_usage.prepare` 而不是 `record()` 的异步队列：队列要等 flusher
+    才落库，直连 token 的并发请求会在这段窗口里全部通过配额。写入失败只记日志，
+    不能打断推理本身。
+    """
+    estimated = False
+    if not _has_usage(raw_usage) and payload is not None:
+        raw_usage = _estimate_usage(payload, completion_text)
+        estimated = True
+    rec = inference_usage.prepare(
         role="llm",
         model=spec.model,
         provider_kind=spec.provider_kind,
@@ -299,7 +451,13 @@ def _usage_record(
         status=status,
         error_class=error_class,
         http_status=http_status,
+        estimated=estimated,
     )
+    try:
+        async with async_session() as db:
+            await inference_usage.write_records(db, [rec])
+    except Exception as exc:  # noqa: BLE001
+        config_logger.warning("build gateway usage write failed: %s", exc)
 
 
 @route_gateway.get("/models")
@@ -324,156 +482,192 @@ async def chat_completions(request: Request):
     grant = grant_for(_bearer(request))
     if grant is None:
         return _openai_error(401, "Build gateway token 无效", kind="authentication_error")
-    _user, quota_error = await _authorize_user(grant.user_id)
+    user, quota_error = await _authorize_user(grant.user_id)
     if quota_error is not None:
         return quota_error
 
+    gate_error = gateway_gate_acquire(user)
+    if gate_error is not None:
+        return gate_error
+    handed_to_stream = False
     try:
-        body = await request.json()
-    except Exception:
-        return _openai_error(400, "请求体不是合法 JSON")
-    if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
-        return _openai_error(400, "chat/completions 需要 messages 数组")
-
-    spec = bindings.current_spec("llm")
-    if spec is None:
-        return _openai_error(
-            503,
-            "远端模式下角色 llm 尚未绑定模型；到管理台「模型推理」绑定后再试。",
-            kind="service_unavailable",
-        )
-    if not spec.provider_enabled:
-        return _openai_error(
-            503,
-            f"Provider「{spec.provider_name}」已停用，构建无法调用模型。",
-            kind="service_unavailable",
-        )
-
-    try:
-        base, headers = await _upstream_headers(spec, grant)
-    except provider_base.ProviderError as exc:
-        return _openai_error(503, str(exc), kind="service_unavailable")
-    except crypto.CryptoUnavailable as exc:
-        return _openai_error(503, str(exc), kind="service_unavailable")
-
-    url = f"{base}/chat/completions"
-    payload = _upstream_payload(body, spec)
-    stream = bool(payload.get("stream"))
-    t0 = time.monotonic()
-
-    if not stream:
         try:
-            async with _client(url) as client:
-                response = await client.post(url, headers=headers, json=payload)
-        except Exception as exc:  # noqa: BLE001
-            with inference_usage.scope(
-                user_id=grant.user_id, conversation_id=grant.session_id
-            ):
-                _usage_record(spec, None, t0, status="error", error_class=type(exc).__name__)
-            return _openai_error(503, f"连不上 Provider「{spec.provider_name}」", kind="service_unavailable")
-        try:
-            data = response.json()
+            body = await request.json()
         except Exception:
-            data = None
-        with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
-            _usage_record(
-                spec,
-                (data or {}).get("usage") if isinstance(data, dict) else None,
-                t0,
-                status="ok" if response.status_code < 400 else "error",
-                error_class=None if response.status_code < 400 else f"http_{response.status_code}",
-                http_status=response.status_code,
+            return _openai_error(400, "请求体不是合法 JSON")
+        if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
+            return _openai_error(400, "chat/completions 需要 messages 数组")
+
+        spec = bindings.current_spec("llm")
+        if spec is None:
+            return _openai_error(
+                503,
+                "远端模式下角色 llm 尚未绑定模型；到管理台「模型推理」绑定后再试。",
+                kind="service_unavailable",
             )
+        if not spec.provider_enabled:
+            return _openai_error(
+                503,
+                f"Provider「{spec.provider_name}」已停用，构建无法调用模型。",
+                kind="service_unavailable",
+            )
+
+        try:
+            base, headers = await _upstream_headers(spec, grant)
+        except provider_base.ProviderError as exc:
+            return _openai_error(503, str(exc), kind="service_unavailable")
+        except crypto.CryptoUnavailable as exc:
+            return _openai_error(503, str(exc), kind="service_unavailable")
+
+        url = f"{base}/chat/completions"
+        payload = _upstream_payload(body, spec)
+        stream = bool(payload.get("stream"))
+        t0 = time.monotonic()
+
+        if not stream:
+            try:
+                async with _client(url) as client:
+                    response = await client.post(url, headers=headers, json=payload)
+            except Exception as exc:  # noqa: BLE001
+                with inference_usage.scope(
+                    user_id=grant.user_id, conversation_id=grant.session_id
+                ):
+                    await _usage_record(
+                        spec,
+                        None,
+                        t0,
+                        payload=payload,
+                        status="error",
+                        error_class=type(exc).__name__,
+                    )
+                return _openai_error(503, f"连不上 Provider「{spec.provider_name}」", kind="service_unavailable")
+            try:
+                data = response.json()
+            except Exception:
+                data = None
+            with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
+                await _usage_record(
+                    spec,
+                    (data or {}).get("usage") if isinstance(data, dict) else None,
+                    t0,
+                    payload=payload,
+                    completion_text=_completion_text(data),
+                    status="ok" if response.status_code < 400 else "error",
+                    error_class=None if response.status_code < 400 else f"http_{response.status_code}",
+                    http_status=response.status_code,
+                )
+            if response.status_code >= 400:
+                message = _provider_error_message(spec, response.status_code, response.text)
+                return _openai_error(
+                    response.status_code if response.status_code in (400, 401, 403, 404, 409, 422, 429) else 502,
+                    message,
+                    kind="provider_error",
+                )
+            if data is None:
+                return _openai_error(502, "Provider 返回了非 JSON 响应", kind="provider_error")
+            return JSONResponse(status_code=200, content=data)
+
+        # 流式：先建立上游连接，拿到状态码后再决定是否进入 SSE。
+        client = _client(url)
+        try:
+            upstream_request = client.build_request("POST", url, headers=headers, json=payload)
+            response = await client.send(upstream_request, stream=True)
+        except Exception as exc:  # noqa: BLE001
+            await client.aclose()
+            with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
+                await _usage_record(
+                    spec,
+                    None,
+                    t0,
+                    payload=payload,
+                    status="error",
+                    error_class=type(exc).__name__,
+                )
+            return _openai_error(503, f"连不上 Provider「{spec.provider_name}」", kind="service_unavailable")
+
         if response.status_code >= 400:
-            message = _provider_error_message(spec, response.status_code, response.text)
+            try:
+                text = (await response.aread()).decode("utf-8", "replace")
+            finally:
+                await response.aclose()
+                await client.aclose()
+            if response.status_code == 400:
+                config_logger.warning("build gateway upstream 400 shape: %s", _shape(payload.get("messages") or []))
+            with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
+                await _usage_record(
+                    spec,
+                    None,
+                    t0,
+                    payload=payload,
+                    status="error",
+                    error_class=f"http_{response.status_code}",
+                    http_status=response.status_code,
+                )
             return _openai_error(
                 response.status_code if response.status_code in (400, 401, 403, 404, 409, 422, 429) else 502,
-                message,
+                _provider_error_message(spec, response.status_code, text),
                 kind="provider_error",
             )
-        if data is None:
-            return _openai_error(502, "Provider 返回了非 JSON 响应", kind="provider_error")
-        return JSONResponse(status_code=200, content=data)
 
-    # 流式：先建立上游连接，拿到状态码后再决定是否进入 SSE。
-    client = _client(url)
-    try:
-        upstream_request = client.build_request("POST", url, headers=headers, json=payload)
-        response = await client.send(upstream_request, stream=True)
-    except Exception as exc:  # noqa: BLE001
-        await client.aclose()
-        with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
-            _usage_record(spec, None, t0, status="error", error_class=type(exc).__name__)
-        return _openai_error(503, f"连不上 Provider「{spec.provider_name}」", kind="service_unavailable")
-
-    if response.status_code >= 400:
-        try:
-            text = (await response.aread()).decode("utf-8", "replace")
-        finally:
-            await response.aclose()
-            await client.aclose()
-        if response.status_code == 400:
-            config_logger.warning("build gateway upstream 400 shape: %s", _shape(payload.get("messages") or []))
-        with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
-            _usage_record(
-                spec,
-                None,
-                t0,
-                status="error",
-                error_class=f"http_{response.status_code}",
-                http_status=response.status_code,
-            )
-        return _openai_error(
-            response.status_code if response.status_code in (400, 401, 403, 404, 409, 422, 429) else 502,
-            _provider_error_message(spec, response.status_code, text),
-            kind="provider_error",
-        )
-
-    async def passthrough():
-        raw_usage: Any = None
-        failed = False
-        try:
-            with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
-                try:
-                    async for line in response.aiter_lines():
-                        if line.startswith("data: "):
-                            chunk = line[6:].strip()
-                            if chunk and chunk != "[DONE]":
-                                try:
-                                    parsed = json.loads(chunk)
-                                    if isinstance(parsed, dict) and parsed.get("usage"):
-                                        raw_usage = parsed["usage"]
-                                except Exception:  # noqa: BLE001
-                                    pass
-                        yield (line + "\n").encode("utf-8")
-                except Exception as exc:  # noqa: BLE001
-                    failed = True
-                    config_logger.warning("build gateway stream interrupted: %s", exc)
-                    yield (
-                        "data: "
-                        + json.dumps(
-                            {"error": {"message": "构建模型流中断", "type": "provider_error"}},
-                            ensure_ascii=False,
+        async def passthrough():
+            raw_usage: Any = None
+            stream_text: list[str] = []
+            failed = False
+            try:
+                with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
+                    try:
+                        async for line in response.aiter_lines():
+                            if line.startswith("data: "):
+                                chunk = line[6:].strip()
+                                if chunk and chunk != "[DONE]":
+                                    try:
+                                        parsed = json.loads(chunk)
+                                        if isinstance(parsed, dict):
+                                            if parsed.get("usage"):
+                                                raw_usage = parsed["usage"]
+                                            for choice in parsed.get("choices") or []:
+                                                delta = (choice or {}).get("delta") or {}
+                                                piece = delta.get("content")
+                                                if isinstance(piece, str):
+                                                    stream_text.append(piece)
+                                    except Exception:  # noqa: BLE001
+                                        pass
+                            yield (line + "\n").encode("utf-8")
+                    except Exception as exc:  # noqa: BLE001
+                        failed = True
+                        config_logger.warning("build gateway stream interrupted: %s", exc)
+                        yield (
+                            "data: "
+                            + json.dumps(
+                                {"error": {"message": "构建模型流中断", "type": "provider_error"}},
+                                ensure_ascii=False,
+                            )
+                            + "\n\n"
+                        ).encode("utf-8")
+                    finally:
+                        await _usage_record(
+                            spec,
+                            raw_usage,
+                            t0,
+                            payload=payload,
+                            completion_text="".join(stream_text),
+                            status="error" if failed else "ok",
+                            error_class="stream_interrupted" if failed else None,
                         )
-                        + "\n\n"
-                    ).encode("utf-8")
-                finally:
-                    _usage_record(
-                        spec,
-                        raw_usage,
-                        t0,
-                        status="error" if failed else "ok",
-                        error_class="stream_interrupted" if failed else None,
-                    )
-        finally:
-            await response.aclose()
-            await client.aclose()
+            finally:
+                await response.aclose()
+                await client.aclose()
+                gateway_gate_release(user)
 
-    return StreamingResponse(
-        passthrough(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+        handed_to_stream = True
+        return StreamingResponse(
+            passthrough(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+    finally:
+        if not handed_to_stream:
+            gateway_gate_release(user)
 
 
 def _shape(messages: list) -> list:

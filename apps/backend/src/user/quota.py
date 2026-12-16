@@ -55,21 +55,27 @@ _CONTENT_SUM = """
 _USAGE_SQL = text(
     f"""
     WITH usage_rows AS (
-        SELECT m.content AS content
+        SELECT m.content AS content,
+               0::bigint AS exact_tokens
         FROM message m
         JOIN conversation c ON c.id = m.conversation_id
         WHERE c.user_id = :user_id
           AND m.role = 'assistant'
           AND m.created_at >= date_trunc(:part, now())
         UNION ALL
-        SELECT COALESCE(b.payload #>> '{{data,text}}', '') AS content
-        FROM build_event b
-        JOIN build_session s ON s.id = b.session_id
+        -- Build 用量只有这一个来源：网关每次模型调用都写 inference_usage（直连 token
+        -- 与 dsh turn 同一条路径）。事件投影不参与配额计算，避免同一事实被两处
+        -- 计数；provider 未回报 usage 时网关按字符估算补齐。
+        SELECT '' AS content,
+               (COALESCE(i.input_tokens, 0) + COALESCE(i.output_tokens, 0))::bigint AS exact_tokens
+        FROM inference_usage i
+        JOIN build_session s ON CAST(s.id AS text) = i.conversation_id
         WHERE s.user_id = :user_id
-          AND b.type = 'assistant/message'
-          AND b.created_at >= date_trunc(:part, now())
+          AND i.user_id = :user_id
+          AND i.role = 'llm'
+          AND i.created_at >= date_trunc(:part, now())
     )
-    SELECT {_CONTENT_SUM}
+    SELECT {_CONTENT_SUM} + COALESCE(SUM(exact_tokens), 0)::bigint
     FROM usage_rows
     """
 )
@@ -78,19 +84,22 @@ _USAGE_SQL = text(
 _USAGE_ALL_SQL = text(
     f"""
     WITH usage_rows AS (
-        SELECT m.content AS content
+        SELECT m.content AS content,
+               0::bigint AS exact_tokens
         FROM message m
         JOIN conversation c ON c.id = m.conversation_id
         WHERE c.user_id = :user_id
           AND m.role = 'assistant'
         UNION ALL
-        SELECT COALESCE(b.payload #>> '{{data,text}}', '') AS content
-        FROM build_event b
-        JOIN build_session s ON s.id = b.session_id
+        SELECT '' AS content,
+               (COALESCE(i.input_tokens, 0) + COALESCE(i.output_tokens, 0))::bigint AS exact_tokens
+        FROM inference_usage i
+        JOIN build_session s ON CAST(s.id AS text) = i.conversation_id
         WHERE s.user_id = :user_id
-          AND b.type = 'assistant/message'
+          AND i.user_id = :user_id
+          AND i.role = 'llm'
     )
-    SELECT {_CONTENT_SUM}
+    SELECT {_CONTENT_SUM} + COALESCE(SUM(exact_tokens), 0)::bigint
     FROM usage_rows
     """
 )
@@ -120,17 +129,22 @@ async def period_usage(db: AsyncSession, user_id: int, part: str) -> int:
 _USAGE_BY_USER_SQL = text(
     """
     WITH usage_rows AS (
-        SELECT c.user_id AS user_id, m.content AS content, m.created_at AS created_at
+        SELECT c.user_id AS user_id,
+               m.content AS content,
+               0::bigint AS exact_tokens,
+               m.created_at AS created_at
         FROM message m
         JOIN conversation c ON c.id = m.conversation_id
         WHERE m.role = 'assistant'
         UNION ALL
         SELECT s.user_id AS user_id,
-               COALESCE(b.payload #>> '{data,text}', '') AS content,
-               b.created_at AS created_at
-        FROM build_event b
-        JOIN build_session s ON s.id = b.session_id
-        WHERE b.type = 'assistant/message'
+               '' AS content,
+               (COALESCE(i.input_tokens, 0) + COALESCE(i.output_tokens, 0))::bigint AS exact_tokens,
+               i.created_at AS created_at
+        FROM inference_usage i
+        JOIN build_session s ON CAST(s.id AS text) = i.conversation_id
+        WHERE i.role = 'llm'
+          AND i.user_id = s.user_id
     )
     SELECT user_id, COALESCE(SUM(
         ceil(
@@ -139,7 +153,8 @@ _USAGE_BY_USER_SQL = text(
         ) +
         ceil(
             length(regexp_replace(content, :cjk, '', 'g')) / 4.0
-        )
+        ) +
+        exact_tokens
     ), 0)::bigint AS used
     FROM usage_rows
     WHERE (CASE WHEN :part = 'all' THEN TRUE

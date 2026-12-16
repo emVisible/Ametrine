@@ -1,4 +1,5 @@
 import inspect
+import logging
 import os
 import re
 import stat
@@ -45,7 +46,13 @@ _REDACT_PATTERNS = (
         r"\1****",
     ),
     (
-        re.compile(r"(?i)(\b(?:password|passwd|api[_-]?key|access[_-]?token)\s*[=:]\s*)([^\s,;]+)"),
+        # 带前缀的变量名也必须命中：`DB_PASSWORD`、`XINFERENCE_ADMIN_PASSWORD`、
+        # `PROVIDER_KEY_ENCRYPTION_KEY`。原先只匹配裸 `password=`，`\b` 在 `_` 前不成立，
+        # 于是这些最常见的真实变量名一条都遮不住。
+        re.compile(
+            r"(?i)(\b[A-Za-z0-9_]*(?:password|passwd|api[_-]?key|access[_-]?token"
+            r"|secret|token|encryption_key)\s*[=:]\s*)([^\s,;]+)"
+        ),
         r"\1****",
     ),
 )
@@ -72,6 +79,35 @@ class _RedactFilter(Filter):
 
 _REDACT_FILTER = _RedactFilter()
 _secure_file(ENV_FILE)
+
+
+def _redacting_record_factory(*args, **kwargs):
+    """在 LogRecord 创建时就脱敏，而不是只给“import 时已存在”的 handler 挂 filter。
+
+    之后由框架（uvicorn / basicConfig / 测试）追加的 handler 会自动继承脱敏结果，
+    不再依赖某一刻的 handler 列表快照。
+    """
+    record = _ORIGINAL_RECORD_FACTORY(*args, **kwargs)
+    try:
+        message = record.getMessage()
+    except Exception:  # noqa: BLE001
+        return record
+    redacted = redact_text(message)
+    if redacted != message:
+        record.msg = redacted
+        record.args = ()
+    return record
+
+
+_ORIGINAL_RECORD_FACTORY = logging.getLogRecordFactory()
+logging.setLogRecordFactory(_redacting_record_factory)
+
+
+def _install_redaction_filters() -> None:
+    """给当前所有 handler 再挂一层 filter（双保险）。"""
+    for handler in (*config_logger.handlers, *getLogger().handlers):
+        if _REDACT_FILTER not in handler.filters:
+            handler.addFilter(_REDACT_FILTER)
 
 # ─── 日志格式 ───
 formatter = ColoredFormatter(
@@ -110,8 +146,7 @@ _file_handler.setFormatter(
 )
 config_logger.addHandler(_file_handler)
 _secure_file(LOG_FILE)
-for handler in (*config_logger.handlers, *getLogger().handlers):
-    handler.addFilter(_REDACT_FILTER)
+_install_redaction_filters()
 
 
 # ─── 配置项 → 标签映射 ───
@@ -301,6 +336,7 @@ def _mask_url_credentials(value: str) -> str:
 # ─── 启动配置打印 ───
 def log_config():
     """从 Settings 实例自动读取所有配置并分组打印"""
+    _install_redaction_filters()
     # 绝对路径：这一行原来打的是 `abspath("./")/.env`，于是「日志里说它读了哪个 .env」
     # 会随启动目录变化，排查时反而误导（本机曾因此在前端目录里看到一份 .env 字样）。
     env_path = ENV_FILE

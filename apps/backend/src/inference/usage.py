@@ -149,7 +149,7 @@ def _clean_raw(raw: Any) -> Optional[dict]:
     return out or None
 
 
-def record(
+def prepare(
     *,
     role: str,
     model: str,
@@ -161,12 +161,17 @@ def record(
     error_class: Optional[str] = None,
     request_id: Optional[str] = None,
     http_status: Optional[int] = None,
-) -> None:
-    """入队一条用量。调用方不阻塞、不抛异常（记账失败不能打断推理本身）。"""
-    if _SUPPRESS.get():
-        return
+    estimated: bool = False,
+) -> dict:
+    """把一次调用归一成可直接落库的 `InferenceUsage` 行（不入队）。
+
+    网关需要在返回前同步写一行，下一次请求的配额检查才能立刻看到它；
+    `record()` 的异步队列适合普通推理，但不适合做「直连 token 请求累积后 429」的闸门。
+    """
     ctx = _CTX.get() or {}
     canonical, source = normalize_usage(raw_usage)
+    if estimated and canonical is not None:
+        source = "estimated"
     rec = {
         "request_id": request_id or new_request_id(),
         "user_id": ctx.get("user_id"),
@@ -188,6 +193,39 @@ def record(
     }
     if http_status is not None and rec["raw_usage"] is None:
         rec["raw_usage"] = {"http_status": int(http_status)}
+    return rec
+
+
+def record(
+    *,
+    role: str,
+    model: str,
+    provider_kind: str = "",
+    provider_id: Optional[int] = None,
+    raw_usage: Any = None,
+    latency_ms: Optional[int] = None,
+    status: str = "ok",
+    error_class: Optional[str] = None,
+    request_id: Optional[str] = None,
+    http_status: Optional[int] = None,
+    estimated: bool = False,
+) -> None:
+    """入队一条用量。调用方不阻塞、不抛异常（记账失败不能打断推理本身）。"""
+    if _SUPPRESS.get():
+        return
+    rec = prepare(
+        role=role,
+        model=model,
+        provider_kind=provider_kind,
+        provider_id=provider_id,
+        raw_usage=raw_usage,
+        latency_ms=latency_ms,
+        status=status,
+        error_class=error_class,
+        request_id=request_id,
+        http_status=http_status,
+        estimated=estimated,
+    )
     try:
         _QUEUE.put_nowait(rec)
     except queue.Full:

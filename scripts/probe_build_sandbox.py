@@ -68,6 +68,9 @@ class ProbeGateway:
 def main() -> int:
     kind = runtime_sandbox.platform_kind()
     print(f"platform sandbox: {kind}")
+    if kind == "linux-unsupported":
+        print(f"✗ {runtime_sandbox._LINUX_UNSUPPORTED}")
+        return 1
     if kind == "unavailable":
         print("✗ 当前平台没有可用的外层沙箱")
         return 1
@@ -81,8 +84,21 @@ def main() -> int:
     other_workspace = lock.workspaces_root() / f".probe-other-ws-{token}"
     other_dsh = lock.home() / "users" / f"u999999{token[:4]}"
     gitignore_marker = other_dsh / "sessions" / "proj" / "session.jsonl"
+    # 生产 overlay 落在 DSH_HOME/runtime/session-<sid>/overlay.yml；它在 deny home 之下，
+    # 必须被当前会话目录的白名单放行，否则真实 wrapper 下 dsh --patch 会 EPERM。
+    overlay_dir = lock.runtimes_root() / f"session-probe-{token}"
+    other_overlay_dir = lock.runtimes_root() / f"session-other-{token}"
     try:
-        for path in (workspace, dsh_home, build_home, tmp_dir, other_workspace, gitignore_marker.parent):
+        for path in (
+            workspace,
+            dsh_home,
+            build_home,
+            tmp_dir,
+            other_workspace,
+            gitignore_marker.parent,
+            overlay_dir,
+            other_overlay_dir,
+        ):
             path.mkdir(parents=True, exist_ok=True)
         markers = {
             "workspace": workspace / "marker.txt",
@@ -94,6 +110,10 @@ def main() -> int:
         other_ws_secret = other_workspace / "secret.txt"
         other_ws_secret.write_text("other-user", encoding="utf-8")
         gitignore_marker.write_text('{"secret":true}\n', encoding="utf-8")
+        overlay_marker = overlay_dir / "overlay.yml"
+        overlay_marker.write_text("probe-overlay", encoding="utf-8")
+        other_overlay_marker = other_overlay_dir / "overlay.yml"
+        other_overlay_marker.write_text("other-session-overlay", encoding="utf-8")
 
         gateway = ProbeGateway()
         try:
@@ -110,6 +130,7 @@ def main() -> int:
                 gateway_url=gateway_base,
                 user_home=Path.home().resolve(),
                 global_profiles=(lock.home() / "profiles").resolve(),
+                overlay_dir=overlay_dir,
                 node_prefix=runtime_sandbox._node_prefix(),
             )
             denied_reads = [
@@ -118,6 +139,7 @@ def main() -> int:
                 Path.home().resolve() / ".ssh",
                 other_ws_secret,
                 gitignore_marker,
+                other_overlay_marker,
             ]
             missing_on_host = [str(path) for path in denied_reads if not path.exists()]
             if missing_on_host:
@@ -130,7 +152,7 @@ def main() -> int:
             ]
             result = runtime_sandbox.run_probe(
                 policy,
-                allowed_reads=list(markers.values()),
+                allowed_reads=[*markers.values(), overlay_marker],
                 allowed_writes=[
                     workspace / "probe-write",
                     dsh_home / "probe-write",
@@ -150,6 +172,8 @@ def main() -> int:
         shutil.rmtree(base, ignore_errors=True)
         shutil.rmtree(other_workspace, ignore_errors=True)
         shutil.rmtree(other_dsh, ignore_errors=True)
+        shutil.rmtree(overlay_dir, ignore_errors=True)
+        shutil.rmtree(other_overlay_dir, ignore_errors=True)
 
     checks = result.get("checks") or {}
     if not checks:
