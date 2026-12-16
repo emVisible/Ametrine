@@ -363,6 +363,29 @@ export const en: Messages = {
     projectCreate: "Create project",
     projectHint:
       "The selected project root is mounted as the session cwd; other projects and sensitive paths remain denied by the outer sandbox.",
+    projectCancel: "Cancel",
+    capsProjectSettings: "Capabilities",
+    capsSession: "Session network",
+    capsSessionDesc:
+      "Override the network capability for this session only. Saving restarts this session's runtime.",
+    capsDesc:
+      "Capability changes are audited, require confirmation, and restart running runtimes.",
+    capsNetworkMode: "Network access",
+    capsNetworkOff: "Off (offline)",
+    capsNetworkAllowlist: "Allowlist only",
+    capsHosts: "Allowed hosts (one per line, optional :port)",
+    capsHostsHint:
+      "Bare hosts allow standard ports 80/443. Direct IPs, private/LAN and metadata addresses are always rejected.",
+    capsExtraRoots: "Extra read-only roots (one per line)",
+    capsExtraHint: "Each extra root must live inside an allowed project root; it stays read-only.",
+    capsWrite: "Allow writing the project root",
+    capsGit: "Enable git credential broker",
+    capsGitScopes: "Git scopes (comma separated, e.g. repo)",
+    capsConfirmTitle: "Confirm capability change",
+    capsConfirmMessage:
+      "New capabilities: {summary}. Saving restarts running runtimes and takes effect immediately.",
+    capsSave: "Save with confirmation",
+    capsSaving: "Saving…",
   },
   activity: {
     today: "Today's activity",

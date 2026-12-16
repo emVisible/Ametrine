@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { BuildWorkspace } from "../api/build";
 import {
+  buildCapabilityPayload,
+  capabilityFormFrom,
   capabilitySummary,
   chooseActiveWorkspace,
   formatProjectRoots,
   isPathWithinRoot,
   normalizePath,
+  parseLineList,
 } from "./buildProjects";
 
 const workspace = (id: string): BuildWorkspace => ({
@@ -63,5 +66,48 @@ describe("workspace selection", () => {
       }),
     ).toBe("read-only · net: registry.npmjs.org · git: github · extra: 1");
     expect(capabilitySummary(undefined)).toBe("—");
+  });
+});
+
+describe("capability form payload", () => {
+  it("parses hosts/roots/scopes and builds a full payload", () => {
+    expect(parseLineList("a.example.com\n\nb.example.com:8443, c.example.com")).toEqual([
+      "a.example.com",
+      "b.example.com:8443",
+      "c.example.com",
+    ]);
+    const payload = buildCapabilityPayload({
+      mode: "allowlist",
+      hostsText: "Registry.NPMJS.org\n*.github.com",
+      extraRootsText: "/Users/me/Self/shared\n/tmp/x",
+      write: false,
+      gitEnabled: true,
+      gitScopesText: "repo, read:org",
+    });
+    expect(payload.network).toEqual({
+      mode: "allowlist",
+      hosts: ["registry.npmjs.org", "*.github.com"],
+    });
+    expect(payload.extra_read_roots).toEqual(["/Users/me/Self/shared", "/tmp/x"]);
+    expect(payload.git).toEqual({
+      enabled: true,
+      provider: "github",
+      scopes: ["repo", "read:org"],
+    });
+    expect(payload.write).toBe(false);
+  });
+
+  it("round-trips existing capabilities into form state", () => {
+    const form = capabilityFormFrom({
+      network: { mode: "allowlist", hosts: ["registry.npmjs.org"] },
+      extra_read_roots: ["/tmp/x"],
+      git: { enabled: true, provider: "github", scopes: ["repo"] },
+      write: true,
+    });
+    expect(form.mode).toBe("allowlist");
+    expect(form.hostsText).toBe("registry.npmjs.org");
+    expect(form.extraRootsText).toBe("/tmp/x");
+    expect(form.gitEnabled).toBe(true);
+    expect(form.write).toBe(true);
   });
 });

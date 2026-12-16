@@ -476,6 +476,8 @@ class BuildService:
             "preset": row.preset,
             "status": row.status,
             "model": row.model,
+            "reasoning_effort": meta.get("reasoning_effort", ""),
+            "capabilities_override": meta.get("capabilities") or {},
             "last_message": meta.get("last_assistant", ""),
             "last_prompt": meta.get("last_prompt", ""),
             "created_at": _iso(row.created_at),

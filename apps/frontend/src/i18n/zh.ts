@@ -359,6 +359,27 @@ export const zh = {
     projectCreate: "创建项目",
     projectHint:
       "选中的项目根会作为会话 cwd 挂载；其他项目与敏感路径继续被外层沙箱拒绝。",
+    projectCancel: "取消",
+    capsProjectSettings: "能力设置",
+    capsSession: "会话网络",
+    capsSessionDesc: "仅覆盖本会话的网络能力；保存会重启该会话的 runtime。",
+    capsDesc: "能力变更会写审计、需要二次确认，并重启正在运行的 runtime。",
+    capsNetworkMode: "网络访问",
+    capsNetworkOff: "关闭（离线）",
+    capsNetworkAllowlist: "仅 allowlist 域名",
+    capsHosts: "允许的主机（每行一个，可带 :port）",
+    capsHostsHint:
+      "裸主机只允许标准端口 80/443；直接 IP、私网/内网与元数据地址一律拒绝。",
+    capsExtraRoots: "额外只读根（每行一个）",
+    capsExtraHint: "每个额外根必须位于允许的项目根白名单内，且保持只读。",
+    capsWrite: "允许写入项目根",
+    capsGit: "启用 git 凭据 broker",
+    capsGitScopes: "Git scope（逗号分隔，例如 repo）",
+    capsConfirmTitle: "确认变更能力",
+    capsConfirmMessage:
+      "新能力：{summary}。保存会重启正在运行的 runtime 并立即生效。",
+    capsSave: "确认并保存",
+    capsSaving: "保存中…",
   },
   activity: {
     today: "今日活动",

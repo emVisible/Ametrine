@@ -47,7 +47,56 @@ export function chooseActiveWorkspace(
   return workspaces[0];
 }
 
-export function capabilitySummary(caps: BuildCapabilities | undefined): string {
+export interface CapabilityForm {
+  mode: "off" | "allowlist";
+  hostsText: string;
+  extraRootsText: string;
+  write: boolean;
+  gitEnabled: boolean;
+  gitScopesText: string;
+}
+
+export function parseLineList(text: string): string[] {
+  return text
+    .split(/[\n,]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+export function capabilityFormFrom(caps: BuildCapabilities | undefined): CapabilityForm {
+  const network = caps?.network ?? { mode: "off", hosts: [] };
+  const git = caps?.git ?? { enabled: false, provider: "github", scopes: [] };
+  return {
+    mode: network.mode === "allowlist" ? "allowlist" : "off",
+    hostsText: (network.hosts ?? []).join("\n"),
+    extraRootsText: (caps?.extra_read_roots ?? []).join("\n"),
+    write: caps?.write ?? true,
+    gitEnabled: Boolean(git.enabled),
+    gitScopesText: (git.scopes ?? []).join(", "),
+  };
+}
+
+export function buildCapabilityPayload(
+  form: CapabilityForm,
+): Partial<BuildCapabilities> {
+  return {
+    network: {
+      mode: form.mode,
+      hosts: parseLineList(form.hostsText).map((h) => h.toLowerCase()),
+    },
+    extra_read_roots: parseLineList(form.extraRootsText),
+    git: {
+      enabled: form.gitEnabled,
+      provider: "github",
+      scopes: parseLineList(form.gitScopesText),
+    },
+    write: form.write,
+  };
+}
+
+export function capabilitySummary(
+  caps: BuildCapabilities | Partial<BuildCapabilities> | undefined,
+): string {
   if (!caps) return "—";
   const bits: string[] = [];
   bits.push(caps.write ? "write" : "read-only");
@@ -57,8 +106,9 @@ export function capabilitySummary(caps: BuildCapabilities | undefined): string {
     bits.push("net: off");
   }
   if (caps.git?.enabled) bits.push(`git: ${caps.git.provider}`);
-  if ((caps.extra_read_roots?.length ?? 0) > 0) {
-    bits.push(`extra: ${caps.extra_read_roots.length}`);
+  const extraRoots = caps.extra_read_roots ?? [];
+  if (extraRoots.length > 0) {
+    bits.push(`extra: ${extraRoots.length}`);
   }
   return bits.join(" · ");
 }

@@ -543,7 +543,12 @@ def verify_startup() -> dict:
     other_marker = other_workspace / "secret.txt"
     other_marker.write_text("other-user", encoding="utf-8")
 
-    with _probe_gateway() as (gateway_url, chat_url):
+    with _probe_gateway() as (gateway_url, chat_url), _probe_gateway() as (
+        proxy_url,
+        _proxy_chat,
+    ), _probe_gateway() as (denied_url, _denied_chat):
+        proxy_port = urlparse(proxy_url).port or 0
+        denied_port = urlparse(denied_url).port or 0
         policy = SandboxPolicy(
             user_id=0,
             workspace=workspace,
@@ -560,6 +565,7 @@ def verify_startup() -> dict:
             extra_read_roots=(extra_root,),
             asset_roots=(asset_root,),
             write_enabled=True,
+            proxy_port=proxy_port,
         )
         denied_reads = [
             other_marker,
@@ -590,6 +596,8 @@ def verify_startup() -> dict:
                 extra_root / "must-not-write",
                 asset_root / "must-not-write",
             ],
+            allowed_local_ports=[proxy_port],
+            denied_local_ports=[denied_port],
             gateway_mode="http",
             gateway_token="probe",
             gateway_url=gateway_url + "/models",

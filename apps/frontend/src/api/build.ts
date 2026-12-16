@@ -36,6 +36,7 @@ export interface BuildSession {
   status: "idle" | "running" | "waiting" | "failed" | "cancelled" | string;
   model: string;
   reasoning_effort?: string;
+  capabilities_override?: Partial<BuildCapabilities>;
   last_message: string;
   last_prompt: string;
   created_at: string;
@@ -139,6 +140,14 @@ export const buildAPI = {
     body: { name?: string; capabilities?: Partial<BuildCapabilities>; confirm?: boolean },
   ) =>
     apiClient<BuildWorkspace>(`/build/workspaces/${id}`, {
+      method: "PATCH",
+      body,
+    }),
+  patchSessionCapabilities: (
+    sessionId: string,
+    body: { capabilities: Partial<BuildCapabilities>; confirm?: boolean },
+  ) =>
+    apiClient<BuildSession>(`/build/sessions/${sessionId}/capabilities`, {
       method: "PATCH",
       body,
     }),

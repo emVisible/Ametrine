@@ -26,7 +26,7 @@ from src.inference import bindings
 from src.middleware.logger import config_logger
 from src.models import BuildSession, BuildWorkspace, User
 
-from . import capabilities, live, lock, runtime_sandbox
+from . import capabilities, live, lock, proxy as proxy_module, runtime_sandbox
 from .gateway import GatewayGrant, issue_grant, revoke_grant
 from .preset_guard import guarded_preset_block
 from .service import BuildService, reason_of
@@ -109,6 +109,7 @@ class RuntimeEntry:
     prompt: str = ""
     attachments: list[dict] = field(default_factory=list)
     closing: bool = False
+    proxy: Any = None
 
 
 class DshRuntime:
@@ -579,7 +580,13 @@ class EngineSupervisor:
         self._write_overlay(path, kind="creator", control=True)
         return path
 
-    def _runtime_env(self, grant: GatewayGrant, control_info: Path | None, control_token: str | None) -> dict[str, str]:
+    def _runtime_env(
+        self,
+        grant: GatewayGrant,
+        control_info: Path | None,
+        control_token: str | None,
+        proxy_url: str | None = None,
+    ) -> dict[str, str]:
         env = sanitized_env(home=lock.user_build_home(grant.user_id))
         env["TMPDIR"] = str(lock.user_tmp(grant.user_id))
         env["DSH_HOME"] = str(lock.user_dsh_home(grant.user_id))
@@ -590,6 +597,16 @@ class EngineSupervisor:
             origin = origin[: -len("/api/build/gateway/v1")]
         env["AMETRINE_CONTEXT_URL"] = origin + "/api/build/context"
         env["AMETRINE_STREAM_URL"] = origin + "/api/build/stream"
+        # 出网只走每会话回环代理；未开启网络能力时清掉宿主代理变量，避免泄漏宿主配置。
+        for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+            env.pop(key, None)
+        if proxy_url:
+            env["HTTP_PROXY"] = proxy_url
+            env["HTTPS_PROXY"] = proxy_url
+            env["http_proxy"] = proxy_url
+            env["https_proxy"] = proxy_url
+        env["NO_PROXY"] = "localhost,127.0.0.1,::1"
+        env["no_proxy"] = "localhost,127.0.0.1,::1"
         if control_info is not None and control_token is not None:
             env["AMETRINE_CONTROL_INFO"] = str(control_info)
             env["AMETRINE_CONTROL_TOKEN"] = control_token
@@ -598,6 +615,21 @@ class EngineSupervisor:
             env["AMETRINE_CONTROL_TOKEN"] = ""
         env.setdefault("PATH", os.environ.get("PATH", ""))
         return env
+
+    async def _stop_entry_runtime(self, entry: RuntimeEntry, *, close: bool = False) -> None:
+        try:
+            if close:
+                await entry.runtime.close()
+            else:
+                await entry.runtime.kill()
+        finally:
+            proxy_obj = getattr(entry, "proxy", None)
+            if proxy_obj is not None:
+                try:
+                    await proxy_obj.stop()
+                except Exception:  # noqa: BLE001
+                    pass
+                entry.proxy = None
 
     # ── 会话 turn ───────────────────────────────────────────────────────
 
@@ -685,7 +717,7 @@ class EngineSupervisor:
                 await entry.runtime.prompt(sid, model_prompt, images)
             except Exception as exc:  # noqa: BLE001
                 self._entries.pop(sid, None)
-                await entry.runtime.kill()
+                await self._stop_entry_runtime(entry)
                 async with async_session() as db2:
                     await BuildService(db2).finish_run(run_id, status="failed", error=reason_of(exc))
                     async with self._event_lock:
@@ -698,7 +730,7 @@ class EngineSupervisor:
 
         if entry is not None:
             self._entries.pop(sid, None)
-            await entry.runtime.kill()
+            await self._stop_entry_runtime(entry)
 
         profile = lock.profile_dev() if kind == "creator" else lock.profile_active()
         lock.migrate_legacy_sessions(user.id)
@@ -713,43 +745,63 @@ class EngineSupervisor:
         async def on_server_request(msg: dict) -> Any:
             return await self._handle_server_request(sid, msg)
 
-        policy = runtime_sandbox.SandboxPolicy.for_user(
-            user.id,
-            workspace_path,
-            lock.user_dsh_home(user.id),
-            # 生产 overlay 落在 lock.runtimes_root()/session-<sid>/，在 deny home 之下；
-            # 只放行当前会话目录，否则真实 wrapper 下 dsh 打不开 --patch 直接 EPERM。
-            overlay_dir=overlay.parent,
-            extra_read_roots=[Path(p) for p in effective_caps.get("extra_read_roots") or []],
-            asset_roots=lock.asset_roots(),
-            write_enabled=bool(effective_caps.get("write", True)),
-        )
-        runtime = DshRuntime(
-            profile=profile,
-            overlay=overlay,
-            workspace=workspace_path,
-            env=self._runtime_env(grant, control_info, control_token),
-            grant=grant,
-            policy=policy,
-            on_notification=on_notification,
-            on_server_request=on_server_request,
-            label=f"session-{sid[:8]}",
-        )
-        entry = RuntimeEntry(
-            session_id=sid,
-            user_id=user.id,
-            tenant_id=user.tenant_id,
-            workspace=workspace_path,
-            workspace_id=str(getattr(session, "workspace_id", "")),
-            profile=profile,
-            kind=kind,
-            runtime=runtime,
-            run_id=run_id,
-            prompt=prompt,
-            attachments=attachment_metadata(attachments or []),
-        )
-        self._entries[sid] = entry
+        proxy_obj = None
+        runtime = None
+        entry = None
         try:
+            network_caps = effective_caps.get("network") or {}
+            hosts = list(network_caps.get("hosts") or [])
+            if network_caps.get("mode") == "allowlist" and hosts:
+                proxy_obj = proxy_module.BuildProxy(
+                    session_id=sid,
+                    user_id=user.id,
+                    tenant_id=user.tenant_id,
+                    allowlist=hosts,
+                )
+                await proxy_obj.start()
+            policy = runtime_sandbox.SandboxPolicy.for_user(
+                user.id,
+                workspace_path,
+                lock.user_dsh_home(user.id),
+                # 生产 overlay 落在 lock.runtimes_root()/session-<sid>/，在 deny home 之下；
+                # 只放行当前会话目录，否则真实 wrapper 下 dsh 打不开 --patch 直接 EPERM。
+                overlay_dir=overlay.parent,
+                extra_read_roots=[Path(p) for p in effective_caps.get("extra_read_roots") or []],
+                asset_roots=lock.asset_roots(),
+                write_enabled=bool(effective_caps.get("write", True)),
+                proxy_port=proxy_obj.port if proxy_obj is not None else None,
+            )
+            runtime = DshRuntime(
+                profile=profile,
+                overlay=overlay,
+                workspace=workspace_path,
+                env=self._runtime_env(
+                    grant,
+                    control_info,
+                    control_token,
+                    proxy_obj.url if proxy_obj is not None else None,
+                ),
+                grant=grant,
+                policy=policy,
+                on_notification=on_notification,
+                on_server_request=on_server_request,
+                label=f"session-{sid[:8]}",
+            )
+            entry = RuntimeEntry(
+                session_id=sid,
+                user_id=user.id,
+                tenant_id=user.tenant_id,
+                workspace=workspace_path,
+                workspace_id=str(getattr(session, "workspace_id", "")),
+                profile=profile,
+                kind=kind,
+                runtime=runtime,
+                run_id=run_id,
+                prompt=prompt,
+                attachments=attachment_metadata(attachments or []),
+                proxy=proxy_obj,
+            )
+            self._entries[sid] = entry
             await runtime.start()
             await runtime.initialize()
             if previously_started:
@@ -765,7 +817,16 @@ class EngineSupervisor:
                     await db.commit()
         except Exception as exc:  # noqa: BLE001
             self._entries.pop(sid, None)
-            await runtime.kill()
+            if runtime is not None:
+                try:
+                    await runtime.kill()
+                except Exception:  # noqa: BLE001
+                    pass
+            if proxy_obj is not None:
+                try:
+                    await proxy_obj.stop()
+                except Exception:  # noqa: BLE001
+                    pass
             async with async_session() as db2:
                 await BuildService(db2).finish_run(run_id, status="failed", error=reason_of(exc))
                 async with self._event_lock:
@@ -838,7 +899,7 @@ class EngineSupervisor:
             if entry.run_id is not None or self._entries.get(entry.session_id) is not entry:
                 return
             self._entries.pop(entry.session_id, None)
-        await entry.runtime.close()
+        await self._stop_entry_runtime(entry, close=True)
 
     async def _handle_notification(self, session_id: str, msg: dict) -> None:
         method = msg.get("method")
@@ -1024,7 +1085,7 @@ class EngineSupervisor:
             fut = self._interactions.pop(key)
             if not fut.done():
                 fut.cancel()
-        await entry.runtime.kill()
+        await self._stop_entry_runtime(entry)
         async with async_session() as db:
             service = BuildService(db)
             await service.cancel_interactions(UUID(sid))
@@ -1055,7 +1116,7 @@ class EngineSupervisor:
                 future = self._interactions.pop(key)
                 if not future.done():
                     future.cancel()
-            await entry.runtime.kill()
+            await self._stop_entry_runtime(entry)
             run_id = entry.run_id
             async with async_session() as db:
                 service = BuildService(db)
@@ -1114,7 +1175,7 @@ class EngineSupervisor:
             future = self._interactions.pop(key)
             if not future.done():
                 future.cancel()
-        await entry.runtime.kill()
+        await self._stop_entry_runtime(entry)
         return True
 
     async def stop_profile_sessions(self, profile: str) -> int:
@@ -1126,7 +1187,7 @@ class EngineSupervisor:
                 entry.idle_task.cancel()
             if entry.monitor_task is not None and not entry.monitor_task.done():
                 entry.monitor_task.cancel()
-            await entry.runtime.kill()
+            await self._stop_entry_runtime(entry)
         return len(entries)
 
     async def close(self) -> None:
@@ -1138,7 +1199,7 @@ class EngineSupervisor:
                 entry.idle_task.cancel()
             if entry.monitor_task is not None and not entry.monitor_task.done():
                 entry.monitor_task.cancel()
-            await entry.runtime.kill()
+            await self._stop_entry_runtime(entry)
 
 
 def parse_tool_arguments(raw: Any) -> Any:

@@ -144,6 +144,8 @@ def main() -> int:
         other_overlay_marker.write_text("other-session-overlay", encoding="utf-8")
 
         gateway = ProbeGateway()
+        proxy_server = ProbeGateway()
+        denied_server = ProbeGateway()
         try:
             gateway_base = f"http://127.0.0.1:{gateway.port}/api/build/gateway/v1"
             policy = runtime_sandbox.SandboxPolicy(
@@ -163,6 +165,7 @@ def main() -> int:
                 extra_read_roots=(extra_root,),
                 asset_roots=(asset_root,),
                 write_enabled=True,
+                proxy_port=proxy_server.port,
             )
             denied_reads = [
                 lock.ROOT / "apps" / "backend" / ".env",
@@ -201,6 +204,8 @@ def main() -> int:
                 ],
                 denied_reads=denied_reads,
                 denied_writes=denied_writes,
+                allowed_local_ports=[proxy_server.port],
+                denied_local_ports=[denied_server.port],
                 gateway_mode="http",
                 gateway_token="probe-token",
                 gateway_url=f"{gateway_base}/models",
@@ -232,6 +237,8 @@ def main() -> int:
             )
         finally:
             gateway.close()
+            proxy_server.close()
+            denied_server.close()
     finally:
         shutil.rmtree(base, ignore_errors=True)
         shutil.rmtree(workspace, ignore_errors=True)
@@ -267,6 +274,14 @@ def main() -> int:
         any(k == f"deny-read:{workspace_env}" and v["ok"] for k, v in checks.items()),
         any(
             k == f"deny-write:{extra_root / 'write.txt'}" and v["ok"]
+            for k, v in checks.items()
+        ),
+        any(
+            k == f"allow-port:{proxy_server.port}" and v["ok"]
+            for k, v in checks.items()
+        ),
+        any(
+            k == f"deny-port:{denied_server.port}" and v["ok"]
             for k, v in checks.items()
         ),
     ]

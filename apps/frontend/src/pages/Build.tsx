@@ -29,9 +29,12 @@ import { useCurrentUser } from "../hooks/useAuth";
 import { useConfirm } from "../hooks/useConfirm";
 import { useI18n } from "../i18n/context";
 import {
+  buildCapabilityPayload,
+  capabilityFormFrom,
   capabilitySummary,
   chooseActiveWorkspace,
   formatProjectRoots,
+  type CapabilityForm,
 } from "../utils/buildProjects";
 
 function statusLabelKey(status: string): "build.idle" | "build.running" | "build.waiting" | "build.failed" {
@@ -318,6 +321,12 @@ export default function BuildPage() {
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [newProjectName, setNewProjectName] = useState("");
   const [newProjectPath, setNewProjectPath] = useState("");
+  const [settingsProject, setSettingsProject] = useState<BuildWorkspace | null>(null);
+  const [capForm, setCapForm] = useState<CapabilityForm>(() => capabilityFormFrom(undefined));
+  const [sessionCapsOpen, setSessionCapsOpen] = useState(false);
+  const [sessionCapForm, setSessionCapForm] = useState<CapabilityForm>(() =>
+    capabilityFormFrom(undefined),
+  );
   const {
     attachments,
     uploading,
@@ -405,6 +414,38 @@ export default function BuildPage() {
       setProjectOpen(false);
     },
   });
+  const saveProjectCaps = useMutation({
+    mutationFn: ({
+      id,
+      capabilities,
+    }: {
+      id: string;
+      capabilities: ReturnType<typeof buildCapabilityPayload>;
+    }) =>
+      buildAPI.patchWorkspace(id, { capabilities, confirm: true }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["build", "workspaces"] });
+      queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
+      queryClient.invalidateQueries({ queryKey: ["build", "session", sessionId] });
+      queryClient.invalidateQueries({ queryKey: ["build", "status"] });
+      setSettingsProject(null);
+    },
+  });
+  const saveSessionCaps = useMutation({
+    mutationFn: ({
+      id,
+      capabilities,
+    }: {
+      id: string;
+      capabilities: ReturnType<typeof buildCapabilityPayload>;
+    }) =>
+      buildAPI.patchSessionCapabilities(id, { capabilities, confirm: true }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["build", "session", sessionId] });
+      queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
+      setSessionCapsOpen(false);
+    },
+  });
   const confirm = useConfirm();
   const remove = useMutation({
     mutationFn: () => buildAPI.deleteSession(sessionId!),
@@ -457,12 +498,63 @@ export default function BuildPage() {
   }, [isPlugins, navigate, sessionId, sessions.data]);
 
   const projectList: BuildWorkspace[] = workspaces.data ?? [];
+  const activeSession = detail.data?.session;
   const createInWorkspace = (kind: "build" | "creator", workspaceId?: string) =>
     create.mutate({ kind, workspace_id: workspaceId ?? activeWorkspace?.id });
 
+  const openProjectSettings = (project: BuildWorkspace) => {
+    setSettingsProject(project);
+    setCapForm(capabilityFormFrom(project.capabilities));
+    setProjectOpen(false);
+  };
+  const openSessionCaps = () => {
+    const base = capabilityFormFrom(activeWorkspace?.capabilities);
+    const override = (activeSession as (typeof activeSession & {
+      capabilities_override?: { network?: { mode: "off" | "allowlist"; hosts: string[] } };
+    }))?.capabilities_override;
+    if (override?.network) {
+      base.mode = override.network.mode === "allowlist" ? "allowlist" : "off";
+      base.hostsText = (override.network.hosts ?? []).join("\n");
+    }
+    setSessionCapForm(base);
+    setSessionCapsOpen(true);
+  };
+  const submitProjectCaps = async () => {
+    if (!settingsProject) return;
+    const payload = buildCapabilityPayload(capForm);
+    const ok = await confirm({
+      title: t("build.capsConfirmTitle"),
+      message: t("build.capsConfirmMessage", {
+        summary: capabilitySummary(payload),
+      }),
+      confirmLabel: t("build.capsSave"),
+      tone: "accent",
+    });
+    if (ok) {
+      saveProjectCaps.mutate({ id: settingsProject.id, capabilities: payload });
+    }
+  };
+  const submitSessionCaps = async () => {
+    if (!activeSession) return;
+    const payload = buildCapabilityPayload(sessionCapForm);
+    const ok = await confirm({
+      title: t("build.capsConfirmTitle"),
+      message: t("build.capsConfirmMessage", {
+        summary: capabilitySummary(payload),
+      }),
+      confirmLabel: t("build.capsSave"),
+      tone: "accent",
+    });
+    if (ok) {
+      saveSessionCaps.mutate({
+        id: activeSession.id,
+        capabilities: { network: payload.network },
+      });
+    }
+  };
+
   const events = useMemo(() => detail.data?.events ?? [], [detail.data]);
   const pending = (detail.data?.interactions ?? []).filter((item) => item.status === "pending");
-  const activeSession = detail.data?.session;
   const artifacts = detail.data?.artifacts ?? [];
   const runs = detail.data?.runs ?? [];
   const ready = status.data?.ready !== false;
@@ -669,6 +761,13 @@ export default function BuildPage() {
                 <span className="max-w-[18rem] truncate text-[11px] text-ink-subtle">
                   {activeSession.title}
                 </span>
+                <button
+                  type="button"
+                  className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
+                  onClick={openSessionCaps}
+                >
+                  {t("build.capsSession")}
+                </button>
               </>
             )}
             {activeSession && (
@@ -827,6 +926,13 @@ export default function BuildPage() {
                         </div>
                         <button
                           type="button"
+                          className="a-btn a-btn-ghost !py-1 text-[11px]"
+                          onClick={() => openProjectSettings(project)}
+                        >
+                          {t("build.capsProjectSettings")}
+                        </button>
+                        <button
+                          type="button"
                           className="a-btn a-btn-outline !py-1 text-[11px]"
                           onClick={() => setSelectedProjectId(project.id)}
                           disabled={active}
@@ -892,6 +998,175 @@ export default function BuildPage() {
               </div>
             </div>
           </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={settingsProject !== null}
+        onClose={() => setSettingsProject(null)}
+        title={t("build.capsProjectSettings")}
+        description={
+          settingsProject ? `${settingsProject.name} · ${settingsProject.root_path}` : ""
+        }
+        width="max-w-lg"
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              className="a-btn a-btn-outline"
+              onClick={() => setSettingsProject(null)}
+            >
+              {t("build.projectCancel")}
+            </button>
+            <button
+              type="button"
+              className="a-btn a-btn-primary"
+              disabled={saveProjectCaps.isPending}
+              onClick={() => void submitProjectCaps()}
+            >
+              {saveProjectCaps.isPending ? t("build.capsSaving") : t("build.capsSave")}
+            </button>
+          </div>
+        }
+      >
+        <div className="flex flex-col gap-3">
+          <label className="block text-[11px] text-ink-subtle">
+            {t("build.capsNetworkMode")}
+            <select
+              className="a-input mt-1"
+              value={capForm.mode}
+              onChange={(event) =>
+                setCapForm((f) => ({
+                  ...f,
+                  mode: event.target.value === "allowlist" ? "allowlist" : "off",
+                }))
+              }
+            >
+              <option value="off">{t("build.capsNetworkOff")}</option>
+              <option value="allowlist">{t("build.capsNetworkAllowlist")}</option>
+            </select>
+          </label>
+          {capForm.mode === "allowlist" && (
+            <div>
+              <textarea
+                className="a-input min-h-[5rem] font-mono text-[11px]"
+                placeholder={t("build.capsHosts")}
+                value={capForm.hostsText}
+                onChange={(event) =>
+                  setCapForm((f) => ({ ...f, hostsText: event.target.value }))
+                }
+              />
+              <p className="mt-1 text-[11px] text-ink-subtle">{t("build.capsHostsHint")}</p>
+            </div>
+          )}
+          <div>
+            <textarea
+              className="a-input min-h-[4rem] font-mono text-[11px]"
+              placeholder={t("build.capsExtraRoots")}
+              value={capForm.extraRootsText}
+              onChange={(event) =>
+                setCapForm((f) => ({ ...f, extraRootsText: event.target.value }))
+              }
+            />
+            <p className="mt-1 text-[11px] text-ink-subtle">{t("build.capsExtraHint")}</p>
+          </div>
+          <label className="flex items-center gap-2 text-[--text-sm] text-ink">
+            <input
+              type="checkbox"
+              checked={capForm.write}
+              onChange={(event) =>
+                setCapForm((f) => ({ ...f, write: event.target.checked }))
+              }
+            />
+            {t("build.capsWrite")}
+          </label>
+          <label className="flex items-center gap-2 text-[--text-sm] text-ink">
+            <input
+              type="checkbox"
+              checked={capForm.gitEnabled}
+              onChange={(event) =>
+                setCapForm((f) => ({ ...f, gitEnabled: event.target.checked }))
+              }
+            />
+            {t("build.capsGit")}
+          </label>
+          {capForm.gitEnabled && (
+            <input
+              className="a-input"
+              placeholder={t("build.capsGitScopes")}
+              value={capForm.gitScopesText}
+              onChange={(event) =>
+                setCapForm((f) => ({ ...f, gitScopesText: event.target.value }))
+              }
+            />
+          )}
+          <p className="text-[11px] text-ink-subtle">{t("build.capsDesc")}</p>
+          {saveProjectCaps.isError && (
+            <ErrorNotice message={(saveProjectCaps.error as Error).message} />
+          )}
+        </div>
+      </Modal>
+
+      <Modal
+        open={sessionCapsOpen}
+        onClose={() => setSessionCapsOpen(false)}
+        title={t("build.capsSession")}
+        description={activeSession?.title}
+        width="max-w-lg"
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              className="a-btn a-btn-outline"
+              onClick={() => setSessionCapsOpen(false)}
+            >
+              {t("build.projectCancel")}
+            </button>
+            <button
+              type="button"
+              className="a-btn a-btn-primary"
+              disabled={saveSessionCaps.isPending}
+              onClick={() => void submitSessionCaps()}
+            >
+              {saveSessionCaps.isPending ? t("build.capsSaving") : t("build.capsSave")}
+            </button>
+          </div>
+        }
+      >
+        <div className="flex flex-col gap-3">
+          <p className="text-[11px] text-ink-subtle">{t("build.capsSessionDesc")}</p>
+          <label className="block text-[11px] text-ink-subtle">
+            {t("build.capsNetworkMode")}
+            <select
+              className="a-input mt-1"
+              value={sessionCapForm.mode}
+              onChange={(event) =>
+                setSessionCapForm((f) => ({
+                  ...f,
+                  mode: event.target.value === "allowlist" ? "allowlist" : "off",
+                }))
+              }
+            >
+              <option value="off">{t("build.capsNetworkOff")}</option>
+              <option value="allowlist">{t("build.capsNetworkAllowlist")}</option>
+            </select>
+          </label>
+          {sessionCapForm.mode === "allowlist" && (
+            <div>
+              <textarea
+                className="a-input min-h-[5rem] font-mono text-[11px]"
+                placeholder={t("build.capsHosts")}
+                value={sessionCapForm.hostsText}
+                onChange={(event) =>
+                  setSessionCapForm((f) => ({ ...f, hostsText: event.target.value }))
+                }
+              />
+              <p className="mt-1 text-[11px] text-ink-subtle">{t("build.capsHostsHint")}</p>
+            </div>
+          )}
+          {saveSessionCaps.isError && (
+            <ErrorNotice message={(saveSessionCaps.error as Error).message} />
+          )}
         </div>
       </Modal>
     </div>
