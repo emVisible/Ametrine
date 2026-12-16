@@ -997,6 +997,30 @@ class PaNotification(Base):
     )
 
 
+class PaPromptVersion(Base):
+    """不可变提示词版本（scope=default 或 team:<name>）；更新/回滚都追加新版本。"""
+
+    __tablename__ = "pa_prompt_version"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    scope = Column(String(120), nullable=False, default="default", index=True)
+    version = Column(Integer, nullable=False, default=1)
+    base_revision = Column(Integer, nullable=True)
+    content = Column(JSONB, nullable=False, default=dict,
+                     server_default=text("'{}'::jsonb"))
+    note = Column(String(200), nullable=False, default="")
+    is_default = Column(Boolean, nullable=False, default=False,
+                        server_default=text("false"))
+    created_by = Column(
+        Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("scope", "version", name="uq_pa_prompt_scope_version"),
+    )
+
+
 class PaEffect(Base):
     """PA 持久副作用/outbox：dedupe key 幂等、退避重试、失败不静默丢。"""
 

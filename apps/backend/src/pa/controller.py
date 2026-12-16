@@ -21,6 +21,9 @@ from .dto import (
     EvidenceIn,
     IslaMemoryIn,
     IslaProposeIn,
+    PromptPreviewIn,
+    PromptRollbackIn,
+    PromptVersionIn,
     TaskControlIn,
     TaskInputIn,
     TaskReportIn,
@@ -120,6 +123,53 @@ async def pa_control_task(
     supervisor: EngineSupervisor = Depends(get_supervisor),
 ):
     return await service.control_task(user, task_id, body, supervisor=supervisor)
+
+
+@route_pa.get("/prompts", summary="[PA] 提示词版本列表")
+async def pa_list_prompts(
+    scope: str = Query("default", max_length=120),
+    _user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+):
+    return await service.list_prompts(_user, scope=scope)
+
+
+@route_pa.post("/prompts", summary="[PA] 新建不可变提示词版本（baseRevision 409 冲突）")
+async def pa_create_prompt(
+    body: PromptVersionIn,
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+):
+    return await service.create_prompt_version(user, body)
+
+
+@route_pa.post("/prompts/preview", summary="[PA] 预览提示词与默认差异")
+async def pa_preview_prompt(
+    body: PromptPreviewIn,
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+):
+    return await service.preview_prompt(user, body)
+
+
+@route_pa.post("/prompts/rollback", summary="[PA] 回滚到旧提示词（追加新版本）")
+async def pa_rollback_prompt(
+    body: PromptRollbackIn,
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+):
+    return await service.rollback_prompt(user, body)
+
+
+@route_pa.get("/prompts/diff", summary="[PA] 提示词版本差异")
+async def pa_diff_prompt(
+    scope: str = Query("default", max_length=120),
+    from_version: int = Query(..., ge=1),
+    to_version: int = Query(..., ge=1),
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+):
+    return await service.diff_prompt(user, scope, from_version, to_version)
 
 
 @route_pa.get("/tasks/{task_id}/summary", summary="[PA] Isla 读任务摘要（非全量 trace）")

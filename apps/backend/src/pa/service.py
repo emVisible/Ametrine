@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import difflib
 import functools
 import os
 from datetime import datetime, timedelta, timezone
@@ -24,6 +25,7 @@ from src.models import (
     PaEffect,
     PaEvidence,
     PaNotification,
+    PaPromptVersion,
     PaTask,
     PaTaskEvent,
     PaTaskInput,
@@ -41,6 +43,9 @@ from .dto import (
     EvidenceIn,
     IslaMemoryIn,
     IslaProposeIn,
+    PromptPreviewIn,
+    PromptRollbackIn,
+    PromptVersionIn,
     TaskControlIn,
     TaskReportIn,
     TaskSpecIn,
@@ -102,8 +107,11 @@ def _clean_lines(values: list[Any] | None) -> list[str]:
     return [str(item).strip() for item in (values or []) if str(item).strip()]
 
 
-def _task_prompt(task: PaTask) -> str:
-    lines = [f"PA 任务：{task.title}", f"目标：{task.goal}"]
+def _task_prompt(task: PaTask, extra_prompt: str = "") -> str:
+    lines: list[str] = []
+    if extra_prompt.strip():
+        lines.extend(["系统提示补充：", extra_prompt.strip(), ""])
+    lines += [f"PA 任务：{task.title}", f"目标：{task.goal}"]
     if task.acceptance:
         lines.append("验收标准：")
         lines.extend(f"- {item}" for item in task.acceptance)
@@ -113,6 +121,56 @@ def _task_prompt(task: PaTask) -> str:
         "有产物/验证证据时通过 pa_evidence_add 追加。"
     )
     return "\n".join(lines)
+
+
+def render_prompt_content(content: Any) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                if item.strip():
+                    parts.append(item.strip())
+            elif isinstance(item, dict):
+                title = str(item.get("title") or item.get("name") or "").strip()
+                text = str(item.get("text") or item.get("content") or "").strip()
+                if title and text:
+                    parts.append(f"## {title}\n{text}")
+                elif text:
+                    parts.append(text)
+                elif title:
+                    parts.append(f"## {title}")
+        return "\n\n".join(parts).strip()
+    if isinstance(content, dict):
+        if "sections" in content and isinstance(content["sections"], list):
+            return render_prompt_content(content["sections"])
+        if "text" in content:
+            return str(content["text"]).strip()
+        parts = []
+        for key, value in content.items():
+            text = render_prompt_content(value) if isinstance(value, (dict, list)) else str(value).strip()
+            if text:
+                parts.append(f"## {key}\n{text}")
+        return "\n\n".join(parts).strip()
+    return str(content).strip()
+
+
+def serialize_prompt_version(row: PaPromptVersion) -> dict[str, Any]:
+    return {
+        "id": str(row.id),
+        "scope": row.scope,
+        "version": row.version,
+        "base_revision": row.base_revision,
+        "content": row.content,
+        "text": render_prompt_content(row.content),
+        "note": row.note,
+        "is_default": bool(row.is_default),
+        "created_by": row.created_by,
+        "created_at": _iso(row.created_at),
+    }
 
 
 def serialize_task_event(row: PaTaskEvent) -> dict[str, Any]:
@@ -461,6 +519,9 @@ class PaTaskService:
                     "queued_for_slot",
                     "running_jobs",
                     "recovering",
+                    "prompt_revision",
+                    "skill_roots",
+                    "agents_files",
                 )
             },
         }
@@ -864,6 +925,15 @@ class PaTaskService:
         self.db.add(task)
         await self.db.commit()
         await self.db.refresh(task)
+        active_prompt = await self._active_prompt("default")
+        prompt_extra = render_prompt_content(active_prompt.content) if active_prompt else ""
+        task.meta = {
+            **(task.meta or {}),
+            "prompt_revision": active_prompt.version if active_prompt else None,
+            "skill_roots": [str(p) for p in lock.skill_dirs()],
+            "agents_files": [str(p) for p in lock.asset_agent_files()],
+        }
+        await self.db.commit()
         await self._append_event(
             task.id,
             "task/created",
@@ -876,6 +946,9 @@ class PaTaskService:
                 "capability_profile": task.capability_profile,
                 "model_binding": task.model_binding,
                 "approval_policy": task.approval_policy,
+                "prompt_revision": active_prompt.version if active_prompt else None,
+                "skill_roots": task.meta.get("skill_roots") or [],
+                "agents_files": task.meta.get("agents_files") or [],
             },
         )
         task_workspace = await self._prepare_task_workspace(user, task, workspace, project_ref)
@@ -897,7 +970,7 @@ class PaTaskService:
             "pa_task": True,
         }
         task.build_session_id = session.id
-        prompt = _task_prompt(task)
+        prompt = _task_prompt(task, prompt_extra)
         task.meta = {**(task.meta or {}), "initial_prompt": prompt}
         task.project_ref = {**(task.project_ref or {}), "workspace_id": str(task_workspace.id)}
         input_row = PaTaskInput(
@@ -2351,6 +2424,236 @@ class PaTaskService:
             "degraded" if bad else "ok"
         )
         return {"status": overall, "items": items, "generated_at": _iso(now)}
+
+    # ── 提示词版本（不可变、baseRevision、preview/diff/rollback）────────
+    async def _active_prompt(self, scope: str = "default") -> PaPromptVersion | None:
+        return (
+            await self.db.execute(
+                select(PaPromptVersion)
+                .where(PaPromptVersion.scope == scope, PaPromptVersion.is_default.is_(True))
+                .order_by(PaPromptVersion.version.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+    async def _prompt_latest(self, scope: str) -> PaPromptVersion | None:
+        return (
+            await self.db.execute(
+                select(PaPromptVersion)
+                .where(PaPromptVersion.scope == scope)
+                .order_by(PaPromptVersion.version.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+    async def list_prompts(self, user: User, scope: str = "default") -> dict[str, Any]:
+        rows = (
+            await self.db.execute(
+                select(PaPromptVersion)
+                .where(PaPromptVersion.scope == scope)
+                .order_by(PaPromptVersion.version.desc())
+            )
+        ).scalars().all()
+        active = next((row for row in rows if row.is_default), None)
+        return {
+            "scope": scope,
+            "latest_version": rows[0].version if rows else 0,
+            "default_version": active.version if active else None,
+            "items": [serialize_prompt_version(row) for row in rows],
+        }
+
+    async def _create_prompt_row(
+        self,
+        user: User,
+        *,
+        scope: str,
+        content: Any,
+        note: str,
+        base_revision: int | None,
+        make_default: bool,
+    ) -> PaPromptVersion:
+        text = render_prompt_content(content)
+        if not text:
+            raise HTTPException(status_code=422, detail="提示词内容不能为空")
+        latest = await self._prompt_latest(scope)
+        latest_version = latest.version if latest else 0
+        if base_revision is not None and int(base_revision) != latest_version:
+            raise HTTPException(
+                status_code=409,
+                detail=f"提示词版本冲突：当前最新版本 {latest_version}，提交基线 {base_revision}",
+            )
+        if latest is not None and render_prompt_content(latest.content) == text and latest.is_default == make_default:
+            raise HTTPException(status_code=409, detail="提示词内容与最新版本相同")
+        if make_default:
+            previous = (
+                await self.db.execute(
+                    select(PaPromptVersion).where(
+                        PaPromptVersion.scope == scope,
+                        PaPromptVersion.is_default.is_(True),
+                    )
+                )
+            ).scalars().all()
+            for row in previous:
+                row.is_default = False
+        row = PaPromptVersion(
+            scope=scope,
+            version=latest_version + 1,
+            base_revision=base_revision,
+            content={"text": text} if isinstance(content, str) else content,
+            note=note,
+            is_default=make_default,
+            created_by=user.id,
+        )
+        self.db.add(row)
+        await self.db.commit()
+        await self.db.refresh(row)
+        self.db.add(
+            PluginAudit(
+                tenant_id=user.tenant_id,
+                user_id=user.id,
+                profile="pa-prompt",
+                action="prompt_version",
+                target=f"{scope}@v{row.version}",
+                status="ok",
+                detail={"scope": scope, "version": row.version, "base_revision": base_revision, "note": note},
+            )
+        )
+        await self.db.commit()
+        return row
+
+    async def create_prompt_version(
+        self, user: User, body: PromptVersionIn
+    ) -> dict[str, Any]:
+        scope = (body.scope or "default").strip()[:120]
+        row = await self._create_prompt_row(
+            user,
+            scope=scope,
+            content=body.content,
+            note=body.note,
+            base_revision=body.base_revision,
+            make_default=body.make_default,
+        )
+        return serialize_prompt_version(row)
+
+    async def preview_prompt(self, user: User, body: PromptPreviewIn) -> dict[str, Any]:
+        scope = (body.scope or "default").strip()[:120]
+        active = await self._active_prompt(scope)
+        default_text = render_prompt_content(active.content) if active else ""
+        if body.content is not None:
+            text = render_prompt_content(body.content)
+            version = None
+        elif body.version is not None:
+            row = (
+                await self.db.execute(
+                    select(PaPromptVersion).where(
+                        PaPromptVersion.scope == scope,
+                        PaPromptVersion.version == int(body.version),
+                    )
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                raise HTTPException(status_code=404, detail="提示词版本不存在")
+            text = render_prompt_content(row.content)
+            version = row.version
+        else:
+            text = default_text
+            version = active.version if active else None
+        diff = "\n".join(
+            difflib.unified_diff(
+                default_text.splitlines(),
+                text.splitlines(),
+                fromfile="default",
+                tofile="preview",
+                lineterm="",
+            )
+        )
+        return {
+            "scope": scope,
+            "version": version,
+            "text": text,
+            "default_version": active.version if active else None,
+            "default_text": default_text,
+            "diff": diff,
+            "same_as_default": text == default_text,
+        }
+
+    async def rollback_prompt(
+        self, user: User, body: PromptRollbackIn
+    ) -> dict[str, Any]:
+        scope = (body.scope or "default").strip()[:120]
+        target = (
+            await self.db.execute(
+                select(PaPromptVersion).where(
+                    PaPromptVersion.scope == scope,
+                    PaPromptVersion.version == int(body.version),
+                )
+            )
+        ).scalar_one_or_none()
+        if target is None:
+            raise HTTPException(status_code=404, detail="提示词版本不存在")
+        latest = await self._prompt_latest(scope)
+        row = PaPromptVersion(
+            scope=scope,
+            version=(latest.version if latest else 0) + 1,
+            base_revision=latest.version if latest else 0,
+            content=target.content,
+            note=(body.note or f"rollback to v{target.version}")[:200],
+            is_default=True,
+            created_by=user.id,
+        )
+        previous = (
+            await self.db.execute(
+                select(PaPromptVersion).where(
+                    PaPromptVersion.scope == scope,
+                    PaPromptVersion.is_default.is_(True),
+                )
+            )
+        ).scalars().all()
+        for old in previous:
+            old.is_default = False
+        self.db.add(row)
+        await self.db.commit()
+        await self.db.refresh(row)
+        self.db.add(
+            PluginAudit(
+                tenant_id=user.tenant_id,
+                user_id=user.id,
+                profile="pa-prompt",
+                action="prompt_rollback",
+                target=f"{scope}@v{row.version}",
+                status="ok",
+                detail={"rolled_back_to": target.version, "new_version": row.version},
+            )
+        )
+        await self.db.commit()
+        return serialize_prompt_version(row)
+
+    async def diff_prompt(
+        self, user: User, scope: str, from_version: int, to_version: int
+    ) -> dict[str, Any]:
+        rows = (
+            await self.db.execute(
+                select(PaPromptVersion).where(
+                    PaPromptVersion.scope == scope,
+                    PaPromptVersion.version.in_((int(from_version), int(to_version))),
+                )
+            )
+        ).scalars().all()
+        by_version = {row.version: row for row in rows}
+        if int(from_version) not in by_version or int(to_version) not in by_version:
+            raise HTTPException(status_code=404, detail="提示词版本不存在")
+        a = render_prompt_content(by_version[int(from_version)].content)
+        b = render_prompt_content(by_version[int(to_version)].content)
+        diff = "\n".join(
+            difflib.unified_diff(
+                a.splitlines(),
+                b.splitlines(),
+                fromfile=f"v{from_version}",
+                tofile=f"v{to_version}",
+                lineterm="",
+            )
+        )
+        return {"scope": scope, "from": int(from_version), "to": int(to_version), "diff": diff}
 
     async def isla_propose_task(self, user: User, body: IslaProposeIn) -> dict[str, Any]:
         workspace = await self._resolve_workspace(user, {"project_id": body.project_id} if body.project_id else {})

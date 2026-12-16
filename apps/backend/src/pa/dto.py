@@ -125,6 +125,26 @@ class IslaProposeIn(BaseModel):
     title: Optional[str] = Field(None, max_length=200)
 
 
+class PromptVersionIn(BaseModel):
+    scope: str = Field("default", max_length=120)
+    content: Any
+    note: str = Field("", max_length=200)
+    base_revision: Optional[int] = None
+    make_default: bool = True
+
+
+class PromptRollbackIn(BaseModel):
+    scope: str = Field("default", max_length=120)
+    version: int = Field(..., ge=1)
+    note: str = Field("", max_length=200)
+
+
+class PromptPreviewIn(BaseModel):
+    scope: str = Field("default", max_length=120)
+    content: Optional[Any] = None
+    version: Optional[int] = Field(None, ge=1)
+
+
 class IslaMemoryIn(BaseModel):
     text: str = Field(..., min_length=1, max_length=4000)
     why: str = Field("", max_length=500)

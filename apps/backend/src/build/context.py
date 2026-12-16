@@ -7,9 +7,11 @@ Build 默认不注入个人 brief/账本/全量 KB；只有用户显式选中的
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import os
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlparse
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -34,8 +36,12 @@ ALLOWED_REF_TYPES = (
     "kb_database",
     "kb_collection",
     "kb_document",
+    "doc",
+    "chunk",
     "build_session",
     "build_artifact",
+    "attachment",
+    "url",
     "personal_quote",
 )
 MAX_REFS = 20
@@ -73,18 +79,31 @@ def _sanitize_ref(raw: Any) -> dict[str, Any]:
         "kb_database": ("name", "database_name", "description"),
         "kb_collection": ("database_name", "collection_name", "name"),
         "kb_document": ("document_id", "id", "title", "database_name", "collection_name"),
+        "doc": ("document_id", "id", "title", "database_name", "collection_name"),
+        "chunk": ("document_id", "id", "chunk_id", "title"),
         "build_session": ("session_id",),
         "build_artifact": ("artifact_id", "path", "session_id", "title"),
+        "attachment": ("name", "text", "mime_type", "size"),
+        "url": ("url", "title", "text"),
         "personal_quote": ("event_id",),
     }
     for key in keys_by_type[kind]:
         value = raw.get(key)
         if isinstance(value, str) and value.strip():
-            out[key] = value.strip()[:1024]
+            limit = 20000 if key == "text" else 1024
+            out[key] = value.strip()[:limit]
         elif isinstance(value, (int, float)) and not isinstance(value, bool):
             out[key] = value
-    if kind == "kb_document" and "document_id" not in out and "id" in out:
+    if kind in ("kb_document", "doc") and "document_id" not in out and "id" in out:
         out["document_id"] = out.pop("id")
+    if kind == "chunk":
+        if "document_id" not in out and "id" in out:
+            out["document_id"] = out.pop("id")
+        if "chunk_id" in out:
+            try:
+                out["chunk_id"] = int(out["chunk_id"])
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail="chunk_id 不合法") from exc
     if kind == "build_artifact" and "artifact_id" not in out and "id" in raw:
         if isinstance(raw.get("id"), str):
             out["artifact_id"] = raw["id"].strip()
@@ -153,12 +172,18 @@ class ContextResolver:
             return await self._resolve_kb_database(user, ref)
         if kind == "kb_collection":
             return await self._resolve_kb_collection(user, ref)
-        if kind == "kb_document":
+        if kind == "kb_document" or kind == "doc":
             return await self._resolve_kb_document(user, ref)
+        if kind == "chunk":
+            return await self._resolve_chunk(user, ref)
         if kind == "build_session":
             return await self._resolve_build_session(user, ref)
         if kind == "build_artifact":
             return await self._resolve_build_artifact(user, ref)
+        if kind == "attachment":
+            return self._resolve_attachment(ref)
+        if kind == "url":
+            return self._resolve_url(ref)
         if kind == "personal_quote":
             return await self._resolve_personal_quote(user, ref)
         raise HTTPException(status_code=422, detail=f"不支持的引用类型：{kind}")
@@ -254,6 +279,71 @@ class ContextResolver:
         text = f"文档：{doc.title}\n" + "\n\n".join(str(c) for c in chunks)
         digest = str((doc.meta or {}).get("sha256") or _hash_text(text))
         return f"文档 {doc.title}", text, digest
+
+    async def _resolve_chunk(self, user, ref: dict[str, Any]):
+        document_id = ref.get("document_id")
+        chunk_id = ref.get("chunk_id")
+        if not document_id or chunk_id is None:
+            raise HTTPException(status_code=422, detail="分块引用需要 document_id 与 chunk_id")
+        try:
+            uid = UUID(str(document_id))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="文档 ID 不合法") from exc
+        if not await self.permissions.can_access_document(user.id, uid):
+            raise HTTPException(status_code=403, detail="您无权访问该文档所属知识库")
+        doc = await self.relation_db.get(Document, uid)
+        if doc is None:
+            raise HTTPException(status_code=404, detail="文档不存在")
+        chunk = (
+            await self.relation_db.execute(
+                select(DocumentChunk).where(
+                    DocumentChunk.doc_id == uid,
+                    DocumentChunk.id == int(chunk_id),
+                    DocumentChunk.enabled.is_(True),
+                )
+            )
+        ).scalar_one_or_none()
+        if chunk is None:
+            raise HTTPException(status_code=404, detail="分块不存在或已停用")
+        text = f"文档：{doc.title} · 分块 {chunk.id}\n{chunk.content or ''}"
+        return f"分块 {doc.title}#{chunk.id}", text, _hash_text(text)
+
+    def _resolve_attachment(self, ref: dict[str, Any]):
+        text = str(ref.get("text") or "").strip()
+        if not text:
+            raise HTTPException(status_code=422, detail="附件引用缺少 text")
+        name = str(ref.get("name") or "attachment")
+        label = f"附件 {name}"
+        body = f"附件：{name}\n{text}"
+        return label, body, _hash_text(body)
+
+    def _resolve_url(self, ref: dict[str, Any]):
+        raw = str(ref.get("url") or "").strip()
+        if not raw:
+            raise HTTPException(status_code=422, detail="URL 引用缺少 url")
+        parsed = urlparse(raw)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise HTTPException(status_code=422, detail="URL 只接受 http/https 绝对地址")
+        if parsed.username or parsed.password:
+            raise HTTPException(status_code=422, detail="URL 不允许携带凭据")
+        host = parsed.hostname.lower()
+        if host in ("localhost", "localhost.localdomain"):
+            raise HTTPException(status_code=422, detail="URL 不允许指向本机/内网地址")
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+                raise HTTPException(status_code=422, detail="URL 不允许指向本机/内网地址")
+        except ValueError:
+            pass
+        title = str(ref.get("title") or "").strip()
+        excerpt = str(ref.get("text") or "").strip()
+        lines = [f"URL：{raw}"]
+        if title:
+            lines.append(f"标题：{title}")
+        if excerpt:
+            lines.append(excerpt)
+        body = "\n".join(lines)
+        return f"URL {title or host}", body, _hash_text(body)
 
     async def _resolve_build_session(self, user, ref: dict[str, Any]):
         sid = ref.get("session_id")
