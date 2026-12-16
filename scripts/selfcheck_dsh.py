@@ -36,7 +36,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 LOCK = json.loads((ROOT / "config" / "dsh-lock.json").read_text(encoding="utf-8"))
-RUNTIME_BIN = Path(os.path.expanduser(LOCK["runtime"]["dir"])) / LOCK["runtime"]["bin"]
+RUNTIME_DIR = Path(os.path.expanduser(LOCK["runtime"]["dir"]))
+RUNTIME_BIN = RUNTIME_DIR / LOCK["runtime"]["bin"]
+
+sys.path.insert(0, str(ROOT / "apps" / "backend"))
+from src.build.preset_guard import guarded_preset_block  # noqa: E402
 
 FAILS: list[str] = []
 
@@ -489,7 +493,7 @@ def event_types(events: list[dict]) -> list[str]:
     return [str(ev.get("type")) for ev in events]
 
 
-def write_overlay(path: Path, port: int, *, creator: bool = False) -> None:
+def write_overlay(path: Path, port: int, *, creator: bool = False, guard: bool = True) -> None:
     lines = [
         "- insert:",
         "    - id: llm-pi-ai-ametrine",
@@ -517,6 +521,9 @@ def write_overlay(path: Path, port: int, *, creator: bool = False) -> None:
                 "      name: '@deepseek-ai/dsh-plugin-market'",
             ]
         )
+    if guard:
+        preset = "cordis" if creator else "standard"
+        lines.append(guarded_preset_block(RUNTIME_DIR, preset).rstrip())
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -598,8 +605,12 @@ def main() -> int:
     creator_workspace.mkdir(parents=True)
     overlay = tmp_root / "overlay.yml"
     creator_overlay = tmp_root / "overlay-creator.yml"
+    approval_overlay = tmp_root / "overlay-approval.yml"
     write_overlay(overlay, gateway.port)
     write_overlay(creator_overlay, gateway.port, creator=True)
+    # 审批通道本身仍需要一个会请求审批的工具；这里用未加 guard 的 overlay 单独验证，
+    # 不让「工具面已移除」与「审批协议可用」互相绑死。
+    write_overlay(approval_overlay, gateway.port, guard=False)
     write_spike_bundle(bundle_dir)
     pm_out = tmp_root / "plugin-manager.json"
     runtimes: list[DshRuntime] = []
@@ -692,6 +703,11 @@ def main() -> int:
         first_tools = {t.get("function", {}).get("name") for t in (gateway.requests[0]["payload"].get("tools") or [])}
         check("out-of-tree bundle 注册的 ametrine_ping 进入工具清单", "ametrine_ping" in first_tools)
         check("Ametrine context 插件注册 ametrine_context 工具", "ametrine_context" in first_tools)
+        check(
+            "Standard preset 不暴露 plugin_manager / plugin_market",
+            "plugin_manager" not in first_tools and "plugin_market" not in first_tools,
+            f"plugin_manager={'plugin_manager' in first_tools}, plugin_market={'plugin_market' in first_tools}",
+        )
 
         # pluginManager 由 out-of-tree 插件在 apply 内调用
         wait_deadline = time.time() + 10
@@ -714,10 +730,20 @@ def main() -> int:
         check("ask_user_question 触发 server->client user-question/ask", len(rt.question_answers) == 1, str(rt.question_answers))
         check("用户回答写回工具结果", "Alpha" in json.dumps(rt.question_answers, ensure_ascii=False) and "question result:" in event_texts(turn3["events"]), event_texts(turn3["events"])[:120])
 
-        turn4 = rt.turn(sid, "approval test")
-        approval_reqs = [m for m in rt.server_requests if m.get("method") == "approval/request"]
+        rt_approval = DshRuntime(
+            home=home,
+            profile="ametrine-build-spike",
+            overlay=approval_overlay,
+            workspace=workspace,
+            gateway=gateway,
+        )
+        runtimes.append(rt_approval)
+        rt_approval.initialize(workspace)
+        turn4 = rt_approval.turn("spike-session-approval", "approval test")
+        approval_reqs = [m for m in rt_approval.server_requests if m.get("method") == "approval/request"]
         check("plugin_manager 调用触发 approval/request", len(approval_reqs) >= 1, str(approval_reqs[:1])[:160])
         check("批准 allowed-once 后工具继续执行", "manager result ok" in event_texts(turn4["events"]), event_texts(turn4["events"])[:120])
+        rt_approval.shutdown()
 
         section("4) session 持久化、shutdown 与跨进程 resume")
         session_files = list((home / "sessions").rglob("*"))
@@ -791,8 +817,8 @@ def main() -> int:
         creator_req = gateway.requests[before_req]["payload"] if len(gateway.requests) > before_req else {}
         creator_tools = {t.get("function", {}).get("name") for t in (creator_req.get("tools") or [])}
         check(
-            "Creator preset 暴露 plugin_market / plugin_manager 工具",
-            "plugin_market" in creator_tools and "plugin_manager" in creator_tools,
+            "Creator preset 不暴露 plugin_market / plugin_manager 工具",
+            "plugin_market" not in creator_tools and "plugin_manager" not in creator_tools,
             f"plugin_market={'plugin_market' in creator_tools}, tool_count={len(creator_tools)}",
         )
         rt5.shutdown()

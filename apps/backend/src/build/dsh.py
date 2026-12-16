@@ -27,6 +27,7 @@ from src.models import BuildSession, BuildWorkspace, User
 
 from . import live, lock
 from .gateway import GatewayGrant, issue_grant, revoke_grant
+from .preset_guard import guarded_preset_block
 from .service import BuildService, reason_of
 
 KEEP_EVENTS = {
@@ -516,6 +517,8 @@ class EngineSupervisor:
                 "    default: standard",
             ]
         if not control:
+            preset = "cordis" if kind == "creator" else "standard"
+            lines.append(guarded_preset_block(lock.runtime_dir(), preset).rstrip())
             lines += ["- id: ametrine-control", "  disabled: true"]
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
