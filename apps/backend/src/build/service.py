@@ -31,6 +31,33 @@ from . import lock
 
 SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".dsh", ".plugin-manager"}
 
+DEFAULT_BUILD_MAX_ACTIVE_RUNS = 2
+
+
+def max_active_runs() -> int:
+    raw = os.environ.get("AMETRINE_BUILD_MAX_ACTIVE_RUNS")
+    if raw is None:
+        return DEFAULT_BUILD_MAX_ACTIVE_RUNS
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_BUILD_MAX_ACTIVE_RUNS
+    return value if value > 0 else DEFAULT_BUILD_MAX_ACTIVE_RUNS
+
+
+def enforce_active_run_limit(user, active_runs: int) -> None:
+    if is_admin(user):
+        return
+    limit = max_active_runs()
+    if active_runs >= limit:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"构建并发运行数已达上限（{active_runs} / {limit}），"
+                "请等待当前任务结束或取消后再试"
+            ),
+        )
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -302,6 +329,15 @@ class BuildService:
         )
 
     # ── 事件与运行 ──────────────────────────────────────────────────────
+
+    async def count_active_runs(self, user_id: int) -> int:
+        total = await self.relation_db.scalar(
+            select(func.count())
+            .select_from(BuildRun)
+            .join(BuildSession, BuildSession.id == BuildRun.session_id)
+            .where(BuildSession.user_id == user_id, BuildRun.status == "running")
+        )
+        return int(total or 0)
 
     async def begin_run(
         self, session: BuildSession, prompt: str, attachments: list | None = None

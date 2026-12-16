@@ -12,10 +12,11 @@ from src.middleware.tags import ControllerTag
 from src.models import User
 from src.personal.service import PersonalService
 from src.user.auth.service import get_current_user, is_admin
+from src.user.quota import enforce_user_quota
 
 from . import gateway, live
 from .dsh import EngineSupervisor, get_supervisor
-from .service import BuildService
+from .service import BuildService, enforce_active_run_limit
 
 route_build = APIRouter(prefix="/build", tags=[ControllerTag.build])
 
@@ -185,6 +186,9 @@ async def build_session_message(
     # 先做所有权与存在性检查，再启动 runtime
     await service.get_session(user, session_id)
     validate_attachment_budget(body.attachments)
+    await enforce_user_quota(service.relation_db, user)
+    if not is_admin(user):
+        enforce_active_run_limit(user, await service.count_active_runs(user.id))
     text = body.text.strip() or "请阅读附件"
     try:
         result = await supervisor.start_turn(user, session_id, text, body.attachments)

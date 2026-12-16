@@ -39,41 +39,59 @@ _CJK_CLASS = _char_class(
     (0xAC00, 0xD7AF),  # Hangul syllables
 )
 
-_USAGE_SQL = text(
-    r"""
-    SELECT COALESCE(SUM(
+_CONTENT_SUM = """
+    COALESCE(SUM(
         ceil(
-            (length(m.content)
-             - length(regexp_replace(m.content, :cjk, '', 'g'))) / 1.5
+            (length(content)
+             - length(regexp_replace(content, :cjk, '', 'g'))) / 1.5
         ) +
         ceil(
-            length(regexp_replace(m.content, :cjk, '', 'g')) / 4.0
+            length(regexp_replace(content, :cjk, '', 'g')) / 4.0
         )
     ), 0)::bigint
-    FROM message m
-    JOIN conversation c ON c.id = m.conversation_id
-    WHERE c.user_id = :user_id
-      AND m.role = 'assistant'
-      AND m.created_at >= date_trunc(:part, now())
+"""
+
+
+_USAGE_SQL = text(
+    f"""
+    WITH usage_rows AS (
+        SELECT m.content AS content
+        FROM message m
+        JOIN conversation c ON c.id = m.conversation_id
+        WHERE c.user_id = :user_id
+          AND m.role = 'assistant'
+          AND m.created_at >= date_trunc(:part, now())
+        UNION ALL
+        SELECT COALESCE(b.payload #>> '{{data,text}}', '') AS content
+        FROM build_event b
+        JOIN build_session s ON s.id = b.session_id
+        WHERE s.user_id = :user_id
+          AND b.type = 'assistant/message'
+          AND b.created_at >= date_trunc(:part, now())
+    )
+    SELECT {_CONTENT_SUM}
+    FROM usage_rows
     """
 )
 
 
 _USAGE_ALL_SQL = text(
-    """
-    SELECT COALESCE(SUM(
-        ceil(
-            (length(m.content)
-             - length(regexp_replace(m.content, :cjk, '', 'g'))) / 1.5
-        ) +
-        ceil(
-            length(regexp_replace(m.content, :cjk, '', 'g')) / 4.0
-        )
-    ), 0)::bigint
-    FROM message m
-    JOIN conversation c ON c.id = m.conversation_id
-    WHERE c.user_id = :user_id
-      AND m.role = 'assistant'
+    f"""
+    WITH usage_rows AS (
+        SELECT m.content AS content
+        FROM message m
+        JOIN conversation c ON c.id = m.conversation_id
+        WHERE c.user_id = :user_id
+          AND m.role = 'assistant'
+        UNION ALL
+        SELECT COALESCE(b.payload #>> '{{data,text}}', '') AS content
+        FROM build_event b
+        JOIN build_session s ON s.id = b.session_id
+        WHERE s.user_id = :user_id
+          AND b.type = 'assistant/message'
+    )
+    SELECT {_CONTENT_SUM}
+    FROM usage_rows
     """
 )
 
@@ -101,23 +119,32 @@ async def period_usage(db: AsyncSession, user_id: int, part: str) -> int:
 
 _USAGE_BY_USER_SQL = text(
     """
-    SELECT c.user_id, COALESCE(SUM(
+    WITH usage_rows AS (
+        SELECT c.user_id AS user_id, m.content AS content, m.created_at AS created_at
+        FROM message m
+        JOIN conversation c ON c.id = m.conversation_id
+        WHERE m.role = 'assistant'
+        UNION ALL
+        SELECT s.user_id AS user_id,
+               COALESCE(b.payload #>> '{data,text}', '') AS content,
+               b.created_at AS created_at
+        FROM build_event b
+        JOIN build_session s ON s.id = b.session_id
+        WHERE b.type = 'assistant/message'
+    )
+    SELECT user_id, COALESCE(SUM(
         ceil(
-            (length(m.content)
-             - length(regexp_replace(m.content, :cjk, '', 'g'))) / 1.5
+            (length(content)
+             - length(regexp_replace(content, :cjk, '', 'g'))) / 1.5
         ) +
         ceil(
-            length(regexp_replace(m.content, :cjk, '', 'g')) / 4.0
+            length(regexp_replace(content, :cjk, '', 'g')) / 4.0
         )
     ), 0)::bigint AS used
-    FROM message m
-    JOIN conversation c ON c.id = m.conversation_id
-    WHERE m.role = 'assistant'
-      -- part='all' 是不限时间的那一档（管理员要看的「总量」）。
-      -- date_trunc('all', …) 会直接报错，所以用 CASE 短路，别让它被求值。
-      AND (CASE WHEN :part = 'all' THEN TRUE
-                ELSE m.created_at >= date_trunc(:part, now()) END)
-    GROUP BY c.user_id
+    FROM usage_rows
+    WHERE (CASE WHEN :part = 'all' THEN TRUE
+                ELSE created_at >= date_trunc(:part, now()) END)
+    GROUP BY user_id
     """
 )
 
@@ -150,6 +177,34 @@ async def usage_snapshot(db: AsyncSession, user) -> dict:
     }
 
 
+async def enforce_user_quota(db: AsyncSession, user) -> None:
+    """对单个用户做日/月配额校验；超额抛 429（管理员豁免）。"""
+    if is_admin(user):
+        return
+
+    if not is_unlimited(user.daily_token_limit):
+        used = await period_usage(db, user.id, "day")
+        if used >= user.daily_token_limit:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    f"今日 token 用量已达上限（{used:,} / {user.daily_token_limit:,}）"
+                    "，请等待次日重置，或联系管理员调整配额"
+                ),
+            )
+
+    if not is_unlimited(user.monthly_token_limit):
+        used = await period_usage(db, user.id, "month")
+        if used >= user.monthly_token_limit:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    f"本月 token 用量已达上限（{used:,} / {user.monthly_token_limit:,}）"
+                    "，请联系管理员调整配额"
+                ),
+            )
+
+
 async def enforce_quota(
     current_user=Depends(get_current_user),
     db: AsyncSession = Depends(get_relation_db),
@@ -159,29 +214,5 @@ async def enforce_quota(
     管理员豁免 —— 限流是为了防止某个人把本机算力占满，
     而管理员需要能在别人被限时仍然进得去做诊断。
     """
-    if is_admin(current_user):
-        return current_user
-
-    if not is_unlimited(current_user.daily_token_limit):
-        used = await period_usage(db, current_user.id, "day")
-        if used >= current_user.daily_token_limit:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=(
-                    f"今日 token 用量已达上限（{used:,} / {current_user.daily_token_limit:,}）"
-                    "，请等待次日重置，或联系管理员调整配额"
-                ),
-            )
-
-    if not is_unlimited(current_user.monthly_token_limit):
-        used = await period_usage(db, current_user.id, "month")
-        if used >= current_user.monthly_token_limit:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=(
-                    f"本月 token 用量已达上限（{used:,} / {current_user.monthly_token_limit:,}）"
-                    "，请联系管理员调整配额"
-                ),
-            )
-
+    await enforce_user_quota(db, current_user)
     return current_user

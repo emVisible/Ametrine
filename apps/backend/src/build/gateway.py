@@ -19,7 +19,7 @@ from typing import Any, Optional
 
 import anyio
 import httpx
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from src.client import async_session
 from src.inference import auth as inference_auth
@@ -28,6 +28,7 @@ from src.inference import usage as inference_usage
 from src.inference.backends import base as provider_base
 from src.middleware.logger import config_logger
 from src.models import User
+from src.user.quota import enforce_user_quota
 
 route_gateway = APIRouter(prefix="/build/gateway/v1")
 
@@ -120,9 +121,18 @@ async def _upstream_headers(spec: bindings.BindingSpec, grant: GatewayGrant) -> 
     return base, headers
 
 
-async def _assert_user(user_id: int) -> User | None:
+async def _authorize_user(user_id: int) -> tuple[User | None, JSONResponse | None]:
     async with async_session() as session:
-        return await session.get(User, user_id)
+        user = await session.get(User, user_id)
+        if user is None or not user.is_active:
+            return None, _openai_error(403, "构建账号不可用", kind="permission_error")
+        try:
+            await enforce_user_quota(session, user)
+        except HTTPException as exc:
+            if exc.status_code == 429:
+                return None, _openai_error(429, str(exc.detail), kind="rate_limit_error")
+            return None, _openai_error(403, str(exc.detail), kind="permission_error")
+        return user, None
 
 
 # dsh / pi-ai 会发这些字段；不在白名单里的（stream_options 之外）一律不透传，
@@ -314,9 +324,9 @@ async def chat_completions(request: Request):
     grant = grant_for(_bearer(request))
     if grant is None:
         return _openai_error(401, "Build gateway token 无效", kind="authentication_error")
-    user = await _assert_user(grant.user_id)
-    if user is None or not user.is_active:
-        return _openai_error(403, "构建账号不可用", kind="permission_error")
+    _user, quota_error = await _authorize_user(grant.user_id)
+    if quota_error is not None:
+        return quota_error
 
     try:
         body = await request.json()

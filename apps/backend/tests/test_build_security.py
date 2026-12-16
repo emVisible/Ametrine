@@ -14,13 +14,17 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
+from src.build import controller as build_controller
+from src.build import gateway as gateway_module
 from src.build import lock, plugin_controller as pc, runtime_sandbox
 from src.build.controller import SessionCreateIn, build_session_create
 from src.build.dsh import (EngineSupervisor, build_approval_payload,
                            sanitized_env)
 from src.build.gateway import GatewayGrant
 from src.build.preset_guard import guarded_preset_block
-from src.build.service import BuildService, _scan_workspace
+from src.build.service import (BuildService, _scan_workspace,
+                               enforce_active_run_limit, max_active_runs)
+from src.user import quota as quota_module
 
 
 def _user(role_id: int = 1, user_id: int = 7):
@@ -289,6 +293,143 @@ def test_plugin_install_audit_records_confirm(monkeypatch):
     assert captured["action"] == "install"
     assert captured["detail"]["confirm"] is True
     assert captured["detail"]["confirm_build_scripts"] is False
+
+
+def test_period_usage_sql_counts_build_assistant_events():
+    captured: dict = {}
+
+    class _Result:
+        def scalar_one_or_none(self):
+            return 42
+
+    class _Db:
+        async def execute(self, stmt, params):
+            captured["sql"] = stmt.text
+            captured["params"] = params
+            return _Result()
+
+    used = asyncio.run(quota_module.period_usage(_Db(), 7, "day"))
+    assert used == 42
+    sql = captured["sql"]
+    assert "build_event" in sql
+    assert "build_session" in sql
+    assert "assistant/message" in sql
+    assert "json" not in sql.lower() or "#>>" in sql
+    assert captured["params"]["user_id"] == 7
+    assert captured["params"]["part"] == "day"
+    # 不限时间窗口也必须统计 Build
+    assert "build_event" in quota_module._USAGE_ALL_SQL.text
+
+
+def test_enforce_user_quota_429_and_admin_exempt(monkeypatch):
+    async def fake_usage(db, user_id, part):
+        return {("day",): 1000, ("month",): 500}.get((part,), 0)
+
+    monkeypatch.setattr(quota_module, "period_usage", fake_usage)
+    user = SimpleNamespace(
+        id=7, role_id=1, daily_token_limit=1000, monthly_token_limit=500
+    )
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(quota_module.enforce_user_quota(None, user))
+    assert exc.value.status_code == 429
+
+    monthly_only = SimpleNamespace(
+        id=7, role_id=1, daily_token_limit=None, monthly_token_limit=500
+    )
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(quota_module.enforce_user_quota(None, monthly_only))
+    assert exc.value.status_code == 429
+
+    admin = SimpleNamespace(
+        id=7, role_id=3, daily_token_limit=1000, monthly_token_limit=500
+    )
+    asyncio.run(quota_module.enforce_user_quota(None, admin))
+
+
+def test_build_concurrency_limit_and_admin_exemption(monkeypatch):
+    monkeypatch.delenv("AMETRINE_BUILD_MAX_ACTIVE_RUNS", raising=False)
+    assert max_active_runs() == 2
+    user = SimpleNamespace(id=7, role_id=1)
+    enforce_active_run_limit(user, 1)
+    with pytest.raises(HTTPException) as exc:
+        enforce_active_run_limit(user, 2)
+    assert exc.value.status_code == 429
+
+    admin = SimpleNamespace(id=8, role_id=3)
+    enforce_active_run_limit(admin, 99)
+
+    monkeypatch.setenv("AMETRINE_BUILD_MAX_ACTIVE_RUNS", "1")
+    assert max_active_runs() == 1
+    with pytest.raises(HTTPException):
+        enforce_active_run_limit(user, 1)
+
+
+def test_build_message_route_quota_and_concurrency_gates(monkeypatch):
+    class _Service:
+        relation_db = None
+
+        async def get_session(self, user, session_id):
+            return SimpleNamespace(id=session_id)
+
+        async def count_active_runs(self, user_id):
+            return 2
+
+    body = build_controller.PromptIn(text="hi")
+
+    async def deny_quota(db, user):
+        raise HTTPException(status_code=429, detail="配额耗尽")
+
+    monkeypatch.setattr(build_controller, "enforce_user_quota", deny_quota)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            build_controller.build_session_message(
+                "s1", body, user=_user(), service=_Service(), supervisor=None
+            )
+        )
+    assert exc.value.status_code == 429
+
+    async def allow_quota(db, user):
+        return None
+
+    monkeypatch.setattr(build_controller, "enforce_user_quota", allow_quota)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            build_controller.build_session_message(
+                "s1", body, user=_user(), service=_Service(), supervisor=None
+            )
+        )
+    assert exc.value.status_code == 429
+
+
+def test_gateway_quota_exhausted_returns_429(monkeypatch):
+    fake_user = SimpleNamespace(id=7, role_id=1, is_active=True)
+
+    class _Session:
+        async def get(self, model, uid):
+            return fake_user
+
+    class _Ctx:
+        async def __aenter__(self):
+            return _Session()
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(gateway_module, "async_session", lambda: _Ctx())
+
+    async def quota_boom(db, user):
+        raise HTTPException(status_code=429, detail="今日 token 用量已达上限")
+
+    monkeypatch.setattr(gateway_module, "enforce_user_quota", quota_boom)
+    user, response = asyncio.run(gateway_module._authorize_user(7))
+    assert user is None
+    assert response.status_code == 429
+    assert b"rate_limit_error" in response.body
+
+    fake_user.is_active = False
+    user, response = asyncio.run(gateway_module._authorize_user(7))
+    assert user is None
+    assert response.status_code == 403
 
 
 def test_approval_payload_without_tool_call_has_no_details():
