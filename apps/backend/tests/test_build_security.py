@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
-from src.build import lock, runtime_sandbox
+from src.build import lock, plugin_controller as pc, runtime_sandbox
 from src.build.controller import SessionCreateIn, build_session_create
 from src.build.dsh import (EngineSupervisor, build_approval_payload,
                            sanitized_env)
@@ -195,6 +195,100 @@ def test_approval_payload_carries_real_tool_call_details():
     )["details"]
     assert write_details["arguments"]["file_path"] == "/workspace/src/a.ts"
     assert write_details["summary"] == "/workspace/src/a.ts"
+
+
+def test_plugin_write_routes_require_confirm():
+    async def run_install():
+        await pc.install_bundle(
+            pc.InstallIn(profile="active", spec="pkg@1.0"),
+            user=_user(),
+            supervisor=None,
+            relation_db=None,
+        )
+
+    async def run_bundle_enabled():
+        await pc.bundle_enabled(
+            pc.EnabledIn(profile="active", name="x", enabled=True),
+            user=_user(),
+            supervisor=None,
+        )
+
+    async def run_remove():
+        await pc.remove_bundle(
+            pc.RemoveIn(profile="active", name="x"),
+            user=_user(),
+            supervisor=None,
+        )
+
+    async def run_update():
+        await pc.update_bundle(
+            pc.UpdateIn(profile="active", name="x", version="1.0"),
+            user=_user(),
+            supervisor=None,
+        )
+
+    async def run_rollback():
+        await pc.rollback(
+            pc.RollbackIn(snapshot_id="x"),
+            user=_user(),
+            supervisor=None,
+        )
+
+    async def run_indexes():
+        await pc.market_indexes(
+            pc.IndexesIn(indexes=["https://example.com/index.json"]),
+            user=_user(),
+        )
+
+    for run in (
+        run_install,
+        run_bundle_enabled,
+        run_remove,
+        run_update,
+        run_rollback,
+        run_indexes,
+    ):
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(run())
+        assert exc.value.status_code == 422
+
+
+def test_plugin_approved_builds_require_script_confirm():
+    with pytest.raises(HTTPException) as exc:
+        pc.validate_install_confirmation(True, ["some-bundle"], False)
+    assert exc.value.status_code == 422
+    pc.validate_install_confirmation(True, ["some-bundle"], True)
+
+
+def test_plugin_install_audit_records_confirm(monkeypatch):
+    captured: dict = {}
+
+    async def fake_snapshot(profile, user, *, label="", stop_control=True):
+        return {"id": "snapshot-1"}
+
+    class _Control:
+        async def call(self, *args, **kwargs):
+            return {"application": "ok"}
+
+    async def fake_audit(user, **kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(pc, "snapshot_profile", fake_snapshot)
+    monkeypatch.setattr(pc, "get_control", lambda supervisor: _Control())
+    monkeypatch.setattr(pc, "audit_plugin_action", fake_audit)
+
+    async def run():
+        await pc.install_bundle(
+            pc.InstallIn(profile="active", spec="pkg@1.0", confirm=True),
+            user=_user(),
+            supervisor=None,
+            relation_db=None,
+        )
+
+    asyncio.run(run())
+    assert captured["action"] == "install"
+    assert captured["detail"]["confirm"] is True
+    assert captured["detail"]["confirm_build_scripts"] is False
 
 
 def test_approval_payload_without_tool_call_has_no_details():

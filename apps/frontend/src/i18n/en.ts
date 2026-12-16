@@ -335,6 +335,17 @@ export const en: Messages = {
     pluginReady: "Control bridge ready",
     pluginUnavailable: "Control bridge unavailable",
     installDone: "Install result",
+    installConfirmTitle: "Confirm plugin installation",
+    installConfirmProfile: "profile: {profile}",
+    installConfirmSource: "Source: {spec}",
+    installRiskEffective:
+      "Takes effect immediately, runs with host privileges and may execute build scripts",
+    installRiskSnapshot:
+      "A profile snapshot will be saved automatically for audit and rollback",
+    enableConfirmTitle: "Confirm enabling change",
+    enableConfirmMessage: "profile: {profile} · {name} → {state}",
+    indexesConfirmTitle: "Confirm market index update",
+    indexesConfirmMessage: "Will write {n} market index URL(s)",
   },
   activity: {
     today: "Today's activity",

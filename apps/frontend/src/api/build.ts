@@ -146,35 +146,46 @@ export const pluginAPI = {
       method: "POST",
       body: { profile, label },
     }),
-  rollback: (snapshotId: string) =>
+  rollback: (snapshotId: string, confirm: boolean) =>
     apiClient<Record<string, unknown>>("/build/plugins/rollback", {
       method: "POST",
-      body: { snapshot_id: snapshotId },
+      body: { snapshot_id: snapshotId, confirm },
     }),
   install: (body: Record<string, unknown>) =>
     apiClient<Record<string, unknown>>("/build/plugins/bundles/install", {
       method: "POST",
       body,
     }),
-  setBundleEnabled: (profile: string, name: string, enabled: boolean) =>
+  setBundleEnabled: (
+    profile: string,
+    name: string,
+    enabled: boolean,
+    confirm: boolean,
+  ) =>
     apiClient<Record<string, unknown>>("/build/plugins/bundles/enabled", {
       method: "POST",
-      body: { profile, name, enabled },
+      body: { profile, name, enabled, confirm },
     }),
-  setRowEnabled: (profile: string, entryId: string, enabled: boolean) =>
+  setRowEnabled: (profile: string, entryId: string, enabled: boolean, confirm: boolean) =>
     apiClient<Record<string, unknown>>("/build/plugins/rows/enabled", {
       method: "POST",
-      body: { profile, entry_id: entryId, enabled },
+      body: { profile, entry_id: entryId, enabled, confirm },
     }),
-  remove: (profile: string, name: string) =>
+  remove: (profile: string, name: string, confirm: boolean) =>
     apiClient<Record<string, unknown>>("/build/plugins/bundles/remove", {
       method: "POST",
-      body: { profile, name },
+      body: { profile, name, confirm },
     }),
-  update: (profile: string, name: string, version: string, spec?: string) =>
+  update: (
+    profile: string,
+    name: string,
+    version: string,
+    spec: string | undefined,
+    confirm: boolean,
+  ) =>
     apiClient<Record<string, unknown>>("/build/plugins/bundles/update", {
       method: "POST",
-      body: { profile, name, version, spec },
+      body: { profile, name, version, spec, confirm },
     }),
   market: (url?: string, text = "", offset = 0, limit = 20) => {
     const params = new URLSearchParams();
@@ -188,9 +199,9 @@ export const pluginAPI = {
       result?: unknown;
     }>(`/build/plugins/market?${params.toString()}`);
   },
-  setIndexes: (indexes: string[]) =>
+  setIndexes: (indexes: string[], confirm: boolean) =>
     apiClient<{ ok: boolean; indexes: string[] }>("/build/plugins/market/indexes", {
       method: "PUT",
-      body: { indexes },
+      body: { indexes, confirm },
     }),
 };

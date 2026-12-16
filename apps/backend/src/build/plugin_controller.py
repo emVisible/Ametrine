@@ -46,6 +46,8 @@ class InstallIn(BaseModel):
     enabled: bool = True
     session_id: Optional[str] = None
     approved_builds: list[str] = Field(default_factory=list)
+    confirm: bool = False
+    confirm_build_scripts: bool = False
 
 
 class EnabledIn(BaseModel):
@@ -53,11 +55,13 @@ class EnabledIn(BaseModel):
     name: Optional[str] = None
     entry_id: Optional[str] = None
     enabled: bool
+    confirm: bool = False
 
 
 class RemoveIn(BaseModel):
     profile: str = Field("active", pattern="^(active|dev)$")
     name: str
+    confirm: bool = False
 
 
 class UpdateIn(BaseModel):
@@ -65,6 +69,8 @@ class UpdateIn(BaseModel):
     name: str
     version: str
     spec: Optional[str] = None
+    session_id: Optional[str] = None
+    confirm: bool = False
 
 
 class ExemptionIn(BaseModel):
@@ -72,10 +78,12 @@ class ExemptionIn(BaseModel):
     runtime_version: str
     enabled: bool
     accept_risk: bool = False
+    confirm: bool = False
 
 
 class IndexesIn(BaseModel):
     indexes: list[str]
+    confirm: bool = False
 
 
 class SnapshotIn(BaseModel):
@@ -85,6 +93,26 @@ class SnapshotIn(BaseModel):
 
 class RollbackIn(BaseModel):
     snapshot_id: str
+    confirm: bool = False
+
+
+def require_confirm(confirm: bool, action: str) -> None:
+    if confirm is not True:
+        raise HTTPException(
+            status_code=422,
+            detail=f"{action} 需要 confirm=true 二次确认",
+        )
+
+
+def validate_install_confirmation(
+    confirm: bool, approved_builds: list[str], confirm_build_scripts: bool
+) -> None:
+    require_confirm(confirm, "安装插件")
+    if approved_builds and confirm_build_scripts is not True:
+        raise HTTPException(
+            status_code=422,
+            detail="approved_builds 非空时必须显式 confirm_build_scripts=true",
+        )
 
 
 @route_plugins.get("", summary="[Build] 插件与 profile 总览")
@@ -176,6 +204,7 @@ async def rollback(
     user: User = Depends(get_admin_user),
     supervisor: EngineSupervisor = Depends(get_supervisor),
 ):
+    require_confirm(body.confirm, "回滚 profile")
     try:
         return await rollback_profile(body.snapshot_id, user, supervisor=supervisor)
     except HTTPException:
@@ -191,6 +220,7 @@ async def install_bundle(
     supervisor: EngineSupervisor = Depends(get_supervisor),
     relation_db: AsyncSession = Depends(get_relation_db),
 ):
+    validate_install_confirmation(body.confirm, body.approved_builds, body.confirm_build_scripts)
     spec = await _resolve_spec(body.spec, body.session_id, user, relation_db)
     snapshot = await snapshot_profile(body.profile, user, label=f"install:{spec[:80]}")
     control = get_control(supervisor)
@@ -204,19 +234,24 @@ async def install_bundle(
     except ControlError as exc:
         await audit_plugin_action(
             user, profile=profile_name(body.profile), action="install", target=spec,
-            status="failed", detail={"message": str(exc), "code": exc.code},
+            status="failed",
+            detail={"message": str(exc), "code": exc.code, "confirm": True,
+                    "confirm_build_scripts": body.confirm_build_scripts},
         )
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:  # noqa: BLE001
         await audit_plugin_action(
             user, profile=profile_name(body.profile), action="install", target=spec,
-            status="failed", detail={"message": str(exc)},
+            status="failed",
+            detail={"message": str(exc), "confirm": True,
+                    "confirm_build_scripts": body.confirm_build_scripts},
         )
         raise HTTPException(status_code=502, detail=f"安装控制调用失败：{exc}")
     await audit_plugin_action(
         user, profile=profile_name(body.profile), action="install", target=spec,
         status="ok" if (result or {}).get("application") != "failed" else "failed",
-        detail={"result": result, "snapshot": snapshot["id"]},
+        detail={"result": result, "snapshot": snapshot["id"], "confirm": True,
+                "confirm_build_scripts": body.confirm_build_scripts},
     )
     return {"ok": (result or {}).get("application") != "failed", "snapshot": snapshot, "result": result}
 
@@ -227,6 +262,7 @@ async def bundle_enabled(
     user: User = Depends(get_admin_user),
     supervisor: EngineSupervisor = Depends(get_supervisor),
 ):
+    require_confirm(body.confirm, "启用/停用 bundle")
     if not body.name:
         raise HTTPException(status_code=422, detail="缺少 bundle name")
     snapshot = await snapshot_profile(body.profile, user, label=f"bundle:{body.name}")
@@ -240,7 +276,9 @@ async def bundle_enabled(
         raise HTTPException(status_code=502, detail=f"控制调用失败：{exc}")
     await audit_plugin_action(
         user, profile=profile_name(body.profile), action="bundle_enabled", target=body.name,
-        status="ok", detail={"enabled": body.enabled, "result": result, "snapshot": snapshot["id"]},
+        status="ok",
+        detail={"enabled": body.enabled, "result": result, "snapshot": snapshot["id"],
+                "confirm": True},
     )
     return {"ok": True, "snapshot": snapshot, "result": result}
 
@@ -251,6 +289,7 @@ async def row_enabled(
     user: User = Depends(get_admin_user),
     supervisor: EngineSupervisor = Depends(get_supervisor),
 ):
+    require_confirm(body.confirm, "启用/停用插件行")
     if not body.entry_id:
         raise HTTPException(status_code=422, detail="缺少 entry_id")
     snapshot = await snapshot_profile(body.profile, user, label=f"plugin:{body.entry_id[:60]}")
@@ -267,7 +306,8 @@ async def row_enabled(
         raise HTTPException(status_code=502, detail=f"控制调用失败：{exc}")
     await audit_plugin_action(
         user, profile=profile_name(body.profile), action="plugin_enabled", target=body.entry_id,
-        status="ok", detail={"enabled": body.enabled, "snapshot": snapshot["id"]},
+        status="ok",
+        detail={"enabled": body.enabled, "snapshot": snapshot["id"], "confirm": True},
     )
     return {"ok": True, "snapshot": snapshot, "result": result}
 
@@ -278,6 +318,7 @@ async def remove_bundle(
     user: User = Depends(get_admin_user),
     supervisor: EngineSupervisor = Depends(get_supervisor),
 ):
+    require_confirm(body.confirm, "卸载 bundle")
     snapshot = await snapshot_profile(body.profile, user, label=f"remove:{body.name}")
     try:
         result = await get_control(supervisor).call(
@@ -289,7 +330,8 @@ async def remove_bundle(
         raise HTTPException(status_code=502, detail=f"控制调用失败：{exc}")
     await audit_plugin_action(
         user, profile=profile_name(body.profile), action="remove", target=body.name,
-        status="ok", detail={"result": result, "snapshot": snapshot["id"]},
+        status="ok",
+        detail={"result": result, "snapshot": snapshot["id"], "confirm": True},
     )
     return {"ok": True, "snapshot": snapshot, "result": result}
 
@@ -300,6 +342,7 @@ async def update_bundle(
     user: User = Depends(get_admin_user),
     supervisor: EngineSupervisor = Depends(get_supervisor),
 ):
+    require_confirm(body.confirm, "更新 bundle")
     snapshot = await snapshot_profile(body.profile, user, label=f"update:{body.name}@{body.version}")
     options: dict[str, Any] = {}
     if body.spec:
@@ -318,7 +361,7 @@ async def update_bundle(
     await audit_plugin_action(
         user, profile=profile_name(body.profile), action="update", target=f"{body.name}@{body.version}",
         status="ok" if (result or {}).get("result", {}).get("application") != "failed" else "failed",
-        detail={"result": result, "snapshot": snapshot["id"]},
+        detail={"result": result, "snapshot": snapshot["id"], "confirm": True},
     )
     return {"ok": True, "snapshot": snapshot, "result": result}
 
@@ -329,6 +372,7 @@ async def set_exemption(
     user: User = Depends(get_admin_user),
     supervisor: EngineSupervisor = Depends(get_supervisor),
 ):
+    require_confirm(body.confirm, "设置版本豁免")
     if body.enabled and not body.accept_risk:
         raise HTTPException(
             status_code=422,
@@ -347,7 +391,9 @@ async def set_exemption(
     await audit_plugin_action(
         user, profile=lock.profile_active(), action="version_exemption",
         target=f"{body.package_version}@{body.runtime_version}",
-        status="ok", detail={"enabled": body.enabled, "result": result, "snapshot": snapshot["id"]},
+        status="ok",
+        detail={"enabled": body.enabled, "result": result, "snapshot": snapshot["id"],
+                "confirm": True},
     )
     return {"ok": True, "result": result}
 
@@ -387,6 +433,7 @@ async def market_indexes(
     body: IndexesIn,
     user: User = Depends(get_admin_user),
 ):
+    require_confirm(body.confirm, "更新市场索引")
     urls = await set_market_indexes(body.indexes, user)
     return {"ok": True, "indexes": urls}
 

@@ -11,6 +11,7 @@ import {
   StatusBadge,
 } from "../ui";
 import { useConfirm } from "../../hooks/useConfirm";
+import { confirmPluginAction } from "./pluginConfirm";
 import { useIsAdmin } from "../../hooks/useAuth";
 import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n/context";
@@ -82,6 +83,7 @@ export default function PluginStudio() {
         profile,
         spec,
         enabled: true,
+        confirm: true,
       }),
     onSuccess: (value) => {
       setInstallSpec("");
@@ -89,6 +91,32 @@ export default function PluginStudio() {
     },
     onError: (error) => toast((error as Error).message, "error"),
   });
+
+  const requestInstall = (spec: string) => {
+    const trimmed = spec.trim();
+    if (!trimmed) return;
+    void confirmPluginAction(
+      confirm,
+      {
+        title: t("build.installConfirmTitle"),
+        confirmLabel: t("build.install"),
+        tone: "danger",
+        message: (
+          <div className="space-y-1.5 text-[11px]">
+            <div>{t("build.installConfirmProfile", { profile })}</div>
+            <div className="break-all font-mono text-[10px]">
+              {t("build.installConfirmSource", { spec: trimmed })}
+            </div>
+            <ul className="list-disc space-y-1 pl-4">
+              <li>{t("build.installRiskEffective")}</li>
+              <li>{t("build.installRiskSnapshot")}</li>
+            </ul>
+          </div>
+        ),
+      },
+      () => install.mutate(trimmed),
+    );
+  };
 
   const snapshot = useMutation({
     mutationFn: () => pluginAPI.snapshot(profile, label.trim() || "manual"),
@@ -101,7 +129,7 @@ export default function PluginStudio() {
   });
 
   const rollback = useMutation({
-    mutationFn: (id: string) => pluginAPI.rollback(id),
+    mutationFn: (id: string) => pluginAPI.rollback(id, true),
     onSuccess: (value) => {
       handleResult(value);
     },
@@ -110,13 +138,13 @@ export default function PluginStudio() {
 
   const setBundle = useMutation({
     mutationFn: ({ name, enabled }: { name: string; enabled: boolean }) =>
-      pluginAPI.setBundleEnabled(profile, name, enabled),
+      pluginAPI.setBundleEnabled(profile, name, enabled, true),
     onSuccess: handleResult,
     onError: (error) => toast((error as Error).message, "error"),
   });
 
   const removeBundle = useMutation({
-    mutationFn: (name: string) => pluginAPI.remove(profile, name),
+    mutationFn: (name: string) => pluginAPI.remove(profile, name, true),
     onSuccess: handleResult,
     onError: (error) => toast((error as Error).message, "error"),
   });
@@ -125,7 +153,11 @@ export default function PluginStudio() {
   const effectiveMarketUrl = marketUrl || overview.data?.market_indexes?.[0] || "";
 
   const saveIndexes = useMutation({
-    mutationFn: () => pluginAPI.setIndexes(effectiveIndexes.split("\n").map((line) => line.trim()).filter(Boolean)),
+    mutationFn: () =>
+      pluginAPI.setIndexes(
+        effectiveIndexes.split("\n").map((line) => line.trim()).filter(Boolean),
+        true,
+      ),
     onSuccess: (data) => {
       setIndexesText(data.indexes.join("\n"));
       setMarketUrl((prev) => (data.indexes.includes(prev) ? prev : data.indexes[0] || ""));
@@ -223,7 +255,7 @@ export default function PluginStudio() {
                   type="button"
                   className="a-btn a-btn-primary"
                   disabled={!installSpec.trim() || install.isPending}
-                  onClick={() => install.mutate(installSpec.trim())}
+                  onClick={() => requestInstall(installSpec)}
                 >
                   {install.isPending ? "…" : t("build.install")}
                 </button>
@@ -283,9 +315,20 @@ export default function PluginStudio() {
                                 type="button"
                                 className="a-btn a-btn-ghost !px-2 !py-0.5 text-[10px]"
                                 disabled={setBundle.isPending}
-                                onClick={() => {
+                                onClick={async () => {
                                   if (!bundle.removable && bundle.enabled) return;
-                                  setBundle.mutate({ name, enabled: !bundle.enabled });
+                                  const ok = await confirm({
+                                    title: t("build.enableConfirmTitle"),
+                                    message: t("build.enableConfirmMessage", {
+                                      profile,
+                                      name,
+                                      state: !bundle.enabled
+                                        ? t("build.enable")
+                                        : t("build.disable"),
+                                    }),
+                                    tone: "danger",
+                                  });
+                                  if (ok) setBundle.mutate({ name, enabled: !bundle.enabled });
                                 }}
                               >
                                 {bundle.enabled ? t("build.disable") : t("build.enable")}
@@ -405,7 +448,18 @@ export default function PluginStudio() {
                   type="button"
                   className="a-btn a-btn-ghost"
                   disabled={saveIndexes.isPending}
-                  onClick={() => saveIndexes.mutate()}
+                  onClick={async () => {
+                    const count = effectiveIndexes
+                      .split("\n")
+                      .map((line) => line.trim())
+                      .filter(Boolean).length;
+                    const ok = await confirm({
+                      title: t("build.indexesConfirmTitle"),
+                      message: t("build.indexesConfirmMessage", { n: count }),
+                      tone: "danger",
+                    });
+                    if (ok) saveIndexes.mutate();
+                  }}
                 >
                   {t("build.saveIndexes")}
                 </button>
@@ -461,7 +515,7 @@ export default function PluginStudio() {
                           type="button"
                           className="a-btn a-btn-ghost !px-2 !py-0.5 text-[10px]"
                           disabled={!spec || install.isPending}
-                          onClick={() => install.mutate(spec)}
+                          onClick={() => requestInstall(spec)}
                         >
                           {t("build.install")}
                         </button>

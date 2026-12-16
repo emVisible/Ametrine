@@ -365,7 +365,7 @@ async def rollback_profile(
                 action="rollback",
                 target=str(parsed),
                 status="ok" if not install_note else "warning",
-                detail={"snapshot": str(parsed), "pnpm": install_note[:2000]},
+                detail={"snapshot": str(parsed), "pnpm": install_note[:2000], "confirm": True},
             )
         )
         await db.commit()
@@ -414,7 +414,7 @@ async def set_market_indexes(urls: list[str], user: User) -> list[str]:
                 action="market_indexes",
                 target=",".join(urls)[:255],
                 status="ok",
-                detail={"indexes": urls},
+                detail={"indexes": urls, "confirm": True},
             )
         )
         await db.commit()
