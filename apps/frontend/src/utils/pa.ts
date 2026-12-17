@@ -16,6 +16,34 @@ export function paStageKey(stage: string): MsgKey {
   return PA_STAGE_KEY[stage] ?? "isla.stageQueued";
 }
 
+export const PA_STAGE_DETAIL_KEY: Record<string, MsgKey> = {
+  review: "isla.stageDetailReview",
+  delivery: "isla.stageDetailDelivery",
+  recovering: "isla.stageDetailRecovering",
+  pr: "isla.stageDetailPr",
+  answer: "isla.stageDetailAnswer",
+  approval: "isla.stageDetailApproval",
+};
+
+export function paStageDetailKey(detail?: string): MsgKey | null {
+  if (!detail) return null;
+  return PA_STAGE_DETAIL_KEY[detail] ?? null;
+}
+
+export const PA_REPORT_STATE_KEY: Record<string, MsgKey> = {
+  progress: "isla.reportProgress",
+  waiting: "isla.reportWaiting",
+  ready: "isla.reportReady",
+  blocked: "isla.reportBlocked",
+  failed: "isla.reportFailed",
+  dropped: "isla.reportDropped",
+};
+
+export function paReportStateKey(state?: string): MsgKey {
+  if (!state) return "isla.reportProgress";
+  return PA_REPORT_STATE_KEY[state] ?? "isla.reportProgress";
+}
+
 export function paStageTone(
   stage: string,
 ): "neutral" | "accent" | "warning" | "danger" | "success" {

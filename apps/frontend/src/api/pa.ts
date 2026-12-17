@@ -1,5 +1,6 @@
 import { apiClient } from "./client";
 import type { BuildContextRef } from "./build";
+import type { PersonalLedgerRow } from "./personal";
 
 export interface PaTaskReport {
   id: string;
@@ -321,6 +322,11 @@ export const paAPI = {
   },
   proposeTask: (body: { message: string; project_id?: string; title?: string }) =>
     apiClient<PaProposeResult>("/pa/isla/propose", { method: "POST", body }),
+  writeMemory: (body: { text: string; why?: string; confirm: boolean }) =>
+    apiClient<{ ok: boolean; event: PersonalLedgerRow }>("/pa/isla/memory", {
+      method: "POST",
+      body,
+    }),
   listAttention: (params: { status?: string; task_id?: string; limit?: number } = {}) => {
     const search = new URLSearchParams();
     for (const [key, value] of Object.entries(params)) {

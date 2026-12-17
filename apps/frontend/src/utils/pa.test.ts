@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   groupTasksByBoard,
   paAttentionKindKey,
+  paReportStateKey,
+  paStageDetailKey,
   paStageKey,
   paStageTone,
 } from "./pa";
@@ -31,5 +33,15 @@ describe("PA presentation utils", () => {
     expect(paStageTone("review_ready")).toBe("success");
     expect(paAttentionKindKey("approval")).toBe("isla.kindApproval");
     expect(paAttentionKindKey("proactive_candidate")).toBe("isla.kindProactiveCandidate");
+  });
+
+  it("maps raw report/stage details to readable labels with fallbacks", () => {
+    expect(paReportStateKey("ready")).toBe("isla.reportReady");
+    expect(paReportStateKey("weird")).toBe("isla.reportProgress");
+    expect(paReportStateKey(undefined)).toBe("isla.reportProgress");
+    expect(paStageDetailKey("review")).toBe("isla.stageDetailReview");
+    expect(paStageDetailKey("approval")).toBe("isla.stageDetailApproval");
+    expect(paStageDetailKey("raw-machine-code")).toBeNull();
+    expect(paStageDetailKey("")).toBeNull();
   });
 });

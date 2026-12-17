@@ -1,6 +1,13 @@
 import type { PaTask } from "../../api/pa";
 import { useI18n } from "../../i18n/context";
-import { PA_ACTION_KEY, PA_CONTROL_ACTIONS, paStageKey, paStageTone } from "../../utils/pa";
+import {
+  PA_ACTION_KEY,
+  PA_CONTROL_ACTIONS,
+  paReportStateKey,
+  paStageDetailKey,
+  paStageKey,
+  paStageTone,
+} from "../../utils/pa";
 
 export function TaskCard({
   task,
@@ -13,6 +20,9 @@ export function TaskCard({
 }) {
   const { t } = useI18n();
   const report = task.latest_report;
+  const stageLabel = t(paStageKey(task.stage));
+  const detailKey = paStageDetailKey(task.stage_detail);
+  const detailLabel = detailKey ? t(detailKey) : "";
   const actions = (task.allowed_actions ?? []).filter((action) =>
     PA_CONTROL_ACTIONS.has(action),
   ) as ("continue" | "retry" | "stop" | "done")[];
@@ -36,8 +46,8 @@ export function TaskCard({
                     : "border-line bg-surface text-ink-muted"
           }`}
         >
-          {t(paStageKey(task.stage))}
-          {task.stage_detail ? ` · ${task.stage_detail}` : ""}
+          {stageLabel}
+          {detailLabel && detailLabel !== stageLabel ? ` · ${detailLabel}` : ""}
         </span>
       </div>
 
@@ -55,7 +65,9 @@ export function TaskCard({
               {report.summary}
             </p>
             <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-ink-subtle">
-              <span className="font-mono">{report.state}</span>
+              <span className="rounded-full border border-line-subtle bg-surface-sunken px-1.5 py-0.5 text-ink-muted">
+                {t(paReportStateKey(report.state))}
+              </span>
               {report.next_action && <span>· {report.next_action}</span>}
             </div>
           </>

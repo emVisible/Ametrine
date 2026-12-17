@@ -9,6 +9,7 @@ import { PaWorkbenchView } from "./PaWorkbenchView";
 import { ProactiveCandidateCard } from "./ProactiveCandidateCard";
 import { TaskCard } from "./TaskCard";
 import { AttentionCard } from "./AttentionCard";
+import { IslaBrief } from "./IslaBrief";
 
 function wrap(node: React.ReactNode) {
   return renderToStaticMarkup(
@@ -302,5 +303,47 @@ describe("PA cards", () => {
     expect(html).toContain("main");
     expect(html).toContain("dev");
     expect(html).toContain("回答");
+  });
+
+  it("TaskCard uses readable stage details and report state labels", () => {
+    const html = wrap(
+      <TaskCard
+        task={{
+          ...task,
+          stage: "review_ready",
+          stage_detail: "review",
+          latest_report: { ...task.latest_report!, state: "ready" },
+        }}
+        onControl={() => {}}
+      />,
+    );
+    expect(html).toContain("待审阅");
+    expect(html).not.toContain("待审阅 · 待审阅");
+    expect(html).toContain("有结果");
+    expect(html).not.toContain(">ready<");
+  });
+
+  it("IslaBrief summarizes priority counts and renders quiet copy", () => {
+    const activeHtml = wrap(
+      <IslaBrief
+        counts={{ pending: 2, active: 1, candidates: 3 }}
+        dateLabel="12月17日 周四"
+        onSelect={() => {}}
+      />,
+    );
+    expect(activeHtml).toContain("12月17日 周四");
+    expect(activeHtml).toContain("2 件需要你处理");
+    expect(activeHtml).toContain("待你处理");
+    expect(activeHtml).toContain("进行中");
+    expect(activeHtml).toContain("建议");
+
+    const quietHtml = wrap(
+      <IslaBrief
+        counts={{ pending: 0, active: 0, candidates: 0 }}
+        dateLabel="12月17日 周四"
+        onSelect={() => {}}
+      />,
+    );
+    expect(quietHtml).toContain("现在没有需要你处理的事");
   });
 });

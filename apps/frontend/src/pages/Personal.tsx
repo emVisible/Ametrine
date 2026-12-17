@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { personalAPI } from "../api/personal";
 import { activityAPI, type ActivityItem } from "../api/activity";
@@ -16,10 +16,19 @@ import {
   Panel,
   SearchInput,
   StatusBadge,
+  Tabs,
   TextArea,
   TextInput,
 } from "../components/ui";
-import { SparkIcon } from "../components/icons";
+import {
+  ArchiveIcon,
+  ChatIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  SparkIcon,
+} from "../components/icons";
+import { activityKindKey } from "../utils/activity";
+import { PERSONAL_TABS, parsePersonalTab, type PersonalTab } from "../utils/personal";
 
 const PHASE_KEY = {
   labile: "personal.phase.labile",
@@ -28,6 +37,14 @@ const PHASE_KEY = {
   barred: "personal.phase.barred",
   retired: "personal.phase.retired",
 } as const;
+
+const TAB_LABEL_KEY: Record<PersonalTab, MsgKey> = {
+  today: "personal.tabToday",
+  memory: "personal.tabMemory",
+  timeline: "personal.tabTimeline",
+  lineage: "personal.tabLineage",
+  system: "personal.tabSystem",
+};
 
 function EventIdButton({ id, onClick }: { id: string; onClick: () => void }) {
   return (
@@ -140,19 +157,7 @@ function Stat({ label, value }: { label: string; value: number }) {
 }
 
 function activityKindLabel(kind: string, t: (key: MsgKey) => string): string {
-  const key =
-    kind === "chat"
-      ? "activity.chat"
-      : kind === "retrieval"
-        ? "activity.retrieval"
-        : kind === "build"
-          ? "activity.build"
-          : kind === "artifact"
-            ? "activity.artifact"
-            : kind === "plugin"
-              ? "activity.plugin"
-              : "activity.today";
-  return t(key as MsgKey);
+  return t(activityKindKey(kind));
 }
 
 function ActivityRow({ item }: { item: ActivityItem }) {
@@ -185,6 +190,14 @@ export default function PersonalPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { data: user } = useCurrentUser();
+  const [params, setParams] = useSearchParams();
+  const tab = parsePersonalTab(params.get("tab"));
+  const setTab = (next: PersonalTab) => {
+    const nextParams = new URLSearchParams(params);
+    if (next === "today") nextParams.delete("tab");
+    else nextParams.set("tab", next);
+    setParams(nextParams, { replace: true });
+  };
   const [query, setQuery] = useState("");
   const [scopeMode, setScopeMode] = useState<"personal" | "all" | "vector">("personal");
   const [eventId, setEventId] = useState<string | null>(null);
@@ -368,7 +381,7 @@ export default function PersonalPage() {
 
   if (!personal) {
     return (
-      <div className="mx-auto w-full max-w-[64rem] px-4 py-6 md:px-8">
+      <div className="mx-auto w-full max-w-[72rem] px-4 py-6 md:px-8">
         <PageHeader title={t("personal.title")} />
         <EmptyState
           icon={SparkIcon}
@@ -396,66 +409,30 @@ export default function PersonalPage() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-[64rem] px-4 py-6 md:px-8">
+    <div className="mx-auto w-full max-w-[72rem] px-4 py-6 md:px-8">
       <PageHeader
         title={t("personal.title")}
         description={t("personal.desc")}
         actions={
-          <div className="flex flex-wrap gap-2">
-            <Link to="/personal/archive" className="a-btn a-btn-ghost">
-              {t("page.archive")}
-            </Link>
-            <Link to="/personal/day" className="a-btn a-btn-ghost">
-              {t("page.day")}
-            </Link>
-            <Link to="/personal/house" className="a-btn a-btn-ghost">
-              {t("page.house")}
-            </Link>
-          </div>
+          <Link to="/isla" className="a-btn a-btn-ghost !py-1 text-[11px]">
+            <ChatIcon className="h-3.5 w-3.5" />
+            {t("personal.backToIsla")}
+          </Link>
         }
       />
+      <Tabs
+        value={tab}
+        onChange={setTab}
+        ariaLabel={t("personal.tabsAria")}
+        items={PERSONAL_TABS.map((key) => ({
+          key,
+          label: t(TAB_LABEL_KEY[key]),
+        }))}
+      />
 
-      {memory.isLoading ? (
-        <Loading label={t("personal.loading")} />
-      ) : memory.isError ? (
-        <ErrorState error={memory.error} onRetry={() => memory.refetch()} />
-      ) : (
-        <>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <Stat label={t("personal.holding")} value={memory.data?.holding ?? 0} />
-            <Stat label={t("personal.labile")} value={memory.data?.counts.labile ?? 0} />
-            <Stat label={t("personal.stable")} value={memory.data?.counts.stable ?? 0} />
-            <Stat label={t("personal.barred")} value={memory.data?.counts.barred ?? 0} />
-          </div>
-
-          <div className="mt-4">
-            <Panel title={t("activity.today")} description={t("activity.todayDesc")}>
-              {today.isLoading ? (
-                <Loading />
-              ) : today.isError ? (
-                <ErrorState error={today.error} onRetry={() => today.refetch()} />
-              ) : (today.data?.items.length ?? 0) === 0 ? (
-                <EmptyState title={t("activity.empty")} />
-              ) : (
-                <div className="px-4 py-3">
-                  <div className="flex flex-wrap gap-2 border-b border-line-subtle pb-2">
-                    {Object.entries(today.data?.counts ?? {}).map(([kind, count]) => (
-                      <StatusBadge key={kind} tone="neutral">
-                        {activityKindLabel(kind, t)} · {count}
-                      </StatusBadge>
-                    ))}
-                  </div>
-                  <ul className="mt-2 space-y-1.5">
-                    {today.data?.items.slice(0, 12).map((item) => (
-                      <ActivityRow key={item.id} item={item} />
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </Panel>
-          </div>
-
-          <div className="mt-4">
+      {tab === "today" && (
+        <div className="space-y-4">
+          <div className="grid gap-4 lg:grid-cols-2">
             <Panel title={t("personal.nowTitle")} description={t("personal.nowDesc")}>
               {now.isLoading ? (
                 <Loading />
@@ -498,9 +475,7 @@ export default function PersonalPage() {
                 <EmptyState title={t("personal.empty")} />
               )}
             </Panel>
-          </div>
 
-          <div className="mt-4">
             <Panel title={t("personal.writeTitle")} description={t("personal.writeDesc")}>
               <div className="space-y-2 px-4 py-3">
                 <TextArea
@@ -528,10 +503,445 @@ export default function PersonalPage() {
             </Panel>
           </div>
 
-          <div className="mt-4">
+          <Panel title={t("activity.today")} description={t("activity.todayDesc")}>
+            {today.isLoading ? (
+              <Loading />
+            ) : today.isError ? (
+              <ErrorState error={today.error} onRetry={() => today.refetch()} />
+            ) : (today.data?.items.length ?? 0) === 0 ? (
+              <EmptyState title={t("activity.empty")} />
+            ) : (
+              <div className="px-4 py-3">
+                <div className="flex flex-wrap gap-2 border-b border-line-subtle pb-2">
+                  {Object.entries(today.data?.counts ?? {}).map(([kind, count]) => (
+                    <StatusBadge key={kind} tone="neutral">
+                      {activityKindLabel(kind, t)} · {count}
+                    </StatusBadge>
+                  ))}
+                </div>
+                <ul className="mt-2 space-y-1.5">
+                  {today.data?.items.slice(0, 12).map((item) => (
+                    <ActivityRow key={item.id} item={item} />
+                  ))}
+                </ul>
+              </div>
+            )}
+          </Panel>
+        </div>
+      )}
+
+      {tab === "memory" && (
+        <div className="space-y-4">
+          {memory.isLoading ? (
+            <Loading label={t("personal.loading")} />
+          ) : memory.isError ? (
+            <ErrorState error={memory.error} onRetry={() => memory.refetch()} />
+          ) : (
+            <>
+              <section>
+                <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                  <Stat label={t("personal.holding")} value={memory.data?.holding ?? 0} />
+                  <Stat label={t("personal.labile")} value={memory.data?.counts.labile ?? 0} />
+                  <Stat label={t("personal.stable")} value={memory.data?.counts.stable ?? 0} />
+                  <Stat label={t("personal.barred")} value={memory.data?.counts.barred ?? 0} />
+                </div>
+                <p className="mt-2 text-[11px] text-ink-subtle">
+                  {t("personal.statsHint")}
+                </p>
+              </section>
+
+              <Panel title={t("personal.searchTitle")} description={t("personal.searchDesc")}>
+                <div className="px-4 py-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <SearchInput
+                      value={query}
+                      onValueChange={setQuery}
+                      placeholder={t("personal.searchPlaceholder")}
+                      className="min-w-48 flex-1"
+                    />
+                    <div className="flex gap-1">
+                      <button
+                        type="button"
+                        className={`a-btn !px-2 !py-1 text-[11px] ${scopeMode === "personal" ? "a-btn-primary" : "a-btn-ghost"}`}
+                        onClick={() => setScopeMode("personal")}
+                      >
+                        {t("personal.scopePersonal")}
+                      </button>
+                      <button
+                        type="button"
+                        className={`a-btn !px-2 !py-1 text-[11px] ${scopeMode === "all" ? "a-btn-primary" : "a-btn-ghost"}`}
+                        onClick={() => setScopeMode("all")}
+                      >
+                        {t("personal.scopeAll")}
+                      </button>
+                      <button
+                        type="button"
+                        className={`a-btn !px-2 !py-1 text-[11px] ${scopeMode === "vector" ? "a-btn-primary" : "a-btn-ghost"}`}
+                        onClick={() => setScopeMode("vector")}
+                      >
+                        {t("personal.scopeVector")}
+                      </button>
+                    </div>
+                  </div>
+                  {query.trim() && (
+                    <div className="mt-3">
+                      {hitsLoading ? (
+                        <Loading />
+                      ) : (
+                        <>
+                          {personalHits.length ? (
+                            <ul className="divide-y divide-line-subtle">
+                              {personalHits.map((row) => (
+                                <li key={row.id} className="flex gap-3 py-2">
+                                  <span className="w-20 shrink-0">
+                                    <EventIdButton id={row.id} onClick={() => openEvent(row.id)} />
+                                  </span>
+                                  <span className="min-w-0 flex-1 text-[--text-sm] text-ink">
+                                    {row.text}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <EmptyState title={t("personal.searchEmpty")} />
+                          )}
+                          {(scopeMode === "all" || scopeMode === "vector") && (
+                            <div className="mt-3 border-t border-line-subtle pt-3">
+                              <p className="mb-2 text-[11px] text-ink-subtle">
+                                {t("personal.documents")}
+                              </p>
+                              {scopeMode === "vector" && vector.data?.degraded && (
+                                <p className="mb-2 text-[11px] text-warning">
+                                  {t("personal.vectorDegraded", { reason: vector.data.reason ?? "" })}
+                                </p>
+                              )}
+                              {documentHits.length ? (
+                                <ul className="divide-y divide-line-subtle">
+                                  {documentHits.map((row) => (
+                                    <li key={row.id} className="py-2">
+                                      <p className="text-[--text-sm] font-medium text-ink">
+                                        {row.title}
+                                      </p>
+                                      <p className="mt-0.5 text-[11px] text-ink-subtle">
+                                        {row.database} / {row.collection}
+                                      </p>
+                                      <p className="mt-1 text-[--text-sm] text-ink-muted">
+                                        {row.excerpt}
+                                      </p>
+                                    </li>
+                                  ))}
+                                </ul>
+                              ) : (
+                                <p className="text-[11px] text-ink-subtle">
+                                  {t("personal.documentsEmpty")}
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </Panel>
+
+              <Panel
+                title={t("personal.recent")}
+                description={t("personal.recentDesc", {
+                  count: memory.data?.items.length ?? 0,
+                })}
+              >
+                {memory.data?.items.length ? (
+                  <ul className="divide-y divide-line-subtle">
+                    {memory.data.items.map((item) => (
+                      <li key={item.event_id} className="px-4 py-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <EventIdButton id={item.event_id} onClick={() => openEvent(item.event_id)} />
+                          <StatusBadge
+                            tone={item.phase === "stable" ? "success" : "accent"}
+                            dot
+                          >
+                            {t(PHASE_KEY[item.phase])}
+                          </StatusBadge>
+                          <span className="text-[11px] text-ink-subtle">
+                            {item.date} · {item.actor}
+                          </span>
+                          <span className="ml-auto text-[11px] text-ink-subtle tnum">
+                            {t("personal.strength", { value: item.strength })}
+                          </span>
+                          {item.phase === "labile" && (
+                            <button
+                              type="button"
+                              className="a-btn a-btn-ghost !px-2 !py-0.5 text-[11px]"
+                              disabled={keep.isPending}
+                              onClick={() => keep.mutate(item.event_id)}
+                            >
+                              {t("personal.keep")}
+                            </button>
+                          )}
+                        </div>
+                        <p className="mt-1 text-[--text-sm] text-ink">{item.excerpt}</p>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <EmptyState title={t("personal.empty")} />
+                )}
+              </Panel>
+
+              <Panel title={t("personal.ledger")} description={t("personal.ledgerDesc")}>
+                {ledger.isLoading ? (
+                  <Loading />
+                ) : ledger.isError ? (
+                  <ErrorState error={ledger.error} onRetry={() => ledger.refetch()} />
+                ) : ledger.data?.length ? (
+                  <ul className="divide-y divide-line-subtle">
+                    {ledger.data.map((row) => (
+                      <li key={row.id} className="flex flex-wrap gap-x-3 gap-y-1 px-4 py-2.5 sm:flex-nowrap">
+                        <span className="w-20 shrink-0">
+                          <EventIdButton id={row.id} onClick={() => openEvent(row.id)} />
+                        </span>
+                        <span className="w-14 shrink-0 truncate text-[11px] text-ink-subtle">
+                          {row.actor}
+                        </span>
+                        <span className="order-last w-full min-w-0 text-[--text-sm] text-ink sm:order-none sm:w-auto sm:flex-1 sm:truncate">
+                          {row.text}
+                        </span>
+                        <span className="ml-auto shrink-0 text-[11px] text-ink-subtle sm:ml-0">
+                          {row.occurred_at.slice(0, 10)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <EmptyState title={t("personal.empty")} />
+                )}
+              </Panel>
+            </>
+          )}
+        </div>
+      )}
+
+      {tab === "timeline" && (
+        <div className="space-y-4">
+          <p className="text-[11px] text-ink-subtle">{t("personal.timelineHint")}</p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Link
+              to="/personal/day"
+              className="a-card flex items-start gap-3 p-4 transition-colors hover:border-accent-border hover:bg-surface-sunken"
+            >
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent-ink">
+                <ClockIcon className="h-4 w-4" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[--text-sm] font-medium text-ink">
+                  {t("day.title")}
+                </span>
+                <span className="mt-0.5 block text-[11px] leading-relaxed text-ink-subtle">
+                  {t("personal.openDay")}
+                </span>
+              </span>
+              <ChevronRightIcon className="h-3.5 w-3.5 shrink-0 text-ink-subtle" />
+            </Link>
+            <Link
+              to="/personal/archive"
+              className="a-card flex items-start gap-3 p-4 transition-colors hover:border-accent-border hover:bg-surface-sunken"
+            >
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent-ink">
+                <ArchiveIcon className="h-4 w-4" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[--text-sm] font-medium text-ink">
+                  {t("archive.title")}
+                </span>
+                <span className="mt-0.5 block text-[11px] leading-relaxed text-ink-subtle">
+                  {t("personal.openArchive")}
+                </span>
+              </span>
+              <ChevronRightIcon className="h-3.5 w-3.5 shrink-0 text-ink-subtle" />
+            </Link>
+          </div>
+
+          <Panel title={t("personal.periods")} description={t("personal.periodsDesc")}>
+            {weeks.isLoading ? (
+              <Loading />
+            ) : weeks.isError ? (
+              <ErrorState error={weeks.error} onRetry={() => weeks.refetch()} />
+            ) : weeks.data?.length ? (
+              <ul className="grid grid-cols-2 gap-px bg-line-subtle sm:grid-cols-4">
+                {weeks.data.slice(-8).map((week) => (
+                  <li key={week.period_key} className="bg-surface">
+                    <button
+                      type="button"
+                      onClick={() => setWeekKey(week.period_key)}
+                      className="w-full px-4 py-3 text-left hover:bg-surface-hover"
+                    >
+                      <p className="text-[11px] text-ink-subtle tnum">{week.period_key}</p>
+                      <p className="mt-0.5 text-[--text-lg] font-semibold text-ink tnum">
+                        {week.item_count}
+                      </p>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <EmptyState title={t("personal.empty")} />
+            )}
+          </Panel>
+        </div>
+      )}
+
+      {tab === "lineage" && (
+        <div className="space-y-4">
+          <p className="text-[11px] text-ink-subtle">{t("personal.lineageHint")}</p>
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Panel title={t("personal.ontology")} description={t("personal.ontologyDesc")}>
+              {ontology.isLoading ? (
+                <Loading />
+              ) : ontology.isError ? (
+                <ErrorState error={ontology.error} onRetry={() => ontology.refetch()} />
+              ) : ontology.data ? (
+                <div className="px-4 py-3">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    {[
+                      ["entities", "personal.entities"],
+                      ["relations", "personal.relations"],
+                      ["states", "personal.states"],
+                      ["events", "personal.events"],
+                    ].map(([key, label]) => (
+                      <div key={key}>
+                        <p className="text-[11px] text-ink-subtle">{t(label as never)}</p>
+                        <p className="text-[--text-lg] font-semibold text-ink tnum">
+                          {ontology.data.counts[key as keyof typeof ontology.data.counts]}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    {ontology.data.entities
+                      .filter((entity) => entity.type !== "session")
+                      .slice(0, 16)
+                      .map((entity) => (
+                        <span
+                          key={entity.id}
+                          className="a-badge border-line bg-surface-sunken text-ink-muted"
+                        >
+                          {entity.type}:{entity.label}
+                        </span>
+                      ))}
+                  </div>
+                </div>
+              ) : (
+                <EmptyState title={t("personal.empty")} />
+              )}
+            </Panel>
+
+            <Panel title={t("personal.decisions")} description={t("personal.decisionsDesc")}>
+              {decisions.isLoading ? (
+                <Loading />
+              ) : decisions.isError ? (
+                <ErrorState error={decisions.error} onRetry={() => decisions.refetch()} />
+              ) : decisions.data?.length ? (
+                <ul className="divide-y divide-line-subtle">
+                  {decisions.data.slice(0, 10).map((lead) => (
+                    <li key={`${lead.event_id}-${lead.seq}`} className="px-4 py-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <EventIdButton id={lead.event_id} onClick={() => openEvent(lead.event_id)} />
+                        <StatusBadge tone={lead.status === "active" ? "success" : "neutral"}>
+                          {t(lead.status === "active" ? "personal.active" : "personal.expired")}
+                        </StatusBadge>
+                        <span className="text-[11px] text-ink-subtle">{lead.actor}</span>
+                        <span className="ml-auto text-[11px] text-ink-subtle">
+                          {lead.marker}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[--text-sm] text-ink">{lead.excerpt}</p>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <EmptyState title={t("personal.empty")} />
+              )}
+            </Panel>
+          </div>
+
+          <Panel title={t("personal.resolve")} description={t("personal.resolveDesc")}>
+            <div className="px-4 py-3">
+              <div className="flex flex-wrap gap-2">
+                <SearchInput
+                  value={refText}
+                  onValueChange={setRefText}
+                  placeholder={t("personal.resolvePlaceholder")}
+                  className="flex-1"
+                />
+                <button
+                  type="button"
+                  className="a-btn a-btn-primary"
+                  disabled={!refText.trim() || resolve.isPending}
+                  onClick={() => resolve.mutate(refText)}
+                >
+                  {t("personal.resolveAction")}
+                </button>
+              </div>
+              {resolve.data && (
+                <ul className="mt-3 divide-y divide-line-subtle">
+                  {resolve.data.phrases.length ? (
+                    resolve.data.phrases.map((item, index) => (
+                      <li key={`${item.phrase}-${index}`} className="py-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[--text-sm] font-medium text-ink">
+                            {item.phrase}
+                          </span>
+                          <StatusBadge
+                            tone={item.status === "resolved" ? "success" : "warning"}
+                          >
+                            {item.status === "resolved"
+                              ? t("personal.resolved")
+                              : t("personal.unresolved")}
+                          </StatusBadge>
+                          <span className="ml-auto text-[11px] text-ink-subtle">
+                            {item.labels?.join(" / ")}
+                          </span>
+                        </div>
+                        {item.reason && (
+                          <p className="mt-1 text-[11px] text-ink-subtle">{item.reason}</p>
+                        )}
+                      </li>
+                    ))
+                  ) : (
+                    <EmptyState title={t("personal.noReferences")} />
+                  )}
+                </ul>
+              )}
+              {aliases.data?.groups.length ? (
+                <p className="mt-3 text-[11px] text-ink-subtle">
+                  {t("personal.groups", {
+                    names: aliases.data.groups.map((g) => g.name).join("、"),
+                  })}
+                </p>
+              ) : null}
+            </div>
+          </Panel>
+
+          <Panel title={t("personal.houseLinkTitle")} description={t("personal.houseLegacyNote")}>
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+              <p className="min-w-0 flex-1 text-[11px] text-ink-subtle">{t("house.desc")}</p>
+              <Link to="/personal/house" className="a-btn a-btn-outline !py-1 text-[11px]">
+                {t("personal.openHouse")}
+                <ChevronRightIcon className="h-3.5 w-3.5" />
+              </Link>
+            </div>
+          </Panel>
+        </div>
+      )}
+
+      {tab === "system" && (
+        <div className="space-y-4">
+          <p className="text-[11px] text-ink-subtle">{t("personal.systemHint")}</p>
+          <div className="grid gap-4 lg:grid-cols-2">
             <Panel title={t("personal.quota")} description={t("personal.quotaDesc")}>
               {user ? (
-                <div className="grid gap-4 px-4 py-3 sm:grid-cols-2">
+                <div className="grid gap-4 px-4 py-3">
                   <QuotaBar
                     label={t("personal.dailyQuota")}
                     used={user.daily_token_used}
@@ -549,9 +959,7 @@ export default function PersonalPage() {
                 <Loading />
               )}
             </Panel>
-          </div>
 
-          <div className="mt-4">
             <Panel title={t("personal.settings")} description={t("personal.settingsDesc")}>
               {settings.isLoading ? (
                 <Loading />
@@ -570,379 +978,47 @@ export default function PersonalPage() {
             </Panel>
           </div>
 
-          <div className="mt-4">
-            <Panel title={t("personal.searchTitle")}
-              description={t("personal.searchDesc")}>
-              <div className="px-4 py-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <SearchInput
-                    value={query}
-                    onValueChange={setQuery}
-                    placeholder={t("personal.searchPlaceholder")}
-                    className="min-w-48 flex-1"
-                  />
-                  <div className="flex gap-1">
-                    <button
-                      type="button"
-                      className={`a-btn !px-2 !py-1 text-[11px] ${scopeMode === "personal" ? "a-btn-primary" : "a-btn-ghost"}`}
-                      onClick={() => setScopeMode("personal")}
-                    >
-                      {t("personal.scopePersonal")}
-                    </button>
-                    <button
-                      type="button"
-                      className={`a-btn !px-2 !py-1 text-[11px] ${scopeMode === "all" ? "a-btn-primary" : "a-btn-ghost"}`}
-                      onClick={() => setScopeMode("all")}
-                    >
-                      {t("personal.scopeAll")}
-                    </button>
-                    <button
-                      type="button"
-                      className={`a-btn !px-2 !py-1 text-[11px] ${scopeMode === "vector" ? "a-btn-primary" : "a-btn-ghost"}`}
-                      onClick={() => setScopeMode("vector")}
-                    >
-                      {t("personal.scopeVector")}
-                    </button>
-                  </div>
-                </div>
-                {query.trim() && (
-                  <div className="mt-3">
-                    {hitsLoading ? (
-                      <Loading />
-                    ) : (
-                      <>
-                        {personalHits.length ? (
-                          <ul className="divide-y divide-line-subtle">
-                            {personalHits.map((row) => (
-                              <li key={row.id} className="flex gap-3 py-2">
-                                <span className="w-20 shrink-0">
-                                  <EventIdButton id={row.id} onClick={() => openEvent(row.id)} />
-                                </span>
-                                <span className="min-w-0 flex-1 text-[--text-sm] text-ink">
-                                  {row.text}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        ) : (
-                          <EmptyState title={t("personal.searchEmpty")} />
-                        )}
-                        {(scopeMode === "all" || scopeMode === "vector") && (
-                          <div className="mt-3 border-t border-line-subtle pt-3">
-                            <p className="mb-2 text-[11px] text-ink-subtle">
-                              {t("personal.documents")}
-                            </p>
-                            {scopeMode === "vector" && vector.data?.degraded && (
-                              <p className="mb-2 text-[11px] text-warning">
-                                {t("personal.vectorDegraded", { reason: vector.data.reason ?? "" })}
-                              </p>
-                            )}
-                            {documentHits.length ? (
-                              <ul className="divide-y divide-line-subtle">
-                                {documentHits.map((row) => (
-                                  <li key={row.id} className="py-2">
-                                    <p className="text-[--text-sm] font-medium text-ink">
-                                      {row.title}
-                                    </p>
-                                    <p className="mt-0.5 text-[11px] text-ink-subtle">
-                                      {row.database} / {row.collection}
-                                    </p>
-                                    <p className="mt-1 text-[--text-sm] text-ink-muted">
-                                      {row.excerpt}
-                                    </p>
-                                  </li>
-                                ))}
-                              </ul>
-                            ) : (
-                              <p className="text-[11px] text-ink-subtle">
-                                {t("personal.documentsEmpty")}
-                              </p>
-                            )}
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )}
+          <Panel title={t("personal.auditTitle")} description={t("personal.tracesDesc")}>
+            {audit.data && (
+              <div className="border-b border-line-subtle px-4 py-2">
+                <StatusBadge tone={audit.data.verdict === "replay_ok" ? "success" : "danger"} dot>
+                  {audit.data.verdict === "replay_ok"
+                    ? t("personal.auditOk", { n: audit.data.total })
+                    : t("personal.auditBroken")}
+                </StatusBadge>
               </div>
-            </Panel>
-          </div>
-
-          <div className="mt-4">
-            <Panel title={t("personal.recent")}
-              description={t("personal.recentDesc", {
-                count: memory.data?.items.length ?? 0,
-              })}
-            >
-              {memory.data?.items.length ? (
-                <ul className="divide-y divide-line-subtle">
-                  {memory.data.items.map((item) => (
-                    <li key={item.event_id} className="px-4 py-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <EventIdButton id={item.event_id} onClick={() => openEvent(item.event_id)} />
-                        <StatusBadge
-                          tone={item.phase === "stable" ? "success" : "accent"}
-                          dot
-                        >
-                          {t(PHASE_KEY[item.phase])}
-                        </StatusBadge>
-                        <span className="text-[11px] text-ink-subtle">
-                          {item.date} · {item.actor}
-                        </span>
-                        <span className="ml-auto text-[11px] text-ink-subtle tnum">
-                          {t("personal.strength", { value: item.strength })}
-                        </span>
-                        {item.phase === "labile" && (
-                          <button
-                            type="button"
-                            className="a-btn a-btn-ghost !px-2 !py-0.5 text-[11px]"
-                            disabled={keep.isPending}
-                            onClick={() => keep.mutate(item.event_id)}
-                          >
-                            {t("personal.keep")}
-                          </button>
-                        )}
-                      </div>
-                      <p className="mt-1 text-[--text-sm] text-ink">{item.excerpt}</p>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <EmptyState title={t("personal.empty")} />
-              )}
-            </Panel>
-          </div>
-        </>
-      )}
-
-      <div className="mt-4">
-        <Panel title={t("personal.ontology")} description={t("personal.ontologyDesc")}>
-          {ontology.isLoading ? (
-            <Loading />
-          ) : ontology.isError ? (
-            <ErrorState error={ontology.error} onRetry={() => ontology.refetch()} />
-          ) : ontology.data ? (
-            <div className="px-4 py-3">
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                {[
-                  ["entities", "personal.entities"],
-                  ["relations", "personal.relations"],
-                  ["states", "personal.states"],
-                  ["events", "personal.events"],
-                ].map(([key, label]) => (
-                  <div key={key}>
-                    <p className="text-[11px] text-ink-subtle">{t(label as never)}</p>
-                    <p className="text-[--text-lg] font-semibold text-ink tnum">
-                      {ontology.data.counts[key as keyof typeof ontology.data.counts]}
-                    </p>
-                  </div>
-                ))}
-              </div>
-              <div className="mt-3 flex flex-wrap gap-1.5">
-                {ontology.data.entities.filter((entity) => entity.type !== "session").slice(0, 16).map((entity) => (
-                  <span key={entity.id} className="a-badge border-line bg-surface-sunken text-ink-muted">
-                    {entity.type}:{entity.label}
-                  </span>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <EmptyState title={t("personal.empty")} />
-          )}
-        </Panel>
-      </div>
-
-      <div className="mt-4">
-        <Panel title={t("personal.resolve")} description={t("personal.resolveDesc")}>
-          <div className="px-4 py-3">
-            <div className="flex flex-wrap gap-2">
-              <SearchInput
-                value={refText}
-                onValueChange={setRefText}
-                placeholder={t("personal.resolvePlaceholder")}
-                className="flex-1"
-              />
-              <button
-                type="button"
-                className="a-btn a-btn-primary"
-                disabled={!refText.trim() || resolve.isPending}
-                onClick={() => resolve.mutate(refText)}
-              >
-                {t("personal.resolveAction")}
-              </button>
-            </div>
-            {resolve.data && (
-              <ul className="mt-3 divide-y divide-line-subtle">
-                {resolve.data.phrases.length ? (
-                  resolve.data.phrases.map((item, index) => (
-                    <li key={`${item.phrase}-${index}`} className="py-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[--text-sm] font-medium text-ink">
-                          {item.phrase}
-                        </span>
-                        <StatusBadge
-                          tone={item.status === "resolved" ? "success" : "warning"}
-                        >
-                          {item.status === "resolved"
-                            ? t("personal.resolved")
-                            : t("personal.unresolved")}
-                        </StatusBadge>
-                        <span className="ml-auto text-[11px] text-ink-subtle">
-                          {item.labels?.join(" / ")}
-                        </span>
-                      </div>
-                      {item.reason && (
-                        <p className="mt-1 text-[11px] text-ink-subtle">{item.reason}</p>
-                      )}
-                    </li>
-                  ))
-                ) : (
-                  <EmptyState title={t("personal.noReferences")} />
-                )}
-              </ul>
             )}
-            {aliases.data?.groups.length ? (
-              <p className="mt-3 text-[11px] text-ink-subtle">
-                {t("personal.groups", {
-                  names: aliases.data.groups.map((g) => g.name).join("、"),
-                })}
-              </p>
-            ) : null}
-          </div>
-        </Panel>
-      </div>
-
-      <div className="mt-4">
-        <Panel title={t("personal.decisions")} description={t("personal.decisionsDesc")}>
-          {decisions.isLoading ? (
-            <Loading />
-          ) : decisions.isError ? (
-            <ErrorState error={decisions.error} onRetry={() => decisions.refetch()} />
-          ) : decisions.data?.length ? (
-            <ul className="divide-y divide-line-subtle">
-              {decisions.data.slice(0, 10).map((lead) => (
-                <li key={`${lead.event_id}-${lead.seq}`} className="px-4 py-2.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <EventIdButton id={lead.event_id} onClick={() => openEvent(lead.event_id)} />
-                    <StatusBadge tone={lead.status === "active" ? "success" : "neutral"}>
-                      {t(lead.status === "active" ? "personal.active" : "personal.expired")}
-                    </StatusBadge>
-                    <span className="text-[11px] text-ink-subtle">{lead.actor}</span>
-                    <span className="ml-auto text-[11px] text-ink-subtle">
-                      {lead.marker}
+            {traces.isLoading ? (
+              <Loading />
+            ) : traces.isError ? (
+              <ErrorState error={traces.error} onRetry={() => traces.refetch()} />
+            ) : traces.data?.length ? (
+              <ul className="divide-y divide-line-subtle">
+                {traces.data.map((trace) => (
+                  <li key={trace.id} className="flex flex-wrap items-center gap-2 px-4 py-2.5">
+                    <StatusBadge tone="neutral">{trace.kind}</StatusBadge>
+                    {trace.target && (
+                      <EventIdButton
+                        id={trace.target}
+                        onClick={() => openEvent(trace.target as string)}
+                      />
+                    )}
+                    <span className="text-[11px] text-ink-subtle">{trace.actor}</span>
+                    <span className="min-w-0 flex-1 truncate text-[11px] text-ink-subtle">
+                      {trace.reason}
                     </span>
-                  </div>
-                  <p className="mt-1 text-[--text-sm] text-ink">{lead.excerpt}</p>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <EmptyState title={t("personal.empty")} />
-          )}
-        </Panel>
-      </div>
-
-      <div className="mt-4">
-        <Panel title={t("personal.periods")} description={t("personal.periodsDesc")}>
-          {weeks.isLoading ? (
-            <Loading />
-          ) : weeks.isError ? (
-            <ErrorState error={weeks.error} onRetry={() => weeks.refetch()} />
-          ) : weeks.data?.length ? (
-            <ul className="grid grid-cols-2 gap-px bg-line-subtle sm:grid-cols-4">
-              {weeks.data.slice(-8).map((week) => (
-                <li key={week.period_key} className="bg-surface">
-                  <button
-                    type="button"
-                    onClick={() => setWeekKey(week.period_key)}
-                    className="w-full px-4 py-3 text-left hover:bg-surface-hover"
-                  >
-                    <p className="text-[11px] text-ink-subtle tnum">{week.period_key}</p>
-                    <p className="mt-0.5 text-[--text-lg] font-semibold text-ink tnum">
-                      {week.item_count}
-                    </p>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <EmptyState title={t("personal.empty")} />
-          )}
-        </Panel>
-      </div>
-
-      <div className="mt-4">
-        <Panel title={t("personal.traces")} description={t("personal.tracesDesc")}>
-          {audit.data && (
-            <div className="border-b border-line-subtle px-4 py-2">
-              <StatusBadge tone={audit.data.verdict === "replay_ok" ? "success" : "danger"} dot>
-                {audit.data.verdict === "replay_ok"
-                  ? t("personal.auditOk", { n: audit.data.total })
-                  : t("personal.auditBroken")}
-              </StatusBadge>
-            </div>
-          )}
-          {traces.isLoading ? (
-            <Loading />
-          ) : traces.isError ? (
-            <ErrorState error={traces.error} onRetry={() => traces.refetch()} />
-          ) : traces.data?.length ? (
-            <ul className="divide-y divide-line-subtle">
-              {traces.data.map((trace) => (
-                <li key={trace.id} className="flex flex-wrap items-center gap-2 px-4 py-2.5">
-                  <StatusBadge tone="neutral">{trace.kind}</StatusBadge>
-                  {trace.target && (
-                    <EventIdButton
-                      id={trace.target}
-                      onClick={() => openEvent(trace.target as string)}
-                    />
-                  )}
-                  <span className="text-[11px] text-ink-subtle">{trace.actor}</span>
-                  <span className="min-w-0 flex-1 truncate text-[11px] text-ink-subtle">
-                    {trace.reason}
-                  </span>
-                  <span className="text-[11px] text-ink-subtle">
-                    {trace.at.slice(0, 10)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <EmptyState title={t("personal.empty")} />
-          )}
-        </Panel>
-      </div>
-
-      <div className="mt-4">
-        <Panel title={t("personal.ledger")} description={t("personal.ledgerDesc")}>
-          {ledger.isLoading ? (
-            <Loading />
-          ) : ledger.isError ? (
-            <ErrorState error={ledger.error} onRetry={() => ledger.refetch()} />
-          ) : ledger.data?.length ? (
-            <ul className="divide-y divide-line-subtle">
-              {ledger.data.map((row) => (
-                <li key={row.id} className="flex flex-wrap gap-x-3 gap-y-1 px-4 py-2.5 sm:flex-nowrap">
-                  <span className="w-20 shrink-0">
-                    <EventIdButton id={row.id} onClick={() => openEvent(row.id)} />
-                  </span>
-                  <span className="w-14 shrink-0 truncate text-[11px] text-ink-subtle">
-                    {row.actor}
-                  </span>
-                  <span className="order-last w-full min-w-0 text-[--text-sm] text-ink sm:order-none sm:w-auto sm:flex-1 sm:truncate">
-                    {row.text}
-                  </span>
-                  <span className="ml-auto shrink-0 text-[11px] text-ink-subtle sm:ml-0">
-                    {row.occurred_at.slice(0, 10)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <EmptyState title={t("personal.empty")} />
-          )}
-        </Panel>
-      </div>
+                    <span className="text-[11px] text-ink-subtle">
+                      {trace.at.slice(0, 10)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <EmptyState title={t("personal.empty")} />
+            )}
+          </Panel>
+        </div>
+      )}
 
       <Modal
         open={!!eventId}
