@@ -373,7 +373,7 @@ export const zh = {
     adminInference: "打开模型推理",
     buildUnbound: "Build 专用模型尚未绑定：请管理员到「模型推理」绑定 build 角色（不会自动回退到 llm）",
     buildDegraded:
-      "当前 Build 模型使用 OpenCode Go 降级模式：它不支持原生多步工具调用，会把工具历史压平成文本，复杂任务可能丢失工具参数或步骤；建议在模型推理页改绑原生工具调用模型。",
+      "当前 Build 模型使用 OpenCode Go 兼容模式：网关优先保留原生工具历史，上游拒绝工具历史时会自动降级为文本重试，复杂任务可能丢失工具参数或步骤；建议在模型推理页改绑原生工具调用模型。",
     maxTokensEnded:
       "模型输出达到上限（max-tokens），本轮没有生成正文。可以压缩上下文、调低推理强度或新建会话后重试。",
     refresh: "刷新",
@@ -737,7 +737,7 @@ export const zh = {
       roleRerank: "重排模型",
       degradedBadge: "已降级",
       degradedHint:
-        "降级模式：OpenCode Go 不支持原生多步工具调用，会把工具调用历史压平成文本，复杂任务可能丢失工具参数或步骤。只有显式确认后才能绑定为 Build 模型，绝不静默作为默认。",
+        "兼容模式：OpenCode Go 对原生工具历史的支持不稳定——网关会先按原生工具调用请求，上游拒绝（HTTP 400）时自动把工具历史压平成文本重试，复杂任务可能丢失工具参数或步骤。只有显式确认后才能绑定为 Build 模型，绝不静默作为默认。",
       degradedConfirmTitle: "以降级模式把 OpenCode Go 绑定为 Build 模型？",
       degradedConfirmLabel: "确认降级绑定",
       buildParamsTitle: "Build 模型元数据与 fallback（可选 JSON）",

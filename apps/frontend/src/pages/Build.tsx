@@ -1712,6 +1712,15 @@ export default function BuildPage() {
                         })}
                       />
                     )}
+                    {selectedModelOption?.degraded && (
+                      <span
+                        title={selectedModelOption.degraded_reason}
+                        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-warning-border bg-warning-soft px-2 text-[10px] font-medium text-warning"
+                      >
+                        <WarningIcon className="h-3 w-3" />
+                        {t("build.modelDegradedBadge")}
+                      </span>
+                    )}
                     <PillSelect
                       icon={SparkIcon}
                       label={t("build.modelSelect")}
