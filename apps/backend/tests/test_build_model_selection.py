@@ -142,6 +142,55 @@ def test_metadata_reads_provider_config_params_and_discovery():
     assert build_models.metadata_for_spec(opencode, "m1")["native_tools"] is False
 
 
+def test_metadata_reads_nested_limit_from_model_discovery():
+    discovered = providers.extract_model_metadata(
+        {
+            "id": "subq-savant-1.4-free",
+            "limit": {"context": 4194304, "output": 4194304},
+            "capabilities": {
+                "tools": {"supported": True},
+                "reasoning": {"supported": True},
+            },
+        }
+    )
+    assert discovered["context_window"] == 4194304
+    assert discovered["max_tokens"] == 4194304
+    models, info = providers._parse_opencode_go_entries(
+        {
+            "data": [
+                {
+                    "id": "deepseek-v4.1-flash",
+                    "type": "chat",
+                    "limit": {"context": 1000000, "output": 384000},
+                }
+            ]
+        }
+    )
+    assert models == ["deepseek-v4.1-flash"]
+    assert info["deepseek-v4.1-flash"]["context_window"] == 1000000
+    assert info["deepseek-v4.1-flash"]["max_tokens"] == 384000
+
+
+def test_reset_idle_runtimes_skips_busy_and_closing(monkeypatch):
+    from src.build.dsh import EngineSupervisor
+
+    supervisor = EngineSupervisor()
+    calls: list[str] = []
+
+    async def fake_reset(session_id):
+        calls.append(session_id)
+        return True
+
+    monkeypatch.setattr(supervisor, "reset_session_runtime", fake_reset)
+    supervisor._entries = {
+        "idle": SimpleNamespace(closing=False, run_id=None),
+        "busy": SimpleNamespace(closing=False, run_id="run-1"),
+        "closing": SimpleNamespace(closing=True, run_id=None),
+    }
+    assert asyncio.run(supervisor.reset_idle_runtimes()) == 1
+    assert calls == ["idle"]
+
+
 def test_metadata_defaults_are_configurable_not_hardcoded(monkeypatch):
     monkeypatch.delenv("AMETRINE_BUILD_DEFAULT_CONTEXT_WINDOW", raising=False)
     monkeypatch.delenv("AMETRINE_BUILD_DEFAULT_MAX_TOKENS", raising=False)

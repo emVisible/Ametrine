@@ -1808,6 +1808,16 @@ class EngineSupervisor:
         )
         return True
 
+    async def reset_idle_runtimes(self) -> int:
+        """绑定/模型元数据变更后，静默回收空闲 runtime，下一次提示用新 overlay。"""
+        reset = 0
+        for sid, entry in list(self._entries.items()):
+            if entry.closing or entry.run_id is not None:
+                continue
+            if await self.reset_session_runtime(sid):
+                reset += 1
+        return reset
+
     async def reset_session_runtime(self, session_id: str) -> bool:
         """会话模型/能力变更后的静默重启：停掉旧 runtime，不写失败事件。"""
         sid = str(_session_uuid(session_id))

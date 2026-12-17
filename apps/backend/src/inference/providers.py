@@ -469,6 +469,18 @@ def extract_model_metadata(entry: Any) -> Dict[str, Any]:
     for key in ("model_info", "capabilities"):
         if isinstance(entry.get(key), dict):
             out[key] = dict(entry[key])
+    limit = entry.get("limit")
+    if isinstance(limit, dict):
+        for key in ("context", "context_window", "context_length", "max_context_length", "context_size", "max_model_len"):
+            value = limit.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                out.setdefault("context_window", value)
+                break
+        for key in ("output", "max_tokens", "max_output_tokens", "max_completion_tokens"):
+            value = limit.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                out.setdefault("max_tokens", value)
+                break
     return out
 
 

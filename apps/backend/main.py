@@ -129,6 +129,13 @@ async def keep_bindings_fresh():
                 changed = await inference_bindings.refresh_if_changed(session)
             if changed:
                 config_logger.critical("推理绑定快照已更新（可能是别的 worker 改的）：%s", changed)
+                if "build" in changed:
+                    try:
+                        reset = await get_supervisor().reset_idle_runtimes()
+                        if reset:
+                            config_logger.info("build idle runtimes reset after binding change: %s", reset)
+                    except Exception as exc:  # noqa: BLE001
+                        config_logger.warning("reset idle build runtimes failed: %s", exc)
         except anyio.get_cancelled_exc_class():
             raise
         except Exception as exc:  # noqa: BLE001 定期任务不许把应用带崩

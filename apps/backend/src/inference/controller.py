@@ -50,6 +50,20 @@ async def _call(fn, *args, **kwargs) -> Any:
 # ── 读 ────────────────────────────────────────────────────────────────────
 
 
+async def _reset_idle_build_runtimes(reason: str) -> int:
+    """build 绑定或模型元数据变了：空闲 runtime 静默重启，下次提示用新 overlay。"""
+    try:
+        from src.build.dsh import get_supervisor  # noqa: PLC0415
+
+        count = await get_supervisor().reset_idle_runtimes()
+        if count:
+            config_logger.info("build idle runtimes reset (%s): %s", reason, count)
+        return count
+    except Exception as exc:  # noqa: BLE001
+        config_logger.warning("reset idle build runtimes failed (%s): %s", reason, exc)
+        return 0
+
+
 async def _fresh_bindings(db: AsyncSession) -> Dict[str, Any]:
     """快照过期就去库里重灌一次。
 
@@ -234,6 +248,7 @@ async def put_inference_mode(
     config_logger.info(
         "inference mode changed mode=%s by=%s", body.mode, current_user.id
     )
+    await _reset_idle_build_runtimes(f"mode={body.mode}")
     return snap
 
 
@@ -318,6 +333,8 @@ async def put_binding(
         "inference binding changed mode=%s role=%s provider_id=%s provider_kind=%s model=%s by=%s",
         mode, role, provider.id, provider.kind, model, current_user.id,
     )
+    if role == "build":
+        await _reset_idle_build_runtimes(f"build binding={model}")
     # 换完立刻把新值回给界面：省一次往返，也让「界面显示的就是库里的」这件事可断言
     return bindings.snapshot()
 
@@ -543,6 +560,9 @@ async def sync_provider_models(
         config_logger.info(
             "inference provider models synced id=%s count=%s", provider_id, len(models)
         )
+        build_spec = bindings.current_spec("build")
+        if build_spec is not None and build_spec.provider_id == int(row.id):
+            await _reset_idle_build_runtimes("build provider models synced")
     return {"provider": providers.provider_to_dict(row), "result": result}
 
 

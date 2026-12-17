@@ -19,6 +19,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import threading
 import time
 from dataclasses import dataclass, field
@@ -160,7 +162,8 @@ def degraded_info(
     if providers.is_opencode_go_target(spec.provider_kind, spec.base_url or ""):
         return (
             True,
-            "OpenCode Go 会把工具调用历史压平成文本，Build 工具循环会降级；需显式确认",
+            "OpenCode Go 不支持原生多步工具调用：工具调用历史会被压平成文本，"
+            "复杂任务可能丢失工具参数或步骤；建议改绑原生工具调用模型。",
         )
     return False, ""
 
@@ -321,7 +324,15 @@ async def refresh(session: AsyncSession) -> Dict[str, str]:
         specs[binding.role] = spec
         sigs[binding.role] = (
             f"{spec.provider_id}:{spec.provider_kind}:{spec.model}:{spec.cred_rev}:"
-            f"{int(spec.provider_enabled)}:{spec.base_url}"
+            f"{int(spec.provider_enabled)}:{spec.base_url}:"
+            + hashlib.sha256(
+                json.dumps(
+                    {"extra": spec.extra, "params": spec.params},
+                    sort_keys=True,
+                    ensure_ascii=False,
+                    default=str,
+                ).encode("utf-8")
+            ).hexdigest()[:16]
         )
     with _lock:
         _snapshot = snap
