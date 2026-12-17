@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
+import httpx
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
@@ -169,6 +170,37 @@ def test_metadata_reads_nested_limit_from_model_discovery():
     assert models == ["deepseek-v4.1-flash"]
     assert info["deepseek-v4.1-flash"]["context_window"] == 1000000
     assert info["deepseek-v4.1-flash"]["max_tokens"] == 384000
+
+
+def test_metadata_reads_nested_capabilities_supported_flags():
+    discovered = providers.extract_model_metadata(
+        {
+            "id": "m1",
+            "capabilities": {
+                "tools": {"supported": True},
+                "reasoning": {"supported": True, "effort": ["low", "high"]},
+                "vision": {"supported": False},
+            },
+        }
+    )
+    spec = BindingSpec(
+        role="build",
+        model="m1",
+        provider_kind="openai_compatible",
+        extra={"model_info": {"m1": discovered}},
+    )
+    meta = build_models.metadata_for_spec(spec, "m1")
+    assert meta["native_tools"] is True
+    assert meta["reasoning"] is True
+    assert meta["vision"] is False
+
+    opencode = replace(
+        spec, provider_kind="opencode_go", base_url=providers.OPENCODE_GO_BASE_URL
+    )
+    opencode_meta = build_models.metadata_for_spec(opencode, "m1")
+    assert opencode_meta["reasoning"] is True
+    # OpenCode Go 走兼容层（先原生、400 后文字降级），元数据保守标记为非原生工具
+    assert opencode_meta["native_tools"] is False
 
 
 def test_reset_idle_runtimes_skips_busy_and_closing(monkeypatch):
@@ -490,6 +522,142 @@ def _native_messages() -> list[dict]:
     ]
 
 
+def test_gateway_retries_opencode_go_native_tool_history_as_flattened(monkeypatch):
+    spec = BindingSpec(
+        role="build",
+        model="primary-model",
+        provider_id=1,
+        provider_name="P1",
+        provider_kind="opencode_go",
+        base_url=providers.OPENCODE_GO_BASE_URL,
+    )
+    primary = _target(spec, 1, "P1", "primary-model")
+    chain = build_models.BuildChain(
+        selected=primary, chain=[primary], candidates=[primary], reasoning_effort=None
+    )
+    seen: list[dict] = []
+
+    def respond(payload):
+        seen.append(payload)
+        messages = payload.get("messages") or []
+        if any(isinstance(m, dict) and m.get("role") == "tool" for m in messages):
+            return (
+                400,
+                {
+                    "error": {
+                        "message": "Upstream request failed: [validation_error] Validation failed: input/7/output: must be string"
+                    }
+                },
+                "application/json",
+            )
+        return (
+            200,
+            {
+                "id": "chatcmpl-retry",
+                "object": "chat.completion",
+                "model": payload.get("model"),
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "ok"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+            "application/json",
+        )
+
+    server = _UpstreamServer(respond)
+
+    async def fake_usage(*args, **kwargs):
+        return None
+
+    _patch_gateway(monkeypatch, chain, {1: server})
+    monkeypatch.setattr(gateway, "_usage_record", fake_usage)
+    try:
+        response = asyncio.run(
+            gateway.chat_completions(
+                _Request(
+                    {
+                        "model": "ametrine-build",
+                        "messages": _native_messages(),
+                        "tools": [{"type": "function"}],
+                        "stream": False,
+                    }
+                )
+            )
+        )
+    finally:
+        server.close()
+    assert response.status_code == 200
+    assert len(seen) == 2
+    assert seen[0]["messages"][1]["tool_calls"][0]["id"] == "call_1"
+    assert all("tool_calls" not in row for row in seen[1]["messages"])
+    assert any("[tool call bash]" in str(row.get("content")) for row in seen[1]["messages"])
+
+
+def test_gateway_retries_transient_transport_errors(monkeypatch):
+    chain = _gateway_chain(_spec())
+    calls: list[int] = []
+
+    class _FakeResponse:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {
+                "id": "chatcmpl-ok",
+                "object": "chat.completion",
+                "model": "primary-model",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "ok"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            }
+
+    class _FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, *args, **kwargs):
+            calls.append(1)
+            if len(calls) < 3:
+                raise httpx.ConnectError("proxy down")
+            return _FakeResponse()
+
+    async def fake_usage(*args, **kwargs):
+        return None
+
+    dummy_server = _UpstreamServer(lambda p: (500, {}, "application/json"))
+    _patch_gateway(monkeypatch, chain, {1: dummy_server})
+    monkeypatch.setattr(gateway, "_client", lambda url: _FakeClient())
+    monkeypatch.setattr(gateway, "_usage_record", fake_usage)
+    monkeypatch.setenv("AMETRINE_BUILD_GATEWAY_TRANSPORT_RETRIES", "2")
+    monkeypatch.setenv("AMETRINE_BUILD_GATEWAY_RETRY_DELAY", "0")
+    try:
+        response = asyncio.run(
+            gateway.chat_completions(
+                _Request(
+                    {
+                        "model": "ametrine-build",
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "stream": False,
+                    }
+                )
+            )
+        )
+    finally:
+        dummy_server.close()
+    assert response.status_code == 200
+    assert len(calls) == 3
+
+
 def test_gateway_session_model_and_effort_match_upstream(monkeypatch):
     chain = _gateway_chain(_spec())
     received = []
@@ -726,7 +894,10 @@ def test_provider_sync_saves_discovered_model_metadata(monkeypatch):
         kind="openai_compatible",
         base_url="https://api.example/v1",
         enabled=True,
-        extra={"models": ["old"]},
+        extra={
+            "models": ["old"],
+            "model_info": {"old": {"context_window": 1}},
+        },
         credential_hint="",
         credential_ciphertext=None,
         credential_key_version=1,
@@ -765,3 +936,4 @@ def test_provider_sync_saves_discovered_model_metadata(monkeypatch):
     result = asyncio.run(inference_controller.sync_provider_models(5, db=_Db()))
     assert result["provider"]["extra"]["models"] == ["m1"]
     assert row.extra["model_info"]["m1"]["context_window"] == 200000
+    assert "old" not in row.extra["model_info"]

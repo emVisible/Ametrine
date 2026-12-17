@@ -63,6 +63,9 @@ def _as_positive_int(value: Any) -> Optional[int]:
 def _as_bool(value: Any) -> Optional[bool]:
     if isinstance(value, bool):
         return value
+    # 模型发现常见嵌套形状：capabilities.tools = {"supported": true}
+    if isinstance(value, dict) and "supported" in value:
+        return _as_bool(value.get("supported"))
     if isinstance(value, str):
         low = value.strip().lower()
         if low in ("true", "yes", "1"):
@@ -87,23 +90,23 @@ def _has_image(value: Any) -> Optional[bool]:
     return None
 
 
+_CAPABILITY_ALIASES: dict[str, tuple[str, ...]] = {
+    "vision": ("vision", "image", "images", "supports_vision", "input_modalities", "modalities"),
+    "reasoning": ("reasoning", "reason", "supports_reasoning"),
+    "native_tools": ("native_tools", "tools", "tool_calls", "supports_tools"),
+}
+
+
 def _capability_flag(layer: dict[str, Any], key: str) -> Optional[bool]:
     caps = layer.get("capabilities")
     if not isinstance(caps, dict):
         return None
-    if key == "vision" and "vision" not in caps:
-        for alias in ("image", "images", "supports_vision"):
-            if alias in caps:
-                return _as_bool(caps.get(alias))
-    if key == "reasoning" and "reasoning" not in caps:
-        for alias in ("reason", "supports_reasoning"):
-            if alias in caps:
-                return _as_bool(caps.get(alias))
-    if key == "native_tools" and "tools" not in caps:
-        for alias in ("tool_calls", "supports_tools"):
-            if alias in caps:
-                return _as_bool(caps.get(alias))
-    return _as_bool(caps.get(key))
+    for alias in _CAPABILITY_ALIASES.get(key, (key,)):
+        if alias in caps:
+            flag = _as_bool(caps.get(alias))
+            if flag is not None:
+                return flag
+    return None
 
 
 def _per_model_meta(container: Any, model: str) -> dict[str, Any]:
@@ -220,7 +223,12 @@ def metadata_for_spec(
     layers.append(params)
     layers.append(_per_model_meta(extra, target_model))
     layers.append(extra)
-    return metadata_from_layers(layers, native_default=not _is_opencode_go(spec))
+    meta = metadata_from_layers(layers, native_default=not _is_opencode_go(spec))
+    if _is_opencode_go(spec):
+        # OpenCode Go 网关先尝试原生工具历史、上游拒绝时再降级为文本；
+        # 元数据保守标记为非原生，避免管理台/overlay 误以为可直接回放 native tool_calls。
+        meta["native_tools"] = False
+    return meta
 
 
 @dataclass(frozen=True)

@@ -94,15 +94,19 @@ dsh 不直接持有 Ametrine 的 Provider 密钥。构建 runtime 通过 launch 
 - Ametrine 网关 `/api/build/gateway/v1/chat/completions` 校验 token 后，把完整 OpenAI payload
   （含 `tools`/`tool_choice`/流式）转发给当前 llm 绑定；用量记在 `inference_usage`，归属到该用户/会话。
 - 网关向上游返回的内容不改写；工具调用、reasoning、usage、错误都原样透传。
+- 网关对连接类瞬时错误（`httpx.TransportError`）自动重试：默认重试 2 次、退避基数 0.5s，
+  可用 `AMETRINE_BUILD_GATEWAY_TRANSPORT_RETRIES` 与 `AMETRINE_BUILD_GATEWAY_RETRY_DELAY` 调整。
+  单轮 `session/wait` 上限默认 6 小时，可用 `AMETRINE_BUILD_WAIT_TIMEOUT_SECONDS` 调整。
 - 不使用 `OpenAICompatBackend.chat` 作为网关转发器：它只保留少量生成参数，会丢掉 `tools`。
   网关自己构造上游请求，但复用 `providers`/`crypto`/`usage` 的连接与记账逻辑。
-- **OpenCode Go 的 Chat Completions 不能回放 assistant.tool_calls**（实测 0.3.0-rc.2 +
-  `subq-savant-1.4-free`）：一旦历史里出现原生工具调用，下一次请求会被上游以
-  `input/N/output: must be string` 拒绝，带不带 tool 结果都一样；`reasoning_details`
-  也会因缺少 provider_metadata 被拒。网关对 OpenCode Go **有损降级**：把历史里的
-  工具调用/结果改写为普通文字（`[tool call …]` / `[tool result …]`），并去掉
-  `reasoning_details`。当前轮的 native tool 调用仍然有效，后续轮次按文字继续。
-  这是上游限制的绕行，不是协议保证；升级后要重跑自检并复测 Creator 的审批流。
+- **OpenCode Go 的 Chat Completions 对 `assistant.tool_calls` 历史兼容性不稳定**
+  （实测 0.3.0-rc.2 + `subq-savant-1.4-free`：上游可能以 `input/N/output: must
+  be string` 拒绝工具历史；`reasoning_details` 也会因缺少 `provider_metadata` 被拒）。
+  网关对 OpenCode Go **优先回放原生工具调用历史**（剥离 `reasoning_details` /
+  `provider_metadata`、规范化 content），只有上游真的返回 400 时才自动把历史里的
+  工具调用/结果改写为普通文字（`[tool call …]` / `[tool result …]`）重试一次。
+  当前轮的 native tool 调用仍然有效。这是兼容层，不是协议保证；升级后要重跑自检并
+  复测 Creator 的审批流。
 
 ## 5. Out-of-tree bundle
 
@@ -162,7 +166,7 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
 5. 插件 UI（`client.js` slots）不在 Ametrine Shell 内渲染；V1 只接引擎插件，不接 dsh Web 的 UI 插件。
 6. 插件市场需要显式配置索引；默认没有索引，不训练模型去猜。
 7. `pluginManager` 修改的是 profile 全局状态，不存在“按用户隔离”的插件安装。
-8. OpenCode Go 的原生工具调用历史无法回放（见 §4），网关做了有损文字降级。
+8. OpenCode Go 的原生工具调用历史兼容性不稳定（见 §4），网关先尝试原生历史、在 400 时自动降级为文字重试。
 9. Ametrine Build 页面的 token 级增量走内存轮询（250ms），最终消息仍来自 step 级
    `session.event`；断线/刷新时只显示已完成的消息。
 10. 控制桥每次操作会启动一个真实 dsh runtime；`pluginManager` 的 HMR 应用结果

@@ -162,8 +162,9 @@ def degraded_info(
     if providers.is_opencode_go_target(spec.provider_kind, spec.base_url or ""):
         return (
             True,
-            "OpenCode Go 不支持原生多步工具调用：工具调用历史会被压平成文本，"
-            "复杂任务可能丢失工具参数或步骤；建议改绑原生工具调用模型。",
+            "OpenCode Go 对原生工具历史的兼容性不稳定：网关会先按原生工具调用"
+            "请求，上游拒绝（HTTP 400）时自动把工具历史压平成文本重试，复杂任务"
+            "可能丢失工具参数或步骤；建议改绑原生工具调用模型。",
         )
     return False, ""
 

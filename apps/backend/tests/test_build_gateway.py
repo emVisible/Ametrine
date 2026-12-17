@@ -3,9 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 
 from src.build import lock
-from src.build.dsh import sanitized_env
+from src.build.dsh import (DEFAULT_WAIT_TIMEOUT_SECONDS, sanitized_env,
+                           wait_timeout_seconds)
 from src.build.gateway import (_flatten_tool_history, _normalize_messages,
-                               _upstream_payload)
+                               _upstream_payload, _upstream_payload_variants)
 from src.build.service import _scan_workspace
 from src.inference.bindings import BindingSpec
 
@@ -54,7 +55,7 @@ def test_flatten_tool_history_removes_native_tool_roundtrip():
     assert out[2] == {"role": "user", "content": "[tool result bash]\na.txt"}
 
 
-def test_upstream_payload_uses_bound_model_and_flattens_opencode_go():
+def test_upstream_payload_uses_bound_model_and_keeps_opencode_go_native_history():
     spec = BindingSpec(
         role="llm",
         model="bound-model",
@@ -68,6 +69,8 @@ def test_upstream_payload_uses_bound_model_and_flattens_opencode_go():
             {
                 "role": "assistant",
                 "content": "",
+                "reasoning_details": [{"type": "reasoning.text", "text": "why"}],
+                "provider_metadata": {"id": "x"},
                 "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}],
             },
             {"role": "tool", "tool_call_id": "c1", "content": "ok"},
@@ -79,8 +82,33 @@ def test_upstream_payload_uses_bound_model_and_flattens_opencode_go():
     payload = _upstream_payload(body, spec)
     assert payload["model"] == "bound-model"
     assert payload["tools"] == [{"type": "function"}]
-    assert all("tool_calls" not in row for row in payload["messages"])
+    assistant = payload["messages"][1]
+    assert assistant["tool_calls"][0]["id"] == "c1"
+    assert "reasoning_details" not in assistant
+    assert "provider_metadata" not in assistant
+    assert payload["messages"][2]["role"] == "tool"
     assert payload["stream_options"] == {"include_usage": True}
+
+    variants = _upstream_payload_variants(body, spec)
+    assert len(variants) == 2
+    flattened = variants[1]
+    assert all("tool_calls" not in row for row in flattened["messages"])
+    assert flattened["messages"][2] == {"role": "user", "content": "[tool result bash]\nok"}
+    # 没有工具历史时不需要准备降级后备
+    simple = {
+        "model": "ametrine-build",
+        "messages": [{"role": "user", "content": "hi"}],
+    }
+    assert len(_upstream_payload_variants(simple, spec)) == 1
+
+
+def test_build_wait_timeout_is_configurable(monkeypatch):
+    monkeypatch.delenv("AMETRINE_BUILD_WAIT_TIMEOUT_SECONDS", raising=False)
+    assert wait_timeout_seconds() == DEFAULT_WAIT_TIMEOUT_SECONDS
+    monkeypatch.setenv("AMETRINE_BUILD_WAIT_TIMEOUT_SECONDS", "120")
+    assert wait_timeout_seconds() == 120.0
+    monkeypatch.setenv("AMETRINE_BUILD_WAIT_TIMEOUT_SECONDS", "not-a-number")
+    assert wait_timeout_seconds() == DEFAULT_WAIT_TIMEOUT_SECONDS
 
 
 def test_scan_workspace_records_relative_files(tmp_path: Path):

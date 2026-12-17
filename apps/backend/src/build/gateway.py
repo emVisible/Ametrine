@@ -10,6 +10,7 @@ dsh 只看到 `http://127.0.0.1:<port>/api/build/gateway/v1` 与一个短期 tok
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import secrets
@@ -354,13 +355,26 @@ def _normalize_messages(messages: list) -> list:
     return out
 
 
+def _strip_state_fields(messages: list) -> list:
+    """去掉 pi-ai 的跨协议状态字段；工具调用历史本身保留。"""
+    out: list = []
+    for raw in messages:
+        if not isinstance(raw, dict):
+            continue
+        msg = dict(raw)
+        msg.pop("reasoning_details", None)
+        msg.pop("provider_metadata", None)
+        out.append(msg)
+    return out
+
+
 def _flatten_tool_history(messages: list) -> list:
     """把原生工具调用历史改写成纯文本，供无法回放工具调用的上游使用。
 
-    实测 OpenCode Go 的 Chat Completions 在历史里出现 assistant.tool_calls 后，
-    下一次请求会被上游以 `input/N/output must be string` 拒绝（工具结果有没有都失败）；
-    `reasoning_details` 也会因缺少 provider_metadata 被拒。
-    这里做的是有损但可继续的降级：工具调用与结果变成普通文字，当前轮仍可继续对话。
+    实测部分 OpenCode Go 上游请求会在历史里出现 assistant.tool_calls 后返回 400
+    （`input/N/output must be string` 等校验错误）。网关先正常回放原生工具历史，
+    只有上游真的拒绝时才把工具调用与结果改写成文字重试一次，避免所有会话都无条件
+    丢失工具参数。`reasoning_details` 仍会在 OpenCode Go 目标上被剥离。
     """
     names: dict[str, str] = {}
     out: list = []
@@ -401,18 +415,30 @@ def _flatten_tool_history(messages: list) -> list:
     return out
 
 
+def _has_tool_history(messages: list) -> bool:
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        if msg.get("role") in ("tool", "function"):
+            return True
+        if msg.get("role") == "assistant" and msg.get("tool_calls"):
+            return True
+    return False
+
+
 def _upstream_payload(
     body: dict,
     spec: bindings.BindingSpec,
     *,
     reasoning_effort: Optional[str] = None,
+    flatten_opencode_go: bool = False,
 ) -> dict:
     payload = {k: body[k] for k in _FORWARD_FIELDS if k in body}
     raw_messages = body.get("messages") or []
     if providers.is_opencode_go_target(spec.provider_kind, spec.base_url or ""):
-        messages = _normalize_messages(
-            _flatten_tool_history(_normalize_messages(raw_messages))
-        )
+        messages = _normalize_messages(_strip_state_fields(raw_messages))
+        if flatten_opencode_go:
+            messages = _normalize_messages(_flatten_tool_history(messages))
     else:
         # 原生工具调用 provider：原样保留 assistant.tool_calls / tool 消息结构。
         messages = [
@@ -429,6 +455,30 @@ def _upstream_payload(
     if payload.get("stream"):
         payload.setdefault("stream_options", {"include_usage": True})
     return payload
+
+
+def _upstream_payload_variants(
+    body: dict,
+    spec: bindings.BindingSpec,
+    *,
+    reasoning_effort: Optional[str] = None,
+) -> list[dict]:
+    """OpenCode Go 有工具历史时：先原生回放，再准备一份有损文字降级后备。"""
+    native = _upstream_payload(body, spec, reasoning_effort=reasoning_effort)
+    if (
+        providers.is_opencode_go_target(spec.provider_kind, spec.base_url or "")
+        and _has_tool_history(native.get("messages") or [])
+    ):
+        return [
+            native,
+            _upstream_payload(
+                body,
+                spec,
+                reasoning_effort=reasoning_effort,
+                flatten_opencode_go=True,
+            ),
+        ]
+    return [native]
 
 
 def _should_fallback_status(status: int) -> bool:
@@ -529,6 +579,85 @@ def _client(url: str) -> httpx.AsyncClient:
     if proxy:
         return httpx.AsyncClient(timeout=timeout, proxy=proxy, trust_env=False)
     return httpx.AsyncClient(timeout=timeout, trust_env=False)
+
+
+def _transport_retry_count() -> int:
+    raw = os.environ.get("AMETRINE_BUILD_GATEWAY_TRANSPORT_RETRIES")
+    if raw is None:
+        return 2
+    try:
+        value = int(raw)
+    except ValueError:
+        return 2
+    return max(0, min(value, 5))
+
+
+def _transport_retry_delay() -> float:
+    raw = os.environ.get("AMETRINE_BUILD_GATEWAY_RETRY_DELAY")
+    if raw is None:
+        return 0.5
+    try:
+        value = float(raw)
+    except ValueError:
+        return 0.5
+    return max(0.0, min(value, 30.0))
+
+
+async def _sleep_transport_retry(attempt: int) -> None:
+    delay = _transport_retry_delay() * (2 ** attempt)
+    if delay > 0:
+        await asyncio.sleep(delay)
+
+
+async def _post_with_transport_retry(
+    url: str, headers: dict[str, str], payload: dict
+) -> httpx.Response:
+    attempts = _transport_retry_count() + 1
+    last_exc: Optional[Exception] = None
+    for attempt in range(attempts):
+        try:
+            async with _client(url) as client:
+                return await client.post(url, headers=headers, json=payload)
+        except httpx.TransportError as exc:
+            last_exc = exc
+            if attempt + 1 < attempts:
+                config_logger.warning(
+                    "build gateway transport retry %s/%s: %s",
+                    attempt + 1,
+                    attempts - 1,
+                    exc,
+                )
+                await _sleep_transport_retry(attempt)
+    assert last_exc is not None
+    raise last_exc
+
+
+async def _open_stream_with_transport_retry(
+    url: str, headers: dict[str, str], payload: dict
+) -> tuple[httpx.AsyncClient, httpx.Response]:
+    attempts = _transport_retry_count() + 1
+    last_exc: Optional[Exception] = None
+    for attempt in range(attempts):
+        client = _client(url)
+        try:
+            upstream_request = client.build_request(
+                "POST", url, headers=headers, json=payload
+            )
+            response = await client.send(upstream_request, stream=True)
+            return client, response
+        except httpx.TransportError as exc:
+            last_exc = exc
+            await client.aclose()
+            if attempt + 1 < attempts:
+                config_logger.warning(
+                    "build gateway transport retry %s/%s: %s",
+                    attempt + 1,
+                    attempts - 1,
+                    exc,
+                )
+                await _sleep_transport_retry(attempt)
+    assert last_exc is not None
+    raise last_exc
 
 
 async def _usage_record(
@@ -655,17 +784,32 @@ async def chat_completions(request: Request):
             except crypto.CryptoUnavailable as exc:
                 return _openai_error(503, str(exc), kind="service_unavailable")
             url = f"{base}/chat/completions"
-            payload = _upstream_payload(
+            payloads = _upstream_payload_variants(
                 body, target.spec, reasoning_effort=reasoning_effort
             )
+            payload = payloads[0]
             _note_attempt(target, index, "selected")
             t0 = time.monotonic()
             has_more = index + 1 < len(targets)
 
             if not stream:
                 try:
-                    async with _client(url) as client:
-                        response = await client.post(url, headers=headers, json=payload)
+                    response = None
+                    for variant_index, candidate_payload in enumerate(payloads):
+                        payload = candidate_payload
+                        response = await _post_with_transport_retry(
+                            url, headers, candidate_payload
+                        )
+                        if response.status_code == 400 and variant_index + 1 < len(payloads):
+                            config_logger.warning(
+                                "build gateway %s rejected native tool history (HTTP 400); "
+                                "retrying with flattened history: %s",
+                                target.provider_name,
+                                " ".join(response.text.split())[:200],
+                            )
+                            continue
+                        break
+                    assert response is not None
                 except Exception as exc:  # noqa: BLE001
                     with inference_usage.scope(
                         user_id=grant.user_id, conversation_id=grant.session_id
@@ -745,12 +889,41 @@ async def chat_completions(request: Request):
                 )
 
             # 流式：先建立上游连接，拿到状态码后再决定是否进入 SSE。
-            client = _client(url)
+            client = None
+            response = None
             try:
-                upstream_request = client.build_request("POST", url, headers=headers, json=payload)
-                response = await client.send(upstream_request, stream=True)
+                for variant_index, candidate_payload in enumerate(payloads):
+                    payload = candidate_payload
+                    client, response = await _open_stream_with_transport_retry(
+                        url, headers, candidate_payload
+                    )
+                    if response.status_code == 400 and variant_index + 1 < len(payloads):
+                        try:
+                            rejected = (await response.aread()).decode("utf-8", "replace")
+                        finally:
+                            await response.aclose()
+                            await client.aclose()
+                            client = None
+                            response = None
+                        config_logger.warning(
+                            "build gateway %s rejected native tool history (HTTP 400); "
+                            "retrying with flattened history: %s",
+                            target.provider_name,
+                            " ".join(rejected.split())[:200],
+                        )
+                        continue
+                    break
+                assert client is not None and response is not None
             except Exception as exc:  # noqa: BLE001
-                await client.aclose()
+                if response is not None:
+                    await response.aclose()
+                if client is not None:
+                    await client.aclose()
+                config_logger.warning(
+                    "build gateway transport error for %s: %s",
+                    target.provider_name,
+                    exc,
+                )
                 with inference_usage.scope(user_id=grant.user_id, conversation_id=grant.session_id):
                     await _usage_record(
                         target.spec,

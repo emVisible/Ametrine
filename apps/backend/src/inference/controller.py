@@ -544,6 +544,11 @@ async def sync_provider_models(
         discovered_info = result.get("model_info")
         if isinstance(discovered_info, dict) and discovered_info:
             existing_info = dict(merged.get("model_info") or {})
+            # 同步是模型目录的新事实源：移除上游已下线的模型元数据，避免继续
+            # 给旧模型保留误导性的上下文/能力信息。
+            existing_info = {
+                key: value for key, value in existing_info.items() if key in models
+            }
             for model_id, meta in discovered_info.items():
                 if isinstance(meta, dict):
                     key = str(model_id)

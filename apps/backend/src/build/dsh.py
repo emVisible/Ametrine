@@ -58,6 +58,22 @@ RECOVERY_PROMPT = (
 
 IDLE_REAP_SECONDS = 600.0
 ACTIVE_JOB_RECHECK_SECONDS = 60.0
+DEFAULT_WAIT_TIMEOUT_SECONDS = 6 * 3600.0
+MAX_WAIT_TIMEOUT_SECONDS = 3 * 24 * 3600.0
+
+
+def wait_timeout_seconds() -> float:
+    """单轮 session/wait 上限；长任务默认 6 小时，可用环境变量调整。"""
+    raw = os.environ.get("AMETRINE_BUILD_WAIT_TIMEOUT_SECONDS")
+    if raw is None:
+        return DEFAULT_WAIT_TIMEOUT_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_WAIT_TIMEOUT_SECONDS
+    if value <= 0:
+        return DEFAULT_WAIT_TIMEOUT_SECONDS
+    return min(value, MAX_WAIT_TIMEOUT_SECONDS)
 
 
 def _session_uuid(value: UUID | str) -> UUID:
@@ -1385,7 +1401,7 @@ class EngineSupervisor:
         assert run_id is not None
         completed_ok = False
         try:
-            await entry.runtime.wait_idle(sid, timeout=3600.0)
+            await entry.runtime.wait_idle(sid, timeout=wait_timeout_seconds())
             async with async_session() as db:
                 session = await db.get(BuildSession, UUID(sid))
                 user = await db.get(User, entry.user_id)
