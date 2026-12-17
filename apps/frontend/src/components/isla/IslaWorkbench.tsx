@@ -13,7 +13,8 @@ export function IslaWorkbench() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const tasks = useQuery({
-    queryKey: ["pa", "tasks"],
+    // limit 进 key：与工作流的 50 条分开缓存，避免同 key 不同参数互相覆盖
+    queryKey: ["pa", "tasks", 100],
     queryFn: () => paAPI.listTasks({ limit: 100 }),
     refetchInterval: 2500,
   });

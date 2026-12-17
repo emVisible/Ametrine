@@ -11,6 +11,7 @@ import {
   PA_CONTROL_ACTIONS,
   PA_BOARD_COLUMNS,
   groupTasksByBoard,
+  paStageDetailText,
   paStageKey,
 } from "../../utils/pa";
 import { AttentionCard } from "./AttentionCard";
@@ -49,6 +50,7 @@ export function PaWorkbenchView({
   }
   const timeline = events.length > 0 ? events : selected?.events ?? [];
   const evidence = selected?.evidence ?? [];
+  const stageDetailLabel = paStageDetailText(selected?.stage_detail, t);
 
   return (
     <div className="space-y-4">
@@ -108,7 +110,7 @@ export function PaWorkbenchView({
             </h2>
             <span className="font-mono text-[10px] text-ink-subtle">
               {t(paStageKey(selected.stage))}
-              {selected.stage_detail ? ` · ${selected.stage_detail}` : ""}
+              {stageDetailLabel ? ` · ${stageDetailLabel}` : ""}
             </span>
           </div>
           <p className="mt-1.5 whitespace-pre-wrap text-[11px] text-ink-muted">

@@ -227,6 +227,8 @@ describe("PA cards", () => {
     expect(html).toContain("worker 槽位 1/2");
     expect(html).toContain("1 个 effect 已终止失败");
     expect(html).toContain("任务详情 · 修复支付回调");
+    expect(html).toContain("需要你 · 等回答");
+    expect(html).not.toContain("· answer");
     expect(html).toContain("提示词版本：3");
     expect(html).toContain("pytest 全绿");
     expect(html).toContain("task/created");
@@ -321,6 +323,23 @@ describe("PA cards", () => {
     expect(html).not.toContain("待审阅 · 待审阅");
     expect(html).toContain("有结果");
     expect(html).not.toContain(">ready<");
+  });
+
+  it("keeps unknown report states and stage details visible instead of mislabeling them", () => {
+    const html = wrap(
+      <TaskCard
+        task={{
+          ...task,
+          stage: "working",
+          stage_detail: "new-machine-detail",
+          latest_report: { ...task.latest_report!, state: "paused_by_policy" },
+        }}
+        onControl={() => {}}
+      />,
+    );
+    expect(html).toContain("paused_by_policy");
+    expect(html).toContain("new-machine-detail");
+    expect(html).not.toContain("进行中");
   });
 
   it("IslaBrief summarizes priority counts and renders quiet copy", () => {

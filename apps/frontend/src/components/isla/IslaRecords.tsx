@@ -161,28 +161,31 @@ export function IslaRecords({ tab }: { tab: IslaRecordTab }) {
     setReason("");
     setEventId(id);
   };
+  // 各 Tab 的查询按当前 Tab 启用：切到记录页时不再顺手拉齐本体、审计等全部接口。
   const memory = useQuery({
     queryKey: ["personal", "memory"],
     queryFn: personalAPI.memory,
+    enabled: tab === "memory",
   });
   const ledger = useQuery({
     queryKey: ["personal", "ledger"],
     queryFn: () => personalAPI.ledger(12),
+    enabled: tab === "memory",
   });
   const search = useQuery({
     queryKey: ["personal", "search", query],
     queryFn: () => personalAPI.search(query, 20),
-    enabled: scopeMode === "personal" && query.trim().length > 0,
+    enabled: tab === "memory" && scopeMode === "personal" && query.trim().length > 0,
   });
   const scope = useQuery({
     queryKey: ["personal", "scope-search", query],
     queryFn: () => personalAPI.scopeSearch(query, 20),
-    enabled: scopeMode === "all" && query.trim().length > 0,
+    enabled: tab === "memory" && scopeMode === "all" && query.trim().length > 0,
   });
   const vector = useQuery({
     queryKey: ["personal", "vector-search", query],
     queryFn: () => personalAPI.vectorSearch(query, 20),
-    enabled: scopeMode === "vector" && query.trim().length > 0,
+    enabled: tab === "memory" && scopeMode === "vector" && query.trim().length > 0,
   });
   const act = useMutation({
     mutationFn: (input: { kind: "retract" | "expiry"; eventId: string; reason: string }) =>
@@ -222,6 +225,7 @@ export function IslaRecords({ tab }: { tab: IslaRecordTab }) {
   const weeks = useQuery({
     queryKey: ["personal", "periods", "week"],
     queryFn: () => personalAPI.periods("week"),
+    enabled: tab === "timeline",
   });
   const eventDetail = useQuery({
     queryKey: ["personal", "event", eventId],
@@ -241,10 +245,12 @@ export function IslaRecords({ tab }: { tab: IslaRecordTab }) {
   const ontology = useQuery({
     queryKey: ["personal", "ontology"],
     queryFn: personalAPI.ontology,
+    enabled: tab === "lineage",
   });
   const aliases = useQuery({
     queryKey: ["personal", "aliases"],
     queryFn: personalAPI.aliases,
+    enabled: tab === "lineage",
   });
   const [refText, setRefText] = useState("");
   const resolve = useMutation({
@@ -253,6 +259,7 @@ export function IslaRecords({ tab }: { tab: IslaRecordTab }) {
   const settings = useQuery({
     queryKey: ["personal", "settings"],
     queryFn: personalAPI.settings,
+    enabled: tab === "system",
   });
   const saveSettings = useMutation({
     mutationFn: personalAPI.updateSettings,
@@ -288,18 +295,22 @@ export function IslaRecords({ tab }: { tab: IslaRecordTab }) {
   const now = useQuery({
     queryKey: ["personal", "now"],
     queryFn: personalAPI.now,
+    enabled: tab === "memory",
   });
   const traces = useQuery({
     queryKey: ["personal", "traces"],
     queryFn: () => personalAPI.traces(20),
+    enabled: tab === "system",
   });
   const audit = useQuery({
     queryKey: ["personal", "audit"],
     queryFn: () => personalAPI.audit(20),
+    enabled: tab === "system",
   });
   const decisions = useQuery({
     queryKey: ["personal", "decisions"],
     queryFn: personalAPI.decisions,
+    enabled: tab === "lineage",
   });
 
   return (

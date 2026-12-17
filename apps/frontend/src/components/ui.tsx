@@ -900,7 +900,7 @@ export function Tabs<T extends string>({
         tabIndex={i === activeIndex ? 0 : -1}
         type="button"
         onClick={() => onChange(item.key)}
-        className={`-mb-px flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 pb-2 pt-1 text-[--text-sm] transition-ui ${
+        className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 pb-2 pt-1 text-[--text-sm] transition-ui focus-visible:[outline-offset:-2px] ${
           selected
             ? "border-accent font-medium text-ink"
             : "border-transparent text-ink-muted hover:text-ink"
@@ -922,7 +922,8 @@ export function Tabs<T extends string>({
       role="tablist"
       aria-label={ariaLabel}
       onKeyDown={onKeyDown}
-      className="mb-5 flex min-w-0 gap-0.5 overflow-x-auto border-b border-line"
+      // 用 inset 阴影画底线，不靠 -mb-px 叠 border：overflow-x-auto 会裁掉越界的下划线与焦点环
+      className="mb-5 flex min-w-0 gap-0.5 overflow-x-auto shadow-[inset_0_-1px_0_0_var(--c-border)]"
     >
       {items.map(renderItem)}
       {trailing.length > 0 && (

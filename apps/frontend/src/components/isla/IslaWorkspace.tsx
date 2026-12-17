@@ -56,7 +56,7 @@ function formatClock(iso: string): string {
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-export function IslaWorkspace() {
+export function IslaWorkspace({ active = true }: { active?: boolean }) {
   const { t, lang } = useI18n();
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -70,37 +70,43 @@ export function IslaWorkspace() {
   const [mobileView, setMobileView] = useState<IslaMobileView>("flow");
   const [activityExpanded, setActivityExpanded] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const gridRef = useRef<HTMLDivElement>(null);
 
   const tasks = useQuery({
-    queryKey: ["pa", "tasks"],
+    // limit 进 key：工作台的 100 条与本页的 50 条分开缓存，避免互相覆盖
+    queryKey: ["pa", "tasks", 50],
     queryFn: () => paAPI.listTasks({ limit: 50 }),
-    refetchInterval: 2500,
+    enabled: active,
+    refetchInterval: active ? 2500 : false,
   });
   const pendingAttention = useQuery({
     queryKey: ["pa", "attention", "pending"],
     queryFn: () => paAPI.listAttention({ status: "pending", limit: 100 }),
-    refetchInterval: 2000,
+    enabled: active,
+    refetchInterval: active ? 2000 : false,
   });
   const workspaces = useQuery({
     queryKey: ["build", "workspaces"],
     queryFn: buildAPI.workspaces,
     staleTime: 30_000,
+    enabled: active,
   });
   const health = useQuery({
     queryKey: ["pa", "health"],
     queryFn: paAPI.health,
-    refetchInterval: 10_000,
+    enabled: active,
+    refetchInterval: active ? 10_000 : false,
   });
   const candidates = useQuery({
     queryKey: ["pa", "candidates"],
     queryFn: () => paAPI.listTriggers({ status: "inbox", limit: 50 }),
-    refetchInterval: 4000,
+    enabled: active,
+    refetchInterval: active ? 4000 : false,
   });
   const activityToday = useQuery({
     queryKey: ["activity", "today"],
     queryFn: activityAPI.today,
-    refetchInterval: 60_000,
+    enabled: active,
+    refetchInterval: active ? 60_000 : false,
   });
 
   const invalidate = () => {
@@ -331,7 +337,6 @@ export function IslaWorkspace() {
       </div>
 
       <div
-        ref={gridRef}
         className="mt-4 grid min-w-0 flex-1 gap-5 lg:grid-cols-[minmax(0,1fr)_20rem] xl:grid-cols-[minmax(0,1fr)_23rem]"
       >
         <section

@@ -91,13 +91,15 @@ export default function IslaPage() {
         }))}
         trailing={[{ key: "system", label: t(TAB_LABEL_KEY.system) }]}
       />
-      {tab === "workflow" ? (
-        <IslaWorkspace />
-      ) : tab === "workbench" ? (
+      {/* 工作流保持挂载（隐藏时暂停轮询），切去记忆/时间线再回来不丢未确认草稿 */}
+      <div className={tab === "workflow" ? "contents" : "hidden"}>
+        <IslaWorkspace active={tab === "workflow"} />
+      </div>
+      {tab === "workbench" ? (
         <IslaWorkbench />
-      ) : (
+      ) : tab !== "workflow" ? (
         <IslaRecords tab={tab} />
-      )}
+      ) : null}
     </div>
   );
 }

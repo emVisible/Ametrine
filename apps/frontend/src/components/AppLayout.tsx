@@ -52,7 +52,6 @@ interface NavEntry {
   labelKey: MsgKey;
   Icon: typeof ChatIcon;
   adminOnly?: boolean;
-  personalOnly?: boolean;
   /** NavLink 默认对后代路径也判 active，叶子路由必须 end，否则 /admin 会在 /admin/xxx 上同时高亮 */
   exact?: boolean;
 }
@@ -863,7 +862,7 @@ function SidebarBody({
       </div>
 
       <nav aria-label={t("nav.main")} className="shrink-0 space-y-px px-2 py-2">
-        {NAV.filter((e) => (!e.adminOnly || isAdmin) && (!e.personalOnly || isPersonal)).map(({ to, labelKey, Icon, exact }) => (
+        {NAV.filter((e) => !e.adminOnly || isAdmin).map(({ to, labelKey, Icon, exact }) => (
           <NavLink
             key={to}
             to={to}

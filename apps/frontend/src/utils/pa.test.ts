@@ -3,7 +3,9 @@ import {
   groupTasksByBoard,
   paAttentionKindKey,
   paReportStateKey,
+  paReportStateText,
   paStageDetailKey,
+  paStageDetailText,
   paStageKey,
   paStageTone,
 } from "./pa";
@@ -35,13 +37,20 @@ describe("PA presentation utils", () => {
     expect(paAttentionKindKey("proactive_candidate")).toBe("isla.kindProactiveCandidate");
   });
 
-  it("maps raw report/stage details to readable labels with fallbacks", () => {
+  it("maps raw report/stage details to readable labels and keeps unknown values raw", () => {
+    const t = (key: string) => `t:${key}`;
     expect(paReportStateKey("ready")).toBe("isla.reportReady");
-    expect(paReportStateKey("weird")).toBe("isla.reportProgress");
-    expect(paReportStateKey(undefined)).toBe("isla.reportProgress");
+    expect(paReportStateKey("weird")).toBeNull();
+    expect(paReportStateKey(undefined)).toBeNull();
+    expect(paReportStateText("ready", t)).toBe("t:isla.reportReady");
+    expect(paReportStateText("weird", t)).toBe("weird");
+    expect(paReportStateText(undefined, t)).toBe("");
     expect(paStageDetailKey("review")).toBe("isla.stageDetailReview");
     expect(paStageDetailKey("approval")).toBe("isla.stageDetailApproval");
     expect(paStageDetailKey("raw-machine-code")).toBeNull();
     expect(paStageDetailKey("")).toBeNull();
+    expect(paStageDetailText("approval", t)).toBe("t:isla.stageDetailApproval");
+    expect(paStageDetailText("raw-machine-code", t)).toBe("raw-machine-code");
+    expect(paStageDetailText("", t)).toBe("");
   });
 });

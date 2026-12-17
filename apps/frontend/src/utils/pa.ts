@@ -30,6 +30,16 @@ export function paStageDetailKey(detail?: string): MsgKey | null {
   return PA_STAGE_DETAIL_KEY[detail] ?? null;
 }
 
+/** 已知 stage_detail 显示本地化文案；未知原值照实展示，不隐藏也不冒充。 */
+export function paStageDetailText(
+  detail: string | undefined,
+  t: (key: MsgKey) => string,
+): string {
+  if (!detail) return "";
+  const key = paStageDetailKey(detail);
+  return key ? t(key) : detail;
+}
+
 export const PA_REPORT_STATE_KEY: Record<string, MsgKey> = {
   progress: "isla.reportProgress",
   waiting: "isla.reportWaiting",
@@ -39,9 +49,19 @@ export const PA_REPORT_STATE_KEY: Record<string, MsgKey> = {
   dropped: "isla.reportDropped",
 };
 
-export function paReportStateKey(state?: string): MsgKey {
-  if (!state) return "isla.reportProgress";
-  return PA_REPORT_STATE_KEY[state] ?? "isla.reportProgress";
+export function paReportStateKey(state?: string): MsgKey | null {
+  if (!state) return null;
+  return PA_REPORT_STATE_KEY[state] ?? null;
+}
+
+/** 已知报告状态显示本地化文案；未知状态保留后端原值，避免误标成「进行中」。 */
+export function paReportStateText(
+  state: string | undefined,
+  t: (key: MsgKey) => string,
+): string {
+  if (!state) return "";
+  const key = paReportStateKey(state);
+  return key ? t(key) : state;
 }
 
 export function paStageTone(

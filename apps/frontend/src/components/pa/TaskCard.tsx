@@ -3,8 +3,8 @@ import { useI18n } from "../../i18n/context";
 import {
   PA_ACTION_KEY,
   PA_CONTROL_ACTIONS,
-  paReportStateKey,
-  paStageDetailKey,
+  paReportStateText,
+  paStageDetailText,
   paStageKey,
   paStageTone,
 } from "../../utils/pa";
@@ -21,8 +21,8 @@ export function TaskCard({
   const { t } = useI18n();
   const report = task.latest_report;
   const stageLabel = t(paStageKey(task.stage));
-  const detailKey = paStageDetailKey(task.stage_detail);
-  const detailLabel = detailKey ? t(detailKey) : "";
+  const detailLabel = paStageDetailText(task.stage_detail, t);
+  const reportStateLabel = paReportStateText(report?.state, t);
   const actions = (task.allowed_actions ?? []).filter((action) =>
     PA_CONTROL_ACTIONS.has(action),
   ) as ("continue" | "retry" | "stop" | "done")[];
@@ -65,9 +65,11 @@ export function TaskCard({
               {report.summary}
             </p>
             <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-ink-subtle">
-              <span className="rounded-full border border-line-subtle bg-surface-sunken px-1.5 py-0.5 text-ink-muted">
-                {t(paReportStateKey(report.state))}
-              </span>
+              {reportStateLabel && (
+                <span className="rounded-full border border-line-subtle bg-surface-sunken px-1.5 py-0.5 text-ink-muted">
+                  {reportStateLabel}
+                </span>
+              )}
               {report.next_action && <span>· {report.next_action}</span>}
             </div>
           </>
