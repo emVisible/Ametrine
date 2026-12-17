@@ -33,6 +33,7 @@
 #   AMETRINE_DEV_SESSION        tmux 会话名（默认 dev）
 #   AMETRINE_OPEN_BROWSER=0     不自动开浏览器
 #   AMETRINE_WAIT_MODELS=1      后端启动前等待本地绑定模型就绪（默认不等）
+#   AMETRINE_DEV_RELOAD=1       后端开启 uvicorn --reload（默认关闭：改代码不会打断 Build 运行）
 #   AMETRINE_USE_FNM=1          前端用 fnm 切 Node（默认沿用 PATH 上的 node）
 #   AMETRINE_DEV_DEFAULT_WINDOW attach 后选中的窗口（默认 backend）
 #   AMETRINE_PG_PORT / AMETRINE_REDIS_PORT / AMETRINE_MILVUS_PORT   数据库探针端口覆盖
@@ -96,6 +97,7 @@ Ametrine 开发环境 dev.sh（macOS / Linux / WSL2 通用）
   AMETRINE_DEV_SESSION=dev         tmux 会话名
   AMETRINE_OPEN_BROWSER=0          不自动开浏览器
   AMETRINE_WAIT_MODELS=1           后端启动前等本地绑定模型就绪（默认不等；远端模式自动跳过）
+  AMETRINE_DEV_RELOAD=1            后端开启 --reload（默认关闭，避免 Build 改代码时重启打断会话）
   AMETRINE_USE_FNM=1               前端用 fnm 切 Node（默认用当前 PATH 的 node）
   AMETRINE_DEV_DEFAULT_WINDOW=backend  attach 后选中的窗口
   AMETRINE_PG_PORT / AMETRINE_REDIS_PORT / AMETRINE_MILVUS_PORT   探针端口
@@ -236,10 +238,17 @@ run_backend() {
             warn "模型未全部就绪，后端仍会启动；/api/chat 等推理接口会报 503"
         fi
     fi
-    say "→ 后端 http://127.0.0.1:$BACKEND_PORT （文档 /docs；自动 reload）"
-    PYTHONUNBUFFERED=1 exec .venv/bin/uvicorn main:app \
-        --host 127.0.0.1 --port "$BACKEND_PORT" \
-        --reload --timeout-graceful-shutdown 10
+    if [ "${AMETRINE_DEV_RELOAD:-0}" = "1" ]; then
+        say "→ 后端 http://127.0.0.1:$BACKEND_PORT （文档 /docs；自动 reload）"
+        PYTHONUNBUFFERED=1 exec .venv/bin/uvicorn main:app \
+            --host 127.0.0.1 --port "$BACKEND_PORT" \
+            --reload --timeout-graceful-shutdown 10
+    else
+        say "→ 后端 http://127.0.0.1:$BACKEND_PORT （文档 /docs；无自动 reload，改后端后执行 ./dev.sh restart backend；AMETRINE_DEV_RELOAD=1 可开启）"
+        PYTHONUNBUFFERED=1 exec .venv/bin/uvicorn main:app \
+            --host 127.0.0.1 --port "$BACKEND_PORT" \
+            --timeout-graceful-shutdown 10
+    fi
 }
 
 run_database() {
