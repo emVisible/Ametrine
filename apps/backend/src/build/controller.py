@@ -787,7 +787,9 @@ async def build_artifact_import_kb(
     try:
         aid = UUID(str(artifact_id))
     except ValueError:
-        raise HTTPException(status_code=404, detail="产物不存在")
+        raise HTTPException(
+            status_code=404, detail="产物不存在：artifact_id 必须是合法 UUID"
+        )
     artifact = await relation_db.get(Artifact, aid)
     if artifact is None or artifact.session_id != session.id or artifact.user_id != user.id:
         raise HTTPException(status_code=404, detail="产物不存在")
@@ -864,7 +866,10 @@ async def build_tool_kb_import(
     try:
         aid = UUID(str(body.artifact_id))
     except ValueError:
-        raise HTTPException(status_code=404, detail="产物不存在")
+        raise HTTPException(
+            status_code=404,
+            detail="产物不存在：artifact_id 必须是产物列表里的 UUID，不是文件名或路径",
+        )
     artifact = await relation_db.get(Artifact, aid)
     if artifact is None or artifact.user_id != user.id:
         raise HTTPException(status_code=404, detail="产物不存在")

@@ -4,6 +4,7 @@ from fastapi.responses import JSONResponse
 from secrets import token_hex
 from src.middleware.logger import config_logger
 from src.middleware.response import BaseResponse
+from src.vector.errors import MilvusServiceUnavailable
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 
@@ -98,6 +99,11 @@ async def model_unavailable_handler(request: Request, exc):
     这条之前是裸 `RuntimeError`，所以它一路走到兜底处理器，用户看到的是
     「服务内部错误（追踪码 …）」—— 而系统其实明确知道缺哪个模型、该去哪儿加载。
     """
+    return _unavailable_response(exc, str(exc))
+
+
+async def milvus_unavailable_handler(request: Request, exc):
+    """Milvus 未启动/不可达 → 503，并说清该启动什么，而不是裸 500 + 追踪码。"""
     return _unavailable_response(exc, str(exc))
 
 

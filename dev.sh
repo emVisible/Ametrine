@@ -164,9 +164,12 @@ ensure_database() {
     _compose=$(compose_cmd || true)
     if [ -z "$_compose" ]; then
         err "有数据库服务未运行，但 Docker 不可用（缺 docker、docker compose 或守护进程没起）。"
+        if [ -d "/Applications/Docker.app" ]; then
+            echo "  本机装了 Docker Desktop：先执行 open -a Docker 启动它，就绪后重试本窗口。" >&2
+        fi
         if command -v colima >/dev/null 2>&1; then
-            echo "  本机有 colima：先执行 colima start，再重试本窗口。" >&2
-        else
+            echo "  或用 colima：先执行 colima start，再重试本窗口。" >&2
+        elif [ ! -d "/Applications/Docker.app" ]; then
             echo "  装 Docker Desktop / colima 后重试；或手动起本机 PostgreSQL/Redis/Milvus。" >&2
         fi
         echo "  缺失：$_missing" >&2

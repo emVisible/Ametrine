@@ -1,6 +1,7 @@
 from asyncio import Semaphore
 from enum import Enum
 from functools import lru_cache
+import socket
 from threading import Lock
 from time import monotonic
 from typing import AsyncGenerator, Dict
@@ -36,6 +37,7 @@ from .inference import auth, bindings
 from .inference.errors import ModelUnavailable, XinferenceUnavailable
 from .middleware.logger import config_logger
 from .vector.documents.splitter import BoundedChunker
+from .vector.errors import MilvusServiceUnavailable
 
 engine = create_async_engine(postgre_addr, echo=bool(postgre_log))
 async_session = async_sessionmaker(engine, expire_on_commit=False)
@@ -132,8 +134,48 @@ def set_shared_token(token: str | None) -> None:
 _semaphore_pool: Dict[int, Semaphore] = {}
 
 
+class _LazyMilvusClient:
+    """每请求一份的 MilvusClient，但连到第一次真正调用方法时才建立。
+
+    原来在 FastAPI 依赖解析阶段就 `MilvusClient(...)`：Milvus 没起时请求还没进路由
+    就抛出 MilvusException → 500 + 追踪码，鉴权、参数校验、权限检查全都到不了，
+    也没机会返回一句「向量库未启动」。惰性化以后，不碰 Milvus 的路径照常工作，
+    真正要用时才快速检查端口，失败统一抛 MilvusServiceUnavailable（→ 503）。
+    """
+
+    def __init__(self):
+        self._client = None
+        self._lock = Lock()
+
+    def _resolve(self):
+        if self._client is not None:
+            return self._client
+        with self._lock:
+            if self._client is not None:
+                return self._client
+            try:
+                # 先用 1 秒 TCP 探测，避免 Milvus 没起时 pymilvus 在构造里重试好几秒。
+                with socket.create_connection((milvus_host, int(milvus_port)), timeout=1.0):
+                    pass
+                self._client = MilvusClient(host=milvus_host, port=milvus_port)
+            except Exception as exc:  # noqa: BLE001
+                raise MilvusServiceUnavailable(
+                    f"向量库 Milvus 当前不可用（{milvus_host}:{milvus_port}）。"
+                    "请先启动 Milvus（启动 Docker Desktop，或运行 ./dev.sh up）后重试。",
+                ) from exc
+            return self._client
+
+    def __getattr__(self, name):
+        # close 等收尾方法不该为了「关掉一个还没建的连接」去触发建连。
+        if name in ("close", "_close", "_disconnect"):
+            if self._client is None:
+                return lambda *args, **kwargs: None
+            return getattr(self._client, name)
+        return getattr(self._resolve(), name)
+
+
 async def get_milvus_service():
-    return MilvusClient(host=milvus_host, port=milvus_port)
+    return _LazyMilvusClient()
 
 
 async def get_relation_db() -> AsyncGenerator[AsyncSession, None]:

@@ -55,6 +55,7 @@ from src.inference import usage as inference_usage
 from src.llm.controller import route_llm
 from src.middleware.exceptions import (
     custom_http_exception_handler,
+    milvus_unavailable_handler,
     model_unavailable_handler,
     provider_error_handler,
     tokenizer_unavailable_handler,
@@ -74,6 +75,7 @@ from src.production import (
 )
 from src.middleware.response import IResponse
 from src.models import Base
+from src.vector.errors import MilvusServiceUnavailable
 from src.relation.controller import route_relation
 from src.system.arbor import route_arbor
 from src.system.controller import route_system
@@ -236,6 +238,8 @@ app.add_exception_handler(XinferenceUnavailable, xinference_unavailable_handler)
 # 绑定的模型没加载 → 503 并说出该去哪儿加载。以前这条是裸 500 + 追踪码，
 # 而系统其实明确知道缺哪个模型 —— 那是「把已知的事说成未知」。
 app.add_exception_handler(ModelUnavailable, model_unavailable_handler)
+# Milvus 未起/不可达是部署级故障 → 503 并给出启动指引，而不是依赖解析阶段 500
+app.add_exception_handler(MilvusServiceUnavailable, milvus_unavailable_handler)
 # 服务器明确拒绝的动作（400/404/409）要原样说出去，不能退化成「服务内部错误 + 追踪码」
 app.add_exception_handler(XinferenceRejected, xinference_rejected_handler)
 # 远程 Provider 的 401/429/5xx/超时 → 429/400/503 + Retry-After（错误消息不含 key）

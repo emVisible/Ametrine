@@ -10,15 +10,18 @@ from uuid import UUID, uuid4
 
 import anyio
 from fastapi import HTTPException
-from sqlalchemy import select
+from pymilvus.exceptions import MilvusException
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import doc_addr, max_upload_bytes
 from src.inference import bindings as inference_bindings
-from src.models import Artifact, BuildWorkspace, Collection, Database, DocumentChunk, PluginAudit
+from src.middleware.logger import config_logger
+from src.models import Artifact, BuildWorkspace, Collection, Database, Document, DocumentChunk, PluginAudit
 from src.relation.documents.service import DocumentService as RelationDocumentService
 from src.user.permissions.service import PermissionService
 from src.vector.documents.loader import LOADER_MAPPING, ParserUnavailable, process_documents
+from src.vector.errors import MilvusServiceUnavailable
 
 from . import files
 
@@ -91,17 +94,70 @@ async def import_artifact_to_kb(
             status_code=409,
             detail=f"该文件已存在于集合 {collection_name}（{duplicate}）",
         )
+    # 向量库探活与集合字段读取放在任何落盘/写 PG 之前：Milvus 没启动时这里就
+    # 以 503 结束，不复制文件、不写 Document/Chunk，也不留下半条导入记录。
+    available: set[str] = set()
+    if milvus is not None:
+        try:
+            milvus.use_database(db_name=database_name)
+            available = {
+                field["name"]
+                for field in milvus.describe_collection(collection_name=collection_name).get(
+                    "fields", []
+                )
+            }
+        except MilvusServiceUnavailable as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"{exc} 本次导入未写入知识库。",
+            ) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    f"向量库集合 {database_name}/{collection_name} 不可访问或尚未在 Milvus 中创建"
+                    f"（{type(exc).__name__}）；本次导入未写入知识库。"
+                ),
+            ) from exc
     doc_dir = Path(doc_addr)
     doc_dir.mkdir(parents=True, exist_ok=True)
     document_id = uuid4()
-    stored = doc_dir / f"{document_id}-{safe_filename}"
-    relative_path = stored.name
+    stored: Path | None = None
     document_created = False
+
+    async def cleanup_partial() -> None:
+        nonlocal document_created
+        if stored is not None:
+            stored.unlink(missing_ok=True)
+        try:
+            await db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        if document_created:
+            try:
+                # DocumentChunk 没有数据库级 ON DELETE CASCADE，先删分块再删文档。
+                await db.execute(
+                    delete(DocumentChunk).where(DocumentChunk.doc_id == document_id)
+                )
+                await db.execute(delete(Document).where(Document.id == document_id))
+                await db.commit()
+            except Exception as cleanup_exc:  # noqa: BLE001
+                await db.rollback()
+                config_logger.error(
+                    "kb_import cleanup failed for document %s: %s",
+                    document_id,
+                    cleanup_exc,
+                )
+            document_created = False
+
     try:
+        stored = doc_dir / f"{document_id}-{safe_filename}"
+        relative_path = stored.name
         await anyio.to_thread.run_sync(shutil.copyfile, source, stored)
         copy_hash = hashlib.sha256(stored.read_bytes()).hexdigest()
         if copy_hash != digest:
             stored.unlink(missing_ok=True)
+            stored = None
             raise HTTPException(status_code=500, detail="副本写入校验失败")
         chunks, embeddings = await anyio.to_thread.run_sync(
             _parse_and_embed, str(stored), embedding_model, chunker
@@ -136,11 +192,6 @@ async def import_artifact_to_kb(
                 }
             )
         if milvus is not None and data:
-            milvus.use_database(db_name=database_name)
-            available = {
-                field["name"]
-                for field in milvus.describe_collection(collection_name=collection_name).get("fields", [])
-            }
             for item in data:
                 if "source_type" in available:
                     item["source_type"] = "document"
@@ -188,15 +239,29 @@ async def import_artifact_to_kb(
             "collection_name": collection_name,
         }
     except HTTPException:
+        await cleanup_partial()
         raise
     except ParserUnavailable as exc:
-        if not document_created:
-            stored.unlink(missing_ok=True)
+        await cleanup_partial()
         raise HTTPException(status_code=501, detail=f"缺少解析依赖：{exc.ext}") from exc
-    except Exception as exc:  # noqa: BLE001
-        if not document_created:
-            stored.unlink(missing_ok=True)
+    except MilvusServiceUnavailable as exc:
+        await cleanup_partial()
+        raise HTTPException(
+            status_code=503, detail=f"{exc} 本次导入未写入知识库。"
+        ) from exc
+    except MilvusException as exc:
+        await cleanup_partial()
         raise HTTPException(
             status_code=502,
-            detail=f"知识库导入失败：{type(exc).__name__}",
+            detail=f"知识库导入失败：向量库写入失败（{type(exc).__name__}），未留下导入记录",
         ) from exc
+    except Exception as exc:  # noqa: BLE001
+        await cleanup_partial()
+        raise HTTPException(
+            status_code=502,
+            detail=f"知识库导入失败：{type(exc).__name__}，未留下导入记录",
+        ) from exc
+    except BaseException:
+        with anyio.CancelScope(shield=True):
+            await cleanup_partial()
+        raise

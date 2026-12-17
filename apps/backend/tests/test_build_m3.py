@@ -911,6 +911,102 @@ def test_explicit_kb_import_confirm_permission_dedupe_audit(monkeypatch, tmp_pat
     _with_db(monkeypatch, run)
 
 
+def test_explicit_kb_import_cleans_up_when_milvus_unavailable_or_insert_fails(monkeypatch, tmp_path):
+    from pymilvus.exceptions import MilvusException
+
+    from src.vector.errors import MilvusServiceUnavailable
+
+    doc_dir = tmp_path / "stored"
+    monkeypatch.setattr(kb_import, "doc_addr", str(doc_dir))
+    monkeypatch.setattr(
+        kb_import.inference_bindings, "embedding_identity", lambda: "bge-m3:test"
+    )
+
+    class FakeEmbedding:
+        def embed_documents(self, texts):
+            return [[0.1, 0.2] for _ in texts]
+
+    def fake_chunker(path):
+        return (
+            [SimpleNamespace(page_content="imported chunk", metadata={"source": path})],
+            [[0.1, 0.2]],
+        )
+
+    class UnavailableMilvus:
+        def use_database(self, db_name):
+            raise MilvusServiceUnavailable("Milvus down")
+
+    class FailingInsertMilvus:
+        def use_database(self, db_name):
+            self.db = db_name
+
+        def describe_collection(self, collection_name):
+            return {"fields": [{"name": "embedding"}, {"name": "doc_id"}, {"name": "chunk_id"}]}
+
+        def insert(self, collection_name, data):
+            raise MilvusException(message="insert failed")
+
+    async def run(factory):
+        seed = await _seed_kb(factory, tmp_path, grant_write=True)
+        async with factory() as db:
+            user = await db.get(User, seed.user.id)
+            artifact = await db.get(Artifact, seed.artifact.id)
+            workspace = await db.get(BuildWorkspace, seed.workspace.id)
+            assert artifact is not None and workspace is not None
+            before_docs = (await db.execute(select(Document))).scalars().all()
+            before_chunks = (await db.execute(select(DocumentChunk))).scalars().all()
+
+            with pytest.raises(HTTPException) as unavailable:
+                await kb_import.import_artifact_to_kb(
+                    db,
+                    user,
+                    artifact=artifact,
+                    workspace=workspace,
+                    database_name=seed.database.name,
+                    collection_name=seed.collection.name,
+                    confirm=True,
+                    embedding_model=FakeEmbedding(),
+                    milvus=UnavailableMilvus(),
+                    chunker=fake_chunker,
+                )
+            assert unavailable.value.status_code == 503
+            assert "本次导入未写入知识库" in unavailable.value.detail
+            assert not doc_dir.exists() or list(doc_dir.iterdir()) == []
+            assert len((await db.execute(select(Document))).scalars().all()) == len(before_docs)
+            assert len((await db.execute(select(DocumentChunk))).scalars().all()) == len(before_chunks)
+
+            with pytest.raises(HTTPException) as failed:
+                await kb_import.import_artifact_to_kb(
+                    db,
+                    user,
+                    artifact=artifact,
+                    workspace=workspace,
+                    database_name=seed.database.name,
+                    collection_name=seed.collection.name,
+                    confirm=True,
+                    embedding_model=FakeEmbedding(),
+                    milvus=FailingInsertMilvus(),
+                    chunker=fake_chunker,
+                )
+            assert failed.value.status_code == 502
+            assert "未留下导入记录" in failed.value.detail
+            assert list(doc_dir.iterdir()) == []
+            after_docs = (await db.execute(select(Document))).scalars().all()
+            after_chunks = (await db.execute(select(DocumentChunk))).scalars().all()
+            assert len(after_docs) == len(before_docs)
+            assert len(after_chunks) == len(before_chunks)
+            await db.refresh(artifact)
+            assert artifact.kb_document_id is None
+            audits = (
+                await db.execute(
+                    select(PluginAudit).where(PluginAudit.profile == "build-kb-import")
+                )
+            ).scalars().all()
+            assert audits == []
+
+    _with_db(monkeypatch, run)
+
+
 def test_asset_roots_skill_dirs_overlay_and_agents_sync(monkeypatch, tmp_path):
     skills = tmp_path / "skills"
     local_skill = skills / "local" / "demo-skill"

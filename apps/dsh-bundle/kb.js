@@ -24,10 +24,14 @@ async function callBackend(path, token, payload) {
   } catch {
     parsed = null
   }
-  const data = parsed && typeof parsed === 'object' && 'data' in parsed ? parsed.data : parsed
+  const envelope = parsed && typeof parsed === 'object' ? parsed : null
+  const data =
+    envelope && typeof envelope === 'object' && 'data' in envelope ? envelope.data : envelope
   if (!response.ok) {
     const detail =
-      (data && (data.detail || data.message)) || parsed?.detail || text.slice(0, 300)
+      (data && (data.detail || data.message)) ||
+      (envelope && (envelope.detail || envelope.message)) ||
+      text.slice(0, 300)
     return { ok: false, status: response.status, error: String(detail || 'request failed') }
   }
   return { ok: true, data }
@@ -94,11 +98,11 @@ export function apply(ctx) {
   ctx.tools.register({
     name: 'ametrine_kb_import',
     description:
-      'Explicitly import one workspace Build artifact into a writable Ametrine knowledge base. Requires confirm=true and the user tapping the import confirmation; the server enforces write permission, type/size limits, sha256 dedupe and writes an audit record.',
+      'Explicitly import one workspace Build artifact into a writable Ametrine knowledge base. Requires confirm=true and the user tapping the import confirmation; the server enforces write permission, type/size limits, sha256 dedupe and writes an audit record. artifact_id must be the artifact UUID from the session artifact list, never a file name or path.',
     parameters: {
       type: 'object',
       properties: {
-        artifact_id: { type: 'string', description: 'Build artifact id to import.' },
+        artifact_id: { type: 'string', description: 'Build artifact UUID from the session artifact list (not a file name or path).' },
         database_name: { type: 'string', description: 'Target knowledge base name.' },
         collection_name: { type: 'string', description: 'Target collection name.' },
         confirm: { type: 'boolean', description: 'Must be true only after explicit user confirmation.' },
