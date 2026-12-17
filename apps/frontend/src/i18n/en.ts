@@ -374,7 +374,11 @@ export const en: Messages = {
     runtimeMissing: "Build engine is not ready",
     adminInference: "Open Inference admin",
     buildUnbound: "Build model is not bound: an admin must bind the build role in Inference admin (it does not fall back to llm)",
-    buildDegraded: "Build is using the degraded OpenCode Go provider (tool history is flattened)",
+    buildDegraded:
+      "Build is using the degraded OpenCode Go mode: it has no native multi-step tool calling and flattens tool history into text, so complex tasks may lose tool arguments or steps. Bind a native tool-calling model in Inference admin.",
+    maxTokensEnded:
+      "The model hit its max-tokens limit, so no answer text was produced. Compact the context, lower the reasoning effort, or start a new session and retry.",
+    refresh: "Refresh",
     modelSelect: "Model",
     modelNone: "No model bound",
     modelDegradedBadge: "degraded",
@@ -744,7 +748,7 @@ export const en: Messages = {
       roleRerank: "Rerank model",
       degradedBadge: "Degraded",
       degradedHint:
-        "OpenCode Go flattens tool-call history into plain text, so Build tool loops degrade. Bind it only with explicit confirmation; it is never a silent default.",
+        "Degraded mode: OpenCode Go has no native multi-step tool calling and flattens tool history into text, so complex tasks may lose tool arguments or steps. It can be bound as the Build model only with explicit confirmation and is never a silent default.",
       degradedConfirmTitle: "Bind degraded OpenCode Go for Build?",
       degradedConfirmLabel: "Bind degraded",
       buildParamsTitle: "Build model metadata & fallbacks (optional JSON)",

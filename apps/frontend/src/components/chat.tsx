@@ -194,6 +194,7 @@ export function Composer({
   disabled,
   placeholder,
   context,
+  footer,
   right,
   attachments,
   attachmentsReady,
@@ -215,6 +216,8 @@ export function Composer({
   placeholder: string;
   /** 输入框上方的上下文条（如知识库/集合/重排序） */
   context?: ReactNode;
+  /** 输入框底部、边框内的工具栏（Build 的快捷键与状态） */
+  footer?: ReactNode;
   /** 输入框右侧、发送按钮之前的控件（如语音输入；默认不渲染） */
   right?: ReactNode;
   /** 输入框上方的附件 chips */
@@ -285,10 +288,11 @@ export function Composer({
         )}
         {attachments}
         <div
-          className={`flex items-end gap-1.5 rounded-[--radius-lg] border bg-surface px-2 py-1.5 shadow-card transition-colors focus-within:border-accent ${
+          className={`rounded-[--radius-lg] border bg-surface shadow-card transition-colors focus-within:border-accent ${
             dragging ? "border-accent ring-2 ring-accent/20" : "border-line"
           }`}
         >
+        <div className="flex items-end gap-1.5 px-2 py-1.5">
           {onAttachFiles && (
             <>
               <input
@@ -409,6 +413,12 @@ export function Composer({
               <SendIcon className="h-4 w-4" />
             </button>
           ) : null}
+        </div>
+        {footer && (
+          <div className="flex flex-wrap items-center gap-1 border-t border-line-subtle px-2 py-1.5">
+            {footer}
+          </div>
+        )}
         </div>
         <span id="chat-composer-hint" className="sr-only">
           {hint}

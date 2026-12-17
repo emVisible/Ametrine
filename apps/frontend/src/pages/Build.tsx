@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -28,7 +28,26 @@ import {
 } from "../components/build/approvalFormat";
 import { AttachmentChips } from "../components/attachments";
 import { attachmentPayload, useChatAttachments } from "../hooks/useChatAttachments";
-import { LayersIcon, RefreshIcon, TrashIcon, WarningIcon } from "../components/icons";
+import {
+  AtSignIcon,
+  BellIcon,
+  ChevronDownIcon,
+  ClockIcon,
+  FileIcon,
+  FolderIcon,
+  GaugeIcon,
+  GitBranchIcon,
+  LayersIcon,
+  PackageIcon,
+  PlusIcon,
+  RefreshIcon,
+  SettingsIcon,
+  ShieldIcon,
+  SparkIcon,
+  TerminalIcon,
+  TrashIcon,
+  WarningIcon,
+} from "../components/icons";
 import { useCurrentUser } from "../hooks/useAuth";
 import { useConfirm } from "../hooks/useConfirm";
 import { useI18n } from "../i18n/context";
@@ -188,6 +207,162 @@ function candidateRefs(data?: BuildRefCandidates): BuildContextRef[] {
       label: item.label,
     })),
   ];
+}
+
+type ToolbarIcon = ComponentType<{ className?: string }>;
+
+function ToolbarButton({
+  icon: Icon,
+  label,
+  count,
+  active = false,
+  title,
+  disabled = false,
+  onClick,
+}: {
+  icon: ToolbarIcon;
+  label: string;
+  count?: string | number;
+  active?: boolean;
+  title?: string;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      title={title ?? label}
+      aria-label={title ?? label}
+      disabled={disabled}
+      onClick={onClick}
+      className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2 text-[11px] font-medium transition-colors disabled:opacity-40 ${
+        active
+          ? "bg-accent-soft text-accent-ink hover:bg-accent-soft-hover"
+          : "text-ink-muted hover:bg-surface-sunken hover:text-ink"
+      }`}
+    >
+      <Icon className="h-3.5 w-3.5 shrink-0" />
+      <span>{label}</span>
+      {count !== undefined && count !== null && (
+        <span className="rounded-full bg-surface-sunken px-1.5 font-mono text-[10px] leading-4 text-ink-subtle">
+          {count}
+        </span>
+      )}
+    </button>
+  );
+}
+
+function IconAction({
+  icon: Icon,
+  label,
+  to,
+  onClick,
+  disabled = false,
+  danger = false,
+}: {
+  icon: ToolbarIcon;
+  label: string;
+  to?: string;
+  onClick?: () => void;
+  disabled?: boolean;
+  danger?: boolean;
+}) {
+  const className = `inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
+    danger
+      ? "text-ink-subtle hover:bg-danger-soft hover:text-danger"
+      : "text-ink-subtle hover:bg-surface-sunken hover:text-ink"
+  }`;
+  if (to) {
+    return (
+      <Link to={to} title={label} aria-label={label} className={className}>
+        <Icon className="h-3.5 w-3.5" />
+      </Link>
+    );
+  }
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onClick}
+      className={className}
+    >
+      <Icon className="h-3.5 w-3.5" />
+    </button>
+  );
+}
+
+function PillSelect({
+  icon: Icon,
+  label,
+  title,
+  value,
+  disabled,
+  onChange,
+  children,
+}: {
+  icon: ToolbarIcon;
+  label: string;
+  title?: string;
+  value: string;
+  disabled?: boolean;
+  onChange: (value: string) => void;
+  children: ReactNode;
+}) {
+  return (
+    <label
+      title={title}
+      className={`inline-flex h-7 items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-2.5 text-[11px] text-ink-muted transition-colors hover:border-line-strong ${
+        disabled ? "opacity-50" : ""
+      }`}
+    >
+      <Icon className="h-3.5 w-3.5 shrink-0 text-accent" />
+      <select
+        aria-label={label}
+        value={value}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.value)}
+        className="max-w-[11rem] cursor-pointer appearance-none bg-transparent text-[11px] font-medium text-ink outline-none disabled:cursor-not-allowed"
+      >
+        {children}
+      </select>
+      <ChevronDownIcon className="h-3 w-3 shrink-0 text-ink-subtle" />
+    </label>
+  );
+}
+
+function ContextMeter({
+  used,
+  window: contextWindow,
+  percent,
+  title,
+}: {
+  used: number;
+  window: number;
+  percent: number;
+  title: string;
+}) {
+  const bounded = Math.max(0, Math.min(100, percent));
+  return (
+    <span
+      title={title}
+      className={`inline-flex h-7 items-center gap-2 rounded-full border bg-surface px-2.5 text-[10px] font-mono text-ink-subtle ${
+        bounded >= 80 ? "border-warning/60" : "border-line-subtle"
+      }`}
+    >
+      <span className="relative h-1.5 w-12 overflow-hidden rounded-full bg-surface-sunken">
+        <span
+          className={`absolute inset-y-0 left-0 rounded-full ${bounded >= 80 ? "bg-warning" : "bg-accent"}`}
+          style={{ width: `${Math.max(3, bounded)}%` }}
+        />
+      </span>
+      <span className="font-semibold text-ink">{percent}%</span>
+      <span className="hidden sm:inline">
+        {formatContextTokens(used)} / {contextWindow ? formatContextTokens(contextWindow) : "—"}
+      </span>
+    </span>
+  );
 }
 
 function errorOf(event: BuildEvent): string | null {
@@ -1102,6 +1277,26 @@ export default function BuildPage() {
           label: t("build.toolResult"),
           body: <ToolResultBody event={event} />,
         });
+      } else if (event.type === "turn/end") {
+        const reason = event.data?.reason as Record<string, unknown> | undefined;
+        if (reason?.kind === "max-tokens") {
+          messages.push({
+            role: "assistant",
+            content: "",
+            label: t("build.failed"),
+            body: <ErrorBody message={t("build.maxTokensEnded")} />,
+          });
+          continue;
+        }
+        const error = errorOf(event);
+        if (error) {
+          messages.push({
+            role: "assistant",
+            content: "",
+            label: t("build.failed"),
+            body: <ErrorBody message={error} />,
+          });
+        }
       } else {
         const error = errorOf(event);
         if (error) {
@@ -1345,7 +1540,7 @@ export default function BuildPage() {
           <>
             {slashOpen && activeSession && !busy && (
               <div className="mb-1.5 flex flex-wrap items-center gap-1.5 rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-2 py-1.5">
-                <span className="text-[10px] text-ink-subtle">
+                <span className="text-[10px] font-medium text-ink-subtle">
                   {t("build.commands")}
                 </span>
                 <button
@@ -1379,271 +1574,256 @@ export default function BuildPage() {
               </div>
             )}
             <ContextRefChips refs={contextRefs} onRemove={removeContextRef} />
-            <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-              <AttachmentChips
-                items={attachments}
-                uploading={uploading}
-                onRemove={removeAttachment}
-              />
-              {activeSession && (
-                <button
-                  type="button"
-                  className="a-btn a-btn-ghost !px-2 !py-0.5 text-[10px]"
-                  onClick={() => setRefsModalOpen(true)}
-                >
-                  @ {t("build.refsAdd")} · {contextRefs.length}
-                </button>
-              )}
-              {activeSession && !busy && (
-                <button
-                  type="button"
-                  className="a-btn a-btn-ghost !px-2 !py-0.5 text-[10px]"
-                  aria-label={t("build.commands")}
-                  title={t("build.commands")}
-                  onClick={() => setSlashOpen((open) => !open)}
-                >
-                  /
-                </button>
-              )}
-            </div>
+            <AttachmentChips
+              items={attachments}
+              uploading={uploading}
+              onRemove={removeAttachment}
+            />
           </>
         }
         attachmentsReady={attachments.length > 0}
         onAttachFiles={(files) => void addFiles(files)}
         attachBusy={uploading > 0}
+        right={
+          busy && activeSession ? (
+            <select
+              className="a-input !h-8 !w-auto !rounded-full !py-0 !text-[11px]"
+              aria-label={t("build.busySendMode")}
+              title={t("build.busySendMode")}
+              value={sendMode}
+              onChange={(event) =>
+                setSendMode(event.target.value === "steer" ? "steer" : "queue")
+              }
+            >
+              <option value="queue">{t("build.modeQueue")}</option>
+              <option value="steer">{t("build.modeSteer")}</option>
+            </select>
+          ) : undefined
+        }
         context={
-          <>
+          <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-1.5 rounded-[--radius-lg] border border-line-subtle bg-surface-sunken/60 px-2 py-1.5">
             <button
               type="button"
-              className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
+              className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full bg-surface px-2.5 text-[11px] font-medium text-ink shadow-card transition-colors hover:bg-surface-hover"
               title={activeWorkspace?.root_path}
               onClick={() => setProjectOpen(true)}
             >
-              {t("build.projectSwitch")}:{" "}
-              {activeWorkspace?.name ?? t("build.projectNone")}
-            </button>
-            {activeWorkspace && (
-              <span
-                className="max-w-[16rem] truncate font-mono text-[10px] text-ink-subtle"
-                title={activeWorkspace.root_path}
-              >
-                {activeWorkspace.root_path}
+              <FolderIcon className="h-3.5 w-3.5 shrink-0 text-accent" />
+              <span className="max-w-[10rem] truncate">
+                {activeWorkspace?.name ?? t("build.projectNone")}
               </span>
-            )}
+              {activeWorkspace && (
+                <span className="hidden max-w-[12rem] truncate font-mono text-[10px] font-normal text-ink-subtle lg:inline">
+                  {activeWorkspace.root_path}
+                </span>
+              )}
+            </button>
             {activeSession && (
               <>
-                <StatusBadge tone={statusTone(activeSession.status)} dot>
-                  {t(statusLabelKey(activeSession.status))}
-                </StatusBadge>
-                <span className="max-w-[18rem] truncate text-[11px] text-ink-subtle">
-                  {activeSession.title}
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <StatusBadge tone={statusTone(activeSession.status)} dot>
+                    {t(statusLabelKey(activeSession.status))}
+                  </StatusBadge>
+                  <span
+                    className="max-w-[12rem] truncate text-[11px] font-medium text-ink"
+                    title={activeSession.title}
+                  >
+                    {activeSession.title}
+                  </span>
                 </span>
                 <button
                   type="button"
-                  className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
+                  className="inline-flex h-7 items-center gap-1 rounded-full px-2 text-[11px] text-ink-subtle transition-colors hover:bg-surface hover:text-ink"
+                  title={t("build.capsSessionDesc")}
                   onClick={openSessionCaps}
                 >
+                  <ShieldIcon className="h-3.5 w-3.5" />
                   {t("build.capsSession")}
                 </button>
-                <select
-                  className="a-input !w-auto !py-1 text-[11px]"
-                  aria-label={t("build.modelSelect")}
-                  title={
-                    selectedModelOption
-                      ? `${buildModelMetaLabel(selectedModelOption.metadata)}${
-                          selectedModelOption.degraded
-                            ? ` · ${selectedModelOption.degraded_reason}`
-                            : ""
-                        }`
-                      : undefined
-                  }
-                  value={selectedModelValue}
-                  disabled={modelSwitchDisabled || modelOptions.length === 0}
-                  onChange={(event) =>
-                    saveSessionModel.mutate({
-                      id: activeSession.id,
-                      model: event.target.value,
-                    })
-                  }
-                >
-                  {modelOptions.length === 0 ? (
-                    <option value={selectedModelValue}>
-                      {selectedModelValue || t("build.modelNone")}
-                    </option>
-                  ) : (
-                    modelOptions.map((option) => (
-                      <option key={option.id} value={option.id}>
-                        {option.id}
-                        {option.provider_name ? ` · ${option.provider_name}` : ""}
-                        {option.degraded ? ` · ${t("build.modelDegradedBadge")}` : ""}
-                      </option>
-                    ))
-                  )}
-                </select>
-                <select
-                  className="a-input !w-auto !py-1 text-[11px]"
-                  aria-label={t("build.effortSelect")}
-                  value={activeSession.reasoning_effort || ""}
-                  disabled={modelSwitchDisabled}
-                  onChange={(event) =>
-                    saveSessionModel.mutate({
-                      id: activeSession.id,
-                      reasoning_effort: event.target.value,
-                    })
-                  }
-                >
-                  {effortOptions.map((effort) => (
-                    <option key={effort} value={effort}>
-                      {effort
-                        ? t(EFFORT_LABEL_KEY[effort] ?? "build.effortSelect")
-                        : t("build.effortDefault")}
-                    </option>
-                  ))}
-                </select>
               </>
             )}
-            {activeSession && contextUsage && (
-              <span
-                className="font-mono text-[10px] text-ink-subtle"
-                title={t("build.contextUsageTitle", {
-                  model: contextUsage.model || activeSession.model || "—",
-                })}
-              >
-                {t("build.contextUsage", {
-                  used: formatContextTokens(contextUsage.used),
-                  window: contextUsage.window
-                    ? formatContextTokens(contextUsage.window)
-                    : "—",
-                  percent: contextUsage.percent,
-                })}
-              </span>
-            )}
-            {activeSession && !busy && (
-              <button
-                type="button"
-                className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
-                disabled={runCommand.isPending}
-                onClick={() => runCommand.mutate("/compact")}
-              >
-                {t("build.compactNow")}
-              </button>
-            )}
-            {activeSession && (
-              <button
-                type="button"
-                className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
-                onClick={() => {
-                  setSelectedFilePath(null);
-                  setFilesOpen(true);
-                }}
-              >
-                {t("build.files")}
-              </button>
-            )}
-            {activeWorkspace && (
-              <button
-                type="button"
-                className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
-                onClick={() => {
-                  setDiffPath(null);
-                  setGitOpen(true);
-                }}
-              >
-                {t("build.changes")}
-              </button>
-            )}
-            {activeSession && (
-              <button
-                type="button"
-                className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
-                onClick={() => setArtifactsOpen(true)}
-              >
-                {t("build.artifacts")} · {artifacts.length}
-              </button>
-            )}
-            {activeSession && backgroundJobs.length > 0 && (
-              <button
-                type="button"
-                className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
-                onClick={() => setJobsOpen(true)}
-              >
-                {t("build.jobs")} ·{" "}
-                {backgroundJobs.filter(isBackgroundJobRunning).length}/
-                {backgroundJobs.length}
-              </button>
-            )}
-            {busy && activeSession && (
-              <select
-                className="a-input !w-auto !py-1 text-[11px]"
-                aria-label={t("build.busySendMode")}
-                title={t("build.busySendMode")}
-                value={sendMode}
-                onChange={(event) =>
-                  setSendMode(event.target.value === "steer" ? "steer" : "queue")
-                }
-              >
-                <option value="queue">{t("build.modeQueue")}</option>
-                <option value="steer">{t("build.modeSteer")}</option>
-              </select>
-            )}
-            {activeSession &&
-              notifyPermission === "default" && (
-                <button
-                  type="button"
-                  className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
-                  onClick={() => void requestBrowserNotify()}
-                >
-                  {t("build.enableNotify")}
-                </button>
+            <div className="ms-auto flex flex-wrap items-center gap-1.5">
+              {activeSession && contextUsage && (
+                <ContextMeter
+                  used={contextUsage.used}
+                  window={contextUsage.window}
+                  percent={contextUsage.percent}
+                  title={t("build.contextUsageTitle", {
+                    model: contextUsage.model || activeSession.model || "—",
+                  })}
+                />
               )}
-            {isAdmin && (
-              <button
-                type="button"
-                className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
-                disabled={create.isPending}
-                onClick={() => createInWorkspace("creator")}
-              >
-                + {t("build.creator")}
-              </button>
-            )}
+              {activeSession && (
+                <>
+                  <PillSelect
+                    icon={SparkIcon}
+                    label={t("build.modelSelect")}
+                    title={
+                      selectedModelOption
+                        ? `${buildModelMetaLabel(selectedModelOption.metadata)}${
+                            selectedModelOption.degraded
+                              ? ` · ${selectedModelOption.degraded_reason}`
+                              : ""
+                          }`
+                        : undefined
+                    }
+                    value={selectedModelValue}
+                    disabled={modelSwitchDisabled || modelOptions.length === 0}
+                    onChange={(value) =>
+                      saveSessionModel.mutate({
+                        id: activeSession.id,
+                        model: value,
+                      })
+                    }
+                  >
+                    {modelOptions.length === 0 ? (
+                      <option value={selectedModelValue}>
+                        {selectedModelValue || t("build.modelNone")}
+                      </option>
+                    ) : (
+                      modelOptions.map((option) => (
+                        <option key={option.id} value={option.id}>
+                          {option.id}
+                          {option.provider_name ? ` · ${option.provider_name}` : ""}
+                          {option.degraded ? ` · ${t("build.modelDegradedBadge")}` : ""}
+                        </option>
+                      ))
+                    )}
+                  </PillSelect>
+                  <PillSelect
+                    icon={GaugeIcon}
+                    label={t("build.effortSelect")}
+                    value={activeSession.reasoning_effort || ""}
+                    disabled={modelSwitchDisabled}
+                    onChange={(value) =>
+                      saveSessionModel.mutate({
+                        id: activeSession.id,
+                        reasoning_effort: value,
+                      })
+                    }
+                  >
+                    {effortOptions.map((effort) => (
+                      <option key={effort} value={effort}>
+                        {effort
+                          ? t(EFFORT_LABEL_KEY[effort] ?? "build.effortSelect")
+                          : t("build.effortDefault")}
+                      </option>
+                    ))}
+                  </PillSelect>
+                </>
+              )}
+            </div>
+          </div>
+        }
+        footer={
+          <>
             {activeSession && (
-              <button
-                type="button"
-                className="a-btn a-btn-ghost !px-1.5 !py-1"
-                title={t("build.events")}
-                onClick={() => detail.refetch()}
-              >
-                <RefreshIcon className="h-3.5 w-3.5" />
-              </button>
+              <>
+                <ToolbarButton
+                  icon={AtSignIcon}
+                  label={t("build.refsAdd")}
+                  count={contextRefs.length || undefined}
+                  active={contextRefs.length > 0}
+                  onClick={() => setRefsModalOpen(true)}
+                />
+                <ToolbarButton
+                  icon={FileIcon}
+                  label={t("build.files")}
+                  onClick={() => {
+                    setSelectedFilePath(null);
+                    setFilesOpen(true);
+                  }}
+                />
+                {activeWorkspace && (
+                  <ToolbarButton
+                    icon={GitBranchIcon}
+                    label={t("build.changes")}
+                    onClick={() => {
+                      setDiffPath(null);
+                      setGitOpen(true);
+                    }}
+                  />
+                )}
+                <ToolbarButton
+                  icon={PackageIcon}
+                  label={t("build.artifacts")}
+                  count={artifacts.length}
+                  onClick={() => setArtifactsOpen(true)}
+                />
+                {backgroundJobs.length > 0 && (
+                  <ToolbarButton
+                    icon={ClockIcon}
+                    label={t("build.jobs")}
+                    count={`${backgroundJobs.filter(isBackgroundJobRunning).length}/${backgroundJobs.length}`}
+                    active={backgroundJobs.some(isBackgroundJobRunning)}
+                    onClick={() => setJobsOpen(true)}
+                  />
+                )}
+                <span className="mx-0.5 h-4 w-px shrink-0 bg-line-subtle" />
+                <ToolbarButton
+                  icon={TerminalIcon}
+                  label={t("build.commands")}
+                  active={slashOpen}
+                  disabled={busy}
+                  onClick={() => setSlashOpen((open) => !open)}
+                />
+              </>
             )}
-            {activeSession && (
-              <button
-                type="button"
-                className="a-btn a-btn-ghost !px-1.5 !py-1 text-danger"
-                title={t("nav.deleteSession", { title: activeSession.title || activeSession.id.slice(0, 8) })}
-                aria-label={t("nav.deleteSession", { title: activeSession.title || activeSession.id.slice(0, 8) })}
-                disabled={remove.isPending}
-                onClick={async () => {
-                  const ok = await confirm({
-                    title: t("nav.deleteSession", {
-                      title: activeSession.title || activeSession.id.slice(0, 8),
-                    }),
-                    tone: "danger",
-                  });
-                  if (ok) remove.mutate();
-                }}
-              >
-                <TrashIcon className="h-3.5 w-3.5" />
-              </button>
-            )}
-            <Link to="/build/workbench" className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]">
-              {t("build.workbenchLink")}
-            </Link>
-            {user?.permissions?.includes("admin") && (
-              <Link to="/build/plugins" className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]">
-                {t("build.pluginsLink")}
-              </Link>
-            )}
+            <div className="ms-auto flex items-center gap-0.5">
+              {activeSession && notifyPermission === "default" && (
+                <IconAction
+                  icon={BellIcon}
+                  label={t("build.enableNotify")}
+                  onClick={() => void requestBrowserNotify()}
+                />
+              )}
+              {isAdmin && (
+                <IconAction
+                  icon={PlusIcon}
+                  label={t("build.creator")}
+                  disabled={create.isPending}
+                  onClick={() => createInWorkspace("creator")}
+                />
+              )}
+              <IconAction
+                icon={LayersIcon}
+                label={t("build.workbenchLink")}
+                to="/build/workbench"
+              />
+              {user?.permissions?.includes("admin") && (
+                <IconAction
+                  icon={SettingsIcon}
+                  label={t("build.pluginsLink")}
+                  to="/build/plugins"
+                />
+              )}
+              {activeSession && (
+                <IconAction
+                  icon={RefreshIcon}
+                  label={t("build.refresh")}
+                  onClick={() => detail.refetch()}
+                />
+              )}
+              {activeSession && (
+                <IconAction
+                  icon={TrashIcon}
+                  label={t("nav.deleteSession", {
+                    title: activeSession.title || activeSession.id.slice(0, 8),
+                  })}
+                  danger
+                  disabled={remove.isPending}
+                  onClick={async () => {
+                    const ok = await confirm({
+                      title: t("nav.deleteSession", {
+                        title: activeSession.title || activeSession.id.slice(0, 8),
+                      }),
+                      tone: "danger",
+                    });
+                    if (ok) remove.mutate();
+                  }}
+                />
+              )}
+            </div>
           </>
         }
       />

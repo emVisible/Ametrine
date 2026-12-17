@@ -339,6 +339,57 @@ export const CopyIcon = (p: IconProps) => (
   </Svg>
 );
 
+export const FolderIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M3.5 7.2A1.7 1.7 0 0 1 5.2 5.5h4l1.8 2h7.8a1.7 1.7 0 0 1 1.7 1.7v8.1a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7z" />
+  </Svg>
+);
+
+export const GitBranchIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="6.5" cy="5.5" r="2" />
+    <circle cx="6.5" cy="18.5" r="2" />
+    <circle cx="17.5" cy="8.5" r="2" />
+    <path d="M6.5 7.5v9M8.5 8.5c3.5 0 4.5 1 4.5 3.5v1c0 2 1.5 3 4.5 3" />
+  </Svg>
+);
+
+export const PackageIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="m12 3.5 8 4.2v8.6L12 20.5l-8-4.2V7.7z" />
+    <path d="m4 7.7 8 4.3 8-4.3M12 12v8.5" />
+  </Svg>
+);
+
+export const AtSignIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="4" />
+    <path d="M16 8v5a2.5 2.5 0 0 0 5 0v-1a9 9 0 1 0-3.6 7.2" />
+  </Svg>
+);
+
+export const TerminalIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+    <path d="m7.5 9 3 3-3 3M12.5 15h4" />
+  </Svg>
+);
+
+export const MoreHorizontalIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="5.5" cy="12" r="1.2" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
+    <circle cx="18.5" cy="12" r="1.2" fill="currentColor" stroke="none" />
+  </Svg>
+);
+
+export const BellIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M6 16.5h12l-1.4-2.1V10a4.6 4.6 0 0 0-9.2 0v4.4z" />
+    <path d="M10 19a2 2 0 0 0 4 0" />
+  </Svg>
+);
+
 export const Spinner = ({ className = "w-4 h-4" }: IconProps) => (
   <svg
     viewBox="0 0 24 24"
