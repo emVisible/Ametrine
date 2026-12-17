@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildIslaBrief, islaBriefFocus, splitIslaTasks } from "./isla";
+import {
+  buildIslaBrief,
+  islaBriefFocus,
+  parseIslaTab,
+  splitIslaTasks,
+} from "./isla";
 
 describe("Isla layout utils", () => {
   it("splits finished tasks from active ones", () => {
@@ -40,5 +45,16 @@ describe("Isla layout utils", () => {
     expect(
       islaBriefFocus({ pending: 0, active: 0, candidates: 0 }),
     ).toBe("quiet");
+  });
+
+  it("parses Isla tabs and keeps legacy personal tabs working", () => {
+    expect(parseIslaTab("memory")).toBe("memory");
+    expect(parseIslaTab("timeline")).toBe("timeline");
+    expect(parseIslaTab("lineage")).toBe("lineage");
+    expect(parseIslaTab("system")).toBe("system");
+    expect(parseIslaTab("workflow")).toBe("workflow");
+    expect(parseIslaTab("today")).toBe("memory");
+    expect(parseIslaTab(null)).toBe("workflow");
+    expect(parseIslaTab("unknown")).toBe("workflow");
   });
 });

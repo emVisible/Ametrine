@@ -12,7 +12,11 @@ function under(path: string, prefix: string) {
 
 const TITLES: { match: (path: string) => boolean; key: MsgKey }[] = [
   { match: (p) => under(p, "/dashboard"), key: "page.dashboard" },
+  { match: (p) => under(p, "/isla/house"), key: "page.house" },
+  { match: (p) => under(p, "/isla/day"), key: "page.day" },
+  { match: (p) => under(p, "/isla/archive"), key: "page.archive" },
   { match: (p) => under(p, "/isla"), key: "page.isla" },
+  // 旧「个人」链接仍保留标题映射（路由会重定向到 /isla）
   { match: (p) => under(p, "/personal/house"), key: "page.house" },
   { match: (p) => under(p, "/personal/day"), key: "page.day" },
   { match: (p) => under(p, "/personal/archive"), key: "page.archive" },

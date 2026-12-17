@@ -1,34 +1,27 @@
 import { useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { personalAPI } from "../api/personal";
-import { activityAPI, type ActivityItem } from "../api/activity";
-import { useCurrentUser } from "../hooks/useAuth";
-import { useToast } from "../hooks/useToast";
-import { useI18n } from "../i18n/context";
-import type { MsgKey } from "../i18n";
+import { personalAPI } from "../../api/personal";
+import { useCurrentUser } from "../../hooks/useAuth";
+import { useToast } from "../../hooks/useToast";
+import { useI18n } from "../../i18n/context";
 import {
   EmptyState,
   ErrorState,
   Loading,
   Modal,
-  PageHeader,
   Panel,
   SearchInput,
   StatusBadge,
-  Tabs,
   TextArea,
   TextInput,
-} from "../components/ui";
+} from "../ui";
 import {
   ArchiveIcon,
-  ChatIcon,
   ChevronRightIcon,
   ClockIcon,
-  SparkIcon,
-} from "../components/icons";
-import { activityKindKey } from "../utils/activity";
-import { PERSONAL_TABS, parsePersonalTab, type PersonalTab } from "../utils/personal";
+} from "../icons";
+import type { IslaRecordTab } from "../../utils/isla";
 
 const PHASE_KEY = {
   labile: "personal.phase.labile",
@@ -37,14 +30,6 @@ const PHASE_KEY = {
   barred: "personal.phase.barred",
   retired: "personal.phase.retired",
 } as const;
-
-const TAB_LABEL_KEY: Record<PersonalTab, MsgKey> = {
-  today: "personal.tabToday",
-  memory: "personal.tabMemory",
-  timeline: "personal.tabTimeline",
-  lineage: "personal.tabLineage",
-  system: "personal.tabSystem",
-};
 
 function EventIdButton({ id, onClick }: { id: string; onClick: () => void }) {
   return (
@@ -156,48 +141,11 @@ function Stat({ label, value }: { label: string; value: number }) {
   );
 }
 
-function activityKindLabel(kind: string, t: (key: MsgKey) => string): string {
-  return t(activityKindKey(kind));
-}
-
-function ActivityRow({ item }: { item: ActivityItem }) {
-  const { t } = useI18n();
-  const target = item.session_id
-    ? `/build/${item.session_id}`
-    : item.conversation_id
-      ? `/rag/${item.conversation_id}`
-      : null;
-  const time = item.occurred_at
-    ? new Date(item.occurred_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-    : "";
-  return (
-    <li className="flex items-start gap-2 text-[11px]">
-      <span className="mt-0.5 w-14 shrink-0 text-ink-subtle">{time}</span>
-      <span className="w-16 shrink-0 text-ink-subtle">{activityKindLabel(item.kind, t)}</span>
-      {target ? (
-        <Link to={target} className="min-w-0 flex-1 truncate text-ink hover:text-accent-ink hover:underline">
-          {item.summary}
-        </Link>
-      ) : (
-        <span className="min-w-0 flex-1 truncate text-ink">{item.summary}</span>
-      )}
-    </li>
-  );
-}
-
-export default function PersonalPage() {
+export function IslaRecords({ tab }: { tab: IslaRecordTab }) {
   const { t } = useI18n();
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { data: user } = useCurrentUser();
-  const [params, setParams] = useSearchParams();
-  const tab = parsePersonalTab(params.get("tab"));
-  const setTab = (next: PersonalTab) => {
-    const nextParams = new URLSearchParams(params);
-    if (next === "today") nextParams.delete("tab");
-    else nextParams.set("tab", next);
-    setParams(nextParams, { replace: true });
-  };
   const [query, setQuery] = useState("");
   const [scopeMode, setScopeMode] = useState<"personal" | "all" | "vector">("personal");
   const [eventId, setEventId] = useState<string | null>(null);
@@ -213,31 +161,28 @@ export default function PersonalPage() {
     setReason("");
     setEventId(id);
   };
-  const personal = user?.tenant_mode === "personal";
   const memory = useQuery({
     queryKey: ["personal", "memory"],
     queryFn: personalAPI.memory,
-    enabled: personal,
   });
   const ledger = useQuery({
     queryKey: ["personal", "ledger"],
     queryFn: () => personalAPI.ledger(12),
-    enabled: personal,
   });
   const search = useQuery({
     queryKey: ["personal", "search", query],
     queryFn: () => personalAPI.search(query, 20),
-    enabled: personal && scopeMode === "personal" && query.trim().length > 0,
+    enabled: scopeMode === "personal" && query.trim().length > 0,
   });
   const scope = useQuery({
     queryKey: ["personal", "scope-search", query],
     queryFn: () => personalAPI.scopeSearch(query, 20),
-    enabled: personal && scopeMode === "all" && query.trim().length > 0,
+    enabled: scopeMode === "all" && query.trim().length > 0,
   });
   const vector = useQuery({
     queryKey: ["personal", "vector-search", query],
     queryFn: () => personalAPI.vectorSearch(query, 20),
-    enabled: personal && scopeMode === "vector" && query.trim().length > 0,
+    enabled: scopeMode === "vector" && query.trim().length > 0,
   });
   const act = useMutation({
     mutationFn: (input: { kind: "retract" | "expiry"; eventId: string; reason: string }) =>
@@ -265,14 +210,6 @@ export default function PersonalPage() {
     onError: (error: Error) =>
       toast(t("personal.noteFailed", { msg: error.message }), "error"),
   });
-  const bootstrap = useMutation({
-    mutationFn: personalAPI.bootstrap,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["currentUser"] });
-    },
-    onError: (error: Error) =>
-      toast(t("personal.bootstrapFailed", { msg: error.message }), "error"),
-  });
   const keep = useMutation({
     mutationFn: (eventId: string) => personalAPI.keep(eventId),
     onSuccess: () => {
@@ -285,7 +222,6 @@ export default function PersonalPage() {
   const weeks = useQuery({
     queryKey: ["personal", "periods", "week"],
     queryFn: () => personalAPI.periods("week"),
-    enabled: personal,
   });
   const eventDetail = useQuery({
     queryKey: ["personal", "event", eventId],
@@ -305,12 +241,10 @@ export default function PersonalPage() {
   const ontology = useQuery({
     queryKey: ["personal", "ontology"],
     queryFn: personalAPI.ontology,
-    enabled: personal,
   });
   const aliases = useQuery({
     queryKey: ["personal", "aliases"],
     queryFn: personalAPI.aliases,
-    enabled: personal,
   });
   const [refText, setRefText] = useState("");
   const resolve = useMutation({
@@ -319,7 +253,6 @@ export default function PersonalPage() {
   const settings = useQuery({
     queryKey: ["personal", "settings"],
     queryFn: personalAPI.settings,
-    enabled: personal,
   });
   const saveSettings = useMutation({
     mutationFn: personalAPI.updateSettings,
@@ -355,82 +288,23 @@ export default function PersonalPage() {
   const now = useQuery({
     queryKey: ["personal", "now"],
     queryFn: personalAPI.now,
-    enabled: personal,
   });
   const traces = useQuery({
     queryKey: ["personal", "traces"],
     queryFn: () => personalAPI.traces(20),
-    enabled: personal,
   });
   const audit = useQuery({
     queryKey: ["personal", "audit"],
     queryFn: () => personalAPI.audit(20),
-    enabled: personal,
   });
   const decisions = useQuery({
     queryKey: ["personal", "decisions"],
     queryFn: personalAPI.decisions,
-    enabled: personal,
   });
-  const today = useQuery({
-    queryKey: ["activity", "today"],
-    queryFn: activityAPI.today,
-    enabled: personal,
-    refetchInterval: 60_000,
-  });
-
-  if (!personal) {
-    return (
-      <div className="mx-auto w-full max-w-[72rem] px-4 py-6 md:px-8">
-        <PageHeader title={t("personal.title")} />
-        <EmptyState
-          icon={SparkIcon}
-          title={t("personal.notPersonalTitle")}
-          description={
-            user && !user.tenant_id
-              ? t("personal.bootstrapDesc")
-              : t("personal.notPersonalDesc")
-          }
-          action={
-            user && !user.tenant_id ? (
-              <button
-                type="button"
-                className="a-btn a-btn-primary"
-                disabled={bootstrap.isPending}
-                onClick={() => bootstrap.mutate()}
-              >
-                {t("personal.bootstrap")}
-              </button>
-            ) : undefined
-          }
-        />
-      </div>
-    );
-  }
 
   return (
-    <div className="mx-auto w-full max-w-[72rem] px-4 py-6 md:px-8">
-      <PageHeader
-        title={t("personal.title")}
-        description={t("personal.desc")}
-        actions={
-          <Link to="/isla" className="a-btn a-btn-ghost !py-1 text-[11px]">
-            <ChatIcon className="h-3.5 w-3.5" />
-            {t("personal.backToIsla")}
-          </Link>
-        }
-      />
-      <Tabs
-        value={tab}
-        onChange={setTab}
-        ariaLabel={t("personal.tabsAria")}
-        items={PERSONAL_TABS.map((key) => ({
-          key,
-          label: t(TAB_LABEL_KEY[key]),
-        }))}
-      />
-
-      {tab === "today" && (
+    <>
+      {tab === "memory" && (
         <div className="space-y-4">
           <div className="grid gap-4 lg:grid-cols-2">
             <Panel title={t("personal.nowTitle")} description={t("personal.nowDesc")}>
@@ -503,35 +377,7 @@ export default function PersonalPage() {
             </Panel>
           </div>
 
-          <Panel title={t("activity.today")} description={t("activity.todayDesc")}>
-            {today.isLoading ? (
-              <Loading />
-            ) : today.isError ? (
-              <ErrorState error={today.error} onRetry={() => today.refetch()} />
-            ) : (today.data?.items.length ?? 0) === 0 ? (
-              <EmptyState title={t("activity.empty")} />
-            ) : (
-              <div className="px-4 py-3">
-                <div className="flex flex-wrap gap-2 border-b border-line-subtle pb-2">
-                  {Object.entries(today.data?.counts ?? {}).map(([kind, count]) => (
-                    <StatusBadge key={kind} tone="neutral">
-                      {activityKindLabel(kind, t)} · {count}
-                    </StatusBadge>
-                  ))}
-                </div>
-                <ul className="mt-2 space-y-1.5">
-                  {today.data?.items.slice(0, 12).map((item) => (
-                    <ActivityRow key={item.id} item={item} />
-                  ))}
-                </ul>
-              </div>
-            )}
-          </Panel>
-        </div>
-      )}
 
-      {tab === "memory" && (
-        <div className="space-y-4">
           {memory.isLoading ? (
             <Loading label={t("personal.loading")} />
           ) : memory.isError ? (
@@ -727,7 +573,7 @@ export default function PersonalPage() {
           <p className="text-[11px] text-ink-subtle">{t("personal.timelineHint")}</p>
           <div className="grid gap-3 sm:grid-cols-2">
             <Link
-              to="/personal/day"
+              to="/isla/day"
               className="a-card flex items-start gap-3 p-4 transition-colors hover:border-accent-border hover:bg-surface-sunken"
             >
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent-ink">
@@ -744,7 +590,7 @@ export default function PersonalPage() {
               <ChevronRightIcon className="h-3.5 w-3.5 shrink-0 text-ink-subtle" />
             </Link>
             <Link
-              to="/personal/archive"
+              to="/isla/archive"
               className="a-card flex items-start gap-3 p-4 transition-colors hover:border-accent-border hover:bg-surface-sunken"
             >
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent-ink">
@@ -926,7 +772,7 @@ export default function PersonalPage() {
           <Panel title={t("personal.houseLinkTitle")} description={t("personal.houseLegacyNote")}>
             <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
               <p className="min-w-0 flex-1 text-[11px] text-ink-subtle">{t("house.desc")}</p>
-              <Link to="/personal/house" className="a-btn a-btn-outline !py-1 text-[11px]">
+              <Link to="/isla/house" className="a-btn a-btn-outline !py-1 text-[11px]">
                 {t("personal.openHouse")}
                 <ChevronRightIcon className="h-3.5 w-3.5" />
               </Link>
@@ -1165,6 +1011,6 @@ export default function PersonalPage() {
           <EmptyState title={t("personal.empty")} />
         )}
       </Modal>
-    </div>
+    </>
   );
 }

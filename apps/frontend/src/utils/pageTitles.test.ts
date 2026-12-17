@@ -8,6 +8,9 @@ describe("pageTitleForPath", () => {
   it.each([
     ["/dashboard", "page.dashboard"],
     ["/isla", "page.isla"],
+    ["/isla/day", "page.day"],
+    ["/isla/archive", "page.archive"],
+    ["/isla/house", "page.house"],
     ["/personal", "page.personal"],
     ["/personal/house", "page.house"],
     ["/personal/day", "page.day"],

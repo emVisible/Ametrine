@@ -29,7 +29,7 @@ export default function PersonalDayPage() {
 
   return (
     <div className="mx-auto flex w-full max-w-[64rem] flex-col gap-4 px-4 py-6 md:px-8">
-      <Breadcrumbs items={[{ label: t("page.personal"), to: "/personal?tab=timeline" },
+      <Breadcrumbs items={[{ label: t("page.isla"), to: "/isla?tab=timeline" },
                             { label: t("page.day") }]} />
       <PageHeader
         title={t("day.title")}
@@ -43,7 +43,7 @@ export default function PersonalDayPage() {
               onChange={(e) => setDate(e.target.value)}
               aria-label={t("day.date")}
             />
-            <Link to="/personal?tab=timeline" className="a-btn a-btn-ghost">
+            <Link to="/isla?tab=timeline" className="a-btn a-btn-ghost">
               {t("day.back")}
             </Link>
           </div>

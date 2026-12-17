@@ -1,5 +1,21 @@
 import type { PaTask } from "../api/pa";
 
+export type IslaTab = "workflow" | "memory" | "timeline" | "lineage" | "system";
+export type IslaRecordTab = Exclude<IslaTab, "workflow">;
+
+export const ISLA_TABS: readonly IslaTab[] = [
+  "workflow",
+  "memory",
+  "timeline",
+  "lineage",
+  "system",
+] as const;
+
+export function parseIslaTab(value: string | null | undefined): IslaTab {
+  if (value === "today") return "memory";
+  return ISLA_TABS.includes(value as IslaTab) ? (value as IslaTab) : "workflow";
+}
+
 export type IslaBriefFocus = "pending" | "active" | "candidates" | "quiet";
 
 const ACTIVE_STAGES = new Set(["queued", "working"]);

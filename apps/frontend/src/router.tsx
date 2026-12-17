@@ -7,6 +7,7 @@ import RegisterPage from "./pages/Register";
 import { pageView } from "./pageView";
 import HomeRedirect from "./components/HomeRedirect";
 import LegacyChatRedirect from "./components/LegacyChatRedirect";
+import PersonalRedirect from "./components/PersonalRedirect";
 import {
   loadAccessPage,
   loadBuildPage,
@@ -14,7 +15,6 @@ import {
   loadDashboard,
   loadForbidden,
   loadIslaPage,
-  loadPersonal,
   loadInferencePage,
   loadProfile,
   loadQueuePage,
@@ -26,6 +26,7 @@ import {
   loadTenantDetailPage,
   loadVectorPage,
 } from "./pageLoaders";
+
 
 // 加载器定义在 pageLoaders.ts，AppLayout 要用同一批引用做空闲预取；
 // 放这里会形成 router → AppLayout → router 的循环依赖。
@@ -41,10 +42,11 @@ export const router = createBrowserRouter([
           { index: true, element: <HomeRedirect /> },
           { path: "/dashboard", element: pageView(loadDashboard) },
           { path: "/isla", element: pageView(loadIslaPage) },
-          { path: "/personal", element: pageView(loadPersonal) },
-          { path: "/personal/house", element: pageView(loadPersonalHousePage) },
-          { path: "/personal/day", element: pageView(loadPersonalDayPage) },
-          { path: "/personal/archive", element: pageView(loadPersonalArchivePage) },
+          { path: "/isla/house", element: pageView(loadPersonalHousePage) },
+          { path: "/isla/day", element: pageView(loadPersonalDayPage) },
+          { path: "/isla/archive", element: pageView(loadPersonalArchivePage) },
+          { path: "/personal", element: <PersonalRedirect /> },
+          { path: "/personal/*", element: <PersonalRedirect /> },
           { path: "/profile", element: pageView(loadProfile) },
           { path: "/settings", element: pageView(loadSettings) },
           { path: "/chat/:convId?", element: <LegacyChatRedirect /> },

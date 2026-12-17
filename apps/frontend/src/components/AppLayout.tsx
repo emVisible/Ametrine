@@ -21,6 +21,7 @@ import {
   ArchiveIcon,
   ChatIcon,
   ChevronDownIcon,
+  ChevronRightIcon,
   CloseIcon,
   EditIcon,
   GaugeIcon,
@@ -58,8 +59,6 @@ interface NavEntry {
 
 const NAV: NavEntry[] = [
   { to: "/dashboard", labelKey: "page.dashboard", Icon: GaugeIcon, exact: true },
-  { to: "/isla", labelKey: "page.isla", Icon: ChatIcon, exact: true, personalOnly: true },
-  { to: "/personal", labelKey: "page.personal", Icon: SparkIcon, exact: true, personalOnly: true },
   { to: "/admin/vector", labelKey: "page.vector", Icon: LibraryIcon },
   // 回答质量队列是管理员的日常入口：先看哪些回答不值得信，再回知识库修它
   { to: "/admin/queue", labelKey: "page.queue", Icon: WarningIcon, exact: true, adminOnly: true },
@@ -888,6 +887,49 @@ function SidebarBody({
           </NavLink>
         ))}
       </nav>
+
+      {isPersonal && (
+        <div className="px-2 pb-2">
+          <NavLink
+            to="/isla"
+            onClick={onNavigate}
+            className={({ isActive }) =>
+              `group flex items-center gap-2.5 rounded-[--radius-lg] border px-2.5 py-2.5 transition-ui ${
+                isActive
+                  ? "border-accent-border bg-accent-soft text-accent-ink shadow-card"
+                  : "border-line bg-surface text-ink hover:border-line-strong hover:bg-surface-hover"
+              }`
+            }
+          >
+            {({ isActive }) => (
+              <>
+                <span
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
+                    isActive
+                      ? "bg-accent text-ink-inverse"
+                      : "bg-accent-soft text-accent-ink"
+                  }`}
+                >
+                  <SparkIcon className="h-4 w-4" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[--text-sm] font-semibold leading-tight">
+                    {t("page.isla")}
+                  </span>
+                  <span
+                    className={`mt-0.5 block truncate text-[10px] ${
+                      isActive ? "text-accent-ink/80" : "text-ink-subtle"
+                    }`}
+                  >
+                    {t("nav.islaBlurb")}
+                  </span>
+                </span>
+                <ChevronRightIcon className="h-3.5 w-3.5 shrink-0 opacity-60" />
+              </>
+            )}
+          </NavLink>
+        </div>
+      )}
 
       <ConversationZone mode={mode} onNavigate={onNavigate} />
 
