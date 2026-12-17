@@ -1373,6 +1373,7 @@ export const zh = {
     tabMemory: "记忆",
     tabTimeline: "时间线",
     tabLineage: "脉络",
+    tabWorkbench: "工作台",
     tabSystem: "系统",
     tabsAria: "Isla 视图",
     placeholder: "描述要做的任务，例如：修复构建页的 X 问题并补测试…",

@@ -1,21 +1,27 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Link, useSearchParams } from "react-router";
+import { useSearchParams } from "react-router";
 import { personalAPI } from "../api/personal";
 import { IslaRecords } from "../components/isla/IslaRecords";
+import { IslaWorkbench } from "../components/isla/IslaWorkbench";
 import { IslaWorkspace } from "../components/isla/IslaWorkspace";
 import { EmptyState, PageHeader, Tabs } from "../components/ui";
-import { LayersIcon, SparkIcon } from "../components/icons";
+import { SparkIcon } from "../components/icons";
 import { useCurrentUser } from "../hooks/useAuth";
 import { useToast } from "../hooks/useToast";
 import { useI18n } from "../i18n/context";
 import type { MsgKey } from "../i18n";
-import { ISLA_TABS, parseIslaTab, type IslaTab } from "../utils/isla";
+import {
+  ISLA_PRIMARY_TABS,
+  parseIslaTab,
+  type IslaTab,
+} from "../utils/isla";
 
 const TAB_LABEL_KEY: Record<IslaTab, MsgKey> = {
   workflow: "isla.tabWorkflow",
   memory: "isla.tabMemory",
   timeline: "isla.tabTimeline",
   lineage: "isla.tabLineage",
+  workbench: "isla.tabWorkbench",
   system: "isla.tabSystem",
 };
 
@@ -74,29 +80,24 @@ export default function IslaPage() {
 
   return (
     <div className="mx-auto flex min-h-full w-full max-w-7xl flex-col px-4 py-5 md:px-6">
-      <PageHeader
-        title={t("isla.title")}
-        description={t("isla.desc")}
-        actions={
-          <Link
-            to="/build/workbench"
-            className="a-btn a-btn-ghost !py-1 text-[11px]"
-          >
-            <LayersIcon className="h-3.5 w-3.5" />
-            {t("isla.workbenchLink")}
-          </Link>
-        }
-      />
+      <PageHeader title={t("isla.title")} description={t("isla.desc")} />
       <Tabs
         value={tab}
         onChange={setTab}
         ariaLabel={t("isla.tabsAria")}
-        items={ISLA_TABS.map((key) => ({
+        items={ISLA_PRIMARY_TABS.map((key) => ({
           key,
           label: t(TAB_LABEL_KEY[key]),
         }))}
+        trailing={[{ key: "system", label: t(TAB_LABEL_KEY.system) }]}
       />
-      {tab === "workflow" ? <IslaWorkspace /> : <IslaRecords tab={tab} />}
+      {tab === "workflow" ? (
+        <IslaWorkspace />
+      ) : tab === "workbench" ? (
+        <IslaWorkbench />
+      ) : (
+        <IslaRecords tab={tab} />
+      )}
     </div>
   );
 }

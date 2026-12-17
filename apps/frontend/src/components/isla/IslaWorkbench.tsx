@@ -1,17 +1,12 @@
 import { useMemo, useState } from "react";
-import { Link } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  paAPI,
-  type PaAttentionRespond,
-} from "../api/pa";
-import { PaWorkbenchView } from "../components/pa/PaWorkbenchView";
-import { ErrorNotice } from "../components/chat";
-import { PageHeader } from "../components/ui";
-import { useI18n } from "../i18n/context";
-import { useToast } from "../hooks/useToast";
+import { paAPI, type PaAttentionRespond } from "../../api/pa";
+import { PaWorkbenchView } from "../pa/PaWorkbenchView";
+import { ErrorNotice } from "../chat";
+import { useI18n } from "../../i18n/context";
+import { useToast } from "../../hooks/useToast";
 
-export default function BuildWorkbenchPage() {
+export function IslaWorkbench() {
   const { t } = useI18n();
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -57,28 +52,29 @@ export default function BuildWorkbenchPage() {
       action: "continue" | "retry" | "stop" | "done";
     }) => paAPI.controlTask(id, { action }),
     onSuccess: () => invalidate(),
-    onError: (error: Error) => toast(t("isla.taskFailed", { msg: error.message }), "error"),
+    onError: (error: Error) =>
+      toast(t("isla.taskFailed", { msg: error.message }), "error"),
   });
   const respond = useMutation({
     mutationFn: ({ id, body }: { id: string; body: PaAttentionRespond }) =>
       paAPI.respondAttention(id, body),
     onSuccess: () => invalidate(),
-    onError: (error: Error) => toast(t("isla.taskFailed", { msg: error.message }), "error"),
+    onError: (error: Error) =>
+      toast(t("isla.taskFailed", { msg: error.message }), "error"),
   });
 
   return (
-    <div className="mx-auto w-full max-w-7xl px-4 py-5 md:px-6">
-      <PageHeader
-        title={t("isla.workbenchTitle")}
-        description={t("isla.workbenchDesc")}
-        actions={
-          <Link to="/build" className="a-btn a-btn-ghost !py-1 text-[11px]">
-            {t("isla.backToBuild")}
-          </Link>
-        }
-      />
-      {tasks.isError && <ErrorNotice message={(tasks.error as Error).message} />}
-      {detail.isError && <ErrorNotice message={(detail.error as Error).message} />}
+    <div className="space-y-4">
+      <p className="text-[11px] text-ink-subtle">{t("isla.workbenchDesc")}</p>
+      {tasks.isError && (
+        <ErrorNotice
+          message={(tasks.error as Error).message}
+          onRetry={() => tasks.refetch()}
+        />
+      )}
+      {detail.isError && (
+        <ErrorNotice message={(detail.error as Error).message} />
+      )}
       <PaWorkbenchView
         tasks={items}
         health={health.data}

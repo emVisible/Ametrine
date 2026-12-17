@@ -863,24 +863,58 @@ export function Picker<T extends string | number>({
     </div>
   );
 }
-/** 下划线式页签。Settings、组织与权限等页面共用，避免各写一份 tab 逻辑。 */
+type TabItem<T extends string> = { key: T; label: string; badge?: number };
+
 export function Tabs<T extends string>({
   value,
   onChange,
   items,
+  trailing = [],
   ariaLabel,
 }: {
   value: T;
   onChange: (v: T) => void;
-  items: { key: T; label: string; badge?: number }[];
+  items: TabItem<T>[];
+  /** 最右侧独立分组的页签（如「系统」）：右对齐并用分隔线区分 */
+  trailing?: TabItem<T>[];
   ariaLabel?: string;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
-  const activeIndex = Math.max(0, items.findIndex((i) => i.key === value));
+  const allItems = [...items, ...trailing];
+  const activeIndex = Math.max(0, allItems.findIndex((i) => i.key === value));
   const onKeyDown = useRovingTabs(listRef, {
     index: activeIndex,
-    onSelect: (next) => items[next] && onChange(items[next].key),
+    onSelect: (next) => {
+      const item = allItems[next];
+      if (item) onChange(item.key);
+    },
   });
+
+  const renderItem = (item: TabItem<T>, i: number) => {
+    const selected = item.key === value;
+    return (
+      <button
+        key={item.key}
+        role="tab"
+        aria-selected={selected}
+        tabIndex={i === activeIndex ? 0 : -1}
+        type="button"
+        onClick={() => onChange(item.key)}
+        className={`-mb-px flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 pb-2 pt-1 text-[--text-sm] transition-ui ${
+          selected
+            ? "border-accent font-medium text-ink"
+            : "border-transparent text-ink-muted hover:text-ink"
+        }`}
+      >
+        {item.label}
+        {item.badge != null && (
+          <span className="rounded-full bg-surface-sunken px-1.5 text-[10px] text-ink-subtle tnum">
+            {item.badge}
+          </span>
+        )}
+      </button>
+    );
+  };
 
   return (
     <div
@@ -888,33 +922,16 @@ export function Tabs<T extends string>({
       role="tablist"
       aria-label={ariaLabel}
       onKeyDown={onKeyDown}
-      className="mb-5 flex gap-0.5 border-b border-line"
+      className="mb-5 flex min-w-0 gap-0.5 overflow-x-auto border-b border-line"
     >
-      {items.map((item, i) => {
-        const selected = item.key === value;
-        return (
-          <button
-            key={item.key}
-            role="tab"
-            aria-selected={selected}
-            tabIndex={i === activeIndex ? 0 : -1}
-            type="button"
-            onClick={() => onChange(item.key)}
-            className={`-mb-px flex items-center gap-1.5 border-b-2 px-3.5 pb-2 pt-1 text-[--text-sm] transition-ui ${
-              selected
-                ? "border-accent font-medium text-ink"
-                : "border-transparent text-ink-muted hover:text-ink"
-            }`}
-          >
-            {item.label}
-            {item.badge != null && (
-              <span className="rounded-full bg-surface-sunken px-1.5 text-[10px] text-ink-subtle tnum">
-                {item.badge}
-              </span>
-            )}
-          </button>
-        );
-      })}
+      {items.map(renderItem)}
+      {trailing.length > 0 && (
+        <>
+          <span aria-hidden className="min-w-2 flex-1 shrink-0" />
+          <span aria-hidden className="mx-1 my-1.5 w-px shrink-0 bg-line-subtle" />
+          {trailing.map((item, j) => renderItem(item, items.length + j))}
+        </>
+      )}
     </div>
   );
 }

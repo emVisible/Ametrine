@@ -51,6 +51,7 @@ describe("Isla layout utils", () => {
     expect(parseIslaTab("memory")).toBe("memory");
     expect(parseIslaTab("timeline")).toBe("timeline");
     expect(parseIslaTab("lineage")).toBe("lineage");
+    expect(parseIslaTab("workbench")).toBe("workbench");
     expect(parseIslaTab("system")).toBe("system");
     expect(parseIslaTab("workflow")).toBe("workflow");
     expect(parseIslaTab("today")).toBe("memory");

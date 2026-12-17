@@ -1,13 +1,24 @@
 import type { PaTask } from "../api/pa";
 
-export type IslaTab = "workflow" | "memory" | "timeline" | "lineage" | "system";
-export type IslaRecordTab = Exclude<IslaTab, "workflow">;
+export type IslaTab =
+  | "workflow"
+  | "memory"
+  | "timeline"
+  | "lineage"
+  | "workbench"
+  | "system";
+export type IslaRecordTab = "memory" | "timeline" | "lineage" | "system";
 
-export const ISLA_TABS: readonly IslaTab[] = [
+export const ISLA_PRIMARY_TABS: readonly IslaTab[] = [
   "workflow",
   "memory",
   "timeline",
   "lineage",
+  "workbench",
+] as const;
+
+export const ISLA_TABS: readonly IslaTab[] = [
+  ...ISLA_PRIMARY_TABS,
   "system",
 ] as const;
 

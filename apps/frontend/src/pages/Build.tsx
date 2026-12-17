@@ -1802,7 +1802,7 @@ export default function BuildPage() {
                 <IconAction
                   icon={LayersIcon}
                   label={t("build.workbenchLink")}
-                  to="/build/workbench"
+                  to="/isla?tab=workbench"
                 />
                 {user?.permissions?.includes("admin") && (
                   <IconAction

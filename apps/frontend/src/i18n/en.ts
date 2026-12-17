@@ -1414,6 +1414,7 @@ export const en: Messages = {
     tabMemory: "Memory",
     tabTimeline: "Timeline",
     tabLineage: "Lineage",
+    tabWorkbench: "Workbench",
     tabSystem: "System",
     tabsAria: "Isla views",
     placeholder: "Describe the task, e.g. fix the build page issue X and add tests…",

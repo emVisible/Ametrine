@@ -753,7 +753,7 @@ export function IslaWorkspace() {
                 {t("isla.timelineLink")}
               </Link>
               <Link
-                to="/build/workbench"
+                to="/isla?tab=workbench"
                 className="flex items-center gap-2 px-3 py-2 text-[11px] text-ink-muted transition-colors hover:bg-surface-sunken hover:text-ink"
               >
                 <LayersIcon className="h-3.5 w-3.5 text-ink-subtle" />
