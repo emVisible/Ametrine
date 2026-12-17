@@ -19,7 +19,7 @@ from src.user.quota import enforce_user_quota
 
 from . import (build_models, files, gateway, git_broker, jobs_bridge, kb_import,
                live)
-from . import context as build_context
+from . import context as build_context_service
 from .dsh import EngineSupervisor, get_supervisor
 from .notify import interaction_timeout_seconds, local_notify_enabled
 from .service import BuildService
@@ -451,7 +451,7 @@ async def build_session_message(
     if body.context_refs:
         if getattr(service, "relation_db", None) is None:
             raise HTTPException(status_code=503, detail="当前无法解析上下文引用")
-        resolved = await build_context.ContextResolver(service.relation_db).resolve(
+        resolved = await build_context_service.ContextResolver(service.relation_db).resolve(
             user, body.context_refs
         )
         context_refs = resolved["refs"]
@@ -764,7 +764,7 @@ async def build_ref_candidates(
     user: User = Depends(get_current_user),
     relation_db: AsyncSession = Depends(get_relation_db),
 ):
-    return await build_context.list_ref_candidates(
+    return await build_context_service.list_ref_candidates(
         relation_db, user, workspace_id=workspace_id, q=q
     )
 
@@ -827,7 +827,7 @@ async def build_tool_kb_list(
     relation_db: AsyncSession = Depends(get_relation_db),
 ):
     _grant, user = await _grant_user(request, relation_db)
-    return await build_context.kb_list(
+    return await build_context_service.kb_list(
         relation_db,
         user,
         database_name=body.database_name,
@@ -842,7 +842,7 @@ async def build_tool_kb_search(
     relation_db: AsyncSession = Depends(get_relation_db),
 ):
     _grant, user = await _grant_user(request, relation_db)
-    return await build_context.kb_search(
+    return await build_context_service.kb_search(
         relation_db,
         user,
         database_name=body.database_name,
