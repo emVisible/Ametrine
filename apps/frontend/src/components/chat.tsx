@@ -18,6 +18,8 @@ import {
 
 /** 消息列与输入区共用的内容宽度：两侧留白换成正文可用的横向空间 */
 const COLUMN = "mx-auto w-full max-w-[60rem] px-4 md:px-6";
+/** Build 工作台输入区：比正文列更宽，给底部工具栏留出舒展的一行 */
+const STUDIO_COLUMN = "mx-auto w-full max-w-[88rem] px-4 md:px-6";
 
 export interface ChatMessage {
   role: "user" | "assistant";
@@ -200,6 +202,7 @@ export function Composer({
   attachmentsReady,
   onAttachFiles,
   attachBusy,
+  studio = false,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -227,6 +230,8 @@ export function Composer({
   /** 选择/拖入/粘贴文件时调用 */
   onAttachFiles?: (files: File[]) => void;
   attachBusy?: boolean;
+  /** 工作台模式：更宽的输入区与更舒展的工具栏，供 Build 页面使用 */
+  studio?: boolean;
 }) {
   const { t } = useI18n();
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -235,13 +240,15 @@ export function Composer({
   const compositionEndedAt = useRef(0);
   const [dragging, setDragging] = useState(false);
   const hint = t("chat.enterHint");
+  const column = studio ? STUDIO_COLUMN : COLUMN;
+  const maxHeight = studio ? 240 : 200;
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
-  }, [value]);
+    el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`;
+  }, [value, maxHeight]);
 
   const canSend =
     (!!value.trim() || !!attachmentsReady) &&
@@ -267,7 +274,7 @@ export function Composer({
         {busy ? t("chat.liveRegion") : ""}
       </span>
       <div
-        className={`${COLUMN} pb-3 pt-2`}
+        className={`${column} ${studio ? "pb-4 pt-2.5" : "pb-3 pt-2"}`}
         onDragOver={(event) => {
           if (!canAttach) return;
           event.preventDefault();
@@ -292,7 +299,7 @@ export function Composer({
             dragging ? "border-accent ring-2 ring-accent/20" : "border-line"
           }`}
         >
-        <div className="flex items-end gap-1.5 px-2 py-1.5">
+        <div className={`flex items-end gap-1.5 ${studio ? "px-3 py-2" : "px-2 py-1.5"}`}>
           {onAttachFiles && (
             <>
               <input
@@ -312,7 +319,9 @@ export function Composer({
                 disabled={!canAttach}
                 title={t("chat.attachFile")}
                 aria-label={t("chat.attachFile")}
-                className="a-btn a-btn-ghost !h-8 !w-8 shrink-0 !px-0 !py-0 disabled:opacity-40"
+                className={`a-btn a-btn-ghost shrink-0 !px-0 !py-0 disabled:opacity-40 ${
+                  studio ? "!h-9 !w-9" : "!h-8 !w-8"
+                }`}
               >
                 {attachBusy ? <Spinner className="h-4 w-4" /> : <PaperclipIcon className="h-4 w-4" />}
               </button>
@@ -369,7 +378,9 @@ export function Composer({
               e.preventDefault();
               if (canSend) submitCurrent();
             }}
-            className="min-h-[26px] min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[--text-sm] leading-relaxed text-ink outline-none placeholder:text-ink-subtle disabled:cursor-not-allowed disabled:text-ink-subtle"
+            className={`min-w-0 flex-1 resize-none bg-transparent text-[--text-sm] leading-relaxed text-ink outline-none placeholder:text-ink-subtle disabled:cursor-not-allowed disabled:text-ink-subtle ${
+              studio ? "min-h-[44px] px-2 py-2.5" : "min-h-[26px] px-1.5 py-1.5"
+            }`}
           />
           {right}
           {busy && onBusySubmit && (
@@ -382,7 +393,9 @@ export function Composer({
               disabled={!canSend}
               title={busySubmitLabel || t("chat.send")}
               aria-label={busySubmitLabel || t("chat.send")}
-              className="a-btn a-btn-primary !h-8 shrink-0 !px-2 !py-0 text-[11px]"
+              className={`a-btn a-btn-primary shrink-0 !px-2 !py-0 text-[11px] ${
+                studio ? "!h-9" : "!h-8"
+              }`}
             >
               <SendIcon className="h-4 w-4" />
               {busySubmitLabel}
@@ -394,7 +407,9 @@ export function Composer({
               onClick={onStop}
               title={t("chat.stopTitle")}
               aria-label={t("chat.stopTitle")}
-              className="a-btn a-btn-outline !h-8 !w-8 shrink-0 !px-0 !py-0 text-danger"
+              className={`a-btn a-btn-outline shrink-0 !px-0 !py-0 text-danger ${
+                studio ? "!h-9 !w-9" : "!h-8 !w-8"
+              }`}
             >
               <StopIcon className="h-4 w-4" />
             </button>
@@ -408,14 +423,20 @@ export function Composer({
               disabled={!canSend}
               title={t("chat.send")}
               aria-label={t("chat.send")}
-              className="a-btn a-btn-primary !h-8 !w-8 shrink-0 !px-0 !py-0"
+              className={`a-btn a-btn-primary shrink-0 !px-0 !py-0 ${
+                studio ? "!h-9 !w-9" : "!h-8 !w-8"
+              }`}
             >
               <SendIcon className="h-4 w-4" />
             </button>
           ) : null}
         </div>
         {footer && (
-          <div className="flex flex-wrap items-center gap-1 border-t border-line-subtle px-2 py-1.5">
+          <div
+            className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-line-subtle ${
+              studio ? "px-3 py-2" : "px-2 py-1.5"
+            }`}
+          >
             {footer}
           </div>
         )}

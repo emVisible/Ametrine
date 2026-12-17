@@ -19,7 +19,6 @@ import {
   type ChatMessage,
 } from "../components/chat";
 import { ErrorState, Loading, Modal, StatusBadge } from "../components/ui";
-import { InferenceModeBar } from "../components/InferenceModeBadge";
 import PluginStudio from "../components/build/PluginStudio";
 import { ApprovalDetails } from "../components/build/ApprovalDetails";
 import {
@@ -1505,7 +1504,49 @@ export default function BuildPage() {
 
   return (
     <div className="flex h-full flex-col bg-canvas">
-      <InferenceModeBar />
+      <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line-subtle bg-surface-sunken px-4 py-1.5">
+        <button
+          type="button"
+          className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full bg-surface px-2.5 text-[11px] font-medium text-ink shadow-card transition-colors hover:bg-surface-hover"
+          title={activeWorkspace?.root_path}
+          onClick={() => setProjectOpen(true)}
+        >
+          <FolderIcon className="h-3.5 w-3.5 shrink-0 text-accent" />
+          <span className="max-w-[12rem] truncate">
+            {activeWorkspace?.name ?? t("build.projectNone")}
+          </span>
+          {activeWorkspace && (
+            <span className="hidden max-w-[24rem] truncate font-mono text-[10px] font-normal text-ink-subtle lg:inline">
+              {activeWorkspace.root_path}
+            </span>
+          )}
+        </button>
+        {activeSession && (
+          <>
+            <span aria-hidden className="h-4 w-px shrink-0 bg-line-subtle" />
+            <StatusBadge tone={statusTone(activeSession.status)} dot>
+              {t(statusLabelKey(activeSession.status))}
+            </StatusBadge>
+            <span
+              className="min-w-0 max-w-[24rem] truncate text-[--text-sm] font-medium text-ink"
+              title={activeSession.title}
+            >
+              {activeSession.title}
+            </span>
+          </>
+        )}
+        {activeSession && (
+          <button
+            type="button"
+            className="ms-auto inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] text-ink-subtle transition-colors hover:bg-surface hover:text-ink"
+            title={t("build.capsSessionDesc")}
+            onClick={openSessionCaps}
+          >
+            <ShieldIcon className="h-3.5 w-3.5" />
+            {t("build.capsSession")}
+          </button>
+        )}
+      </div>
       <MessageList
         messages={transcript}
         empty={empty}
@@ -1536,6 +1577,7 @@ export default function BuildPage() {
         busy={!!busy}
         disabled={!activeSession}
         placeholder={activeSession ? t("build.composerPlaceholder") : t("build.needSession")}
+        studio
         attachments={
           <>
             {slashOpen && activeSession && !busy && (
@@ -1587,7 +1629,7 @@ export default function BuildPage() {
         right={
           busy && activeSession ? (
             <select
-              className="a-input !h-8 !w-auto !rounded-full !py-0 !text-[11px]"
+              className="a-input !h-9 !w-auto !rounded-full !py-0 !text-[11px]"
               aria-label={t("build.busySendMode")}
               title={t("build.busySendMode")}
               value={sendMode}
@@ -1600,229 +1642,193 @@ export default function BuildPage() {
             </select>
           ) : undefined
         }
-        context={
-          <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-1.5 rounded-[--radius-lg] border border-line-subtle bg-surface-sunken/60 px-2 py-1.5">
-            <button
-              type="button"
-              className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full bg-surface px-2.5 text-[11px] font-medium text-ink shadow-card transition-colors hover:bg-surface-hover"
-              title={activeWorkspace?.root_path}
-              onClick={() => setProjectOpen(true)}
-            >
-              <FolderIcon className="h-3.5 w-3.5 shrink-0 text-accent" />
-              <span className="max-w-[10rem] truncate">
-                {activeWorkspace?.name ?? t("build.projectNone")}
-              </span>
-              {activeWorkspace && (
-                <span className="hidden max-w-[12rem] truncate font-mono text-[10px] font-normal text-ink-subtle lg:inline">
-                  {activeWorkspace.root_path}
-                </span>
-              )}
-            </button>
-            {activeSession && (
-              <>
-                <span className="inline-flex min-w-0 items-center gap-1.5">
-                  <StatusBadge tone={statusTone(activeSession.status)} dot>
-                    {t(statusLabelKey(activeSession.status))}
-                  </StatusBadge>
-                  <span
-                    className="max-w-[12rem] truncate text-[11px] font-medium text-ink"
-                    title={activeSession.title}
-                  >
-                    {activeSession.title}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  className="inline-flex h-7 items-center gap-1 rounded-full px-2 text-[11px] text-ink-subtle transition-colors hover:bg-surface hover:text-ink"
-                  title={t("build.capsSessionDesc")}
-                  onClick={openSessionCaps}
-                >
-                  <ShieldIcon className="h-3.5 w-3.5" />
-                  {t("build.capsSession")}
-                </button>
-              </>
-            )}
-            <div className="ms-auto flex flex-wrap items-center gap-1.5">
-              {activeSession && contextUsage && (
-                <ContextMeter
-                  used={contextUsage.used}
-                  window={contextUsage.window}
-                  percent={contextUsage.percent}
-                  title={t("build.contextUsageTitle", {
-                    model: contextUsage.model || activeSession.model || "—",
-                  })}
-                />
-              )}
+        footer={
+          <>
+            <div className="flex min-w-0 flex-wrap items-center gap-0.5">
               {activeSession && (
                 <>
-                  <PillSelect
-                    icon={SparkIcon}
-                    label={t("build.modelSelect")}
-                    title={
-                      selectedModelOption
-                        ? `${buildModelMetaLabel(selectedModelOption.metadata)}${
-                            selectedModelOption.degraded
-                              ? ` · ${selectedModelOption.degraded_reason}`
-                              : ""
-                          }`
-                        : undefined
-                    }
-                    value={selectedModelValue}
-                    disabled={modelSwitchDisabled || modelOptions.length === 0}
-                    onChange={(value) =>
-                      saveSessionModel.mutate({
-                        id: activeSession.id,
-                        model: value,
-                      })
-                    }
-                  >
-                    {modelOptions.length === 0 ? (
-                      <option value={selectedModelValue}>
-                        {selectedModelValue || t("build.modelNone")}
-                      </option>
-                    ) : (
-                      modelOptions.map((option) => (
-                        <option key={option.id} value={option.id}>
-                          {option.id}
-                          {option.provider_name ? ` · ${option.provider_name}` : ""}
-                          {option.degraded ? ` · ${t("build.modelDegradedBadge")}` : ""}
-                        </option>
-                      ))
-                    )}
-                  </PillSelect>
-                  <PillSelect
-                    icon={GaugeIcon}
-                    label={t("build.effortSelect")}
-                    value={activeSession.reasoning_effort || ""}
-                    disabled={modelSwitchDisabled}
-                    onChange={(value) =>
-                      saveSessionModel.mutate({
-                        id: activeSession.id,
-                        reasoning_effort: value,
-                      })
-                    }
-                  >
-                    {effortOptions.map((effort) => (
-                      <option key={effort} value={effort}>
-                        {effort
-                          ? t(EFFORT_LABEL_KEY[effort] ?? "build.effortSelect")
-                          : t("build.effortDefault")}
-                      </option>
-                    ))}
-                  </PillSelect>
+                  <ToolbarButton
+                    icon={AtSignIcon}
+                    label={t("build.refsAdd")}
+                    count={contextRefs.length || undefined}
+                    active={contextRefs.length > 0}
+                    onClick={() => setRefsModalOpen(true)}
+                  />
+                  <ToolbarButton
+                    icon={FileIcon}
+                    label={t("build.files")}
+                    onClick={() => {
+                      setSelectedFilePath(null);
+                      setFilesOpen(true);
+                    }}
+                  />
+                  {activeWorkspace && (
+                    <ToolbarButton
+                      icon={GitBranchIcon}
+                      label={t("build.changes")}
+                      onClick={() => {
+                        setDiffPath(null);
+                        setGitOpen(true);
+                      }}
+                    />
+                  )}
+                  <ToolbarButton
+                    icon={PackageIcon}
+                    label={t("build.artifacts")}
+                    count={artifacts.length}
+                    onClick={() => setArtifactsOpen(true)}
+                  />
+                  {backgroundJobs.length > 0 && (
+                    <ToolbarButton
+                      icon={ClockIcon}
+                      label={t("build.jobs")}
+                      count={`${backgroundJobs.filter(isBackgroundJobRunning).length}/${backgroundJobs.length}`}
+                      active={backgroundJobs.some(isBackgroundJobRunning)}
+                      onClick={() => setJobsOpen(true)}
+                    />
+                  )}
+                  <span className="mx-0.5 h-4 w-px shrink-0 bg-line-subtle" />
+                  <ToolbarButton
+                    icon={TerminalIcon}
+                    label={t("build.commands")}
+                    active={slashOpen}
+                    disabled={busy}
+                    onClick={() => setSlashOpen((open) => !open)}
+                  />
                 </>
               )}
             </div>
-          </div>
-        }
-        footer={
-          <>
-            {activeSession && (
-              <>
-                <ToolbarButton
-                  icon={AtSignIcon}
-                  label={t("build.refsAdd")}
-                  count={contextRefs.length || undefined}
-                  active={contextRefs.length > 0}
-                  onClick={() => setRefsModalOpen(true)}
+            <div className="ms-auto flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
+              {activeSession && (
+                <>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {contextUsage && (
+                      <ContextMeter
+                        used={contextUsage.used}
+                        window={contextUsage.window}
+                        percent={contextUsage.percent}
+                        title={t("build.contextUsageTitle", {
+                          model: contextUsage.model || activeSession.model || "—",
+                        })}
+                      />
+                    )}
+                    <PillSelect
+                      icon={SparkIcon}
+                      label={t("build.modelSelect")}
+                      title={
+                        selectedModelOption
+                          ? `${buildModelMetaLabel(selectedModelOption.metadata)}${
+                              selectedModelOption.degraded
+                                ? ` · ${selectedModelOption.degraded_reason}`
+                                : ""
+                            }`
+                          : undefined
+                      }
+                      value={selectedModelValue}
+                      disabled={modelSwitchDisabled || modelOptions.length === 0}
+                      onChange={(value) =>
+                        saveSessionModel.mutate({
+                          id: activeSession.id,
+                          model: value,
+                        })
+                      }
+                    >
+                      {modelOptions.length === 0 ? (
+                        <option value={selectedModelValue}>
+                          {selectedModelValue || t("build.modelNone")}
+                        </option>
+                      ) : (
+                        modelOptions.map((option) => (
+                          <option key={option.id} value={option.id}>
+                            {option.id}
+                            {option.provider_name ? ` · ${option.provider_name}` : ""}
+                            {option.degraded ? ` · ${t("build.modelDegradedBadge")}` : ""}
+                          </option>
+                        ))
+                      )}
+                    </PillSelect>
+                    <PillSelect
+                      icon={GaugeIcon}
+                      label={t("build.effortSelect")}
+                      value={activeSession.reasoning_effort || ""}
+                      disabled={modelSwitchDisabled}
+                      onChange={(value) =>
+                        saveSessionModel.mutate({
+                          id: activeSession.id,
+                          reasoning_effort: value,
+                        })
+                      }
+                    >
+                      {effortOptions.map((effort) => (
+                        <option key={effort} value={effort}>
+                          {effort
+                            ? t(EFFORT_LABEL_KEY[effort] ?? "build.effortSelect")
+                            : t("build.effortDefault")}
+                        </option>
+                      ))}
+                    </PillSelect>
+                  </div>
+                  <span
+                    aria-hidden
+                    className="hidden h-4 w-px shrink-0 bg-line-subtle sm:inline-block"
+                  />
+                </>
+              )}
+              <div className="flex items-center gap-0.5">
+                {activeSession && notifyPermission === "default" && (
+                  <IconAction
+                    icon={BellIcon}
+                    label={t("build.enableNotify")}
+                    onClick={() => void requestBrowserNotify()}
+                  />
+                )}
+                {isAdmin && (
+                  <IconAction
+                    icon={PlusIcon}
+                    label={t("build.creator")}
+                    disabled={create.isPending}
+                    onClick={() => createInWorkspace("creator")}
+                  />
+                )}
+                <IconAction
+                  icon={LayersIcon}
+                  label={t("build.workbenchLink")}
+                  to="/build/workbench"
                 />
-                <ToolbarButton
-                  icon={FileIcon}
-                  label={t("build.files")}
-                  onClick={() => {
-                    setSelectedFilePath(null);
-                    setFilesOpen(true);
-                  }}
-                />
-                {activeWorkspace && (
-                  <ToolbarButton
-                    icon={GitBranchIcon}
-                    label={t("build.changes")}
-                    onClick={() => {
-                      setDiffPath(null);
-                      setGitOpen(true);
+                {user?.permissions?.includes("admin") && (
+                  <IconAction
+                    icon={SettingsIcon}
+                    label={t("build.pluginsLink")}
+                    to="/build/plugins"
+                  />
+                )}
+                {activeSession && (
+                  <IconAction
+                    icon={RefreshIcon}
+                    label={t("build.refresh")}
+                    onClick={() => detail.refetch()}
+                  />
+                )}
+                {activeSession && (
+                  <IconAction
+                    icon={TrashIcon}
+                    label={t("nav.deleteSession", {
+                      title: activeSession.title || activeSession.id.slice(0, 8),
+                    })}
+                    danger
+                    disabled={remove.isPending}
+                    onClick={async () => {
+                      const ok = await confirm({
+                        title: t("nav.deleteSession", {
+                          title: activeSession.title || activeSession.id.slice(0, 8),
+                        }),
+                        tone: "danger",
+                      });
+                      if (ok) remove.mutate();
                     }}
                   />
                 )}
-                <ToolbarButton
-                  icon={PackageIcon}
-                  label={t("build.artifacts")}
-                  count={artifacts.length}
-                  onClick={() => setArtifactsOpen(true)}
-                />
-                {backgroundJobs.length > 0 && (
-                  <ToolbarButton
-                    icon={ClockIcon}
-                    label={t("build.jobs")}
-                    count={`${backgroundJobs.filter(isBackgroundJobRunning).length}/${backgroundJobs.length}`}
-                    active={backgroundJobs.some(isBackgroundJobRunning)}
-                    onClick={() => setJobsOpen(true)}
-                  />
-                )}
-                <span className="mx-0.5 h-4 w-px shrink-0 bg-line-subtle" />
-                <ToolbarButton
-                  icon={TerminalIcon}
-                  label={t("build.commands")}
-                  active={slashOpen}
-                  disabled={busy}
-                  onClick={() => setSlashOpen((open) => !open)}
-                />
-              </>
-            )}
-            <div className="ms-auto flex items-center gap-0.5">
-              {activeSession && notifyPermission === "default" && (
-                <IconAction
-                  icon={BellIcon}
-                  label={t("build.enableNotify")}
-                  onClick={() => void requestBrowserNotify()}
-                />
-              )}
-              {isAdmin && (
-                <IconAction
-                  icon={PlusIcon}
-                  label={t("build.creator")}
-                  disabled={create.isPending}
-                  onClick={() => createInWorkspace("creator")}
-                />
-              )}
-              <IconAction
-                icon={LayersIcon}
-                label={t("build.workbenchLink")}
-                to="/build/workbench"
-              />
-              {user?.permissions?.includes("admin") && (
-                <IconAction
-                  icon={SettingsIcon}
-                  label={t("build.pluginsLink")}
-                  to="/build/plugins"
-                />
-              )}
-              {activeSession && (
-                <IconAction
-                  icon={RefreshIcon}
-                  label={t("build.refresh")}
-                  onClick={() => detail.refetch()}
-                />
-              )}
-              {activeSession && (
-                <IconAction
-                  icon={TrashIcon}
-                  label={t("nav.deleteSession", {
-                    title: activeSession.title || activeSession.id.slice(0, 8),
-                  })}
-                  danger
-                  disabled={remove.isPending}
-                  onClick={async () => {
-                    const ok = await confirm({
-                      title: t("nav.deleteSession", {
-                        title: activeSession.title || activeSession.id.slice(0, 8),
-                      }),
-                      tone: "danger",
-                    });
-                    if (ok) remove.mutate();
-                  }}
-                />
-              )}
+              </div>
             </div>
           </>
         }
