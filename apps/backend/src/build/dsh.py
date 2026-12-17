@@ -421,11 +421,14 @@ class DshRuntime:
         )
 
     async def resume(self, session_id: str) -> Any:
-        # 权限不跨 resume 延续：即使会话之前被审批/模式改动过，重建进程后仍从
-        # workspace-write + ask 开始。
+        # Ametrine 的 macOS overlay 用外层 Seatbelt + dsh-bash-local（没有内层
+        # sandboxMode），dsh-permission-presets 不会激活；带 permissionMode 的
+        # session/resume 会被以 "requires the permission-presets service" 拒绝，
+        # 导致后端重启/空闲回收后旧会话无法继续。沙箱与审批策略由每次新进程加载的
+        # overlay（sandbox-policy + approval）强制，因此这里只恢复持久化会话。
         return await self.request(
             "session/resume",
-            {"sessionId": session_id, "permissionMode": "workspace-write"},
+            {"sessionId": session_id},
             timeout=60,
         )
 
@@ -1270,11 +1273,25 @@ class EngineSupervisor:
                 try:
                     await runtime.resume(sid)
                 except Exception as exc:  # noqa: BLE001
-                    config_logger.warning("dsh resume failed for %s: %s", sid, exc)
-            if mode == "command":
-                await runtime.query(sid, model_prompt)
-            else:
-                await runtime.prompt(sid, model_prompt, images)
+                    # resume 失败后如果继续发 prompt，dsh 会尝试用同一 id 新建会话
+                    # 并报出误导性的 "already exists"；这里直接给出恢复失败原因。
+                    raise RuntimeError(f"恢复构建会话失败：{reason_of(exc)}") from exc
+            try:
+                if mode == "command":
+                    await runtime.query(sid, model_prompt)
+                else:
+                    await runtime.prompt(sid, model_prompt, images)
+            except Exception as exc:  # noqa: BLE001
+                # 旧版本创建的会话可能缺少 dsh_started 标记但 dsh 侧已有持久化日志；
+                # 第一次 prompt 会撞上 already exists，此时补一次 resume 再重试。
+                if not previously_started and "already exists" in str(exc):
+                    await runtime.resume(sid)
+                    if mode == "command":
+                        await runtime.query(sid, model_prompt)
+                    else:
+                        await runtime.prompt(sid, model_prompt, images)
+                else:
+                    raise
             async with async_session() as db:
                 session = await db.get(BuildSession, UUID(sid))
                 if session is not None:

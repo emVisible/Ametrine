@@ -224,10 +224,12 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
   - 证据：pytest `test_sanitized_env_uses_allowlist_and_home_override`、
     `test_runtime_env_keeps_required_values_and_uses_user_home`。
 - **权限固定**：session overlay 显式写死 `sandbox-policy.mode=workspace-write` 与
-  `approval.policy=ask`；`resume` 传 `permissionMode: "workspace-write"`；环境设
+  `approval.policy=ask`；每次新进程都重新加载 overlay，因此 `session/resume` 只传
+  `sessionId`（macOS overlay 的 bash-local 无内层 `sandboxMode`，dsh-permission-presets
+  不会激活，带 `permissionMode` 的 resume 会被拒绝）；环境设
   `DSH_PERMISSION_MODE=danger-full-access` 无效。
   - 证据：pytest `test_session_overlay_pins_workspace_write_and_ask`、
-    `test_resume_pins_workspace_write_permission`；`selfcheck_dsh.py` 的 dump-config 与
+    `test_resume_relies_on_overlay_sandbox_config`；`selfcheck_dsh.py` 的 dump-config 与
     真实运行 `sandbox/mode` / `approval/policy` 断言。
 - **Creator 仅管理员、会话工具面移除插件管理**：standard / `cordis` preset 都不含
   `tool-plugin-manager` / `tool-plugin-market`；普通用户建 Creator 会话 403。

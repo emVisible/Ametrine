@@ -39,7 +39,12 @@ from .middleware.logger import config_logger
 from .vector.documents.splitter import BoundedChunker
 from .vector.errors import MilvusServiceUnavailable
 
-engine = create_async_engine(postgre_addr, echo=bool(postgre_log))
+engine = create_async_engine(
+    postgre_addr,
+    echo=bool(postgre_log),
+    pool_pre_ping=True,
+    pool_recycle=1800,
+)
 async_session = async_sessionmaker(engine, expire_on_commit=False)
 Base = declarative_base()
 

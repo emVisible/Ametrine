@@ -1041,7 +1041,8 @@ class BuildService:
                 session.status = "idle"
             session.meta = meta
         await self.relation_db.commit()
-        await self.relation_db.refresh(row)
+        # Insert 在 commit 时已经完成，id/seq 等字段已就绪；commit 后的 refresh
+        # 既多余又会在连接回收/取消的瞬间把已提交的事件报成 notification 失败。
         return row
 
     async def mark_input_delivered(self, input_id: UUID, run_id: UUID) -> None:

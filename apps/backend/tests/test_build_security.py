@@ -181,7 +181,7 @@ def test_env_and_log_are_owner_only():
         assert stat.S_IMODE(Path(path).stat().st_mode) == 0o600
 
 
-def test_resume_pins_workspace_write_permission():
+def test_resume_relies_on_overlay_sandbox_config():
     from src.build.dsh import DshRuntime
 
     calls: list[tuple[str, dict | None]] = []
@@ -195,7 +195,9 @@ def test_resume_pins_workspace_write_permission():
             return {}
 
     asyncio.run(_Runtime().resume("s1"))
-    assert calls == [("session/resume", {"sessionId": "s1", "permissionMode": "workspace-write"})]
+    # macOS overlay 的 bash-local 没有内层 sandboxMode，permission-presets 不会激活；
+    # 带 permissionMode 的 resume 会被 dsh 拒绝，权限由 overlay 的 sandbox-policy/approval 强制。
+    assert calls == [("session/resume", {"sessionId": "s1"})]
 
 
 def test_approval_payload_carries_real_tool_call_details():
