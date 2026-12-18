@@ -881,48 +881,6 @@ function IslaSidebarZone({ onNavigate }: { onNavigate?: () => void }) {
           </ul>
         )}
       </div>
-      <div className="shrink-0 space-y-0.5 border-t border-line-subtle px-2 py-2">
-        <NavLink
-          to="/admin/vector"
-          onClick={onNavigate}
-          className="flex items-center gap-2 rounded-[--radius-md] px-2 py-1.5 text-[11px] text-ink-muted hover:bg-surface-hover hover:text-ink"
-        >
-          <LibraryIcon className="h-3.5 w-3.5" />
-          {t("page.vector")}
-        </NavLink>
-        <NavLink
-          to="/isla?tab=workbench"
-          onClick={onNavigate}
-          className="flex items-center gap-2 rounded-[--radius-md] px-2 py-1.5 text-[11px] text-ink-muted hover:bg-surface-hover hover:text-ink"
-        >
-          <LayersIcon className="h-3.5 w-3.5" />
-          {t("isla.tabWorkbench")}
-        </NavLink>
-        <NavLink
-          to="/isla?tab=memory"
-          onClick={onNavigate}
-          className="flex items-center gap-2 rounded-[--radius-md] px-2 py-1.5 text-[11px] text-ink-muted hover:bg-surface-hover hover:text-ink"
-        >
-          <SparkIcon className="h-3.5 w-3.5" />
-          {t("isla.tabMemory")}
-        </NavLink>
-        <NavLink
-          to="/isla?tab=system"
-          onClick={onNavigate}
-          className="flex items-center gap-2 rounded-[--radius-md] px-2 py-1.5 text-[11px] text-ink-muted hover:bg-surface-hover hover:text-ink"
-        >
-          <SettingsIcon className="h-3.5 w-3.5" />
-          {t("isla.tabSystem")}
-        </NavLink>
-        <NavLink
-          to="/build"
-          onClick={onNavigate}
-          className="flex items-center gap-2 rounded-[--radius-md] px-2 py-1.5 text-[11px] text-ink-muted hover:bg-surface-hover hover:text-ink"
-        >
-          <LayersIcon className="h-3.5 w-3.5" />
-          {t("isla.executionWorkbench")}
-        </NavLink>
-      </div>
     </section>
   );
 }
