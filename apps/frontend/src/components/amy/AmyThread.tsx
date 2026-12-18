@@ -17,7 +17,7 @@ import {
   type AmyTurnMeta,
 } from "../../api/amy";
 import { paAPI, type PaTaskSpec } from "../../api/pa";
-import amyAvatar from "../../assets/amy-avatar.svg";
+import amyLogo from "../../assets/amy-logo.svg";
 import { documentAPI } from "../../api/rag";
 import { useI18n } from "../../i18n/context";
 import type { MsgKey } from "../../i18n";
@@ -1048,7 +1048,7 @@ export function AmyThread() {
                 aria-hidden
                 className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-surface ring-1 ring-line-subtle"
               >
-                <img src={amyAvatar} alt="" className="h-4 w-4" />
+                <img src={amyLogo} alt="" className="h-4 w-4 dark:invert" />
               </span>
               <span className="min-w-0 truncate text-[13px] font-semibold text-ink">
                 {activeTitle}
@@ -1124,7 +1124,7 @@ export function AmyThread() {
           ) : messages.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center px-2 py-10 text-center">
               <span className="flex h-14 w-14 items-center justify-center rounded-full bg-surface shadow-card ring-1 ring-line-subtle">
-                <img src={amyAvatar} alt="" className="h-9 w-9" />
+                <img src={amyLogo} alt="" className="h-9 w-9 dark:invert" />
               </span>
               <h3 className="mt-4 text-[16px] font-semibold tracking-tight text-ink">
                 {t("amy.thread.emptyTitle")}
@@ -1183,7 +1183,7 @@ export function AmyThread() {
                       aria-hidden
                       className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-line-subtle bg-surface"
                     >
-                      <img src={amyAvatar} alt="" className="h-[18px] w-[18px]" />
+                      <img src={amyLogo} alt="" className="h-[18px] w-[18px] dark:invert" />
                     </span>
                     <div className="min-w-0 flex-1 pt-0.5">
                       <header className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">

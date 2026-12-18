@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import brandIcon from "../assets/icon.png";
-import amyAvatar from "../assets/amy-avatar.svg";
+import amyLogo from "../assets/amy-logo.svg";
 import useAuthStore from "../stores/useAuthStore";
 import { useCurrentUser } from "../hooks/useAuth";
 import { useTheme } from "../hooks/useTheme";
@@ -542,7 +542,7 @@ function SidebarBody({
                     isActive ? "ring-accent-border" : "ring-line-subtle"
                   }`}
                 >
-                  <img src={amyAvatar} alt="" className="h-5 w-5" />
+                  <img src={amyLogo} alt="" className="h-5 w-5 dark:invert" />
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-[--text-sm] font-semibold leading-tight">
