@@ -1341,12 +1341,10 @@ export default function BuildPage() {
 
   const buildUnbound = status.data ? status.data.build_bound === false : false;
   const buildDegraded = Boolean(status.data?.build_degraded);
+  const degradedReason = status.data?.build_degraded_reason || t("build.buildDegraded");
   const problems: string[] = [];
   if (!ready) problems.push(status.data?.profile_error || t("build.runtimeMissing"));
   if (buildUnbound) problems.push(t("build.buildUnbound"));
-  if (buildDegraded) {
-    problems.push(status.data?.build_degraded_reason || t("build.buildDegraded"));
-  }
 
   const banner = (
     <div className="space-y-2">
@@ -1538,17 +1536,42 @@ export default function BuildPage() {
             </span>
           </>
         )}
-        {activeSession && (
-          <button
-            type="button"
-            className="ms-auto inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] text-ink-subtle transition-colors hover:bg-surface hover:text-ink"
-            title={t("build.capsSessionDesc")}
-            onClick={openSessionCaps}
-          >
-            <ShieldIcon className="h-3.5 w-3.5" />
-            {t("build.capsSession")}
-          </button>
-        )}
+        <div className="ms-auto flex min-w-0 items-center gap-1.5">
+          {buildDegraded && (
+            <details className="relative">
+              <summary
+                title={degradedReason}
+                className="inline-flex h-7 cursor-pointer list-none items-center gap-1 rounded-full border border-warning-border bg-warning-soft px-2.5 text-[11px] font-medium text-warning transition-ui hover:brightness-105 [&::-webkit-details-marker]:hidden"
+              >
+                <WarningIcon className="h-3.5 w-3.5" />
+                {t("build.modelDegradedBadge")}
+              </summary>
+              <div className="absolute right-0 top-full z-30 mt-1.5 w-80 max-w-[calc(100vw-2rem)] rounded-[--radius-lg] border border-warning-border bg-surface p-3 text-[11px] leading-relaxed text-ink-muted shadow-pop">
+                <p className="font-medium text-ink">{t("build.modelDegradedBadge")}</p>
+                <p className="mt-1">{degradedReason}</p>
+                {user?.permissions?.includes("admin") && (
+                  <Link
+                    to="/admin/inference"
+                    className="mt-2 inline-block text-accent-ink hover:underline"
+                  >
+                    {t("build.adminInference")}
+                  </Link>
+                )}
+              </div>
+            </details>
+          )}
+          {activeSession && (
+            <button
+              type="button"
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] text-ink-subtle transition-colors hover:bg-surface hover:text-ink"
+              title={t("build.capsSessionDesc")}
+              onClick={openSessionCaps}
+            >
+              <ShieldIcon className="h-3.5 w-3.5" />
+              {t("build.capsSession")}
+            </button>
+          )}
+        </div>
       </div>
       <MessageList
         messages={transcript}

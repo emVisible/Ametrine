@@ -399,7 +399,6 @@ async def stream_amy_turn(
             spec["origin"] = {
                 **dict(spec.get("origin") or {}),
                 "thread_id": str(pc.conversation.id),
-                "thread_message_id": str(pc.user_message.id),
                 "turn_id": pc.turn_id,
                 "thread_scope": _compact_scope(pc.scope),
             }
@@ -410,13 +409,19 @@ async def stream_amy_turn(
                 status="done",
                 task_proposal={"spec": spec, "project": project},
             )
-            yield sse("task_proposal", spec=spec, project=project)
             saved_message = await _save_assistant(
                 history_service,
                 pc.conversation,
                 assistant_content,
                 {"mode": "amy", "surface": "amy", "turn": meta_turn},
             )
+            # 线程关联必须指向这条助手提案消息本身：前端靠它的 meta.turn.task_id
+            # 在刷新后恢复已派发状态；指向用户消息会让刷新后又回到待确认卡片。
+            spec["origin"]["thread_message_id"] = str(saved_message.id)
+            meta_turn["task_proposal"] = {"spec": spec, "project": project}
+            saved_message.meta = {**(saved_message.meta or {}), "turn": meta_turn}
+            await history_service.relation_db.commit()
+            yield sse("task_proposal", spec=spec, project=project)
             await activity.record_chat(
                 user=pc.user,
                 mode="amy",

@@ -250,11 +250,12 @@ def test_stream_amy_task_and_memory_are_proposals_until_confirmed(monkeypatch):
 
     monkeypatch.setattr("src.amy.service.PaTaskService", FakePaService)
     task = _prepared(intent="task", message="帮我修改报告并导出 PDF")
+    history = _FakeHistory()
     task_events = asyncio.run(
         _collect_events(
             stream_amy_turn(
                 task,
-                history_service=_FakeHistory(),
+                history_service=history,
                 llm_service=_FakeLLM(),
                 document_service=SimpleNamespace(),
             )
@@ -263,6 +264,9 @@ def test_stream_amy_task_and_memory_are_proposals_until_confirmed(monkeypatch):
     payload = next(e for e in task_events if e["type"] == "task_proposal")
     assert payload["spec"]["origin"]["thread_id"] == str(task.conversation.id)
     assert payload["spec"]["origin"]["turn_id"] == task.turn_id
+    saved_assistant = next(m for m in history.saved if m.role == "assistant")
+    assert payload["spec"]["origin"]["thread_message_id"] == str(saved_assistant.id)
+    assert saved_assistant.meta["turn"]["task_proposal"]["spec"]["origin"]["thread_message_id"] == str(saved_assistant.id)
     assert not any(e["type"] == "token" for e in task_events)
 
 

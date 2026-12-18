@@ -1235,6 +1235,11 @@ export function AmyThread() {
                           turnId={turn.turn_id}
                           onDispatched={() => {
                             queryClient.invalidateQueries({ queryKey: ["pa", "tasks"] });
+                            if (conversationId) {
+                              queryClient.invalidateQueries({
+                                queryKey: ["amy", "messages", conversationId],
+                              });
+                            }
                           }}
                           onOpenExecution={setExecutionTaskId}
                         />
