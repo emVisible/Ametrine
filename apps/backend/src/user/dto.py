@@ -2,7 +2,9 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
+
+from .preferences import normalize_user_preferences
 
 
 class UserCreate(BaseModel):
@@ -21,6 +23,12 @@ class UserUpdate(BaseModel):
     system_prompt: Optional[str] = None
     daily_token_limit: Optional[int] = None
     monthly_token_limit: Optional[int] = None
+
+    @field_validator("preferences")
+    @classmethod
+    def _normalize_preferences(cls, value):
+        # 只规范化 response 段；长度/枚举不合法时由 Pydantic 返回 422
+        return normalize_user_preferences(value) if value is not None else value
 
 
 class UserRead(BaseModel):

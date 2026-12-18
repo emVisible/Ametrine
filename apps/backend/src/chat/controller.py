@@ -8,9 +8,11 @@ from src.attachments import (attachment_metadata, chat_user_content,
 from src.client import TaskType, get_redis
 from src.config import max_model_len
 from src.llm.prompt import (
-    compose_system_prompt,
+    compose_user_context,
     system_prompt_llm,
     system_prompt_rag,
+    with_user_context,
+    wrap_memory_evidence,
 )
 from src.llm.service import LLMService, get_llm_service
 from src.inference import usage as inference_usage
@@ -22,6 +24,7 @@ from src.middleware.logger import config_logger
 from src.middleware.tags import ControllerTag
 from src.user.auth.service import get_current_user
 from src.user.permissions import PermissionService, get_permission_service
+from src.user.preferences import render_user_preferences
 from src.personal.service import PersonalService, get_personal_service
 from src.user.quota import enforce_quota
 from src.vector.documents.service import DocumentService, get_document_service
@@ -98,7 +101,7 @@ def _chunk_content(chunk: dict) -> str:
 async def _stream_llm(
     dto: ChatRequest,
     service: LLMService,
-    personal_prompt=None,
+    user_context: str = "",
     redis_client=None,
     user_id=None,
 ):
@@ -107,12 +110,14 @@ async def _stream_llm(
             user_id=user_id, conversation_id=getattr(dto, "conversation_id", None)
         )
         messages = [
-            {
-                "role": "system",
-                "content": compose_system_prompt(system_prompt_llm, personal_prompt),
-            },
+            {"role": "system", "content": system_prompt_llm},
             *dto.chat_history,
-            {"role": "user", "content": chat_user_content(dto.message, dto.attachments)},
+            {
+                "role": "user",
+                "content": chat_user_content(
+                    with_user_context(dto.message, user_context), dto.attachments
+                ),
+            },
         ]
         # 名额覆盖整个消费循环（这条路径原本就是对的）；换成 inference_slot 是为了
         # 让「全局并发 + 单用户并发」只有一份实现，而不是两条路由各写一套语义。
@@ -143,7 +148,7 @@ async def _stream_rag(
     dto: ChatRequest,
     document_service: DocumentService,
     service: LLMService,
-    personal_prompt=None,
+    user_context: str = "",
     redis_client=None,
     user_id=None,
 ):
@@ -169,12 +174,14 @@ async def _stream_rag(
         yield _event("reference", data=references)
 
         messages = [
-            {
-                "role": "system",
-                "content": compose_system_prompt(system_prompt_rag, personal_prompt),
-            },
+            {"role": "system", "content": system_prompt_rag},
             *dto.chat_history,
-            {"role": "user", "content": chat_user_content(prompt, dto.attachments)},
+            {
+                "role": "user",
+                "content": chat_user_content(
+                    with_user_context(prompt, user_context), dto.attachments
+                ),
+            },
         ]
         async with inference_slot(TaskType.RAG, redis_client, user_id):
             with inference_usage.scope(
@@ -325,9 +332,11 @@ async def chat(
 
     validate_attachment_budget(dto.attachments)
     personal = await personal_service.context_for(current_user)
-    personal_prompt = "\n\n".join(
-        part for part in (current_user.system_prompt, personal["prompt"]) if part
-    ) or None
+    preference_block, _ = render_user_preferences(current_user)
+    user_context = compose_user_context(
+        preferences=preference_block,
+        memory=wrap_memory_evidence(personal["prompt"]),
+    )
 
     try:
         conversation = await history_service.ensure_conversation(
@@ -359,7 +368,7 @@ async def chat(
             dto,
             document_service=document_service,
             service=llm_service,
-            personal_prompt=personal_prompt,
+            user_context=user_context,
             redis_client=redis_client,
             user_id=current_user.id,
         )
@@ -367,7 +376,7 @@ async def chat(
         stream = _stream_llm(
             dto,
             service=llm_service,
-            personal_prompt=personal_prompt,
+            user_context=user_context,
             redis_client=redis_client,
             user_id=current_user.id,
         )

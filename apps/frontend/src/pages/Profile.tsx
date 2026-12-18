@@ -11,13 +11,22 @@ import {
   Loading,
   PageHeader,
   Panel,
+  Select,
   StatusBadge,
   TextArea,
   TextInput,
 } from "../components/ui";
+import { InfoIcon } from "../components/icons";
 import { useToast } from "../hooks/useToast";
 import { useI18n } from "../i18n/context";
 import type { User } from "../types/user";
+import {
+  compactResponsePreferences,
+  EMPTY_RESPONSE_PREFERENCES,
+  EXTRA_MAX_CHARS,
+  readResponsePreferences,
+  type ResponsePreferences,
+} from "../utils/responsePreferences";
 
 function UsageMeter({
   label,
@@ -60,6 +69,153 @@ function UsageMeter({
   );
 }
 
+function PreferenceSummary({ prefs }: { prefs: ResponsePreferences }) {
+  const { t } = useI18n();
+  const items: { key: string; label: string; value: string }[] = [];
+  if (prefs.language) {
+    items.push({
+      key: "language",
+      label: t("profile.prefLanguage"),
+      value: t(
+        prefs.language === "zh" ? "profile.prefLanguageZh" : "profile.prefLanguageEn",
+      ),
+    });
+  }
+  if (prefs.length) {
+    const key =
+      prefs.length === "concise"
+        ? "profile.prefLengthConcise"
+        : prefs.length === "detailed"
+          ? "profile.prefLengthDetailed"
+          : "profile.prefLengthBalanced";
+    items.push({ key: "length", label: t("profile.prefLength"), value: t(key) });
+  }
+  if (prefs.format) {
+    const key =
+      prefs.format === "prose"
+        ? "profile.prefFormatProse"
+        : prefs.format === "bullets"
+          ? "profile.prefFormatBullets"
+          : "profile.prefFormatMixed";
+    items.push({ key: "format", label: t("profile.prefFormat"), value: t(key) });
+  }
+  if (prefs.clarify) {
+    items.push({
+      key: "clarify",
+      label: t("profile.prefClarify"),
+      value: t(
+        prefs.clarify === "ask" ? "profile.prefClarifyAsk" : "profile.prefClarifyDirect",
+      ),
+    });
+  }
+  if (!items.length && !prefs.extra.trim()) {
+    return <p className="text-[--text-sm] text-ink-subtle">{t("profile.promptEmpty")}</p>;
+  }
+  return (
+    <div className="space-y-2.5">
+      {items.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {items.map((item) => (
+            <StatusBadge key={item.key} tone="neutral">
+              {item.label}: {item.value}
+            </StatusBadge>
+          ))}
+        </div>
+      )}
+      {prefs.extra.trim() && (
+        <p className="whitespace-pre-wrap rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-3 py-2.5 text-[--text-sm] leading-relaxed text-ink">
+          {prefs.extra}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function PreferenceEditor({
+  prefs,
+  onChange,
+}: {
+  prefs: ResponsePreferences;
+  onChange: (next: ResponsePreferences) => void;
+}) {
+  const { t } = useI18n();
+  const set = <K extends keyof ResponsePreferences>(
+    key: K,
+    value: ResponsePreferences[K],
+  ) => onChange({ ...prefs, [key]: value });
+  const unset = { value: "", label: t("profile.prefUnset") };
+  return (
+    <div className="space-y-3.5">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Select
+          label={t("profile.prefLanguage")}
+          value={prefs.language}
+          onChange={(v) => set("language", v as ResponsePreferences["language"])}
+          options={[
+            unset,
+            { value: "zh", label: t("profile.prefLanguageZh") },
+            { value: "en", label: t("profile.prefLanguageEn") },
+          ]}
+          className="w-full"
+        />
+        <Select
+          label={t("profile.prefLength")}
+          value={prefs.length}
+          onChange={(v) => set("length", v as ResponsePreferences["length"])}
+          options={[
+            unset,
+            { value: "concise", label: t("profile.prefLengthConcise") },
+            { value: "balanced", label: t("profile.prefLengthBalanced") },
+            { value: "detailed", label: t("profile.prefLengthDetailed") },
+          ]}
+          className="w-full"
+        />
+        <Select
+          label={t("profile.prefFormat")}
+          value={prefs.format}
+          onChange={(v) => set("format", v as ResponsePreferences["format"])}
+          options={[
+            unset,
+            { value: "prose", label: t("profile.prefFormatProse") },
+            { value: "bullets", label: t("profile.prefFormatBullets") },
+            { value: "mixed", label: t("profile.prefFormatMixed") },
+          ]}
+          className="w-full"
+        />
+        <Select
+          label={t("profile.prefClarify")}
+          value={prefs.clarify}
+          onChange={(v) => set("clarify", v as ResponsePreferences["clarify"])}
+          options={[
+            unset,
+            { value: "ask", label: t("profile.prefClarifyAsk") },
+            { value: "direct", label: t("profile.prefClarifyDirect") },
+          ]}
+          className="w-full"
+        />
+      </div>
+      <div>
+        <TextArea
+          label={t("profile.prefExtra")}
+          hint={t("profile.prefExtraHint")}
+          rows={3}
+          maxLength={EXTRA_MAX_CHARS}
+          value={prefs.extra}
+          onChange={(e) => set("extra", e.target.value)}
+          placeholder={t("profile.promptPlaceholder")}
+        />
+        <p className="mt-1 text-right text-[10px] text-ink-subtle tnum">
+          {prefs.extra.length}/{EXTRA_MAX_CHARS}
+        </p>
+      </div>
+      <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-ink-subtle">
+        <InfoIcon className="mt-0.5 h-3 w-3 shrink-0" />
+        {t("profile.prefNote")}
+      </p>
+    </div>
+  );
+}
+
 export default function ProfilePage() {
   const { data: currentUser } = useCurrentUser();
   const { t } = useI18n();
@@ -72,7 +228,11 @@ export default function ProfilePage() {
   const { toast } = useToast();
 
   const [editing, setEditing] = useState(false);
-  const [form, setForm] = useState({ name: "", email: "", system_prompt: "" });
+  const [form, setForm] = useState<{
+    name: string;
+    email: string;
+    response: ResponsePreferences;
+  }>({ name: "", email: "", response: { ...EMPTY_RESPONSE_PREFERENCES } });
 
   const { data: user, isLoading } = useQuery({
     queryKey: ["user", storedUser?.id],
@@ -86,14 +246,32 @@ export default function ProfilePage() {
       setForm({
         name: user.name ?? "",
         email: user.email ?? "",
-        system_prompt: user.system_prompt ?? "",
+        response: readResponsePreferences(user),
       });
     setEditing(true);
   };
 
   const save = useMutation({
-    mutationFn: () =>
-      apiClient(`/user/${user?.id}`, { method: "PATCH", body: form }),
+    mutationFn: () => {
+      const basePreferences =
+        user?.preferences && typeof user.preferences === "object"
+          ? user.preferences
+          : {};
+      const body: Record<string, unknown> = {
+        name: form.name,
+        preferences: {
+          ...basePreferences,
+          response: compactResponsePreferences(form.response),
+        },
+      };
+      // 未改邮箱就不回传：历史账号可能留着本地测试邮箱（如 thawn@localhost），
+      // 回传会被 EmailStr 拒绝，导致只改偏好也保存失败。
+      const email = form.email.trim();
+      if (email !== (user?.email ?? "")) body.email = email || null;
+      // 迁移旧的 system_prompt：确认保存后清空旧列，运行时不再读取它。
+      if (user?.system_prompt) body.system_prompt = null;
+      return apiClient(`/user/${user?.id}`, { method: "PATCH", body });
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["user", user?.id] });
       queryClient.invalidateQueries({ queryKey: ["currentUser"] });
@@ -109,6 +287,10 @@ export default function ProfilePage() {
         <Loading label={t("profile.loading")} />
       </div>
     );
+
+  const responsePrefs = user
+    ? readResponsePreferences(user)
+    : { ...EMPTY_RESPONSE_PREFERENCES };
 
   return (
     <div className="mx-auto w-full max-w-[48rem] px-4 py-6 md:px-8">
@@ -248,22 +430,12 @@ export default function ProfilePage() {
           bodyClass="px-4 py-3.5"
         >
           {editing ? (
-            <TextArea
-              rows={4}
-              value={form.system_prompt}
-              onChange={(e) =>
-                setForm({ ...form, system_prompt: e.target.value })
-              }
-              placeholder={t("profile.promptPlaceholder")}
+            <PreferenceEditor
+              prefs={form.response}
+              onChange={(response) => setForm({ ...form, response })}
             />
-          ) : user?.system_prompt ? (
-            <p className="whitespace-pre-wrap rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-3 py-2.5 text-[--text-sm] leading-relaxed text-ink">
-              {user.system_prompt}
-            </p>
           ) : (
-            <p className="text-[--text-sm] text-ink-subtle">
-              {t("profile.promptEmpty")}
-            </p>
+            <PreferenceSummary prefs={responsePrefs} />
           )}
         </Panel>
       </div>

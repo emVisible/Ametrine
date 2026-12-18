@@ -23,10 +23,15 @@ from src.middleware.tags import ControllerTag
 from src.vector.documents.service import DocumentService, get_document_service
 from src.user.permissions import PermissionService, get_permission_service
 from src.user.auth.service import get_current_user
+from src.user.preferences import render_user_preferences
 from src.user.quota import enforce_quota
 
 from .dto.chat import LLMChat
-from .prompt import compose_system_prompt, system_prompt_llm, system_prompt_rag
+from .prompt import (
+    system_prompt_llm,
+    system_prompt_rag,
+    with_user_context,
+)
 from .service import LLMService, get_llm_service
 
 route_llm = APIRouter(prefix="/llm", tags=[ControllerTag.llm])
@@ -110,15 +115,18 @@ async def chat(
     prompt, chat_history = attrgetter("prompt", "chat_history")(dto)
 
     messages = [
-        {
-            "role": "system",
-            "content": compose_system_prompt(
-                system_prompt_llm, current_user.system_prompt
-            ),
-        }
+        {"role": "system", "content": system_prompt_llm}
     ]
     messages.extend(chat_history)
-    messages.append({"role": "user", "content": chat_user_content(prompt, dto.attachments)})
+    preference_block, _ = render_user_preferences(current_user)
+    messages.append(
+        {
+            "role": "user",
+            "content": chat_user_content(
+                with_user_context(prompt, preference_block), dto.attachments
+            ),
+        }
+    )
     # 名额必须活到流结束（见 src/llm/streaming.py 顶部那段）：原来这里是
     # `async with get_semaphore(...)` 包住「创建流对象」，所以 SEMAPHORE 限的是开流瞬间。
     guard = await StreamGuard.open(TaskType.LLM, redis_client, current_user.id)
@@ -259,17 +267,18 @@ async def search(
         config_logger.warning("retrieval telemetry unavailable for %s: %s", session_id, exc)
 
     guard = await StreamGuard.open(TaskType.RAG, redis_client, current_user.id)
+    preference_block, _ = render_user_preferences(current_user)
     try:
         res = service.llm_model.chat(
             messages=[
+                {"role": "system", "content": system_prompt_rag},
+                *chat_history,
                 {
-                    "role": "system",
-                    "content": compose_system_prompt(
-                        system_prompt_rag, current_user.system_prompt
+                    "role": "user",
+                    "content": chat_user_content(
+                        with_user_context(prompt, preference_block), dto.attachments
                     ),
                 },
-                *chat_history,
-                {"role": "user", "content": chat_user_content(prompt, dto.attachments)},
             ],
             generate_config={
                 "stream": True,
