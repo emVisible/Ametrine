@@ -1,29 +1,16 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Link } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { activityAPI } from "../../api/activity";
 import { paAPI, type PaAttention, type PaAttentionRespond } from "../../api/pa";
 import { AttentionCard } from "../pa/AttentionCard";
-import { IslaBrief } from "../pa/IslaBrief";
-import { PaHealthBanner } from "../pa/PaHealthBanner";
 import { ProactiveCandidateCard } from "../pa/ProactiveCandidateCard";
-import { ErrorNotice } from "../chat";
 import { useI18n } from "../../i18n/context";
-import type { MsgKey } from "../../i18n";
 import { useToast } from "../../hooks/useToast";
 import { activityKindKey } from "../../utils/activity";
-import { buildIslaBrief, splitIslaTasks } from "../../utils/isla";
+import { splitIslaTasks } from "../../utils/isla";
 import { paStageKey, paStageTone } from "../../utils/pa";
 import { IslaThread } from "./IslaThread";
-
-type IslaMobileView = "flow" | "attention" | "tasks" | "candidates";
-
-const MOBILE_VIEWS: { key: IslaMobileView; labelKey: MsgKey }[] = [
-  { key: "flow", labelKey: "isla.viewFlow" },
-  { key: "attention", labelKey: "isla.attentionTitle" },
-  { key: "tasks", labelKey: "isla.viewTasks" },
-  { key: "candidates", labelKey: "isla.viewCandidates" },
-];
 
 function stageDotClass(stage: string): string {
   const tone = paStageTone(stage);
@@ -40,11 +27,32 @@ function formatClock(iso: string): string {
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+function RailError({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="flex items-start gap-2 rounded-[--radius-md] border border-danger/20 bg-danger-soft px-2.5 py-1.5 text-[11px] text-danger">
+      <span className="min-w-0 flex-1">{message}</span>
+      <button
+        type="button"
+        className="shrink-0 underline underline-offset-2 hover:no-underline"
+        onClick={onRetry}
+      >
+        {t("common.retry")}
+      </button>
+    </div>
+  );
+}
+
 export function IslaWorkspace({ active = true }: { active?: boolean }) {
-  const { t, lang } = useI18n();
+  const { t } = useI18n();
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [mobileView, setMobileView] = useState<IslaMobileView>("flow");
 
   const tasks = useQuery({
     queryKey: ["pa", "tasks", 50],
@@ -57,12 +65,6 @@ export function IslaWorkspace({ active = true }: { active?: boolean }) {
     queryFn: () => paAPI.listAttention({ status: "pending", limit: 100 }),
     enabled: active,
     refetchInterval: active ? 2000 : false,
-  });
-  const health = useQuery({
-    queryKey: ["pa", "health"],
-    queryFn: paAPI.health,
-    enabled: active,
-    refetchInterval: active ? 10_000 : false,
   });
   const candidates = useQuery({
     queryKey: ["pa", "candidates"],
@@ -104,118 +106,41 @@ export function IslaWorkspace({ active = true }: { active?: boolean }) {
   const attentionItems: PaAttention[] = pendingAttention.data?.items ?? [];
   const candidateItems = candidates.data?.items ?? [];
   const activityItems = activityToday.data?.items ?? [];
-  const brief = buildIslaBrief(items, attentionItems.length, candidateItems.length);
-  const dateLabel = new Intl.DateTimeFormat(lang === "zh-CN" ? "zh-CN" : "en-US", {
-    month: "long",
-    day: "numeric",
-    weekday: "short",
-  }).format(new Date());
 
-  const scrollToSection = (focus: "pending" | "active" | "candidates") => {
-    const view: Exclude<IslaMobileView, "flow"> =
-      focus === "pending" ? "attention" : focus === "active" ? "tasks" : "candidates";
-    setMobileView(view);
-    window.setTimeout(() => {
-      document
-        .getElementById(
-          view === "attention"
-            ? "isla-rail-attention"
-            : view === "tasks"
-              ? "isla-rail-tasks"
-              : "isla-rail-candidates",
-        )
-        ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }, 0);
-  };
-
-  const railSectionClass = (view: Exclude<IslaMobileView, "flow">) =>
-    `${mobileView === view ? "block" : "hidden"} lg:block`;
+  const showAttention = attentionItems.length > 0 || pendingAttention.isError;
+  const showTasks = tasks.isError || activeTasks.length > 0 || endedTasks.length > 0;
+  const showCandidates = candidateItems.length > 0 || candidates.isError;
+  const showActivity = activityItems.length > 0;
+  const hasContent = showAttention || showTasks || showCandidates || showActivity;
+  const railLoading =
+    tasks.isLoading ||
+    pendingAttention.isLoading ||
+    candidates.isLoading ||
+    activityToday.isLoading;
 
   return (
-    <div className="flex flex-col">
-      <div className="space-y-3">
-        {health.data && <PaHealthBanner items={health.data.items} />}
-        <IslaBrief counts={brief} dateLabel={dateLabel} onSelect={scrollToSection} />
-      </div>
+    <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row lg:gap-5 lg:overflow-hidden">
+      <section className="min-w-0 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
+        <IslaThread />
+      </section>
 
-      <div
-        role="group"
-        aria-label={t("isla.mobileViews")}
-        className="mt-3 flex gap-1 overflow-x-auto rounded-[--radius-lg] border border-line bg-surface p-1 lg:hidden"
+      <aside
+        aria-label={t("isla.railAria")}
+        className="shrink-0 space-y-5 pb-1 lg:min-h-0 lg:w-[19rem] lg:overflow-y-auto lg:pr-1 xl:w-[21rem]"
       >
-        {MOBILE_VIEWS.map((item) => {
-          const count =
-            item.key === "attention"
-              ? attentionItems.length
-              : item.key === "tasks"
-                ? activeTasks.length
-                : item.key === "candidates"
-                  ? candidateItems.length
-                  : null;
-          const selected = mobileView === item.key;
-          return (
-            <button
-              key={item.key}
-              type="button"
-              aria-pressed={selected}
-              onClick={() => setMobileView(item.key)}
-              className={`inline-flex min-w-0 flex-1 shrink-0 items-center justify-center gap-1.5 rounded-[--radius-md] px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
-                selected ? "bg-surface-sunken text-ink shadow-card" : "text-ink-muted hover:text-ink"
-              }`}
-            >
-              <span className="truncate">{t(item.labelKey)}</span>
-              {count !== null && count > 0 && (
-                <span
-                  className={`rounded-full px-1.5 text-[10px] tnum ${
-                    item.key === "attention"
-                      ? "bg-warning-soft text-warning"
-                      : "bg-surface-sunken text-ink-subtle"
-                  }`}
-                >
-                  {count}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
-
-      <div className="mt-3 grid min-w-0 gap-5 lg:grid-cols-[minmax(0,1fr)_19rem] xl:grid-cols-[minmax(0,1fr)_22rem]">
-        <section
-          className={`min-w-0 ${mobileView === "flow" ? "block" : "hidden"} lg:block`}
-          aria-label={t("isla.flowTitle")}
-        >
-          <IslaThread />
-        </section>
-
-        <aside
-          aria-label={t("isla.railAria")}
-          className={`min-w-0 space-y-5 ${
-            mobileView === "flow" ? "hidden" : "block"
-          } lg:block`}
-        >
-          <section id="isla-rail-attention" className={`space-y-2 ${railSectionClass("attention")}`}>
+        {showAttention && (
+          <section className="space-y-2">
             <div className="flex items-center gap-2">
               <h2 className="a-section-title">{t("isla.attentionTitle")}</h2>
-              <span className="rounded-full bg-surface-sunken px-1.5 py-0.5 text-[10px] text-ink-subtle tnum">
+              <span className="rounded-full bg-warning-soft px-1.5 py-0.5 text-[10px] font-medium text-warning tnum">
                 {attentionItems.length}
               </span>
             </div>
             {pendingAttention.isError ? (
-              <div className="flex items-center gap-2 text-[11px] text-danger">
-                <span className="min-w-0 flex-1">
-                  {t("isla.loadFailed", { msg: (pendingAttention.error as Error).message })}
-                </span>
-                <button
-                  type="button"
-                  className="a-btn a-btn-outline !px-2 !py-0.5 text-[10px]"
-                  onClick={() => void pendingAttention.refetch()}
-                >
-                  {t("common.retry")}
-                </button>
-              </div>
-            ) : attentionItems.length === 0 ? (
-              <p className="text-[11px] text-ink-subtle">{t("isla.attentionEmpty")}</p>
+              <RailError
+                message={t("isla.loadFailed", { msg: (pendingAttention.error as Error).message })}
+                onRetry={() => void pendingAttention.refetch()}
+              />
             ) : (
               <div className="space-y-2.5">
                 {attentionItems.map((item) => (
@@ -229,8 +154,10 @@ export function IslaWorkspace({ active = true }: { active?: boolean }) {
               </div>
             )}
           </section>
+        )}
 
-          <section id="isla-rail-tasks" className={`space-y-2 ${railSectionClass("tasks")}`}>
+        {showTasks && (
+          <section className="space-y-2">
             <div className="flex items-center gap-2">
               <h2 className="a-section-title">{t("isla.viewTasks")}</h2>
               <span className="rounded-full bg-surface-sunken px-1.5 py-0.5 text-[10px] text-ink-subtle tnum">
@@ -244,7 +171,7 @@ export function IslaWorkspace({ active = true }: { active?: boolean }) {
               </Link>
             </div>
             {tasks.isError ? (
-              <ErrorNotice
+              <RailError
                 message={t("isla.loadFailed", { msg: (tasks.error as Error).message })}
                 onRetry={() => void tasks.refetch()}
               />
@@ -293,90 +220,80 @@ export function IslaWorkspace({ active = true }: { active?: boolean }) {
               </details>
             )}
           </section>
+        )}
 
-          {candidateItems.length > 0 && (
-            <section id="isla-rail-candidates" className={`space-y-2 ${railSectionClass("candidates")}`}>
-              <div className="flex items-center gap-2">
-                <h2 className="a-section-title">{t("isla.candidatesTitle")}</h2>
-                <span className="rounded-full bg-surface-sunken px-1.5 py-0.5 text-[10px] text-ink-subtle tnum">
-                  {candidateItems.length}
-                </span>
+        {showCandidates && (
+          <section className="space-y-2">
+            <div className="flex items-center gap-2">
+              <h2 className="a-section-title">{t("isla.candidatesTitle")}</h2>
+              <span className="rounded-full bg-surface-sunken px-1.5 py-0.5 text-[10px] text-ink-subtle tnum">
+                {candidateItems.length}
+              </span>
+            </div>
+            {candidates.isError ? (
+              <RailError
+                message={t("isla.loadFailed", { msg: (candidates.error as Error).message })}
+                onRetry={() => void candidates.refetch()}
+              />
+            ) : (
+              <div className="space-y-2.5">
+                {candidateItems.map((candidate) => (
+                  <ProactiveCandidateCard
+                    key={candidate.id}
+                    trigger={candidate}
+                    busy={candidateAction.isPending}
+                    onAction={(action) => candidateAction.mutate({ id: candidate.id, action })}
+                  />
+                ))}
               </div>
-              {candidates.isError ? (
-                <div className="flex items-center gap-2 text-[11px] text-danger">
-                  <span className="min-w-0 flex-1">
-                    {t("isla.loadFailed", { msg: (candidates.error as Error).message })}
-                  </span>
-                  <button
-                    type="button"
-                    className="a-btn a-btn-outline !px-2 !py-0.5 text-[10px]"
-                    onClick={() => void candidates.refetch()}
-                  >
-                    {t("common.retry")}
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {candidateItems.map((candidate) => (
-                    <ProactiveCandidateCard
-                      key={candidate.id}
-                      trigger={candidate}
-                      busy={candidateAction.isPending}
-                      onAction={(action) => candidateAction.mutate({ id: candidate.id, action })}
-                    />
-                  ))}
-                </div>
-              )}
-            </section>
-          )}
+            )}
+          </section>
+        )}
 
-          <details className="border-t border-line-subtle pt-2 text-[11px] text-ink-subtle">
+        {showActivity && (
+          <details className="border-t border-line-subtle pt-3 text-[11px] text-ink-subtle">
             <summary className="cursor-pointer select-none hover:text-ink-muted">
               {t("isla.todayActivity")} {activityItems.length}
             </summary>
-            {activityToday.isLoading ? (
-              <p className="mt-1.5 text-[11px] text-ink-subtle">{t("common.loading")}</p>
-            ) : activityToday.isError ? (
-              <p className="mt-1.5 text-[11px] text-danger">
-                {t("isla.loadFailed", { msg: (activityToday.error as Error).message })}
-              </p>
-            ) : activityItems.length === 0 ? (
-              <p className="mt-1.5 text-[11px] text-ink-subtle">{t("isla.activityEmptyToday")}</p>
-            ) : (
-              <ul className="mt-1.5 max-h-56 space-y-1.5 overflow-y-auto pr-1">
-                {activityItems.map((item) => {
-                  const target = item.session_id
-                    ? `/build/${item.session_id}`
-                    : item.conversation_id
-                      ? item.payload?.mode === "isla"
-                        ? `/isla?thread=${item.conversation_id}`
-                        : `/rag/${item.conversation_id}`
-                      : null;
-                  return (
-                    <li key={item.id} className="flex items-start gap-2">
-                      <span className="w-9 shrink-0 pt-0.5 font-mono text-[10px] text-ink-subtle tnum">
-                        {formatClock(item.occurred_at)}
+            <ul className="mt-2 max-h-64 space-y-2 overflow-y-auto pr-1">
+              {activityItems.map((item) => {
+                const target = item.session_id
+                  ? `/build/${item.session_id}`
+                  : item.conversation_id
+                    ? item.payload?.mode === "isla"
+                      ? `/isla?thread=${item.conversation_id}`
+                      : `/rag/${item.conversation_id}`
+                    : null;
+                return (
+                  <li key={item.id} className="flex items-start gap-2">
+                    <span className="w-9 shrink-0 pt-0.5 font-mono text-[10px] text-ink-subtle tnum">
+                      {formatClock(item.occurred_at)}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      {target ? (
+                        <Link to={target} className="line-clamp-2 text-ink hover:text-accent-ink hover:underline">
+                          {item.summary}
+                        </Link>
+                      ) : (
+                        <span className="line-clamp-2 text-ink">{item.summary}</span>
+                      )}
+                      <span className="mt-0.5 block text-[10px] text-ink-subtle">
+                        {t(activityKindKey(item.kind))}
                       </span>
-                      <span className="min-w-0 flex-1">
-                        {target ? (
-                          <Link to={target} className="line-clamp-2 text-ink hover:text-accent-ink hover:underline">
-                            {item.summary}
-                          </Link>
-                        ) : (
-                          <span className="line-clamp-2 text-ink">{item.summary}</span>
-                        )}
-                        <span className="mt-0.5 block text-[10px] text-ink-subtle">
-                          {t(activityKindKey(item.kind))}
-                        </span>
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
           </details>
-        </aside>
-      </div>
+        )}
+
+        {!hasContent && (
+          <p className="rounded-[--radius-lg] border border-dashed border-line px-3.5 py-3 text-[11px] leading-relaxed text-ink-subtle">
+            {railLoading ? t("common.loading") : t("isla.railStandby")}
+          </p>
+        )}
+      </aside>
     </div>
   );
 }

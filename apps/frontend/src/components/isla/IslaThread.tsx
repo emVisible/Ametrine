@@ -932,27 +932,30 @@ export function IslaThread() {
 
   const activeTitle =
     threadsQuery.data?.find((item) => item.id === activeThreadId)?.title?.trim() ||
-    t("isla.thread.new");
+    t("isla.thread.title");
 
   return (
     <section
-      className="flex h-[72vh] min-h-[30rem] flex-col overflow-hidden rounded-[--radius-xl] border border-line bg-surface shadow-card lg:h-[calc(100vh-16rem)] lg:max-h-[54rem]"
+      className="flex h-[calc(100dvh-9rem)] min-h-[26rem] shrink-0 flex-col overflow-hidden rounded-[--radius-xl] border border-line bg-surface shadow-card lg:h-auto lg:min-h-0 lg:flex-1 lg:shrink"
       aria-label={t("isla.thread.title")}
     >
-      <header className="flex shrink-0 items-center gap-2 border-b border-line-subtle px-4 py-2.5 md:px-5">
-        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden />
-        <h2 className="min-w-0 flex-1 truncate text-[--text-sm] font-semibold text-ink">
-          {activeTitle}
-        </h2>
-        <button
-          type="button"
-          onClick={startNewThread}
-          className="a-btn a-btn-ghost shrink-0 !px-2 !py-1 text-[11px]"
-        >
-          + {t("isla.thread.new")}
-        </button>
+      <header className="shrink-0 border-b border-line-subtle px-4 py-2.5 md:px-6">
+        <div className="mx-auto flex w-full max-w-3xl items-center gap-2">
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden />
+          <h2 className="min-w-0 flex-1 truncate text-[--text-sm] font-semibold text-ink">
+            {activeTitle}
+          </h2>
+          <button
+            type="button"
+            onClick={startNewThread}
+            className="a-btn a-btn-ghost shrink-0 !px-2 !py-1 text-[11px]"
+          >
+            + {t("isla.thread.new")}
+          </button>
+        </div>
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 md:px-6">
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 py-5 md:px-6">
         {messagesQuery.isLoading && messages.length === 0 ? (
           <p className="text-[11px] text-ink-subtle">{t("common.loading")}</p>
         ) : messagesQuery.isError && messages.length === 0 ? (
@@ -961,7 +964,7 @@ export function IslaThread() {
             onRetry={() => void messagesQuery.refetch()}
           />
         ) : messages.length === 0 ? (
-          <div className="flex min-h-full flex-col items-center justify-center py-10 text-center">
+          <div className="flex flex-1 flex-col items-center justify-center py-10 text-center">
             <span className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-accent-soft text-accent-ink">
               <SparkIcon className="h-4 w-4" />
             </span>
@@ -975,9 +978,9 @@ export function IslaThread() {
             {messages.map((message, index) => {
               if (message.role === "user") {
                 return (
-                  <article key={message.key}>
-                    <header className="mb-1 text-[11px] font-medium text-ink-muted">{t("common.you")}</header>
-                    <p className="whitespace-pre-wrap rounded-[--radius-lg] border-l-2 border-accent bg-surface-sunken px-3.5 py-2.5 text-[--text-sm] leading-relaxed text-ink">
+                  <article key={message.key} className="flex flex-col items-end">
+                    <span className="sr-only">{t("common.you")}</span>
+                    <p className="max-w-[88%] whitespace-pre-wrap rounded-[--radius-xl] rounded-br-md border border-accent-border/40 bg-accent-soft px-3.5 py-2.5 text-[--text-sm] leading-relaxed text-ink">
                       {message.content}
                     </p>
                   </article>
@@ -996,22 +999,13 @@ export function IslaThread() {
               const errorFromTurn = turn.error?.message;
               return (
                 <article key={message.key}>
-                  <header className="mb-1 flex flex-wrap items-center gap-2">
+                  <header className="mb-1.5 flex flex-wrap items-center gap-2">
                     <span className="text-[11px] font-medium text-ink-muted">Isla</span>
                     {intentLabel && (
                       <span className="rounded-full bg-surface-sunken px-1.5 py-0.5 text-[10px] text-ink-subtle">
                         {t("isla.thread.intentLabel")}: {intentLabel}
                         {turn.intent_source === "override" ? " · override" : ""}
                       </span>
-                    )}
-                    {!sending && priorPrompt && kind === "task_proposal" && (
-                      <button
-                        type="button"
-                        onClick={() => void send(priorPrompt, "answer")}
-                        className="ml-auto text-[10px] text-ink-subtle hover:text-accent-ink hover:underline"
-                      >
-                        {t("isla.thread.overrideAnswer")}
-                      </button>
                     )}
                   </header>
 
@@ -1087,8 +1081,8 @@ export function IslaThread() {
                       )}
                     </div>
                   )}
-                  {kind !== "memory_proposal" && kind !== "task_proposal" && (
-                    <div className="mt-2 flex flex-wrap items-center gap-2 text-[10px] text-ink-subtle">
+                  {(turn.scope || (!sending && priorPrompt)) && (
+                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[10px] text-ink-subtle">
                       {turn.scope && (
                         <button
                           type="button"
@@ -1100,23 +1094,36 @@ export function IslaThread() {
                             : t("isla.thread.scopeOff")}
                         </button>
                       )}
-                      {priorPrompt && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => void send(priorPrompt, "task")}
-                            className="hover:text-accent-ink hover:underline"
-                          >
-                            {t("isla.thread.overrideTask")}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void send(priorPrompt, "memory")}
-                            className="hover:text-accent-ink hover:underline"
-                          >
-                            {t("isla.thread.intentMemory")}
-                          </button>
-                        </>
+                      {!sending && priorPrompt && (
+                        <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          {turn.intent !== "answer" && (
+                            <button
+                              type="button"
+                              onClick={() => void send(priorPrompt, "answer")}
+                              className="hover:text-accent-ink hover:underline"
+                            >
+                              {t("isla.thread.overrideAnswer")}
+                            </button>
+                          )}
+                          {turn.intent !== "task" && (
+                            <button
+                              type="button"
+                              onClick={() => void send(priorPrompt, "task")}
+                              className="hover:text-accent-ink hover:underline"
+                            >
+                              {t("isla.thread.overrideTask")}
+                            </button>
+                          )}
+                          {turn.intent !== "memory" && (
+                            <button
+                              type="button"
+                              onClick={() => void send(priorPrompt, "memory")}
+                              className="hover:text-accent-ink hover:underline"
+                            >
+                              {t("isla.thread.overrideMemory")}
+                            </button>
+                          )}
+                        </span>
                       )}
                     </div>
                   )}
@@ -1128,16 +1135,17 @@ export function IslaThread() {
             <div ref={bottomRef} />
           </div>
         )}
+        </div>
       </div>
 
       <div className="shrink-0">
         {error && (
-          <div className="px-4 pt-2 md:px-6">
+          <div className="mx-auto w-full max-w-[60rem] px-4 pt-2 md:px-6">
             <ErrorNotice message={error} onRetry={() => setError(null)} />
           </div>
         )}
         {scopeOpen && (
-          <div className="px-4 pt-3 md:px-6">
+          <div className="mx-auto w-full max-w-[60rem] px-4 pt-3 md:px-6">
           <ScopePanel
             available={available}
             draft={scopeDraft}

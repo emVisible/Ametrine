@@ -82,20 +82,29 @@ export default function IslaPage() {
 
   const unified = isIslaUnifiedEntryEnabled();
   return (
-    <div className="mx-auto flex min-h-full w-full max-w-7xl flex-col px-4 py-5 md:px-6">
-      <PageHeader title={t("isla.title")} description={t("isla.desc")} />
-      <Tabs
-        value={tab}
-        onChange={setTab}
-        ariaLabel={t("isla.tabsAria")}
-        items={ISLA_PRIMARY_TABS.map((key) => ({
-          key,
-          label: t(TAB_LABEL_KEY[key]),
-        }))}
-        trailing={[{ key: "system", label: t(TAB_LABEL_KEY.system) }]}
-      />
+    <div className="mx-auto flex h-full min-h-0 w-full max-w-7xl flex-col px-4 pb-4 pt-4 md:px-6">
+      <div className="flex shrink-0 items-end gap-3 md:gap-5">
+        <h1 className="shrink-0 pb-2 text-[--text-lg] font-semibold leading-none tracking-tight text-ink md:text-[--text-xl]">
+          Isla
+        </h1>
+        <Tabs
+          value={tab}
+          onChange={setTab}
+          ariaLabel={t("isla.tabsAria")}
+          className="min-w-0 flex-1"
+          items={ISLA_PRIMARY_TABS.map((key) => ({
+            key,
+            label: t(TAB_LABEL_KEY[key]),
+          }))}
+          trailing={[{ key: "system", label: t(TAB_LABEL_KEY.system) }]}
+        />
+      </div>
       {/* 工作流保持挂载（隐藏时暂停轮询），切去记忆/时间线再回来不丢未确认草稿 */}
-      <div className={tab === "workflow" ? "contents" : "hidden"}>
+      <div
+        className={`flex min-h-0 flex-1 flex-col pt-4 ${
+          unified ? "overflow-y-auto lg:overflow-hidden" : "overflow-y-auto"
+        } ${tab === "workflow" ? "" : "hidden"}`}
+      >
         {unified ? (
           <IslaWorkspace active={tab === "workflow"} />
         ) : (
@@ -118,9 +127,13 @@ export default function IslaPage() {
         )}
       </div>
       {tab === "workbench" ? (
-        <IslaWorkbench />
+        <div className="min-h-0 flex-1 overflow-y-auto pt-4">
+          <IslaWorkbench />
+        </div>
       ) : tab !== "workflow" ? (
-        <IslaRecords tab={tab} />
+        <div className="min-h-0 flex-1 overflow-y-auto pt-4">
+          <IslaRecords tab={tab} />
+        </div>
       ) : null}
     </div>
   );

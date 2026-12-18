@@ -871,6 +871,7 @@ export function Tabs<T extends string>({
   items,
   trailing = [],
   ariaLabel,
+  className = "mb-5",
 }: {
   value: T;
   onChange: (v: T) => void;
@@ -878,6 +879,7 @@ export function Tabs<T extends string>({
   /** 最右侧独立分组的页签（如「系统」）：右对齐并用分隔线区分 */
   trailing?: TabItem<T>[];
   ariaLabel?: string;
+  className?: string;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
   const allItems = [...items, ...trailing];
@@ -923,7 +925,7 @@ export function Tabs<T extends string>({
       aria-label={ariaLabel}
       onKeyDown={onKeyDown}
       // 用 inset 阴影画底线，不靠 -mb-px 叠 border：overflow-x-auto 会裁掉越界的下划线与焦点环
-      className="mb-5 flex min-w-0 gap-0.5 overflow-x-auto shadow-[inset_0_-1px_0_0_var(--c-border)]"
+      className={`${className} flex min-w-0 gap-0.5 overflow-x-auto shadow-[inset_0_-1px_0_0_var(--c-border)]`}
     >
       {items.map(renderItem)}
       {trailing.length > 0 && (
