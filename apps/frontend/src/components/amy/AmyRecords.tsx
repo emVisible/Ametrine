@@ -1,10 +1,13 @@
 import { useState } from "react";
 import { Link } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { apiClient } from "../../api/client";
 import { personalAPI } from "../../api/personal";
 import { useCurrentUser } from "../../hooks/useAuth";
 import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n/context";
+import type { User } from "../../types/user";
+import { ResponsePreferencesPanel } from "./ResponsePreferencesPanel";
 import {
   EmptyState,
   ErrorState,
@@ -260,6 +263,11 @@ export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
     queryKey: ["personal", "settings"],
     queryFn: personalAPI.settings,
     enabled: tab === "system",
+  });
+  const profile = useQuery<User>({
+    queryKey: ["user", user?.id],
+    queryFn: () => apiClient<User>(`/user/${user?.id}`),
+    enabled: tab === "system" && !!user?.id,
   });
   const saveSettings = useMutation({
     mutationFn: personalAPI.updateSettings,
@@ -795,6 +803,21 @@ export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
       {tab === "system" && (
         <div className="space-y-4">
           <p className="text-[11px] text-ink-subtle">{t("personal.systemHint")}</p>
+          <Panel
+            title={t("personal.responsePrefs")}
+            description={t("personal.responsePrefsDesc")}
+          >
+            {profile.isLoading ? (
+              <Loading />
+            ) : profile.isError ? (
+              <ErrorState error={profile.error} onRetry={() => profile.refetch()} />
+            ) : profile.data ? (
+              <ResponsePreferencesPanel
+                key={`${profile.data.id}:${profile.dataUpdatedAt}`}
+                user={profile.data}
+              />
+            ) : null}
+          </Panel>
           <div className="grid gap-4 lg:grid-cols-2">
             <Panel title={t("personal.quota")} description={t("personal.quotaDesc")}>
               {user ? (
