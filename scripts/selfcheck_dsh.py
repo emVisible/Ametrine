@@ -676,13 +676,14 @@ def main() -> int:
         check("profile 合成包含 Ametrine bundle 行", dump.returncode == 0 and "id: ametrine-spike" in dump.stdout)
         check("profile 合成包含 Ametrine pi-ai provider 行", "id: llm-pi-ai-ametrine" in dump.stdout)
         check(
-            "profile 合成包含 @ametrine/dsh-bundle 的 context/control/jobs/kb/pa-task/stream 行",
+            "profile 合成包含 @ametrine/dsh-bundle 的 context/control/jobs/kb/pa-task/stream/web-fetch 行",
             "id: ametrine-context" in dump.stdout
             and "id: ametrine-control" in dump.stdout
             and "id: ametrine-jobs" in dump.stdout
             and "id: ametrine-kb" in dump.stdout
             and "id: ametrine-pa-task" in dump.stdout
-            and "id: ametrine-stream" in dump.stdout,
+            and "id: ametrine-stream" in dump.stdout
+            and "id: ametrine-web-fetch" in dump.stdout,
         )
         # 已知上游限制：--dump-config-schema 对 sdk-preset 的 insert 行会报
         # "unrecognized Loader tree carrier" 并以 1 退出（0.3.0-rc.2 实测）。
@@ -980,6 +981,17 @@ def main() -> int:
                     "控制桥可调用 pluginMarket.listIndexes",
                     probe_indexes.get("ok") is True and isinstance(probe_indexes.get("result"), list),
                     str(probe_indexes)[:160],
+                )
+                probe_web = control_call("web.listProviders", [])
+                fetch_ids = [
+                    row.get("id")
+                    for row in ((probe_web.get("result") or {}).get("fetch") or [])
+                    if isinstance(row, dict)
+                ]
+                check(
+                    "Ametrine web-fetch provider 已注册（ametrine-http）",
+                    probe_web.get("ok") is True and "ametrine-http" in fetch_ids,
+                    str(fetch_ids)[:160],
                 )
         finally:
             probe_proc.terminate()

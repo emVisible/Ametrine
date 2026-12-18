@@ -20,6 +20,10 @@ from urllib.parse import urlsplit
 
 from src.middleware.logger import config_logger
 
+_DNS_TIMEOUT_SECONDS = 5.0
+_CONNECT_TIMEOUT_SECONDS = 5.0
+_CONNECT_STAGGER_SECONDS = 0.2
+
 
 class ProxyDenied(Exception):
     def __init__(self, reason: str, detail: str = ""):
@@ -135,7 +139,12 @@ async def resolve_and_authorize(
         allow_local = allow_local_enabled()
     loop = asyncio.get_running_loop()
     try:
-        infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        infos = await asyncio.wait_for(
+            loop.getaddrinfo(host, port, type=socket.SOCK_STREAM),
+            timeout=_DNS_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError as exc:
+        raise ProxyDenied("dns_failed", f"{host}: timeout") from exc
     except Exception as exc:  # noqa: BLE001
         raise ProxyDenied("dns_failed", f"{host}: {type(exc).__name__}") from exc
     addresses: list[str] = []
@@ -352,13 +361,56 @@ class BuildProxy:
         )
 
     async def _dial(self, addresses: list[str], port: int):
+        if not addresses:
+            raise OSError("connect failed")
+
+        async def attempt(ip: str, delay: float):
+            if delay > 0:
+                await asyncio.sleep(delay)
+            return await asyncio.wait_for(
+                asyncio.open_connection(ip, port),
+                timeout=_CONNECT_TIMEOUT_SECONDS,
+            )
+
+        tasks = [
+            asyncio.create_task(attempt(ip, index * _CONNECT_STAGGER_SECONDS))
+            for index, ip in enumerate(addresses)
+        ]
+        pending = set(tasks)
         last_exc: Exception | None = None
-        for ip in addresses:
-            try:
-                return await asyncio.open_connection(ip, port)
-            except Exception as exc:  # noqa: BLE001
-                last_exc = exc
-        raise last_exc or OSError("connect failed")
+        try:
+            while pending:
+                done, pending = await asyncio.wait(
+                    pending, return_when=asyncio.FIRST_COMPLETED
+                )
+                winner: tuple[asyncio.StreamReader, asyncio.StreamWriter] | None = None
+                for task in done:
+                    try:
+                        reader, writer = task.result()
+                    except Exception as exc:  # noqa: BLE001
+                        last_exc = exc
+                        continue
+                    if winner is None:
+                        winner = (reader, writer)
+                    else:
+                        try:
+                            writer.close()
+                            await writer.wait_closed()
+                        except Exception:  # noqa: BLE001
+                            pass
+                if winner is not None:
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+                        await asyncio.gather(*pending, return_exceptions=True)
+                    return winner
+            raise last_exc or OSError("connect failed")
+        except BaseException:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
 
     async def _handle_connect(
         self, head: _RequestHead, reader: asyncio.StreamReader, writer: asyncio.StreamWriter

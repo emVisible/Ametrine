@@ -709,6 +709,11 @@ class EngineSupervisor:
             f"            reasoning: {'true' if reasoning else 'false'}",
             f"            input: [{'text, image' if vision else 'text'}]",
         ]
+        lines += [
+            "- id: web",
+            "  config:",
+            "    fetchProvider: ametrine-http",
+        ]
         if kind == "creator":
             lines += [
                 "- id: agent-preset-registry",
@@ -823,10 +828,16 @@ class EngineSupervisor:
         if proxy_url:
             env["HTTP_PROXY"] = proxy_url
             env["HTTPS_PROXY"] = proxy_url
+            env["ALL_PROXY"] = proxy_url
             env["http_proxy"] = proxy_url
             env["https_proxy"] = proxy_url
-        env["NO_PROXY"] = "localhost,127.0.0.1,::1"
-        env["no_proxy"] = "localhost,127.0.0.1,::1"
+            env["all_proxy"] = proxy_url
+            # Node 22.21+/24 的子进程与全局 fetch 依赖该开关读取环境代理。
+            env["NODE_USE_ENV_PROXY"] = "1"
+        else:
+            env.pop("NODE_USE_ENV_PROXY", None)
+        env["NO_PROXY"] = "localhost,127.0.0.1,::1,[::1]"
+        env["no_proxy"] = "localhost,127.0.0.1,::1,[::1]"
         if control_info is not None and control_token is not None:
             env["AMETRINE_CONTROL_INFO"] = str(control_info)
             env["AMETRINE_CONTROL_TOKEN"] = control_token

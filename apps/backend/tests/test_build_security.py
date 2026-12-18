@@ -89,6 +89,9 @@ def test_session_overlay_pins_workspace_write_and_ask(tmp_path):
     # 外层已有 Seatbelt；内层 dsh-sandbox-exec 不能嵌套，bash 改用 bash-local。
     assert "- id: bash-sandbox\n  disabled: true" in text
     assert "name: '@deepseek-ai/dsh-bash-local'" in text
+    # 选用 Ametrine out-of-tree web provider：跨源重定向按跳校验跟随。
+    assert "- id: web" in text
+    assert "fetchProvider: ametrine-http" in text
     # 控制探针只属于控制 runtime，不能出现在会话 overlay 里。
     assert "id: ametrine-control\n  disabled: true" in text
 

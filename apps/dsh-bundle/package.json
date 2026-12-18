@@ -12,7 +12,8 @@
     "./jobs": "./jobs.js",
     "./kb": "./kb.js",
     "./pa-task": "./pa-task.js",
-    "./stream": "./stream.js"
+    "./stream": "./stream.js",
+    "./web-fetch": "./web-fetch.js"
   },
   "engines": {
     "dsh": "0.3.0-rc.2"

@@ -16,6 +16,7 @@ const ALLOWED = new Map([
     'removeBundle', 'updateBundle', 'listVersions', 'waitForInstall', 'cancelInstall',
   ])],
   ['pluginMarket', new Set(['listIndexes', 'search', 'entry', 'readEntryDetail'])],
+  ['web', new Set(['listProviders'])],
 ])
 
 function errorPayload(error) {

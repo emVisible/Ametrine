@@ -288,6 +288,49 @@ def test_full_mode_allows_any_public_host_on_standard_ports_only(monkeypatch):
         )
 
 
+def test_proxy_dial_races_addresses_and_times_out(monkeypatch):
+    class _Writer:
+        def __init__(self, name: str):
+            self.name = name
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+        async def wait_closed(self):
+            return None
+
+    async def run():
+        proxy = proxy_module.BuildProxy(
+            session_id="s1", user_id=7, tenant_id=1, allowlist=[], mode="full"
+        )
+        calls: list[str] = []
+
+        async def fake_open(host, port):
+            calls.append(host)
+            if host == "10.255.255.1":
+                await asyncio.Event().wait()
+            await asyncio.sleep(0.01)
+            return object(), _Writer(host)
+
+        monkeypatch.setattr(proxy_module.asyncio, "open_connection", fake_open)
+        reader, writer = await asyncio.wait_for(
+            proxy._dial(["10.255.255.1", "93.184.216.34"], 443), timeout=1.0
+        )
+        assert writer.name == "93.184.216.34"
+        assert calls == ["10.255.255.1", "93.184.216.34"]
+
+        async def slow_open(host, port):
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(proxy_module.asyncio, "open_connection", slow_open)
+        monkeypatch.setattr(proxy_module, "_CONNECT_TIMEOUT_SECONDS", 0.05)
+        with pytest.raises((TimeoutError, OSError)):
+            await proxy._dial(["93.184.216.34"], 443)
+
+    asyncio.run(run())
+
+
 def test_proxy_audit_writes_plugin_audit_row(monkeypatch):
     captured: list = []
 
@@ -340,10 +383,15 @@ def test_runtime_env_points_proxy_or_clears_host_proxy(monkeypatch, tmp_path):
     supervisor = dsh_module.EngineSupervisor()
     env = supervisor._runtime_env(grant, None, None, "http://127.0.0.1:4321")
     assert env["HTTP_PROXY"] == env["HTTPS_PROXY"] == "http://127.0.0.1:4321"
+    assert env["ALL_PROXY"] == env["all_proxy"] == "http://127.0.0.1:4321"
+    assert env["NODE_USE_ENV_PROXY"] == "1"
     assert env["NO_PROXY"].startswith("localhost")
+    assert "[::1]" in env["NO_PROXY"]
     plain = supervisor._runtime_env(grant, None, None)
     assert "HTTP_PROXY" not in plain
     assert "HTTPS_PROXY" not in plain
+    assert "ALL_PROXY" not in plain
+    assert "NODE_USE_ENV_PROXY" not in plain
 
 
 def test_restart_workspace_sessions_stops_proxy_and_runtime(monkeypatch):

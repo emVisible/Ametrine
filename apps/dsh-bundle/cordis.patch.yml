@@ -12,5 +12,7 @@
       name: '@ametrine/dsh-bundle/kb'
     - id: ametrine-pa-task
       name: '@ametrine/dsh-bundle/pa-task'
+    - id: ametrine-web-fetch
+      name: '@ametrine/dsh-bundle/web-fetch'
     - id: ametrine-control
       name: '@ametrine/dsh-bundle/control'
