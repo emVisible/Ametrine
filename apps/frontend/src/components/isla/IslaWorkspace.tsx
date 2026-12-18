@@ -126,7 +126,7 @@ export function IslaWorkspace({ active = true }: { active?: boolean }) {
 
       <aside
         aria-label={t("isla.railAria")}
-        className="shrink-0 space-y-5 pb-1 lg:min-h-0 lg:w-[19rem] lg:overflow-y-auto lg:pr-1 xl:w-[21rem]"
+        className="shrink-0 space-y-6 pb-1 lg:min-h-0 lg:w-[19rem] lg:overflow-y-auto lg:overscroll-contain lg:pr-1 xl:w-[21rem]"
       >
         {showAttention && (
           <section className="space-y-2">
@@ -160,9 +160,7 @@ export function IslaWorkspace({ active = true }: { active?: boolean }) {
           <section className="space-y-2">
             <div className="flex items-center gap-2">
               <h2 className="a-section-title">{t("isla.viewTasks")}</h2>
-              <span className="rounded-full bg-surface-sunken px-1.5 py-0.5 text-[10px] text-ink-subtle tnum">
-                {activeTasks.length}
-              </span>
+              <span className="text-[11px] font-medium text-ink-subtle tnum">{activeTasks.length}</span>
               <Link
                 to="/isla?tab=workbench"
                 className="ml-auto text-[10px] text-ink-subtle hover:text-accent-ink hover:underline"
@@ -178,7 +176,7 @@ export function IslaWorkspace({ active = true }: { active?: boolean }) {
             ) : activeTasks.length === 0 ? (
               <p className="text-[11px] text-ink-subtle">{t("isla.noActiveTasks")}</p>
             ) : (
-              <ul className="a-card divide-y divide-line-subtle overflow-hidden">
+              <ul className="divide-y divide-line-subtle overflow-hidden rounded-[--radius-xl] border border-line-subtle bg-surface shadow-card">
                 {activeTasks.map((task) => (
                   <li key={task.id}>
                     <Link
@@ -226,9 +224,7 @@ export function IslaWorkspace({ active = true }: { active?: boolean }) {
           <section className="space-y-2">
             <div className="flex items-center gap-2">
               <h2 className="a-section-title">{t("isla.candidatesTitle")}</h2>
-              <span className="rounded-full bg-surface-sunken px-1.5 py-0.5 text-[10px] text-ink-subtle tnum">
-                {candidateItems.length}
-              </span>
+              <span className="text-[11px] font-medium text-ink-subtle tnum">{candidateItems.length}</span>
             </div>
             {candidates.isError ? (
               <RailError
@@ -255,7 +251,7 @@ export function IslaWorkspace({ active = true }: { active?: boolean }) {
             <summary className="cursor-pointer select-none hover:text-ink-muted">
               {t("isla.todayActivity")} {activityItems.length}
             </summary>
-            <ul className="mt-2 max-h-64 space-y-2 overflow-y-auto pr-1">
+            <ul className="mt-2 space-y-2.5">
               {activityItems.map((item) => {
                 const target = item.session_id
                   ? `/build/${item.session_id}`
@@ -289,9 +285,15 @@ export function IslaWorkspace({ active = true }: { active?: boolean }) {
         )}
 
         {!hasContent && (
-          <p className="rounded-[--radius-lg] border border-dashed border-line px-3.5 py-3 text-[11px] leading-relaxed text-ink-subtle">
-            {railLoading ? t("common.loading") : t("isla.railStandby")}
-          </p>
+          <div className="rounded-[--radius-xl] border border-line-subtle bg-surface px-4 py-3.5 shadow-card">
+            <p className="flex items-center gap-2 text-[11px] font-medium text-ink-muted">
+              <span className="h-1.5 w-1.5 rounded-full bg-success" aria-hidden />
+              {t("isla.railQuietTitle")}
+            </p>
+            <p className="mt-1 text-[11px] leading-relaxed text-ink-subtle">
+              {railLoading ? t("common.loading") : t("isla.railStandby")}
+            </p>
+          </div>
         )}
       </aside>
     </div>

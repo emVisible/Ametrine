@@ -24,7 +24,20 @@ import Markdown from "../Markdown";
 import { Composer, ErrorNotice } from "../chat";
 import { TaskSpecCard } from "../pa/TaskSpecCard";
 import { InlineTaskCard, TaskExecutionDrawer } from "./IslaTaskExecution";
-import { EditIcon, FileIcon, QuoteIcon, SparkIcon, WarningIcon } from "../icons";
+import {
+  BookIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  EditIcon,
+  FileIcon,
+  LayersIcon,
+  PlusIcon,
+  QuoteIcon,
+  SparkIcon,
+  WarningIcon,
+} from "../icons";
 
 export interface ThreadMessage {
   key: string;
@@ -43,6 +56,15 @@ const INTENT_LABEL: Record<string, MsgKey> = {
   task: "isla.thread.intentTask",
   memory: "isla.thread.intentMemory",
 };
+
+const STARTERS: { key: "qa" | "task" | "memory"; labelKey: MsgKey }[] = [
+  { key: "qa", labelKey: "isla.thread.starterQa" },
+  { key: "task", labelKey: "isla.thread.starterTask" },
+  { key: "memory", labelKey: "isla.thread.starterMemory" },
+];
+const STARTER_ICONS = { qa: BookIcon, task: LayersIcon, memory: EditIcon } as const;
+const MESSAGE_ACTION_CLASS =
+  "text-[11px] text-ink-subtle underline-offset-2 transition-ui hover:text-accent-ink hover:underline";
 
 function pairKey(source: IslaSourceRef) {
   return `${source.database_name}/${source.collection_name}`;
@@ -241,51 +263,68 @@ function CitationSection({
   if (!citations.length) return null;
   const cited = citations.filter((item) => item.usage === "cited").length;
   return (
-    <section className="mt-3 rounded-[--radius-lg] border border-line-subtle bg-surface-sunken px-3 py-2.5">
-      <header className="flex items-center gap-2 text-[11px] font-medium text-ink-muted">
+    <section className="mt-3.5 rounded-[--radius-xl] border border-line-subtle bg-surface-sunken/60 px-2.5 py-3">
+      <header className="flex items-center gap-2 px-1.5 text-[11px] text-ink-subtle">
         <QuoteIcon className="h-3.5 w-3.5" />
-        {t("isla.thread.sourceTitle")}
-        <span className="ml-auto text-[10px] font-normal text-ink-subtle tnum">
+        <span className="font-medium text-ink-muted">{t("isla.thread.sourceTitle")}</span>
+        <span className="ml-auto text-[10px] font-normal tnum">
           {citations.length}
           {cited > 0 ? ` · ${t("isla.thread.sourceUsed")} ${cited}` : ""}
         </span>
       </header>
-      <ol className="mt-2 space-y-1.5">
-        {citations.map((citation) => (
-          <li key={`${citation.index}-${citation.document_id || citation.title}`}>
-            <button
-              type="button"
-              onClick={() => onOpen(citation)}
-              disabled={citation.available === false || (!citation.document_id && !citation.snippet)}
-              className="flex w-full items-start gap-2 rounded-[--radius-md] px-1.5 py-1 text-left transition-colors hover:bg-surface disabled:cursor-not-allowed disabled:opacity-70"
-            >
-              <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-[--radius-xs] border border-line bg-surface text-[10px] text-ink-muted tnum">
-                {citation.index}
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[11px] font-medium text-ink">
-                  {citation.title || t("isla.thread.sourceUnavailable")}
+      <ol className="mt-1.5 space-y-0.5">
+        {citations.map((citation) => {
+          const status =
+            citation.usage === "cited"
+              ? t("isla.thread.sourceUsed")
+              : citation.usage === "unavailable" || citation.available === false
+                ? t("isla.thread.sourceUnavailable")
+                : t("isla.thread.sourceRetrieved");
+          const locator = citation.chunk_id != null
+            ? t("isla.thread.sourceChunk", { id: citation.chunk_id })
+            : citation.source_type === "memory"
+              ? t("isla.thread.memoryContextTitle")
+              : t("isla.thread.sourceNoLocator");
+          return (
+            <li key={`${citation.index}-${citation.document_id || citation.title}`}>
+              <button
+                type="button"
+                onClick={() => onOpen(citation)}
+                disabled={citation.available === false || (!citation.document_id && !citation.snippet)}
+                className="group flex w-full items-start gap-2.5 rounded-[--radius-lg] px-1.5 py-1.5 text-left transition-ui hover:bg-surface disabled:cursor-not-allowed disabled:opacity-70 disabled:hover:bg-transparent"
+              >
+                <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-line bg-surface text-[10px] font-medium text-ink-muted tnum transition-ui group-hover:border-accent-border group-hover:text-accent-ink">
+                  {citation.index}
                 </span>
-                <span className="mt-0.5 block truncate text-[10px] text-ink-subtle">
-                  {citation.usage === "cited"
-                    ? t("isla.thread.sourceUsed")
-                    : citation.usage === "unavailable" || citation.available === false
-                      ? t("isla.thread.sourceUnavailable")
-                      : t("isla.thread.sourceRetrieved")}
-                  {citation.database_name ? ` · ${citation.database_name}` : ""}
-                  {citation.chunk_id != null
-                    ? ` · ${t("isla.thread.sourceChunk", { id: citation.chunk_id })}`
-                    : citation.source_type === "memory"
-                      ? ` · ${t("isla.thread.memoryContextTitle")}`
-                      : ` · ${t("isla.thread.sourceNoLocator")}`}
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[12px] font-medium text-ink">
+                    {citation.title || t("isla.thread.sourceUnavailable")}
+                  </span>
+                  {citation.snippet && (
+                    <span className="mt-0.5 line-clamp-2 block text-[11px] leading-relaxed text-ink-muted">
+                      {citation.snippet}
+                    </span>
+                  )}
+                  <span className="mt-1 block truncate text-[10px] text-ink-subtle">
+                    {[
+                      status,
+                      citation.database_name,
+                      locator,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
                 </span>
-              </span>
-            </button>
-          </li>
-        ))}
+                <ChevronRightIcon className="mt-1 h-3.5 w-3.5 shrink-0 text-ink-subtle opacity-0 transition-ui group-hover:opacity-100" />
+              </button>
+            </li>
+          );
+        })}
       </ol>
       {cited === 0 && citations.some((item) => item.available !== false) && (
-        <p className="mt-1.5 text-[10px] text-ink-subtle">{t("isla.thread.noCitationDetected")}</p>
+        <p className="mt-1.5 px-1.5 text-[10px] text-ink-subtle">
+          {t("isla.thread.noCitationDetected")}
+        </p>
       )}
     </section>
   );
@@ -334,35 +373,37 @@ function MemoryProposalCard({
     }
   };
   return (
-    <section className="mt-2 rounded-[--radius-lg] border border-accent/40 bg-surface px-3.5 py-3">
-      <div className="flex items-center gap-2">
+    <section className="mt-3 overflow-hidden rounded-[--radius-xl] border border-accent-border/70 bg-surface shadow-card">
+      <header className="flex items-center gap-2 border-b border-line-subtle bg-accent-soft/35 px-4 py-3">
         <EditIcon className="h-4 w-4 text-accent" />
-        <h3 className="text-[--text-sm] font-semibold text-ink">
+        <h3 className="text-[13px] font-semibold text-ink">
           {t("isla.thread.memoryProposalTitle")}
         </h3>
-      </div>
-      <p className="mt-1 text-[11px] text-ink-subtle">{t("isla.memoryConfirmDesc")}</p>
-      <blockquote className="mt-2 whitespace-pre-wrap rounded-[--radius-md] border-l-2 border-accent bg-surface-sunken px-3 py-2 text-[--text-sm] text-ink">
-        {proposal.text}
-      </blockquote>
-      {error && <p className="mt-2 text-[11px] text-danger">{error}</p>}
-      <div className="mt-3 flex items-center justify-end gap-2">
-        <button
-          type="button"
-          className="a-btn a-btn-outline !py-1 text-[11px]"
-          disabled={busy}
-          onClick={() => setState("cancelled")}
-        >
-          {t("isla.cancel")}
-        </button>
-        <button
-          type="button"
-          className="a-btn a-btn-primary !py-1 text-[11px]"
-          disabled={busy}
-          onClick={() => void confirm()}
-        >
-          {busy ? t("isla.memorySaving") : t("isla.memoryConfirm")}
-        </button>
+      </header>
+      <div className="px-4 py-3.5">
+        <p className="text-[11px] leading-relaxed text-ink-subtle">{t("isla.memoryConfirmDesc")}</p>
+        <blockquote className="mt-2.5 whitespace-pre-wrap rounded-[--radius-lg] border-l-2 border-accent bg-surface-sunken px-3 py-2 text-[12px] leading-relaxed text-ink">
+          {proposal.text}
+        </blockquote>
+        {error && <p className="mt-2 text-[11px] text-danger">{error}</p>}
+        <div className="mt-3.5 flex items-center justify-end gap-2 border-t border-line-subtle pt-3">
+          <button
+            type="button"
+            className="a-btn a-btn-ghost !px-3 !py-1.5 text-[12px]"
+            disabled={busy}
+            onClick={() => setState("cancelled")}
+          >
+            {t("isla.cancel")}
+          </button>
+          <button
+            type="button"
+            className="a-btn a-btn-primary !px-3.5 !py-1.5 text-[12px]"
+            disabled={busy}
+            onClick={() => void confirm()}
+          >
+            {busy ? t("isla.memorySaving") : t("isla.memoryConfirm")}
+          </button>
+        </div>
       </div>
     </section>
   );
@@ -451,8 +492,7 @@ function TaskProposalCard({
     }
   };
   return (
-    <section className="mt-2 space-y-2">
-      <p className="text-[11px] text-ink-subtle">{t("isla.thread.taskProposalHint")}</p>
+    <div className="mt-3">
       <TaskSpecCard
         spec={proposal.spec as unknown as PaTaskSpec}
         projects={mergedProjects}
@@ -464,7 +504,7 @@ function TaskProposalCard({
         onConfirm={(spec) => void confirm(spec)}
       />
       {error && <ErrorNotice message={error} />}
-    </section>
+    </div>
   );
 }
 
@@ -505,72 +545,102 @@ function ScopePanel({
       : [...draft.sources, source];
     setDraft({ mode: "explicit", sources: nextSources });
   };
+  const choiceClass = (active: boolean) =>
+    `inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-[11px] transition-ui ${
+      active
+        ? "border-accent-border bg-accent-soft text-accent-ink"
+        : "border-line-subtle bg-surface text-ink-muted hover:border-line-strong hover:text-ink"
+    }`;
+  const emptyExplicit = draft.mode === "explicit" && draft.sources.length === 0;
   return (
-    <section className="mb-2 rounded-[--radius-lg] border border-line bg-surface px-3.5 py-3 text-[11px] shadow-card">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="font-semibold text-ink">{t("isla.thread.scopePanelTitle")}</h3>
-        <button type="button" onClick={onClose} className="a-btn a-btn-ghost !px-2 !py-0.5 text-[10px]">
-          {t("isla.thread.scopeCancel")}
+    <section className="mb-2 rounded-[--radius-xl] border border-line bg-surface p-4 text-[11px] shadow-pop">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="text-[13px] font-semibold text-ink">{t("isla.thread.scopePanelTitle")}</h3>
+          <p className="mt-0.5 leading-relaxed text-ink-subtle">{t("isla.thread.scopeAutoHint")}</p>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={t("isla.thread.scopeCancel")}
+          title={t("isla.thread.scopeCancel")}
+          className="rounded-[--radius-sm] p-1 text-ink-subtle transition-ui hover:bg-surface-hover hover:text-ink"
+        >
+          <CloseIcon className="h-3.5 w-3.5" />
         </button>
       </div>
-      <p className="mt-1 text-ink-subtle">{t("isla.thread.scopeAutoHint")}</p>
-      {available.length === 0 && <p className="mt-2 text-ink-subtle">{t("isla.thread.scopeNoKb")}</p>}
-      <div className="mt-2 space-y-2">
-        <label className="flex items-center gap-2 text-ink">
-          <input
-            type="radio"
-            name="isla-scope"
-            checked={draft.mode === "auto"}
-            onChange={() => setDraft({ mode: "auto", sources: [] })}
-          />
+      {available.length === 0 && (
+        <p className="mt-2 text-ink-subtle">{t("isla.thread.scopeNoKb")}</p>
+      )}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          aria-pressed={draft.mode === "auto"}
+          className={choiceClass(draft.mode === "auto")}
+          onClick={() => setDraft({ mode: "auto", sources: [] })}
+        >
+          {draft.mode === "auto" && <CheckIcon className="h-3 w-3" />}
           {t("isla.thread.scopeAuto", { n: available.length })}
-        </label>
-        <label className="flex items-center gap-2 text-ink">
-          <input
-            type="radio"
-            name="isla-scope"
-            checked={draft.mode === "off"}
-            onChange={() => setDraft({ mode: "off", sources: [] })}
-          />
+        </button>
+        <button
+          type="button"
+          aria-pressed={draft.mode === "off"}
+          className={choiceClass(draft.mode === "off")}
+          onClick={() => setDraft({ mode: "off", sources: [] })}
+        >
+          {draft.mode === "off" && <CheckIcon className="h-3 w-3" />}
           {t("isla.thread.scopeOff")}
-        </label>
-        {available.length > 0 && (
-          <div className="rounded-[--radius-md] border border-line-subtle bg-surface-sunken p-2">
-            <p className="mb-1 text-[10px] text-ink-subtle">{t("isla.thread.scopeSourcesLabel")}</p>
-            <div className="max-h-40 space-y-1 overflow-y-auto">
-              {grouped.map(([db, collections]) => (
-                <div key={db}>
-                  <p className="text-[10px] font-medium text-ink-muted">{db}</p>
+        </button>
+      </div>
+      {available.length > 0 && (
+        <div className="mt-3 rounded-[--radius-lg] border border-line-subtle bg-surface-sunken/70 px-3 py-2.5">
+          <p className="text-[10px] font-medium tracking-wide text-ink-subtle">
+            {draft.mode === "explicit" && draft.sources.length > 0
+              ? t("isla.thread.scopeExplicit", { n: draft.sources.length })
+              : t("isla.thread.scopeSourcesLabel")}
+          </p>
+          <div className="mt-2 max-h-44 space-y-2 overflow-y-auto overscroll-contain pr-1">
+            {grouped.map(([db, collections]) => (
+              <div key={db}>
+                <p className="text-[10px] text-ink-subtle">{db}</p>
+                <div className="mt-1 flex flex-wrap gap-1.5">
                   {collections.map((source) => {
                     const key = pairKey(source);
+                    const selected = selectedKeys.has(key);
                     return (
-                      <label key={key} className="ml-2 flex items-center gap-2 py-0.5 text-ink-muted">
-                        <input
-                          type="checkbox"
-                          checked={selectedKeys.has(key)}
-                          onChange={() => toggle(source)}
-                        />
+                      <button
+                        key={key}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => toggle(source)}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] transition-ui ${
+                          selected
+                            ? "border-accent-border bg-accent-soft text-accent-ink"
+                            : "border-line bg-surface text-ink-muted hover:border-line-strong hover:text-ink"
+                        }`}
+                      >
+                        {selected && <CheckIcon className="h-3 w-3" />}
                         {source.collection_name}
-                      </label>
+                      </button>
                     );
                   })}
                 </div>
-              ))}
-            </div>
+              </div>
+            ))}
           </div>
-        )}
-        {excluded.length > 0 && (
-          <p className="text-warning">
-            {t("isla.thread.scopeExcluded", { n: excluded.length })}:{" "}
-            {excluded.map((item) => `${item.database_name}/${item.collection_name}`).join("、")}
-          </p>
-        )}
-      </div>
+        </div>
+      )}
+      {excluded.length > 0 && (
+        <p className="mt-2.5 leading-relaxed text-warning">
+          {t("isla.thread.scopeExcluded", { n: excluded.length })}:{" "}
+          {excluded.map((item) => `${item.database_name}/${item.collection_name}`).join("、")}
+        </p>
+      )}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
         <button
           type="button"
-          className="a-btn a-btn-outline !py-1 text-[10px]"
-          disabled={draft.mode === "explicit" && draft.sources.length === 0}
+          className="a-btn a-btn-outline !py-1 text-[11px]"
+          disabled={emptyExplicit}
           onClick={onApply}
         >
           {t("isla.thread.scopeApply")}
@@ -578,8 +648,8 @@ function ScopePanel({
         {canRetry && (
           <button
             type="button"
-            className="a-btn a-btn-primary !py-1 text-[10px]"
-            disabled={draft.mode === "explicit" && draft.sources.length === 0}
+            className="a-btn a-btn-primary !py-1 text-[11px]"
+            disabled={emptyExplicit}
             onClick={onApplyRetry}
           >
             {t("isla.thread.scopeRetry")}
@@ -597,8 +667,12 @@ export function IslaThread() {
   const threadParam = searchParams.get("thread");
   const threadsQuery = useQuery({
     queryKey: ["isla", "threads"],
-    queryFn: () => conversationAPI.list("isla"),
+    queryFn: () => conversationAPI.list(),
   });
+  const islaThreads = useMemo(
+    () => (threadsQuery.data ?? []).filter((item) => item.mode === "isla"),
+    [threadsQuery.data],
+  );
   const scopeQuery = useQuery({
     queryKey: ["isla", "scope"],
     queryFn: getIslaScope,
@@ -612,8 +686,8 @@ export function IslaThread() {
   const activeThreadId = useMemo(() => {
     if (threadParam === "new") return null;
     if (threadParam) return threadParam;
-    return threadsQuery.data?.[0]?.id ?? null;
-  }, [threadParam, threadsQuery.data]);
+    return islaThreads[0]?.id ?? null;
+  }, [threadParam, islaThreads]);
 
   const messagesQuery = useQuery({
     queryKey: ["isla", "messages", activeThreadId],
@@ -645,11 +719,13 @@ export function IslaThread() {
   const [executionTaskId, setExecutionTaskId] = useState<string | null>(null);
   const [lastScope, setLastScope] = useState<IslaScope | null>(null);
   const abortRef = useRef<AbortController | null>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [messages.length, sending]);
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [messages.length, sending, scopeOpen]);
 
   const mutateMessages = useCallback(
     (updater: (prev: ThreadMessage[]) => ThreadMessage[]) => {
@@ -931,210 +1007,258 @@ export function IslaThread() {
   };
 
   const activeTitle =
-    threadsQuery.data?.find((item) => item.id === activeThreadId)?.title?.trim() ||
+    islaThreads.find((item) => item.id === activeThreadId)?.title?.trim() ||
     t("isla.thread.title");
 
   return (
     <section
-      className="flex h-[calc(100dvh-9rem)] min-h-[26rem] shrink-0 flex-col overflow-hidden rounded-[--radius-xl] border border-line bg-surface shadow-card lg:h-auto lg:min-h-0 lg:flex-1 lg:shrink"
+      className="flex h-[calc(100dvh-9rem)] min-h-[26rem] shrink-0 flex-col overflow-hidden rounded-[18px] border border-line-subtle bg-surface shadow-card lg:h-auto lg:min-h-0 lg:flex-1 lg:shrink"
       aria-label={t("isla.thread.title")}
     >
-      <header className="shrink-0 border-b border-line-subtle px-4 py-2.5 md:px-6">
-        <div className="mx-auto flex w-full max-w-3xl items-center gap-2">
-          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden />
-          <h2 className="min-w-0 flex-1 truncate text-[--text-sm] font-semibold text-ink">
+      <header className="shrink-0 border-b border-line-subtle/80 px-4 py-3 md:px-6">
+        <div className="mx-auto flex w-full max-w-3xl items-center gap-2.5">
+          <span
+            aria-hidden
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent-ink"
+          >
+            <SparkIcon className="h-3 w-3" />
+          </span>
+          <h2 className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink">
             {activeTitle}
           </h2>
           <button
             type="button"
             onClick={startNewThread}
-            className="a-btn a-btn-ghost shrink-0 !px-2 !py-1 text-[11px]"
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] text-ink-muted transition-ui hover:border-line-strong hover:bg-surface-hover hover:text-ink"
           >
-            + {t("isla.thread.new")}
+            <PlusIcon className="h-3 w-3" />
+            {t("isla.thread.new")}
           </button>
         </div>
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 py-5 md:px-6">
-        {messagesQuery.isLoading && messages.length === 0 ? (
-          <p className="text-[11px] text-ink-subtle">{t("common.loading")}</p>
-        ) : messagesQuery.isError && messages.length === 0 ? (
-          <ErrorNotice
-            message={t("isla.thread.loadFailed", { msg: (messagesQuery.error as Error).message })}
-            onRetry={() => void messagesQuery.refetch()}
-          />
-        ) : messages.length === 0 ? (
-          <div className="flex flex-1 flex-col items-center justify-center py-10 text-center">
-            <span className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-accent-soft text-accent-ink">
-              <SparkIcon className="h-4 w-4" />
-            </span>
-            <h3 className="mt-3 text-[--text-sm] font-semibold text-ink">{t("isla.thread.emptyTitle")}</h3>
-            <p className="mx-auto mt-1 max-w-md text-[11px] leading-relaxed text-ink-subtle">
-              {t("isla.thread.emptyDesc")}
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-5">
-            {messages.map((message, index) => {
-              if (message.role === "user") {
+
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 py-6 md:px-6">
+          {messagesQuery.isLoading && messages.length === 0 ? (
+            <p className="text-[11px] text-ink-subtle">{t("common.loading")}</p>
+          ) : messagesQuery.isError && messages.length === 0 ? (
+            <ErrorNotice
+              message={t("isla.thread.loadFailed", { msg: (messagesQuery.error as Error).message })}
+              onRetry={() => void messagesQuery.refetch()}
+            />
+          ) : messages.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center px-2 py-10 text-center">
+              <span className="flex h-14 w-14 items-center justify-center rounded-full bg-accent-soft text-accent-ink ring-1 ring-accent-border/60">
+                <SparkIcon className="h-5 w-5" />
+              </span>
+              <h3 className="mt-4 text-[16px] font-semibold tracking-tight text-ink">
+                {t("isla.thread.emptyTitle")}
+              </h3>
+              <p className="mx-auto mt-1.5 max-w-sm text-[12px] leading-relaxed text-ink-subtle">
+                {t("isla.thread.emptyDesc")}
+              </p>
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+                {STARTERS.map((starter) => {
+                  const Icon = STARTER_ICONS[starter.key];
+                  return (
+                    <button
+                      key={starter.key}
+                      type="button"
+                      onClick={() => {
+                        setInput(t(starter.labelKey));
+                        window.requestAnimationFrame(() =>
+                          document.getElementById("chat-composer")?.focus(),
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-3 py-1.5 text-[11px] text-ink-muted transition-ui hover:border-accent-border hover:bg-accent-soft/50 hover:text-accent-ink"
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      {t(starter.labelKey)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-7">
+              {messages.map((message, index) => {
+                if (message.role === "user") {
+                  return (
+                    <article key={message.key} aria-label={t("common.you")} className="flex justify-end">
+                      <p className="max-w-[85%] whitespace-pre-wrap rounded-[18px] rounded-br-[6px] border border-line-subtle bg-surface-sunken px-4 py-2.5 text-[--text-base] leading-[1.65] text-ink">
+                        {message.content}
+                      </p>
+                    </article>
+                  );
+                }
+                const turn = message.turn || {};
+                const priorPrompt = messages
+                  .slice(0, index)
+                  .reverse()
+                  .find((item) => item.role === "user")?.content;
+                const noticeKey = evidenceNoticeKey(turn);
+                const citations = turn.citations || [];
+                const kind = turn.kind || "";
+                const intentKey = turn.intent ? INTENT_LABEL[turn.intent] : undefined;
+                const intentLabel = intentKey ? t(intentKey) : null;
+                const errorFromTurn = turn.error?.message;
                 return (
-                  <article key={message.key} className="flex flex-col items-end">
-                    <span className="sr-only">{t("common.you")}</span>
-                    <p className="max-w-[88%] whitespace-pre-wrap rounded-[--radius-xl] rounded-br-md border border-accent-border/40 bg-accent-soft px-3.5 py-2.5 text-[--text-sm] leading-relaxed text-ink">
-                      {message.content}
-                    </p>
+                  <article key={message.key} className="flex items-start gap-3">
+                    <span
+                      aria-hidden
+                      className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-accent-border/60 bg-accent-soft text-accent-ink"
+                    >
+                      <SparkIcon className="h-3.5 w-3.5" />
+                    </span>
+                    <div className="min-w-0 flex-1 pt-0.5">
+                      <header className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="text-[12px] font-semibold text-ink">Isla</span>
+                        {intentLabel && (
+                          <span className="inline-flex items-center gap-1 text-[10px] text-ink-subtle">
+                            <span aria-hidden>·</span>
+                            {t("isla.thread.intentLabel")} {intentLabel}
+                            {turn.intent_source === "override"
+                              ? ` · ${t("isla.thread.intentOverride")}`
+                              : ""}
+                          </span>
+                        )}
+                      </header>
+
+                      {message.content ? (
+                        <div className="a-prose prose prose-sm max-w-none !text-[--text-base] !leading-[1.75] dark:prose-invert prose-headings:mt-4 prose-headings:mb-2 prose-p:my-2 prose-ul:my-2 prose-ol:my-2 prose-li:my-1">
+                          <Markdown content={message.content} />
+                          {message.streaming && (
+                            <span className="ml-0.5 inline-block h-[1.05em] w-[3px] translate-y-[2px] animate-pulse bg-accent align-middle" />
+                          )}
+                        </div>
+                      ) : kind !== "task_proposal" && kind !== "memory_proposal" && !errorFromTurn && (
+                        <p className="flex items-center gap-2 text-[11px] text-ink-subtle">
+                          {message.streaming
+                            ? t("isla.thread.working")
+                            : t("isla.thread.noCitationDetected")}
+                        </p>
+                      )}
+
+                      {turn.memory_context && turn.memory_context.length > 0 && (
+                        <MemoryContextBlock items={turn.memory_context} />
+                      )}
+
+                      {kind === "memory_proposal" && turn.memory_proposal && (
+                        <MemoryProposalCard
+                          proposal={turn.memory_proposal}
+                          conversationId={conversationId ?? undefined}
+                          turnId={turn.turn_id}
+                          onConfirmed={() => undefined}
+                        />
+                      )}
+                      {kind === "task_proposal" && turn.task_proposal && (
+                        <TaskProposalCard
+                          proposal={turn.task_proposal}
+                          projects={workspacesQuery.data ?? []}
+                          linkedTaskId={turn.task_id}
+                          conversationId={conversationId ?? undefined}
+                          turnId={turn.turn_id}
+                          onDispatched={() => {
+                            queryClient.invalidateQueries({ queryKey: ["pa", "tasks"] });
+                          }}
+                          onOpenExecution={setExecutionTaskId}
+                        />
+                      )}
+
+                      {kind !== "memory_proposal" && kind !== "task_proposal" && citations.length > 0 && (
+                        <CitationSection citations={citations} onOpen={setActiveCitation} />
+                      )}
+                      {noticeKey && (
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-[--radius-lg] bg-surface-sunken/80 px-3 py-2 text-[11px] text-ink-muted">
+                          <WarningIcon className="h-3.5 w-3.5 shrink-0 text-warning" />
+                          <span className="min-w-0 flex-1">
+                            {noticeKey === "isla.thread.evidenceDegraded"
+                              ? t(noticeKey, { reason: turn.evidence_reason || "unavailable" })
+                              : t(noticeKey)}
+                          </span>
+                          {priorPrompt && (
+                            <>
+                              <button
+                                type="button"
+                                className="a-btn a-btn-outline !px-2.5 !py-1 text-[11px]"
+                                onClick={() => {
+                                  openScope();
+                                }}
+                              >
+                                {t("isla.thread.scopeApply")}
+                              </button>
+                              <button
+                                type="button"
+                                className="a-btn a-btn-outline !px-2.5 !py-1 text-[11px]"
+                                onClick={() =>
+                                  void send(priorPrompt, "answer", { mode: "off", sources: [] })
+                                }
+                              >
+                                {t("isla.thread.evidenceDirect")}
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
+                      {(turn.scope || (!sending && priorPrompt)) && (
+                        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-ink-subtle">
+                          {turn.scope && (
+                            <button
+                              type="button"
+                              onClick={openScope}
+                              className="inline-flex items-center gap-1 text-[11px] text-ink-subtle transition-ui hover:text-ink"
+                            >
+                              <BookIcon className="h-3.5 w-3.5" />
+                              {turn.scope.has_kb
+                                ? t("isla.thread.scopeExplicit", { n: turn.scope.sources.length })
+                                : t("isla.thread.scopeOff")}
+                            </button>
+                          )}
+                          {!sending && priorPrompt && (
+                            <>
+                              {turn.intent !== "answer" && (
+                                <button
+                                  type="button"
+                                  onClick={() => void send(priorPrompt, "answer")}
+                                  className={MESSAGE_ACTION_CLASS}
+                                >
+                                  {t("isla.thread.overrideAnswer")}
+                                </button>
+                              )}
+                              {turn.intent !== "task" && (
+                                <button
+                                  type="button"
+                                  onClick={() => void send(priorPrompt, "task")}
+                                  className={MESSAGE_ACTION_CLASS}
+                                >
+                                  {t("isla.thread.overrideTask")}
+                                </button>
+                              )}
+                              {turn.intent !== "memory" && (
+                                <button
+                                  type="button"
+                                  onClick={() => void send(priorPrompt, "memory")}
+                                  className={MESSAGE_ACTION_CLASS}
+                                >
+                                  {t("isla.thread.overrideMemory")}
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      )}
+                      <TraceDetails trace={turn.retrieval_trace_summary} />
+                      {errorFromTurn && (
+                        <p className="mt-2.5 rounded-[--radius-md] bg-danger-soft px-3 py-2 text-[11px] text-danger">
+                          {errorFromTurn}
+                        </p>
+                      )}
+                    </div>
                   </article>
                 );
-              }
-              const turn = message.turn || {};
-              const priorPrompt = messages
-                .slice(0, index)
-                .reverse()
-                .find((item) => item.role === "user")?.content;
-              const noticeKey = evidenceNoticeKey(turn);
-              const citations = turn.citations || [];
-              const kind = turn.kind || "";
-              const intentKey = turn.intent ? INTENT_LABEL[turn.intent] : undefined;
-              const intentLabel = intentKey ? t(intentKey) : null;
-              const errorFromTurn = turn.error?.message;
-              return (
-                <article key={message.key}>
-                  <header className="mb-1.5 flex flex-wrap items-center gap-2">
-                    <span className="text-[11px] font-medium text-ink-muted">Isla</span>
-                    {intentLabel && (
-                      <span className="rounded-full bg-surface-sunken px-1.5 py-0.5 text-[10px] text-ink-subtle">
-                        {t("isla.thread.intentLabel")}: {intentLabel}
-                        {turn.intent_source === "override" ? " · override" : ""}
-                      </span>
-                    )}
-                  </header>
-
-                  {message.content ? (
-                    <div className="a-prose prose prose-sm max-w-none dark:prose-invert prose-headings:mt-4 prose-headings:mb-2 prose-p:my-2 prose-ul:my-2 prose-ol:my-2 prose-li:my-1">
-                      <Markdown content={message.content} />
-                      {message.streaming && (
-                        <span className="ml-0.5 inline-block h-[1.05em] w-[3px] translate-y-[2px] animate-pulse bg-accent align-middle" />
-                      )}
-                    </div>
-                  ) : kind !== "task_proposal" && kind !== "memory_proposal" && !errorFromTurn && (
-                    <p className="flex items-center gap-2 text-[11px] text-ink-subtle">
-                      {message.streaming ? t("isla.thread.working") : t("isla.thread.noCitationDetected")}
-                    </p>
-                  )}
-
-                  {turn.memory_context && turn.memory_context.length > 0 && (
-                    <MemoryContextBlock items={turn.memory_context} />
-                  )}
-
-                  {kind === "memory_proposal" && turn.memory_proposal && (
-                    <MemoryProposalCard
-                      proposal={turn.memory_proposal}
-                      conversationId={conversationId ?? undefined}
-                      turnId={turn.turn_id}
-                      onConfirmed={() => undefined}
-                    />
-                  )}
-                  {kind === "task_proposal" && turn.task_proposal && (
-                    <TaskProposalCard
-                      proposal={turn.task_proposal}
-                      projects={workspacesQuery.data ?? []}
-                      linkedTaskId={turn.task_id}
-                      conversationId={conversationId ?? undefined}
-                      turnId={turn.turn_id}
-                      onDispatched={() => {
-                        queryClient.invalidateQueries({ queryKey: ["pa", "tasks"] });
-                      }}
-                      onOpenExecution={setExecutionTaskId}
-                    />
-                  )}
-
-                  {kind !== "memory_proposal" && kind !== "task_proposal" && citations.length > 0 && (
-                    <CitationSection citations={citations} onOpen={setActiveCitation} />
-                  )}
-                  {noticeKey && (
-                    <div className="mt-2 flex flex-wrap items-center gap-2 rounded-[--radius-lg] border border-line-subtle bg-surface-sunken px-3 py-2 text-[11px] text-ink-muted">
-                      <WarningIcon className="h-3.5 w-3.5 shrink-0 text-warning" />
-                      <span className="min-w-0 flex-1">
-                        {noticeKey === "isla.thread.evidenceDegraded"
-                          ? t(noticeKey, { reason: turn.evidence_reason || "unavailable" })
-                          : t(noticeKey)}
-                      </span>
-                      {priorPrompt && (
-                        <>
-                          <button
-                            type="button"
-                            className="a-btn a-btn-outline !px-2 !py-0.5 text-[10px]"
-                            onClick={() => {
-                              openScope();
-                            }}
-                          >
-                            {t("isla.thread.scopeApply")}
-                          </button>
-                          <button
-                            type="button"
-                            className="a-btn a-btn-outline !px-2 !py-0.5 text-[10px]"
-                            onClick={() => void send(priorPrompt, "answer", { mode: "off", sources: [] })}
-                          >
-                            {t("isla.thread.evidenceDirect")}
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  )}
-                  {(turn.scope || (!sending && priorPrompt)) && (
-                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[10px] text-ink-subtle">
-                      {turn.scope && (
-                        <button
-                          type="button"
-                          onClick={openScope}
-                          className="rounded-full border border-line-subtle px-2 py-0.5 hover:border-line-strong hover:text-ink"
-                        >
-                          {turn.scope.has_kb
-                            ? t("isla.thread.scopeExplicit", { n: turn.scope.sources.length })
-                            : t("isla.thread.scopeOff")}
-                        </button>
-                      )}
-                      {!sending && priorPrompt && (
-                        <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                          {turn.intent !== "answer" && (
-                            <button
-                              type="button"
-                              onClick={() => void send(priorPrompt, "answer")}
-                              className="hover:text-accent-ink hover:underline"
-                            >
-                              {t("isla.thread.overrideAnswer")}
-                            </button>
-                          )}
-                          {turn.intent !== "task" && (
-                            <button
-                              type="button"
-                              onClick={() => void send(priorPrompt, "task")}
-                              className="hover:text-accent-ink hover:underline"
-                            >
-                              {t("isla.thread.overrideTask")}
-                            </button>
-                          )}
-                          {turn.intent !== "memory" && (
-                            <button
-                              type="button"
-                              onClick={() => void send(priorPrompt, "memory")}
-                              className="hover:text-accent-ink hover:underline"
-                            >
-                              {t("isla.thread.overrideMemory")}
-                            </button>
-                          )}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  <TraceDetails trace={turn.retrieval_trace_summary} />
-                  {errorFromTurn && <p className="mt-2 text-[11px] text-danger">{errorFromTurn}</p>}
-                </article>
-              );
-            })}
-            <div ref={bottomRef} />
-          </div>
-        )}
+              })}
+            </div>
+          )}
         </div>
       </div>
 
@@ -1146,25 +1270,31 @@ export function IslaThread() {
         )}
         {scopeOpen && (
           <div className="mx-auto w-full max-w-[60rem] px-4 pt-3 md:px-6">
-          <ScopePanel
-            available={available}
-            draft={scopeDraft}
-            setDraft={setScopeDraft}
-            excluded={excluded}
-            canRetry={!!lastUserMessage}
-            onClose={() => setScopeOpen(false)}
-            onApply={() => {
-              setScopeChoice(scopeDraft);
-              setScopeOpen(false);
-              recordIslaMetric("scope_changed", { conversation_id: conversationId ?? undefined, detail: scopeDraft.mode });
-            }}
-            onApplyRetry={() => {
-              setScopeChoice(scopeDraft);
-              setScopeOpen(false);
-              recordIslaMetric("scope_changed", { conversation_id: conversationId ?? undefined, detail: scopeDraft.mode });
-              if (lastUserMessage) void send(lastUserMessage, undefined, scopeDraft);
-            }}
-          />
+            <ScopePanel
+              available={available}
+              draft={scopeDraft}
+              setDraft={setScopeDraft}
+              excluded={excluded}
+              canRetry={!!lastUserMessage}
+              onClose={() => setScopeOpen(false)}
+              onApply={() => {
+                setScopeChoice(scopeDraft);
+                setScopeOpen(false);
+                recordIslaMetric("scope_changed", {
+                  conversation_id: conversationId ?? undefined,
+                  detail: scopeDraft.mode,
+                });
+              }}
+              onApplyRetry={() => {
+                setScopeChoice(scopeDraft);
+                setScopeOpen(false);
+                recordIslaMetric("scope_changed", {
+                  conversation_id: conversationId ?? undefined,
+                  detail: scopeDraft.mode,
+                });
+                if (lastUserMessage) void send(lastUserMessage, undefined, scopeDraft);
+              }}
+            />
           </div>
         )}
         <Composer
@@ -1182,17 +1312,19 @@ export function IslaThread() {
               <button
                 type="button"
                 onClick={openScope}
-                className="rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-[10px] text-ink-muted hover:border-line-strong hover:text-ink"
+                className="inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] text-ink-muted transition-ui hover:border-line-strong hover:bg-surface-hover hover:text-ink"
               >
+                <BookIcon className="h-3.5 w-3.5" />
                 {scopeLabel}
               </button>
-              <label className="flex items-center gap-1 text-[10px] text-ink-subtle">
-                {t("isla.thread.intentLabel")}
+              <label className="relative inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] text-ink-muted transition-ui hover:border-line-strong">
+                <SparkIcon className="h-3.5 w-3.5" />
+                <span>{t("isla.thread.intentLabel")}</span>
                 <select
                   aria-label={t("isla.thread.intentLabel")}
                   value={intentChoice}
                   onChange={(event) => setIntentChoice(event.target.value as "auto" | IslaIntent)}
-                  className="rounded-[--radius-sm] border border-line-subtle bg-surface px-1.5 py-0.5 text-[10px] text-ink-muted"
+                  className="cursor-pointer appearance-none bg-transparent pr-4 text-[11px] font-medium text-ink-muted outline-none"
                 >
                   <option value="auto">{t("isla.thread.intentAuto")}</option>
                   <option value="answer">{t("isla.thread.intentAnswer")}</option>
@@ -1200,9 +1332,11 @@ export function IslaThread() {
                   <option value="task">{t("isla.thread.intentTask")}</option>
                   <option value="memory">{t("isla.thread.intentMemory")}</option>
                 </select>
+                <ChevronDownIcon className="pointer-events-none absolute right-2 h-3 w-3 text-ink-subtle" />
               </label>
               {lastScope?.excluded && lastScope.excluded.length > 0 && (
-                <span className="text-[10px] text-warning">
+                <span className="inline-flex items-center gap-1 text-[11px] text-warning">
+                  <WarningIcon className="h-3.5 w-3.5" />
                   {t("isla.thread.scopeExcluded", { n: lastScope.excluded.length })}
                 </span>
               )}

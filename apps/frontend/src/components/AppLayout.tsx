@@ -826,58 +826,306 @@ function UserMenu({ name, email }: { name: string; email: string }) {
 function IslaSidebarZone({ onNavigate }: { onNavigate?: () => void }) {
   const { t } = useI18n();
   const location = useLocation();
-  const activeThreadId = new URLSearchParams(location.search).get("thread");
-  const threadsQuery = useQuery({
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const confirm = useConfirm();
+  const [query, setQuery] = useState("");
+  const [renamingBuildId, setRenamingBuildId] = useState<string | null>(null);
+  const [legacyOpen, setLegacyOpen] = useState(() => /^\/rag\/[^/]+$/.test(location.pathname));
+
+  const search = new URLSearchParams(location.search);
+  const threadParam = search.get("thread");
+
+  const conversationsQuery = useQuery({
     queryKey: ["isla", "threads"],
-    queryFn: () => conversationAPI.list("isla"),
+    queryFn: () => conversationAPI.list(),
     staleTime: 10_000,
   });
-  const items = threadsQuery.data ?? [];
+  const buildSessions = useQuery({
+    queryKey: ["build", "sessions", { q: "", archived: false, limit: 50 }],
+    queryFn: () => buildAPI.sessions({ limit: 50, archived: false }),
+    staleTime: 10_000,
+    refetchInterval: 10_000,
+  });
+  const createBuild = useMutation({
+    mutationFn: () => buildAPI.createSession("build"),
+    onSuccess: (session) => {
+      queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
+      navigate(`/build/${session.id}`);
+      onNavigate?.();
+    },
+  });
+  const patchBuild = useMutation({
+    mutationFn: ({
+      id,
+      body,
+    }: {
+      id: string;
+      body: { title?: string; pinned?: boolean; archived?: boolean };
+    }) => buildAPI.patchSession(id, body),
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
+      queryClient.invalidateQueries({ queryKey: ["build", "session", variables.id] });
+      if (variables.body.archived === true && location.pathname === `/build/${variables.id}`) {
+        navigate("/build");
+      }
+    },
+  });
+  const deleteBuild = useMutation({
+    mutationFn: (id: string) => buildAPI.deleteSession(id),
+    onSuccess: (_data, id) => {
+      queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
+      if (location.pathname === `/build/${id}`) navigate("/build");
+    },
+  });
+
+  const conversations = useMemo(() => conversationsQuery.data ?? [], [conversationsQuery.data]);
+  const islaThreads = useMemo(
+    () => conversations.filter((item) => item.mode === "isla"),
+    [conversations],
+  );
+  const needle = query.trim().toLowerCase();
+  const filteredConversations = useMemo(
+    () =>
+      conversations.filter(
+        (item) =>
+          !needle ||
+          (item.title || "").toLowerCase().includes(needle) ||
+          (item.last_message || "").toLowerCase().includes(needle),
+      ),
+    [conversations, needle],
+  );
+  const islaConversations = useMemo(
+    () => filteredConversations.filter((item) => item.mode === "isla"),
+    [filteredConversations],
+  );
+  const legacyConversations = useMemo(
+    () => filteredConversations.filter((item) => item.mode !== "isla"),
+    [filteredConversations],
+  );
+  const openConversation = (conv: (typeof conversations)[number]) => {
+    if (conv.mode === "isla") {
+      navigate(`/isla?thread=${encodeURIComponent(conv.id)}`);
+      onNavigate?.();
+      return;
+    }
+    // 旧检索会话还带着 sessionStore 的本地壳：新设备/清缓存后直接打开 /rag/:id
+    // 会被 useSessionMessages 当幽灵 ID 弹回 /rag；先用服务端这条记录补一个空壳，
+    // 页面随后从服务端回灌消息，旧记录在统一入口里仍可只读打开。
+    useSessionStore.setState((state) => {
+      if (state.sessions.some((item) => item.id === conv.id && item.mode === "rag")) {
+        return state;
+      }
+      const sessions = state.sessions.filter((item) => item.id !== conv.id);
+      sessions.push({
+        id: conv.id,
+        title: conv.title || "",
+        mode: "rag",
+        messages: [],
+        createdAt: conv.created_at,
+        updatedAt: conv.updated_at,
+      });
+      return { sessions };
+    });
+    navigate(`/rag/${conv.id}`);
+    onNavigate?.();
+  };
+  const buildItems = useMemo(
+    () =>
+      (buildSessions.data?.items ?? []).filter(
+        (item) =>
+          !needle ||
+          (item.title || "").toLowerCase().includes(needle) ||
+          (item.last_message || "").toLowerCase().includes(needle) ||
+          (item.last_prompt || "").toLowerCase().includes(needle),
+      ),
+    [buildSessions.data, needle],
+  );
+  const activeBuildId = /^\/build\/([^/]+)$/.exec(location.pathname)?.[1] ?? null;
+  const activeRagId = /^\/rag\/([^/]+)$/.exec(location.pathname)?.[1] ?? null;
+  const onIslaFlow = location.pathname === "/isla" && !search.get("tab");
+  const activeIslaThreadId = onIslaFlow
+    ? threadParam === "new"
+      ? null
+      : threadParam ?? islaThreads[0]?.id ?? null
+    : null;
+
   return (
     <section className="flex min-h-0 flex-1 flex-col pt-2">
       <div className="mx-2 border-t border-line-subtle" />
-      <div className="flex items-center gap-1 px-2 py-2">
-        <h2 className="min-w-0 flex-1 truncate text-[11px] font-medium text-ink-muted">
+      <div className="flex items-center gap-1 px-2 pb-1.5 pt-2">
+        <h2 className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-ink-subtle">
           {t("isla.thread.title")}
         </h2>
-        <NavLink
-          to="/isla?thread=new"
-          onClick={onNavigate}
+        <button
+          type="button"
+          onClick={() => {
+            navigate("/isla?thread=new");
+            onNavigate?.();
+          }}
           className="a-btn a-btn-ghost !px-1.5 !py-1"
           aria-label={t("isla.thread.new")}
           title={t("isla.thread.new")}
         >
           <PlusIcon className="h-3.5 w-3.5" />
-        </NavLink>
+        </button>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        {threadsQuery.isLoading && items.length === 0 ? (
-          <p className="px-2 text-[11px] text-ink-subtle">{t("common.loading")}</p>
-        ) : items.length === 0 ? (
+      <div className="px-2 pb-2">
+        <div className="relative">
+          <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-subtle" />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t("nav.searchSessions")}
+            aria-label={t("nav.searchSessions")}
+            className="a-input !py-1 pl-8 text-[11px]"
+          />
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2">
+        {conversationsQuery.isLoading && conversations.length === 0 ? (
+          <p className="px-2 py-1 text-[11px] text-ink-subtle">{t("common.loading")}</p>
+        ) : filteredConversations.length === 0 ? (
           <p className="rounded-[--radius-md] border border-line-subtle bg-surface-sunken/50 px-2.5 py-2 text-[11px] text-ink-subtle">
-            {t("isla.thread.emptyTitle")}
+            {query ? t("nav.noMatch") : t("isla.thread.emptyTitle")}
           </p>
         ) : (
-          <ul className="space-y-0.5">
-            {items.map((thread) => {
-              const active = activeThreadId === thread.id;
-              return (
-                <li key={thread.id}>
-                  <NavLink
-                    to={`/isla?thread=${encodeURIComponent(thread.id)}`}
-                    onClick={onNavigate}
-                    className={`block truncate rounded-[--radius-md] px-2 py-1.5 text-[11px] transition-ui ${
-                      active
-                        ? "bg-accent-soft font-medium text-accent-ink"
-                        : "text-ink-muted hover:bg-surface-hover hover:text-ink"
-                    }`}
-                    title={thread.title || t("isla.thread.new")}
-                  >
-                    {thread.title || t("isla.thread.new")}
-                  </NavLink>
-                </li>
-              );
-            })}
+          <>
+            {islaConversations.length === 0 ? (
+              <p className="px-2 py-1 text-[11px] text-ink-subtle">{t("isla.thread.emptyTitle")}</p>
+            ) : (
+              <ul className="space-y-0.5">
+                {islaConversations.map((conv) => {
+                  const active = activeIslaThreadId === conv.id;
+                  return (
+                    <li key={conv.id}>
+                      <button
+                        type="button"
+                        onClick={() => openConversation(conv)}
+                        title={conv.title || t("isla.thread.title")}
+                        className={`flex w-full items-center gap-2 rounded-[--radius-md] px-2 py-1.5 text-left text-[12px] transition-ui ${
+                          active
+                            ? "bg-accent-soft font-medium text-accent-ink"
+                            : "text-ink-muted hover:bg-surface-hover hover:text-ink"
+                        }`}
+                      >
+                        <span
+                          aria-hidden
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            active ? "bg-accent" : "bg-ink-subtle/40"
+                          }`}
+                        />
+                        <span className="min-w-0 flex-1 truncate">
+                          {conv.title || t("isla.thread.new")}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {legacyConversations.length > 0 && (
+              <details
+                open={legacyOpen || needle.length > 0}
+                onToggle={(event) => setLegacyOpen(event.currentTarget.open)}
+                className="mt-1.5"
+              >
+                <summary className="flex cursor-pointer select-none items-center gap-1 rounded-[--radius-sm] px-2 py-1 text-[10px] font-medium text-ink-subtle transition-ui hover:bg-surface-hover hover:text-ink-muted">
+                  {t("isla.sidebar.legacySection", { n: legacyConversations.length })}
+                </summary>
+                <ul className="mt-0.5 space-y-0.5 border-l border-line-subtle pl-1.5">
+                  {legacyConversations.map((conv) => {
+                    const active = activeRagId === conv.id;
+                    return (
+                      <li key={conv.id}>
+                        <button
+                          type="button"
+                          onClick={() => openConversation(conv)}
+                          title={conv.title || t("isla.thread.title")}
+                          className={`flex w-full items-center gap-2 rounded-[--radius-md] px-2 py-1 text-left text-[11px] transition-ui ${
+                            active
+                              ? "bg-accent-soft font-medium text-accent-ink"
+                              : "text-ink-subtle hover:bg-surface-hover hover:text-ink"
+                          }`}
+                        >
+                          <span className="min-w-0 flex-1 truncate">
+                            {conv.title || t("isla.thread.new")}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </details>
+            )}
+          </>
+        )}
+
+        <div className="mt-3.5 flex items-center gap-1 border-t border-line-subtle px-0.5 pb-1 pt-2.5">
+          <h2 className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-ink-subtle">
+            {t("nav.modeBuild")}
+          </h2>
+          <button
+            type="button"
+            disabled={createBuild.isPending}
+            onClick={() => createBuild.mutate()}
+            className="a-btn a-btn-ghost !px-1.5 !py-1"
+            aria-label={t("nav.newBuild")}
+            title={t("nav.newBuild")}
+          >
+            <PlusIcon className="h-3.5 w-3.5" />
+          </button>
+        </div>
+        {buildSessions.isLoading && buildItems.length === 0 ? (
+          <p className="px-2 py-1 text-[11px] text-ink-subtle">{t("common.loading")}</p>
+        ) : buildItems.length === 0 ? (
+          <p className="px-2 py-1 text-[11px] text-ink-subtle">
+            {query ? t("nav.noMatch") : t("nav.noBuildSessions")}
+          </p>
+        ) : (
+          <ul className="anim-stagger space-y-0.5">
+            {buildItems.map((session) => (
+              <BuildSessionRow
+                key={session.id}
+                session={session}
+                active={activeBuildId === session.id}
+                deleting={deleteBuild.isPending || patchBuild.isPending}
+                renaming={renamingBuildId === session.id}
+                onStartRename={() => setRenamingBuildId(session.id)}
+                onCancelRename={() => setRenamingBuildId(null)}
+                onRename={(title) => {
+                  setRenamingBuildId(null);
+                  if (title !== session.title) {
+                    patchBuild.mutate({ id: session.id, body: { title } });
+                  }
+                }}
+                onTogglePin={() =>
+                  patchBuild.mutate({
+                    id: session.id,
+                    body: { pinned: !session.pinned },
+                  })
+                }
+                onArchive={() =>
+                  patchBuild.mutate({
+                    id: session.id,
+                    body: { archived: !session.archived },
+                  })
+                }
+                onOpen={() => {
+                  navigate(`/build/${session.id}`);
+                  onNavigate?.();
+                }}
+                onDelete={async () => {
+                  const ok = await confirm({
+                    title: t("nav.deleteSession", {
+                      title: session.title || session.id.slice(0, 8),
+                    }),
+                    tone: "danger",
+                  });
+                  if (ok) deleteBuild.mutate(session.id);
+                }}
+              />
+            ))}
           </ul>
         )}
       </div>
