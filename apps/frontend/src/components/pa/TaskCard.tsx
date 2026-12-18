@@ -58,7 +58,7 @@ export function TaskCard({
       )}
 
       <div className="mt-2">
-        <div className="text-[10px] text-ink-subtle">{t("isla.reportLabel")}</div>
+        <div className="text-[10px] text-ink-subtle">{t("amy.reportLabel")}</div>
         {report ? (
           <>
             <p className="mt-0.5 whitespace-pre-wrap text-[11px] leading-relaxed text-ink-muted">
@@ -74,7 +74,7 @@ export function TaskCard({
             </div>
           </>
         ) : (
-          <p className="mt-0.5 text-[11px] text-ink-subtle">{t("isla.noReport")}</p>
+          <p className="mt-0.5 text-[11px] text-ink-subtle">{t("amy.noReport")}</p>
         )}
       </div>
 
@@ -84,7 +84,7 @@ export function TaskCard({
             href={`/build/${task.build_session_id}`}
             className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
           >
-            {t("isla.viewSession")}
+            {t("amy.viewSession")}
           </a>
         )}
         <span className="flex-1" />
@@ -99,7 +99,7 @@ export function TaskCard({
               disabled={busy}
               onClick={() => onControl(action)}
             >
-              {t(PA_ACTION_KEY[action] ?? "isla.actionContinue")}
+              {t(PA_ACTION_KEY[action] ?? "amy.actionContinue")}
             </button>
           ))}
       </div>

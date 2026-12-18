@@ -10,7 +10,7 @@ def test_context_contains_only_held_rows_and_keeps_ids():
     rows = [
         row(1, text="今天很好", days=0),
         row(2, text="我喜欢这个", days=20),
-        row(3, text="[pref] ev-000002", kind="pref", actor="isla",
+        row(3, text="[pref] ev-000002", kind="pref", actor="amy",
             provenance={"pref_of": "ev-000002"}),
         row(4, text="构建谈话", source="house", days=0),
     ]

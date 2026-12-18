@@ -84,7 +84,7 @@ export function AttentionCard({
               disabled={busy}
               onClick={() => onRespond({ outcome: "rejected" })}
             >
-              {t("isla.reject")}
+              {t("amy.reject")}
             </button>
             <button
               type="button"
@@ -92,7 +92,7 @@ export function AttentionCard({
               disabled={busy || !approvalDetails}
               onClick={() => onRespond({ outcome: "allowed-once" })}
             >
-              {t("isla.allowOnce")}
+              {t("amy.allowOnce")}
             </button>
           </>
         ) : (
@@ -118,7 +118,7 @@ export function AttentionCard({
           <div className="flex min-w-[12rem] flex-1 items-center gap-1.5">
             <input
               className="a-input !py-1 text-[11px]"
-              placeholder={t("isla.answerPlaceholder")}
+              placeholder={t("amy.answerPlaceholder")}
               value={answer}
               onChange={(event) => setAnswer(event.target.value)}
             />
@@ -133,7 +133,7 @@ export function AttentionCard({
                 setAnswer("");
               }}
             >
-              {t("isla.submitAnswer")}
+              {t("amy.submitAnswer")}
             </button>
           </div>
         )}

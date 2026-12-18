@@ -1,4 +1,4 @@
-"""Isla 线程与 PA Task 的持久关联：确认派发后回写原 TaskSpec 消息的 turn.task_id。"""
+"""Amy 线程与 PA Task 的持久关联：确认派发后回写原 TaskSpec 消息的 turn.task_id。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from uuid import UUID
 from src.models import Conversation, Message, User
 
 
-async def link_task_to_isla_message(
+async def link_task_to_amy_message(
     relation_db, user: User, origin: dict | None, task_id
 ) -> bool:
     origin = origin or {}
@@ -27,7 +27,7 @@ async def link_task_to_isla_message(
         or msg is None
         or conv.user_id != user.id
         or msg.conversation_id != conv.id
-        or conv.mode != "isla"
+        or conv.mode != "amy"
     ):
         return False
     meta = dict(msg.meta or {})

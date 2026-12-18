@@ -8,9 +8,9 @@ import { ProactiveCandidateCard } from "../pa/ProactiveCandidateCard";
 import { useI18n } from "../../i18n/context";
 import { useToast } from "../../hooks/useToast";
 import { activityKindKey } from "../../utils/activity";
-import { splitIslaTasks } from "../../utils/isla";
+import { splitAmyTasks } from "../../utils/amy";
 import { paStageKey, paStageTone } from "../../utils/pa";
-import { IslaThread } from "./IslaThread";
+import { AmyThread } from "./AmyThread";
 
 function stageDotClass(stage: string): string {
   const tone = paStageTone(stage);
@@ -49,7 +49,7 @@ function RailError({
   );
 }
 
-export function IslaWorkspace({ active = true }: { active?: boolean }) {
+export function AmyWorkspace({ active = true }: { active?: boolean }) {
   const { t } = useI18n();
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -91,18 +91,18 @@ export function IslaWorkspace({ active = true }: { active?: boolean }) {
     mutationFn: ({ id, body }: { id: string; body: PaAttentionRespond }) =>
       paAPI.respondAttention(id, body),
     onSuccess: () => invalidate(),
-    onError: (error: Error) => toast(t("isla.taskFailed", { msg: error.message }), "error"),
+    onError: (error: Error) => toast(t("amy.taskFailed", { msg: error.message }), "error"),
   });
 
   const candidateAction = useMutation({
     mutationFn: ({ id, action }: { id: string; action: "dispatch" | "dismiss" | "observe" | "stop" }) =>
       paAPI.triggerAction(id, action),
     onSuccess: () => invalidate(),
-    onError: (error: Error) => toast(t("isla.taskFailed", { msg: error.message }), "error"),
+    onError: (error: Error) => toast(t("amy.taskFailed", { msg: error.message }), "error"),
   });
 
   const items = useMemo(() => tasks.data?.items ?? [], [tasks.data]);
-  const { active: activeTasks, ended: endedTasks } = useMemo(() => splitIslaTasks(items), [items]);
+  const { active: activeTasks, ended: endedTasks } = useMemo(() => splitAmyTasks(items), [items]);
   const attentionItems: PaAttention[] = pendingAttention.data?.items ?? [];
   const candidateItems = candidates.data?.items ?? [];
   const activityItems = activityToday.data?.items ?? [];
@@ -121,24 +121,24 @@ export function IslaWorkspace({ active = true }: { active?: boolean }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row lg:gap-5 lg:overflow-hidden">
       <section className="min-w-0 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
-        <IslaThread />
+        <AmyThread />
       </section>
 
       <aside
-        aria-label={t("isla.railAria")}
+        aria-label={t("amy.railAria")}
         className="shrink-0 space-y-6 pb-1 lg:min-h-0 lg:w-[19rem] lg:overflow-y-auto lg:overscroll-contain lg:pr-1 xl:w-[21rem]"
       >
         {showAttention && (
           <section className="space-y-2">
             <div className="flex items-center gap-2">
-              <h2 className="a-section-title">{t("isla.attentionTitle")}</h2>
+              <h2 className="a-section-title">{t("amy.attentionTitle")}</h2>
               <span className="rounded-full bg-warning-soft px-1.5 py-0.5 text-[10px] font-medium text-warning tnum">
                 {attentionItems.length}
               </span>
             </div>
             {pendingAttention.isError ? (
               <RailError
-                message={t("isla.loadFailed", { msg: (pendingAttention.error as Error).message })}
+                message={t("amy.loadFailed", { msg: (pendingAttention.error as Error).message })}
                 onRetry={() => void pendingAttention.refetch()}
               />
             ) : (
@@ -159,28 +159,28 @@ export function IslaWorkspace({ active = true }: { active?: boolean }) {
         {showTasks && (
           <section className="space-y-2">
             <div className="flex items-center gap-2">
-              <h2 className="a-section-title">{t("isla.viewTasks")}</h2>
+              <h2 className="a-section-title">{t("amy.viewTasks")}</h2>
               <span className="text-[11px] font-medium text-ink-subtle tnum">{activeTasks.length}</span>
               <Link
-                to="/isla?tab=workbench"
+                to="/amy?tab=workbench"
                 className="ml-auto text-[10px] text-ink-subtle hover:text-accent-ink hover:underline"
               >
-                {t("isla.workbenchLink")}
+                {t("amy.workbenchLink")}
               </Link>
             </div>
             {tasks.isError ? (
               <RailError
-                message={t("isla.loadFailed", { msg: (tasks.error as Error).message })}
+                message={t("amy.loadFailed", { msg: (tasks.error as Error).message })}
                 onRetry={() => void tasks.refetch()}
               />
             ) : activeTasks.length === 0 ? (
-              <p className="text-[11px] text-ink-subtle">{t("isla.noActiveTasks")}</p>
+              <p className="text-[11px] text-ink-subtle">{t("amy.noActiveTasks")}</p>
             ) : (
               <ul className="divide-y divide-line-subtle overflow-hidden rounded-[--radius-xl] border border-line-subtle bg-surface shadow-card">
                 {activeTasks.map((task) => (
                   <li key={task.id}>
                     <Link
-                      to="/isla?tab=workbench"
+                      to="/amy?tab=workbench"
                       className="flex items-start gap-2.5 px-3 py-2 text-left transition-colors hover:bg-surface-sunken"
                     >
                       <span
@@ -204,7 +204,7 @@ export function IslaWorkspace({ active = true }: { active?: boolean }) {
             {endedTasks.length > 0 && (
               <details className="text-[11px] text-ink-subtle">
                 <summary className="cursor-pointer select-none hover:text-ink-muted">
-                  {t("isla.historyTitle")} {endedTasks.length}
+                  {t("amy.historyTitle")} {endedTasks.length}
                 </summary>
                 <ul className="mt-1.5 space-y-1">
                   {endedTasks.slice(0, 6).map((task) => (
@@ -223,12 +223,12 @@ export function IslaWorkspace({ active = true }: { active?: boolean }) {
         {showCandidates && (
           <section className="space-y-2">
             <div className="flex items-center gap-2">
-              <h2 className="a-section-title">{t("isla.candidatesTitle")}</h2>
+              <h2 className="a-section-title">{t("amy.candidatesTitle")}</h2>
               <span className="text-[11px] font-medium text-ink-subtle tnum">{candidateItems.length}</span>
             </div>
             {candidates.isError ? (
               <RailError
-                message={t("isla.loadFailed", { msg: (candidates.error as Error).message })}
+                message={t("amy.loadFailed", { msg: (candidates.error as Error).message })}
                 onRetry={() => void candidates.refetch()}
               />
             ) : (
@@ -249,16 +249,14 @@ export function IslaWorkspace({ active = true }: { active?: boolean }) {
         {showActivity && (
           <details className="border-t border-line-subtle pt-3 text-[11px] text-ink-subtle">
             <summary className="cursor-pointer select-none hover:text-ink-muted">
-              {t("isla.todayActivity")} {activityItems.length}
+              {t("amy.todayActivity")} {activityItems.length}
             </summary>
             <ul className="mt-2 space-y-2.5">
               {activityItems.map((item) => {
                 const target = item.session_id
                   ? `/build/${item.session_id}`
                   : item.conversation_id
-                    ? item.payload?.mode === "isla"
-                      ? `/isla?thread=${item.conversation_id}`
-                      : `/rag/${item.conversation_id}`
+                    ? `/amy?thread=${item.conversation_id}`
                     : null;
                 return (
                   <li key={item.id} className="flex items-start gap-2">
@@ -288,10 +286,10 @@ export function IslaWorkspace({ active = true }: { active?: boolean }) {
           <div className="rounded-[--radius-xl] border border-line-subtle bg-surface px-4 py-3.5 shadow-card">
             <p className="flex items-center gap-2 text-[11px] font-medium text-ink-muted">
               <span className="h-1.5 w-1.5 rounded-full bg-success" aria-hidden />
-              {t("isla.railQuietTitle")}
+              {t("amy.railQuietTitle")}
             </p>
             <p className="mt-1 text-[11px] leading-relaxed text-ink-subtle">
-              {railLoading ? t("common.loading") : t("isla.railStandby")}
+              {railLoading ? t("common.loading") : t("amy.railStandby")}
             </p>
           </div>
         )}

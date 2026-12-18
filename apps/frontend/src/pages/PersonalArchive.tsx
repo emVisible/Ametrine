@@ -37,13 +37,13 @@ export default function PersonalArchivePage() {
 
   return (
     <div className="mx-auto flex w-full max-w-[64rem] flex-col gap-4 px-4 py-6 md:px-8">
-      <Breadcrumbs items={[{ label: t("page.isla"), to: "/isla?tab=timeline" },
+      <Breadcrumbs items={[{ label: t("page.amy"), to: "/amy?tab=timeline" },
                             { label: t("page.archive") }]} />
       <PageHeader
         title={t("archive.title")}
         description={t("archive.desc", { total })}
         actions={
-          <Link to="/isla?tab=timeline" className="a-btn a-btn-ghost">
+          <Link to="/amy?tab=timeline" className="a-btn a-btn-ghost">
             {t("archive.back")}
           </Link>
         }

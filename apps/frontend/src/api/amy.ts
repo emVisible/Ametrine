@@ -4,23 +4,23 @@ import { readErrorMessage } from "./chat";
 import useAuthStore from "../stores/useAuthStore";
 import { t } from "../i18n";
 
-export type IslaIntent = "answer" | "research" | "task" | "memory";
+export type AmyIntent = "answer" | "research" | "task" | "memory";
 
-export interface IslaSourceRef {
+export interface AmySourceRef {
   database_name: string;
   collection_name: string;
 }
 
-export interface IslaScope {
+export interface AmyScope {
   mode: "auto" | "explicit" | "off" | string;
   has_kb: boolean;
-  sources: IslaSourceRef[];
-  available: IslaSourceRef[];
+  sources: AmySourceRef[];
+  available: AmySourceRef[];
   excluded: { database_name: string; collection_name: string; reason: string; models?: string[] }[];
   reason: string | null;
 }
 
-export interface IslaCitation {
+export interface AmyCitation {
   index: number;
   source_type: string;
   title: string;
@@ -35,7 +35,7 @@ export interface IslaCitation {
   locator?: { chunk_id?: number | null } | null;
 }
 
-export interface IslaMemoryContext {
+export interface AmyMemoryContext {
   type?: string;
   id?: string;
   date?: string;
@@ -43,7 +43,7 @@ export interface IslaMemoryContext {
   excerpt?: string;
 }
 
-export interface IslaTaskProposal {
+export interface AmyTaskProposal {
   spec: Record<string, unknown>;
   project: {
     id: string;
@@ -53,45 +53,45 @@ export interface IslaTaskProposal {
   };
 }
 
-export interface IslaTurnMeta {
+export interface AmyTurnMeta {
   turn_id?: string;
-  intent?: IslaIntent;
+  intent?: AmyIntent;
   intent_source?: "auto" | "override" | string;
   kind?: string;
   status?: string;
-  scope?: IslaScope | null;
-  citations?: IslaCitation[];
-  memory_context?: IslaMemoryContext[];
+  scope?: AmyScope | null;
+  citations?: AmyCitation[];
+  memory_context?: AmyMemoryContext[];
   memory_event_ids?: string[];
   evidence_status?: string;
   evidence_reason?: string | null;
   retrieval_trace_summary?: Record<string, unknown>;
-  task_proposal?: IslaTaskProposal;
+  task_proposal?: AmyTaskProposal;
   task_id?: string;
   memory_proposal?: { text: string; why?: string };
   error?: { code?: string; message?: string };
 }
 
-export interface IslaEvent {
+export interface AmyEvent {
   type: string;
   [key: string]: unknown;
 }
 
-export interface IslaTurnRequest {
+export interface AmyTurnRequest {
   message: string;
   conversation_id?: string;
-  intent?: IslaIntent;
+  intent?: AmyIntent;
   scope?: {
     mode: "auto" | "explicit" | "off";
-    sources: IslaSourceRef[];
+    sources: AmySourceRef[];
   };
 }
 
-export async function getIslaScope(): Promise<IslaScope> {
-  return apiClient<IslaScope>("/chat/isla/scope");
+export async function getAmyScope(): Promise<AmyScope> {
+  return apiClient<AmyScope>("/chat/amy/scope");
 }
 
-export type IslaMetricEvent =
+export type AmyMetricEvent =
   | "citation_open"
   | "scope_changed"
   | "intent_overridden"
@@ -101,8 +101,8 @@ export type IslaMetricEvent =
   | "stop_requested"
   | "thread_abandoned";
 
-export function recordIslaMetric(
-  event: IslaMetricEvent,
+export function recordAmyMetric(
+  event: AmyMetricEvent,
   payload: {
     conversation_id?: string;
     turn_id?: string;
@@ -112,7 +112,7 @@ export function recordIslaMetric(
     detail?: string;
   } = {},
 ): void {
-  void apiClient<{ ok: boolean }>("/chat/isla/metrics", {
+  void apiClient<{ ok: boolean }>("/chat/amy/metrics", {
     method: "POST",
     body: { event, ...payload },
   }).catch(() => undefined);
@@ -123,9 +123,9 @@ function authHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-export async function streamIslaTurn(
-  dto: IslaTurnRequest,
-  onEvent: (event: IslaEvent) => void,
+export async function streamAmyTurn(
+  dto: AmyTurnRequest,
+  onEvent: (event: AmyEvent) => void,
   onError: (error: Error) => void,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -135,7 +135,7 @@ export async function streamIslaTurn(
       method: "POST",
       headers: { "Content-Type": "application/json", ...authHeaders() },
       body: JSON.stringify({
-        surface: "isla",
+        surface: "amy",
         message: dto.message,
         conversation_id: dto.conversation_id,
         intent: dto.intent,
@@ -174,7 +174,7 @@ export async function streamIslaTurn(
     const payload = trimmed.slice(5).trim();
     if (!payload || payload === "[DONE]") return;
     try {
-      const event = JSON.parse(payload) as IslaEvent;
+      const event = JSON.parse(payload) as AmyEvent;
       if (event && typeof event.type === "string") {
         if (event.type === "done") completed = true;
         onEvent(event);

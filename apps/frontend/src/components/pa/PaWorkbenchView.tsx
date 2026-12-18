@@ -6,7 +6,7 @@ import type {
   PaTaskEvent,
 } from "../../api/pa";
 import { useI18n } from "../../i18n/context";
-import { networkSummary } from "../../utils/isla";
+import { networkSummary } from "../../utils/amy";
 import {
   PA_ACTION_KEY,
   PA_CONTROL_ACTIONS,
@@ -59,7 +59,7 @@ export function PaWorkbenchView({
       <div className="flex flex-wrap items-center gap-3 text-[10px] text-ink-subtle">
         {worker && <span className="font-mono">{worker.detail}</span>}
         <span className="font-mono">
-          {t("isla.attentionTitle")} ·{" "}
+          {t("amy.attentionTitle")} ·{" "}
           {health?.items.find((item) => item.key === "attention")?.detail ?? "—"}
         </span>
       </div>
@@ -107,7 +107,7 @@ export function PaWorkbenchView({
         <section className="a-card p-3.5" data-testid="pa-workbench-detail">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="min-w-0 flex-1 truncate text-[--text-sm] font-semibold text-ink">
-              {t("isla.detailTitle")} · {selected.title}
+              {t("amy.detailTitle")} · {selected.title}
             </h2>
             <span className="font-mono text-[10px] text-ink-subtle">
               {t(paStageKey(selected.stage))}
@@ -120,21 +120,21 @@ export function PaWorkbenchView({
           <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-ink-subtle">
             <span>{String(selected.project_ref?.project_name ?? selected.project_ref?.project_id ?? "—")}</span>
             <span>
-              {t("isla.promptRevLabel", {
+              {t("amy.promptRevLabel", {
                 version: selected.prompt_revision != null ? String(selected.prompt_revision) : "—",
               })}
             </span>
             <span>{selected.model_binding} · {selected.capability_profile}</span>
             <span>
-              {t("isla.networkLine", {
+              {t("amy.networkLine", {
                 value: selected.network
                   ? networkSummary(selected.network, t)
-                  : t("isla.netInherit"),
+                  : t("amy.netInherit"),
               })}
             </span>
             {selected.build_session_id && (
               <a href={`/build/${selected.build_session_id}`} className="text-accent-ink hover:underline">
-                {t("isla.backToBuild")}
+                {t("amy.backToBuild")}
               </a>
             )}
           </div>
@@ -151,20 +151,20 @@ export function PaWorkbenchView({
                   disabled={busy}
                   onClick={() => onControl(selected.id, action)}
                 >
-                  {t(PA_ACTION_KEY[action] ?? "isla.actionContinue")}
+                  {t(PA_ACTION_KEY[action] ?? "amy.actionContinue")}
                 </button>
               ))}
           </div>
 
           {selected.latest_report && (
             <div className="mt-3 rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-2.5 py-2">
-              <div className="text-[10px] text-ink-subtle">{t("isla.reportLabel")}</div>
+              <div className="text-[10px] text-ink-subtle">{t("amy.reportLabel")}</div>
               <p className="mt-0.5 whitespace-pre-wrap text-[11px] text-ink-muted">
                 {selected.latest_report.summary}
               </p>
               {Object.keys(selected.latest_report.usage ?? {}).length > 0 && (
                 <div className="mt-1 font-mono text-[10px] text-ink-subtle">
-                  {t("isla.usageLabel")}: {JSON.stringify(selected.latest_report.usage)}
+                  {t("amy.usageLabel")}: {JSON.stringify(selected.latest_report.usage)}
                 </div>
               )}
             </div>
@@ -185,7 +185,7 @@ export function PaWorkbenchView({
 
           <div className="mt-3 grid gap-3 md:grid-cols-2">
             <div>
-              <h3 className="a-section-title mb-1.5">{t("isla.evidenceLabel")}</h3>
+              <h3 className="a-section-title mb-1.5">{t("amy.evidenceLabel")}</h3>
               {evidence.length === 0 ? (
                 <p className="text-[11px] text-ink-subtle">—</p>
               ) : (
@@ -202,7 +202,7 @@ export function PaWorkbenchView({
               )}
             </div>
             <div>
-              <h3 className="a-section-title mb-1.5">{t("isla.timelineLabel")}</h3>
+              <h3 className="a-section-title mb-1.5">{t("amy.timelineLabel")}</h3>
               <ol className="max-h-48 space-y-1 overflow-y-auto">
                 {timeline.map((event) => (
                   <li key={event.seq} className="flex gap-2 text-[10px] text-ink-muted">
@@ -217,7 +217,7 @@ export function PaWorkbenchView({
           </div>
         </section>
       ) : (
-        <p className="text-[11px] text-ink-subtle">{t("isla.noTaskSelected")}</p>
+        <p className="text-[11px] text-ink-subtle">{t("amy.noTaskSelected")}</p>
       )}
     </div>
   );

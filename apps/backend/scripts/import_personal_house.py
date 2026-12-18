@@ -1,8 +1,8 @@
-"""Import Isla's read-only house truth into one tenant snapshot.
+"""Import Amy's read-only house truth into one tenant snapshot.
 
 Usage:
   .venv/bin/python scripts/import_personal_house.py \
-      --db /Users/young/Isla/house/truth.db --tenant isla
+      --db /Users/young/Amy/house/truth.db --tenant amy
 
 House never had HTTP writes. This copies cards, crystals, discussions and
 state as a read model; it does not invent write endpoints.
@@ -151,8 +151,8 @@ async def run(args) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--db", default="/Users/young/Isla/house/truth.db")
-    parser.add_argument("--tenant", default="isla")
+    parser.add_argument("--db", default="/Users/young/Amy/house/truth.db")
+    parser.add_argument("--tenant", default="amy")
     args = parser.parse_args()
     print(json.dumps(asyncio.run(run(args)), ensure_ascii=False, indent=2))
 

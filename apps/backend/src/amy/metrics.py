@@ -1,4 +1,4 @@
-"""Isla Turn 级本地指标：只写允许的结构化字段，不写消息正文、密钥或来源全文。"""
+"""Amy Turn 级本地指标：只写允许的结构化字段，不写消息正文、密钥或来源全文。"""
 
 from __future__ import annotations
 
@@ -38,8 +38,8 @@ _ALLOWED_FIELDS = {
 
 
 def metrics_path() -> Path:
-    configured = os.environ.get("AMETRINE_ISLA_METRICS_FILE")
-    return Path(configured).expanduser() if configured else Path(BACKEND_ROOT) / "isla_metrics.jsonl"
+    configured = os.environ.get("AMETRINE_AMY_METRICS_FILE")
+    return Path(configured).expanduser() if configured else Path(BACKEND_ROOT) / "amy_metrics.jsonl"
 
 
 def record_metric(event: str, **fields) -> None:
@@ -57,7 +57,7 @@ def record_metric(event: str, **fields) -> None:
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
     except Exception as exc:  # noqa: BLE001 指标失败不能影响主流程
-        config_logger.warning("isla metric write failed (%s): %s", event, type(exc).__name__)
+        config_logger.warning("amy metric write failed (%s): %s", event, type(exc).__name__)
 
 
 def summarize_metrics(path: str | Path | None = None) -> dict:

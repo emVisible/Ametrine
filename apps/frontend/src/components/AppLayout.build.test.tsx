@@ -54,7 +54,7 @@ describe("BuildSessionRow", () => {
     expect(html).toContain("已完成");
     expect(html).toContain('aria-label="重命名会话"');
     expect(html).toContain('aria-label="取消置顶"');
-    expect(html).toContain('aria-label="归档构建会话"');
+    expect(html).toContain('aria-label="归档会话"');
     expect(html).toContain('aria-label="已置顶"');
   });
 
@@ -68,6 +68,6 @@ describe("BuildSessionRow", () => {
     });
     expect(html).toContain("旧任务");
     expect(html).toContain('aria-label="取消归档"');
-    expect(html).toContain('aria-label="置顶构建会话"');
+    expect(html).toContain('aria-label="置顶会话"');
   });
 });

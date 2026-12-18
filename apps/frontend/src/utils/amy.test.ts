@@ -1,19 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildIslaBrief,
-  islaBriefFocus,
   networkSummary,
-  parseIslaTab,
-  splitIslaTasks,
+  parseAmyTab,
+  splitAmyTasks,
   taskNetworkDraft,
   taskNetworkPayload,
   taskNetworkValid,
   toTaskNetworkChoice,
-} from "./isla";
+} from "./amy";
 
-describe("Isla layout utils", () => {
+describe("Amy layout utils", () => {
   it("splits finished tasks from active ones", () => {
-    const result = splitIslaTasks([
+    const result = splitAmyTasks([
       { id: "a", stage: "working" },
       { id: "b", stage: "done" },
       { id: "c", stage: "needs_you" },
@@ -23,45 +21,16 @@ describe("Isla layout utils", () => {
     expect(result.ended.map((t) => t.id)).toEqual(["b", "d"]);
   });
 
-  it("builds brief counts from attention, running tasks and candidates", () => {
-    const counts = buildIslaBrief(
-      [
-        { stage: "queued" },
-        { stage: "working" },
-        { stage: "needs_you" },
-        { stage: "done" },
-      ],
-      2,
-      3,
-    );
-    expect(counts).toEqual({ pending: 2, active: 2, candidates: 3 });
-  });
-
-  it("orders the brief summary by attention priority", () => {
-    expect(
-      islaBriefFocus({ pending: 2, active: 1, candidates: 1 }),
-    ).toBe("pending");
-    expect(
-      islaBriefFocus({ pending: 0, active: 1, candidates: 1 }),
-    ).toBe("active");
-    expect(
-      islaBriefFocus({ pending: 0, active: 0, candidates: 1 }),
-    ).toBe("candidates");
-    expect(
-      islaBriefFocus({ pending: 0, active: 0, candidates: 0 }),
-    ).toBe("quiet");
-  });
-
-  it("parses Isla tabs and keeps legacy personal tabs working", () => {
-    expect(parseIslaTab("memory")).toBe("memory");
-    expect(parseIslaTab("timeline")).toBe("timeline");
-    expect(parseIslaTab("lineage")).toBe("lineage");
-    expect(parseIslaTab("workbench")).toBe("workbench");
-    expect(parseIslaTab("system")).toBe("system");
-    expect(parseIslaTab("workflow")).toBe("workflow");
-    expect(parseIslaTab("today")).toBe("memory");
-    expect(parseIslaTab(null)).toBe("workflow");
-    expect(parseIslaTab("unknown")).toBe("workflow");
+  it("parses Amy tabs and keeps legacy personal tabs working", () => {
+    expect(parseAmyTab("memory")).toBe("memory");
+    expect(parseAmyTab("timeline")).toBe("timeline");
+    expect(parseAmyTab("lineage")).toBe("lineage");
+    expect(parseAmyTab("workbench")).toBe("workbench");
+    expect(parseAmyTab("system")).toBe("system");
+    expect(parseAmyTab("workflow")).toBe("workflow");
+    expect(parseAmyTab("today")).toBe("memory");
+    expect(parseAmyTab(null)).toBe("workflow");
+    expect(parseAmyTab("unknown")).toBe("workflow");
   });
 
   it("builds task network drafts, payloads and validation", () => {
@@ -91,14 +60,14 @@ describe("Isla layout utils", () => {
   it("summarizes project and task network modes", () => {
     const t = (key: string, vars?: Record<string, string | number>) =>
       vars?.hosts ? `${key}:${vars.hosts}` : key;
-    expect(networkSummary(null, t)).toBe("isla.netOff");
+    expect(networkSummary(null, t)).toBe("amy.netOff");
     expect(networkSummary({ mode: "off", hosts: ["stale.example"] }, t)).toBe(
-      "isla.netOff",
+      "amy.netOff",
     );
-    expect(networkSummary({ mode: "full", hosts: [] }, t)).toBe("isla.netFull");
+    expect(networkSummary({ mode: "full", hosts: [] }, t)).toBe("amy.netFull");
     expect(
       networkSummary({ mode: "allowlist", hosts: ["a.com", "b.com"] }, t),
-    ).toBe("isla.netAllowlistValue:a.com, b.com");
-    expect(networkSummary({ mode: "allowlist", hosts: [] }, t)).toBe("isla.netOff");
+    ).toBe("amy.netAllowlistValue:a.com, b.com");
+    expect(networkSummary({ mode: "allowlist", hosts: [] }, t)).toBe("amy.netOff");
   });
 });

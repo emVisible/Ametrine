@@ -1,4 +1,4 @@
-"""Isla 检索引擎：查询准备 + 向量/词法混合（RRF）+ 有限预算的自适应追搜。"""
+"""Amy 检索引擎：查询准备 + 向量/词法混合（RRF）+ 有限预算的自适应追搜。"""
 
 from __future__ import annotations
 
@@ -195,7 +195,7 @@ async def retrieve_once(
     try:
         lexical_run = await lexical_search(relation_db, pairs, query, limit=limit)
     except Exception as exc:  # noqa: BLE001 词法异常回退向量并标记降级
-        config_logger.warning("isla lexical search degraded: %s", type(exc).__name__)
+        config_logger.warning("amy lexical search degraded: %s", type(exc).__name__)
         degraded = "lexical_unavailable"
 
     candidates = len(vector_run) + len(lexical_run)
@@ -207,7 +207,7 @@ async def retrieve_once(
             try:
                 output = await llm_service.rerank_items(query, hydrated)
             except Exception as exc:  # noqa: BLE001 重排不可用回退 RRF 顺序
-                config_logger.warning("isla rerank unavailable: %s", type(exc).__name__)
+                config_logger.warning("amy rerank unavailable: %s", type(exc).__name__)
                 degraded = degraded or "rerank_unavailable"
                 output = hydrated[:limit]
     citations, source_texts = await build_citations(output, relation_docs)
@@ -287,7 +287,7 @@ def alternate_queries(message: str, base_query: str, history: list[dict[str, str
 
 
 def research_max_rounds() -> int:
-    raw = os.environ.get("ISLA_RESEARCH_MAX_ROUNDS")
+    raw = os.environ.get("AMY_RESEARCH_MAX_ROUNDS")
     if raw is None:
         return MAX_ROUNDS_DEFAULT
     try:
@@ -297,7 +297,7 @@ def research_max_rounds() -> int:
 
 
 def research_budget_seconds() -> float:
-    raw = os.environ.get("ISLA_RESEARCH_BUDGET_SECONDS")
+    raw = os.environ.get("AMY_RESEARCH_BUDGET_SECONDS")
     if raw is None:
         return RESEARCH_BUDGET_SECONDS_DEFAULT
     try:
@@ -307,7 +307,7 @@ def research_budget_seconds() -> float:
 
 
 def research_token_budget() -> int:
-    raw = os.environ.get("ISLA_RESEARCH_TOKEN_BUDGET")
+    raw = os.environ.get("AMY_RESEARCH_TOKEN_BUDGET")
     if raw is None:
         return RESEARCH_TOKEN_BUDGET_DEFAULT
     try:
@@ -373,7 +373,7 @@ async def retrieve_with_policy(
         except HTTPException:
             raise
         except Exception as exc:  # noqa: BLE001 单轮失败保留已得到证据，整体降级
-            config_logger.warning("isla retrieval round failed: %s", type(exc).__name__)
+            config_logger.warning("amy retrieval round failed: %s", type(exc).__name__)
             degraded = "retrieval_failed"
             stopped = "error"
             break

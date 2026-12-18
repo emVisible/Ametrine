@@ -1,11 +1,11 @@
-"""Isla M2：查询准备、混合检索与有预算追搜的基础测试。"""
+"""Amy M2：查询准备、混合检索与有预算追搜的基础测试。"""
 
 from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
 
-from src.isla.retrieval import (
+from src.amy.retrieval import (
     extract_terms,
     prepare_query,
     retrieve_once,
@@ -73,7 +73,7 @@ def _patch_lexical(monkeypatch, hits=None, fail=False):
             }
         ]
 
-    monkeypatch.setattr("src.isla.retrieval.lexical_search", fake_lexical)
+    monkeypatch.setattr("src.amy.retrieval.lexical_search", fake_lexical)
 
 
 def test_retrieve_once_merges_vector_and_lexical_routes_into_citations(monkeypatch):
@@ -154,7 +154,7 @@ def test_research_policy_tries_alternate_query_and_stops_after_zero_new(monkeypa
             )
         return [], [], {"candidates": 0, "degraded": None}, None
 
-    monkeypatch.setattr("src.isla.retrieval.retrieve_once", fake_once)
+    monkeypatch.setattr("src.amy.retrieval.retrieve_once", fake_once)
     citations, _texts, trace, _degraded = asyncio.run(
         retrieve_with_policy(
             llm_service=_FakeLLM(),
@@ -221,7 +221,7 @@ def test_research_policy_respects_max_rounds_and_budget(monkeypatch):
         )
 
     calls.clear()
-    monkeypatch.setattr("src.isla.retrieval.retrieve_once", fake_unique)
+    monkeypatch.setattr("src.amy.retrieval.retrieve_once", fake_unique)
     citations, _texts, trace, _degraded = asyncio.run(
         retrieve_with_policy(
             llm_service=_FakeLLM(),

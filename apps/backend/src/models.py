@@ -455,7 +455,7 @@ class PersonalLedger(Base):
 class PersonalHouse(Base):
     """Read-only snapshot of the old house truth (cards/crystals/rooms).
 
-    Isla's house API never wrote through HTTP; keeping one JSON snapshot is
+    Amy's house API never wrote through HTTP; keeping one JSON snapshot is
     honest about that boundary and avoids pretending six write models exist.
     """
     __tablename__ = "personal_house"
@@ -862,7 +862,7 @@ class PaTaskEvent(Base):
 
 
 class PaTaskInput(Base):
-    """Isla/用户→任务输入；requestId 幂等与 delivered/read 跟踪。"""
+    """Amy/用户→任务输入；requestId 幂等与 delivered/read 跟踪。"""
 
     __tablename__ = "pa_task_input"
 

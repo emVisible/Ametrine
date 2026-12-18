@@ -232,7 +232,7 @@ class PersonalService:
         recorded = datetime.now(GMT8)
         day = occurred.date().isoformat()
         body = {
-            "origin": "isla/api",
+            "origin": "amy/api",
             "session_id": session_id or f"personal-{day}",
             "archive_date": day,
             "live": True,
@@ -325,7 +325,7 @@ class PersonalService:
                         "event_id": body.event_id}
         trace = await self.append(tenant_id, PersonalLedgerIn(
             text=f"[pref] {body.event_id}", actor=actor, kind="pref",
-            source="isla", provenance={"pref_of": body.event_id,
+            source="amy", provenance={"pref_of": body.event_id,
                                        "why": body.why}))
         return {"kept": True, "trace": trace["id"], "event_id": body.event_id}
 
@@ -367,7 +367,7 @@ class PersonalService:
             raise HTTPException(status_code=409, detail="已撤回的原话不再标失效")
         trace = await self._append(
             tenant_id, text=f"[{kind}] {body.event_id}", actor=actor,
-            kind=kind, source="isla",
+            kind=kind, source="amy",
             provenance={key: body.event_id, "reason": body.reason.strip()})
         return {"ok": True, "trace": trace["id"], "event_id": body.event_id,
                 "kind": kind}

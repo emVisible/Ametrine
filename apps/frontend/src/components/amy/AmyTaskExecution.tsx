@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { buildAPI, type BuildArtifact } from "../../api/build";
 import { paAPI, type PaAttentionRespond, type PaTask } from "../../api/pa";
-import type { IslaSourceRef } from "../../api/isla";
+import type { AmySourceRef } from "../../api/amy";
 import { useI18n } from "../../i18n/context";
 import { AttentionCard } from "../pa/AttentionCard";
 import { TaskCard } from "../pa/TaskCard";
@@ -21,7 +21,7 @@ function useTaskControl(taskId: string) {
       queryClient.invalidateQueries({ queryKey: ["pa", "task", taskId] });
       queryClient.invalidateQueries({ queryKey: ["pa", "tasks"] });
     },
-    onError: (err: Error) => setError(t("isla.taskFailed", { msg: err.message })),
+    onError: (err: Error) => setError(t("amy.taskFailed", { msg: err.message })),
   });
   return { control, error };
 }
@@ -64,7 +64,7 @@ export function InlineTaskCard({
         onClick={() => onOpen(taskId)}
         className="a-btn a-btn-outline !py-1 text-[11px]"
       >
-        {t("isla.thread.executionOpen")}
+        {t("amy.thread.executionOpen")}
       </button>
     </div>
   );
@@ -77,7 +77,7 @@ function ArtifactImportRow({
 }: {
   sessionId: string;
   artifact: BuildArtifact;
-  sources: IslaSourceRef[];
+  sources: AmySourceRef[];
 }) {
   const { t } = useI18n();
   const [sourceKey, setSourceKey] = useState("");
@@ -89,7 +89,7 @@ function ArtifactImportRow({
     [sourceKey, sources],
   );
   if (done) {
-    return <p className="text-[11px] text-success">{t("isla.thread.executionImportDone")}</p>;
+    return <p className="text-[11px] text-success">{t("amy.thread.executionImportDone")}</p>;
   }
   const importNow = async () => {
     if (!selected) return;
@@ -111,7 +111,7 @@ function ArtifactImportRow({
   return (
     <div className="mt-1.5 space-y-1.5">
       {sources.length === 0 ? (
-        <p className="text-[10px] text-ink-subtle">{t("isla.thread.executionSelectSource")}</p>
+        <p className="text-[10px] text-ink-subtle">{t("amy.thread.executionSelectSource")}</p>
       ) : (
         <>
           <select
@@ -119,7 +119,7 @@ function ArtifactImportRow({
             onChange={(event) => setSourceKey(event.target.value)}
             className="w-full rounded-[--radius-sm] border border-line-subtle bg-surface px-2 py-1 text-[11px] text-ink-muted"
           >
-            <option value="">{t("isla.thread.executionSelectSource")}</option>
+            <option value="">{t("amy.thread.executionSelectSource")}</option>
             {sources.map((item) => {
               const key = `${item.database_name}/${item.collection_name}`;
               return (
@@ -135,7 +135,7 @@ function ArtifactImportRow({
             onClick={() => void importNow()}
             className="a-btn a-btn-primary !py-1 text-[11px]"
           >
-            {busy ? t("common.loading") : t("isla.thread.executionImportKb")}
+            {busy ? t("common.loading") : t("amy.thread.executionImportKb")}
           </button>
         </>
       )}
@@ -150,7 +150,7 @@ export function TaskExecutionDrawer({
   onClose,
 }: {
   taskId: string;
-  sources: IslaSourceRef[];
+  sources: AmySourceRef[];
   onClose: () => void;
 }) {
   const { t } = useI18n();
@@ -164,7 +164,7 @@ export function TaskExecutionDrawer({
   const task = taskQuery.data;
   const sessionId = task?.build_session_id || null;
   const buildQuery = useQuery({
-    queryKey: ["isla", "build-session", sessionId],
+    queryKey: ["amy", "build-session", sessionId],
     queryFn: () => buildAPI.session(sessionId!),
     enabled: !!sessionId,
     refetchInterval: 3000,
@@ -188,7 +188,7 @@ export function TaskExecutionDrawer({
     <div className="fixed inset-0 z-50 flex justify-end bg-black/30" role="dialog" aria-modal="true">
       <button
         type="button"
-        aria-label={t("isla.thread.executionClose")}
+        aria-label={t("amy.thread.executionClose")}
         className="min-w-0 flex-1 cursor-default"
         onClick={onClose}
       />
@@ -196,7 +196,7 @@ export function TaskExecutionDrawer({
         <header className="flex items-center gap-2 border-b border-line-subtle px-4 py-3">
           <div className="min-w-0 flex-1">
             <p className="text-[10px] font-medium uppercase tracking-wide text-ink-subtle">
-              {t("isla.thread.executionTitle")}
+              {t("amy.thread.executionTitle")}
             </p>
             <h2 className="mt-0.5 truncate text-[--text-sm] font-semibold text-ink">
               {task?.title || taskId.slice(0, 8)}
@@ -207,12 +207,12 @@ export function TaskExecutionDrawer({
             onClick={onClose}
             className="a-btn a-btn-outline shrink-0 !py-1 text-[11px]"
           >
-            {t("isla.thread.executionClose")}
+            {t("amy.thread.executionClose")}
           </button>
         </header>
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3">
           {taskQuery.isLoading ? (
-            <p className="text-[11px] text-ink-subtle">{t("isla.thread.executionLoading")}</p>
+            <p className="text-[11px] text-ink-subtle">{t("amy.thread.executionLoading")}</p>
           ) : taskQuery.isError ? (
             <ErrorNotice message={(taskQuery.error as Error).message} />
           ) : task ? (
@@ -225,7 +225,7 @@ export function TaskExecutionDrawer({
               {task.pending_attention && (
                 <section>
                   <h3 className="mb-1.5 text-[11px] font-medium text-ink-muted">
-                    {t("isla.thread.executionApprovals")}
+                    {t("amy.thread.executionApprovals")}
                   </h3>
                   <AttentionCard
                     attention={task.pending_attention}
@@ -237,12 +237,12 @@ export function TaskExecutionDrawer({
                 </section>
               )}
               {!sessionId ? (
-                <p className="text-[11px] text-ink-subtle">{t("isla.thread.executionNoSession")}</p>
+                <p className="text-[11px] text-ink-subtle">{t("amy.thread.executionNoSession")}</p>
               ) : (
                 <>
                   <div className="flex flex-wrap items-center gap-2">
                     <Link to={`/build/${sessionId}`} className="a-btn a-btn-outline !py-1 text-[11px]">
-                      {t("isla.thread.executionOpenBuild")}
+                      {t("amy.thread.executionOpenBuild")}
                     </Link>
                     {buildQuery.isFetching && (
                       <span className="text-[10px] text-ink-subtle">{t("common.loading")}</span>
@@ -250,10 +250,10 @@ export function TaskExecutionDrawer({
                   </div>
                   <section>
                     <h3 className="mb-1.5 text-[11px] font-medium text-ink-muted">
-                      {t("isla.thread.executionSteps")}
+                      {t("amy.thread.executionSteps")}
                     </h3>
                     {visibleEvents.length === 0 ? (
-                      <p className="text-[11px] text-ink-subtle">{t("isla.thread.executionNoEvents")}</p>
+                      <p className="text-[11px] text-ink-subtle">{t("amy.thread.executionNoEvents")}</p>
                     ) : (
                       <ol className="space-y-1.5">
                         {visibleEvents.map((event) => (
@@ -277,14 +277,14 @@ export function TaskExecutionDrawer({
                         onClick={() => setShowAllEvents((value) => !value)}
                         className="mt-1.5 text-[10px] text-ink-subtle hover:text-accent-ink hover:underline"
                       >
-                        {t("isla.thread.executionMoreEvents", { n: events.length })}
+                        {t("amy.thread.executionMoreEvents", { n: events.length })}
                       </button>
                     )}
                   </section>
                   {interactions.length > 0 && (
                     <section>
                       <h3 className="mb-1.5 text-[11px] font-medium text-ink-muted">
-                        {t("isla.thread.executionApprovals")}
+                        {t("amy.thread.executionApprovals")}
                       </h3>
                       <ul className="space-y-1 text-[11px] text-ink-muted">
                         {interactions.map((item) => (
@@ -298,10 +298,10 @@ export function TaskExecutionDrawer({
                   )}
                   <section>
                     <h3 className="mb-1.5 text-[11px] font-medium text-ink-muted">
-                      {t("isla.thread.executionArtifacts")}
+                      {t("amy.thread.executionArtifacts")}
                     </h3>
                     {artifacts.length === 0 ? (
-                      <p className="text-[11px] text-ink-subtle">{t("isla.thread.executionNoArtifacts")}</p>
+                      <p className="text-[11px] text-ink-subtle">{t("amy.thread.executionNoArtifacts")}</p>
                     ) : (
                       <ul className="space-y-2">
                         {artifacts.map((artifact) => (
@@ -328,7 +328,7 @@ export function TaskExecutionDrawer({
                   {task.evidence && task.evidence.length > 0 && (
                     <section>
                       <h3 className="mb-1.5 text-[11px] font-medium text-ink-muted">
-                        {t("isla.thread.executionEvidence")}
+                        {t("amy.thread.executionEvidence")}
                       </h3>
                       <ul className="space-y-1 text-[11px] text-ink-muted">
                         {task.evidence.map((item) => (

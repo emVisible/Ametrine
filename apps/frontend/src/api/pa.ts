@@ -335,9 +335,9 @@ export const paAPI = {
     return apiClient<PaTaskTimeline>(`/pa/tasks/${id}/timeline${suffix}`);
   },
   proposeTask: (body: { message: string; project_id?: string; title?: string }) =>
-    apiClient<PaProposeResult>("/pa/isla/propose", { method: "POST", body }),
+    apiClient<PaProposeResult>("/pa/amy/propose", { method: "POST", body }),
   writeMemory: (body: { text: string; why?: string; confirm: boolean }) =>
-    apiClient<{ ok: boolean; event: PersonalLedgerRow }>("/pa/isla/memory", {
+    apiClient<{ ok: boolean; event: PersonalLedgerRow }>("/pa/amy/memory", {
       method: "POST",
       body,
     }),

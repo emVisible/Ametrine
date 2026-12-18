@@ -1,10 +1,10 @@
-"""Import the Isla JSONL ledger into `personal_ledger`.
+"""Import the Amy JSONL ledger into `personal_ledger`.
 
 Run with the Ametrine backend environment:
 
     cd apps/backend
     uv run python scripts/import_personal_ledger.py \
-        --ledger ~/Isla/truth/ledger.jsonl --tenant isla --user admin
+        --ledger ~/Amy/truth/ledger.jsonl --tenant amy --user admin
 
 The import is chain-checked before a single row is written. Legacy work/life
 sentences get append-only `label` rows once, so the new memory gate does not
@@ -63,11 +63,11 @@ def label_row(seq: int, prev: str, target: str, sitting: str,
     row = {
         "v": 1, "seq": seq, "id": f"ev-{seq:06d}",
         "occurred_at": stamp, "recorded_at": stamp,
-        "actor": "isla", "source": "isla", "kind": "label",
+        "actor": "amy", "source": "amy", "kind": "label",
         "text": f"[label] {target} {sitting}",
         "valid_from": stamp, "valid_until": None,
         "provenance": {"label_of": target, "sitting": sitting,
-                       "why": "legacy memory gate", "origin": "isla/import"},
+                       "why": "legacy memory gate", "origin": "amy/import"},
         "prev": prev,
     }
     row["hash"] = line_hash(row)
@@ -128,7 +128,7 @@ async def run(args) -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--ledger", required=True)
-    parser.add_argument("--tenant", default="isla")
+    parser.add_argument("--tenant", default="amy")
     parser.add_argument("--user", help="bind this username to the tenant")
     parser.add_argument("--no-labels", dest="labels", action="store_false",
                         default=True)

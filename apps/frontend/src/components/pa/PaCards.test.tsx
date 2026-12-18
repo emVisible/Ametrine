@@ -9,7 +9,6 @@ import { PaWorkbenchView } from "./PaWorkbenchView";
 import { ProactiveCandidateCard } from "./ProactiveCandidateCard";
 import { TaskCard } from "./TaskCard";
 import { AttentionCard } from "./AttentionCard";
-import { IslaBrief } from "./IslaBrief";
 
 function wrap(node: React.ReactNode) {
   return renderToStaticMarkup(
@@ -384,7 +383,7 @@ describe("PA cards", () => {
     expect(html).not.toContain(">ready<");
   });
 
-  it("keeps unknown report states and stage details visible instead of mislabeling them", () => {
+  it("keeps unknown report states and stage details visible instead of mamybeling them", () => {
     const html = wrap(
       <TaskCard
         task={{
@@ -401,27 +400,4 @@ describe("PA cards", () => {
     expect(html).not.toContain("进行中");
   });
 
-  it("IslaBrief summarizes priority counts and renders quiet copy", () => {
-    const activeHtml = wrap(
-      <IslaBrief
-        counts={{ pending: 2, active: 1, candidates: 3 }}
-        dateLabel="12月17日 周四"
-        onSelect={() => {}}
-      />,
-    );
-    expect(activeHtml).toContain("12月17日 周四");
-    expect(activeHtml).toContain("2 件需要你处理");
-    expect(activeHtml).toContain("待你处理");
-    expect(activeHtml).toContain("进行中");
-    expect(activeHtml).toContain("建议");
-
-    const quietHtml = wrap(
-      <IslaBrief
-        counts={{ pending: 0, active: 0, candidates: 0 }}
-        dateLabel="12月17日 周四"
-        onSelect={() => {}}
-      />,
-    );
-    expect(quietHtml).toContain("现在没有需要你处理的事");
-  });
 });

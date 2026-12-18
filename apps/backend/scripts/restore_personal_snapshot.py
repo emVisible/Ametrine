@@ -5,7 +5,7 @@ network is too easy to do by accident. The ledger is append-only, so restore
 refuses a tenant that already has rows.
 
   .venv/bin/python scripts/restore_personal_snapshot.py \
-      --zip /path/personal-1-xxxx.zip --tenant isla --yes
+      --zip /path/personal-1-xxxx.zip --tenant amy --yes
 """
 from __future__ import annotations
 
@@ -80,7 +80,7 @@ async def run(args) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--zip", required=True)
-    parser.add_argument("--tenant", default="isla")
+    parser.add_argument("--tenant", default="amy")
     parser.add_argument("--yes", action="store_true")
     print(json.dumps(asyncio.run(run(parser.parse_args())),
                      ensure_ascii=False, indent=2))

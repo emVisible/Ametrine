@@ -11,11 +11,10 @@ import { lazy, type ComponentType } from "react";
  * 钻取子路由时页面不会被重建。
  */
 export const loadDashboard = () => import("./pages/Dashboard");
-export const loadIslaPage = () => import("./pages/Isla");
+export const loadAmyPage = () => import("./pages/Amy");
 export const loadProfile = () => import("./pages/Profile");
 export const loadSettings = () => import("./pages/Settings");
 export const loadBuildPage = () => import("./pages/Build");
-export const loadRagChat = () => import("./pages/RAGChat");
 export const loadVectorPage = () => import("./pages/AdminVector");
 export const loadAccessPage = () => import("./pages/AdminAccess");
 export const loadQueuePage = () => import("./pages/AdminQueue");
@@ -31,11 +30,10 @@ export type PageLoader = () => Promise<{ default: ComponentType }>;
 /** 登录后可达的全部页面：空闲时预取一遍，跳转就不再需要等网络 */
 export const pageLoaders: PageLoader[] = [
   loadDashboard,
-  loadIslaPage,
+  loadAmyPage,
   loadProfile,
   loadSettings,
   loadBuildPage,
-  loadRagChat,
   loadVectorPage,
   loadAccessPage,
   loadQueuePage,

@@ -1,6 +1,6 @@
 """Run the ten real referring-expression cases against a tenant ledger.
 
-  .venv/bin/python scripts/check_personal_gold.py --tenant isla
+  .venv/bin/python scripts/check_personal_gold.py --tenant amy
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ async def run(tenant_name: str) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--tenant", default="isla")
+    parser.add_argument("--tenant", default="amy")
     report = asyncio.run(run(parser.parse_args().tenant))
     for item in report["cases"]:
         print(f"{item['verdict']:4s} {item['case']} {item['event_id']} "

@@ -71,5 +71,5 @@ rag-bench/*_fails.json
 # dev.sh 的会话日志
 .dev/
 
-# Isla local pilot metrics (contains no message bodies)
-apps/backend/isla_metrics.jsonl
+# Amy local metrics (contains no message bodies)
+apps/backend/amy_metrics.jsonl

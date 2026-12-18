@@ -38,10 +38,10 @@ const steps: Step[] = [
     Icon: BookIcon,
   },
   {
-    titleKey: "tour.startRag.title",
-    descKey: "tour.startRag.desc",
+    titleKey: "tour.startAmy.title",
+    descKey: "tour.startAmy.desc",
     Icon: SearchIcon,
-    action: { to: "/rag", labelKey: "tour.startRag.action" },
+    action: { to: "/amy", labelKey: "tour.startAmy.action" },
   },
 ];
 

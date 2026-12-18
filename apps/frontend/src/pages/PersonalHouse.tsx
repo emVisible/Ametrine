@@ -40,13 +40,13 @@ export default function PersonalHousePage() {
 
   return (
     <div className="mx-auto flex w-full max-w-[64rem] flex-col gap-4 px-4 py-6 md:px-8">
-      <Breadcrumbs items={[{ label: t("page.isla"), to: "/isla?tab=lineage" },
+      <Breadcrumbs items={[{ label: t("page.amy"), to: "/amy?tab=lineage" },
                             { label: t("page.house") }]} />
       <PageHeader
         title={t("house.title")}
         description={t("house.desc")}
         actions={
-          <Link to="/isla?tab=lineage" className="a-btn a-btn-ghost">
+          <Link to="/amy?tab=lineage" className="a-btn a-btn-ghost">
             {t("house.back")}
           </Link>
         }

@@ -1,4 +1,4 @@
-"""Isla 自动范围解析：复用权限与 embedding 身份，不假定工作区↔知识库绑定。"""
+"""Amy 自动范围解析：复用权限与 embedding 身份，不假定工作区↔知识库绑定。"""
 
 from __future__ import annotations
 

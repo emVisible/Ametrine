@@ -1,4 +1,4 @@
-"""Isla 统一入口 M1 的纯规则、范围分组与 Turn 编排基础测试。"""
+"""Amy 统一入口 M1 的纯规则、范围分组与 Turn 编排基础测试。"""
 
 from __future__ import annotations
 
@@ -10,19 +10,19 @@ from types import SimpleNamespace
 import pytest
 
 from src.chat.dto import ChatRequest
-from src.isla.intent import (
+from src.amy.intent import (
     classify_intent,
     detect_citation_usage,
     should_retrieve_kb,
     strip_memory_prefix,
 )
-from src.isla.scope import select_scope_sources
-from src.isla.service import PreparedIslaTurn, stream_isla_turn
+from src.amy.scope import select_scope_sources
+from src.amy.service import PreparedAmyTurn, stream_amy_turn
 
 
 @pytest.fixture(autouse=True)
 def _isolate_metrics(tmp_path, monkeypatch):
-    monkeypatch.setenv("AMETRINE_ISLA_METRICS_FILE", str(tmp_path / "isla_metrics.jsonl"))
+    monkeypatch.setenv("AMETRINE_AMY_METRICS_FILE", str(tmp_path / "amy_metrics.jsonl"))
 
 
 def test_intent_rules_cover_answer_research_task_memory_and_override():
@@ -122,11 +122,11 @@ class _FakeLLM:
 
 
 def _prepared(intent="answer", message="你好", scope=None, personal=None):
-    conv = SimpleNamespace(id=uuid.uuid4(), mode="isla", updated_at=None)
+    conv = SimpleNamespace(id=uuid.uuid4(), mode="amy", updated_at=None)
     user_msg = SimpleNamespace(id=uuid.uuid4(), content=message, meta={})
-    return PreparedIslaTurn(
+    return PreparedAmyTurn(
         user=SimpleNamespace(id=1, name="owner", system_prompt=""),
-        dto=ChatRequest(message=message, surface="isla"),
+        dto=ChatRequest(message=message, surface="amy"),
         conversation=conv,
         user_message=user_msg,
         history=[],
@@ -146,9 +146,9 @@ async def _collect_events(async_stream):
     return out
 
 
-def test_stream_isla_direct_answer_emits_scope_evidence_and_persists(monkeypatch):
+def test_stream_amy_direct_answer_emits_scope_evidence_and_persists(monkeypatch):
     monkeypatch.setattr(
-        "src.isla.service.activity.record_chat", lambda **kwargs: asyncio.sleep(0)
+        "src.amy.service.activity.record_chat", lambda **kwargs: asyncio.sleep(0)
     )
     prepared = _prepared(
         message="你好",
@@ -164,7 +164,7 @@ def test_stream_isla_direct_answer_emits_scope_evidence_and_persists(monkeypatch
 
     events = asyncio.run(
         _collect_events(
-            stream_isla_turn(
+            stream_amy_turn(
                 prepared,
                 history_service=_FakeHistory(),
                 llm_service=_FakeLLM(),
@@ -182,9 +182,9 @@ def test_stream_isla_direct_answer_emits_scope_evidence_and_persists(monkeypatch
     assert types[-1] == "done"
 
 
-def test_stream_isla_no_hits_is_explicit_and_never_fakes_submitted_flow(monkeypatch):
+def test_stream_amy_no_hits_is_explicit_and_never_fakes_submitted_flow(monkeypatch):
     monkeypatch.setattr(
-        "src.isla.service.activity.record_chat", lambda **kwargs: asyncio.sleep(0)
+        "src.amy.service.activity.record_chat", lambda **kwargs: asyncio.sleep(0)
     )
     prepared = _prepared(
         message="知识库里 Q3 的数据是多少",
@@ -201,11 +201,11 @@ def test_stream_isla_no_hits_is_explicit_and_never_fakes_submitted_flow(monkeypa
     async def fake_retrieve(**kwargs):
         return [], [], {"queries": [prepared.dto.message], "rounds": 1, "candidates": 0, "returned": 0}, None
 
-    monkeypatch.setattr("src.isla.service._retrieve_kb", fake_retrieve)
+    monkeypatch.setattr("src.amy.service._retrieve_kb", fake_retrieve)
 
     events = asyncio.run(
         _collect_events(
-            stream_isla_turn(
+            stream_amy_turn(
                 prepared,
                 history_service=_FakeHistory(),
                 llm_service=_FakeLLM(),
@@ -219,14 +219,14 @@ def test_stream_isla_no_hits_is_explicit_and_never_fakes_submitted_flow(monkeypa
     assert "已提交补充流程" not in system
 
 
-def test_stream_isla_task_and_memory_are_proposals_until_confirmed(monkeypatch):
+def test_stream_amy_task_and_memory_are_proposals_until_confirmed(monkeypatch):
     monkeypatch.setattr(
-        "src.isla.service.activity.record_chat", lambda **kwargs: asyncio.sleep(0)
+        "src.amy.service.activity.record_chat", lambda **kwargs: asyncio.sleep(0)
     )
     memory = _prepared(intent="memory", message="记住我偏好简洁回答")
     memory_events = asyncio.run(
         _collect_events(
-            stream_isla_turn(
+            stream_amy_turn(
                 memory,
                 history_service=_FakeHistory(),
                 llm_service=_FakeLLM(),
@@ -242,17 +242,17 @@ def test_stream_isla_task_and_memory_are_proposals_until_confirmed(monkeypatch):
         def __init__(self, db):
             self.db = db
 
-        async def isla_propose_task(self, user, body):
+        async def amy_propose_task(self, user, body):
             return {
-                "spec": {"goal": body.message, "origin": {"source": "isla"}},
+                "spec": {"goal": body.message, "origin": {"source": "amy"}},
                 "project": {"id": "p1", "name": "project", "capabilities": {}},
             }
 
-    monkeypatch.setattr("src.isla.service.PaTaskService", FakePaService)
+    monkeypatch.setattr("src.amy.service.PaTaskService", FakePaService)
     task = _prepared(intent="task", message="帮我修改报告并导出 PDF")
     task_events = asyncio.run(
         _collect_events(
-            stream_isla_turn(
+            stream_amy_turn(
                 task,
                 history_service=_FakeHistory(),
                 llm_service=_FakeLLM(),
@@ -273,13 +273,13 @@ def test_prompt_no_longer_promises_unwired_supplement_flow():
     assert "不要声称已提交" in system_prompt_rag
 
 
-def test_chat_request_accepts_isla_surface_and_scope():
+def test_chat_request_accepts_amy_surface_and_scope():
     dto = ChatRequest(
         message="Q3 收入？",
-        surface="isla",
+        surface="amy",
         intent="answer",
         scope={"mode": "explicit", "sources": [{"database_name": "kb", "collection_name": "c"}]},
     )
-    assert dto.surface == "isla"
+    assert dto.surface == "amy"
     assert dto.scope.mode == "explicit"
     assert dto.scope.sources[0].collection_name == "c"

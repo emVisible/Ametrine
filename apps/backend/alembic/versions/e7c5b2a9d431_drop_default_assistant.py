@@ -1,6 +1,6 @@
 """drop default_assistant
 
-Isla is the system, not a selectable assistant. The column encoded a choice
+Amy is the system, not a selectable assistant. The column encoded a choice
 that should not exist; mode remains the business boundary.
 """
 

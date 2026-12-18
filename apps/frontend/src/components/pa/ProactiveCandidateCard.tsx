@@ -35,13 +35,13 @@ export function ProactiveCandidateCard({
       </p>
       {why && (
         <div className="mt-2 rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-2.5 py-1.5 text-[11px]">
-          <span className="text-[10px] text-ink-subtle">{t("isla.candidateWhy")}：</span>
+          <span className="text-[10px] text-ink-subtle">{t("amy.candidateWhy")}：</span>
           <span className="text-ink-muted">{why}</span>
         </div>
       )}
       {proposed && (
         <div className="mt-2 text-[11px]">
-          <div className="text-[10px] text-ink-subtle">{t("isla.candidateSuggested")}</div>
+          <div className="text-[10px] text-ink-subtle">{t("amy.candidateSuggested")}</div>
           <div className="font-medium text-ink">{String(proposed.title ?? "")}</div>
           <p className="mt-0.5 line-clamp-3 whitespace-pre-wrap text-ink-muted">
             {String(proposed.goal ?? "")}
@@ -63,7 +63,7 @@ export function ProactiveCandidateCard({
                 disabled={busy}
                 onClick={() => onAction("dispatch")}
               >
-                {t("isla.candidateDispatch")}
+                {t("amy.candidateDispatch")}
               </button>
               <button
                 type="button"
@@ -71,7 +71,7 @@ export function ProactiveCandidateCard({
                 disabled={busy}
                 onClick={() => onAction("observe")}
               >
-                {t("isla.candidateObserve")}
+                {t("amy.candidateObserve")}
               </button>
               <button
                 type="button"
@@ -79,7 +79,7 @@ export function ProactiveCandidateCard({
                 disabled={busy}
                 onClick={() => onAction("dismiss")}
               >
-                {t("isla.candidateDismiss")}
+                {t("amy.candidateDismiss")}
               </button>
             </>
           )}
@@ -90,7 +90,7 @@ export function ProactiveCandidateCard({
               disabled={busy}
               onClick={() => onAction("stop")}
             >
-              {t("isla.candidateStop")}
+              {t("amy.candidateStop")}
             </button>
           )}
         </div>

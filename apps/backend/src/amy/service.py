@@ -1,4 +1,4 @@
-"""Isla 统一入口的 Turn 编排：意图、范围、引用、任务/记忆提案与回答流。"""
+"""Amy 统一入口的 Turn 编排：意图、范围、引用、任务/记忆提案与回答流。"""
 
 from __future__ import annotations
 
@@ -23,28 +23,28 @@ from src.chat.dto import ChatRequest
 from src.chat.history import ChatHistoryService
 from src.config import max_history_messages, max_model_len
 from src.inference import usage as inference_usage
-from src.isla.intent import (
+from src.amy.intent import (
     asks_personal_memory,
     classify_intent,
     detect_citation_usage,
     should_retrieve_kb,
     strip_memory_prefix,
 )
-from src.isla.metrics import record_metric
-from src.isla.retrieval import retrieve_with_policy
-from src.isla.scope import resolve_scope
+from src.amy.metrics import record_metric
+from src.amy.retrieval import retrieve_with_policy
+from src.amy.scope import resolve_scope
 from src.llm.prompt import compose_system_prompt, system_prompt_llm, system_prompt_rag
 from src.llm.service import LLMService
 from src.llm.streaming import aiter_sync, inference_slot, public_stream_error
 from src.middleware.logger import config_logger
 from src.models import Conversation, Message, User
-from src.pa.dto import IslaProposeIn
+from src.pa.dto import AmyProposeIn
 from src.pa.service import PaTaskService
 from src.vector.documents.service import DocumentService
 
 
 @dataclass
-class PreparedIslaTurn:
+class PreparedAmyTurn:
     user: User
     dto: ChatRequest
     conversation: Conversation
@@ -84,30 +84,30 @@ async def _load_history(
     return history
 
 
-async def prepare_isla_turn(
+async def prepare_amy_turn(
     *,
     user: User,
     dto: ChatRequest,
     history_service: ChatHistoryService,
     perm_service,
     personal_service,
-) -> PreparedIslaTurn:
+) -> PreparedAmyTurn:
     """校验、判定意图与范围、创建用户消息；在流开始前完成，HTTP 错误能正常返回。"""
     validate_attachment_budget(dto.attachments)
     intent, intent_source = classify_intent(dto.message, dto.intent)
     try:
         conversation = await history_service.ensure_conversation(
             dto.conversation_id,
-            mode="isla",
+            mode="amy",
             title=dto.message[:40],
             user_id=user.id,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail="该会话不属于当前用户") from exc
-    if conversation.mode != "isla":
+    if conversation.mode != "amy":
         raise HTTPException(
             status_code=409,
-            detail="该会话不是 Isla 统一线程；请新建线程或在现有统一线程中继续",
+            detail="该会话不是 Amy 统一线程；请新建线程或在现有统一线程中继续",
         )
 
     history = await _load_history(history_service, conversation.id)
@@ -128,8 +128,8 @@ async def prepare_isla_turn(
 
     turn_id = str(uuid4())
     user_meta: dict[str, Any] = {
-        "mode": "isla",
-        "surface": "isla",
+        "mode": "amy",
+        "surface": "amy",
         "turn": {
             "turn_id": turn_id,
             "intent": intent,
@@ -143,7 +143,7 @@ async def prepare_isla_turn(
     user_message = await history_service.create_message(
         conversation.id, "user", dto.message, meta=user_meta
     )
-    return PreparedIslaTurn(
+    return PreparedAmyTurn(
         user=user,
         dto=dto,
         conversation=conversation,
@@ -237,7 +237,7 @@ async def _retrieve_kb(
 
 
 def _build_messages(
-    prepared: PreparedIslaTurn,
+    prepared: PreparedAmyTurn,
     citations: list[dict[str, Any]],
     source_texts: list[str],
     evidence_status: str,
@@ -248,7 +248,7 @@ def _build_messages(
     base = compose_system_prompt(base, prepared.user.system_prompt or None)
     if has_citations:
         base += (
-            "\n\n## Isla 引用规范\n"
+            "\n\n## Amy 引用规范\n"
             "- 只能引用本轮参考资料中真实存在的编号；在对应句末用 [n] 标注。\n"
             "- 不要编造页码、来源或资料中没有的内容；没有用到的来源不要硬引。"
         )
@@ -286,8 +286,8 @@ def _build_messages(
     ]
 
 
-async def stream_isla_turn(
-    prepared: PreparedIslaTurn,
+async def stream_amy_turn(
+    prepared: PreparedAmyTurn,
     *,
     history_service: ChatHistoryService,
     llm_service: LLMService,
@@ -360,7 +360,7 @@ async def stream_isla_turn(
         if pc.intent == "memory":
             proposal = {
                 "text": strip_memory_prefix(pc.dto.message),
-                "why": "来自 Isla 对话",
+                "why": "来自 Amy 对话",
             }
             assistant_content = "请确认是否记住这条内容。"
             meta_turn.update(
@@ -371,11 +371,11 @@ async def stream_isla_turn(
                 history_service,
                 pc.conversation,
                 assistant_content,
-                {"mode": "isla", "surface": "isla", "turn": meta_turn},
+                {"mode": "amy", "surface": "amy", "turn": meta_turn},
             )
             await activity.record_chat(
                 user=pc.user,
-                mode="isla",
+                mode="amy",
                 prompt=pc.dto.message,
                 conversation_id=str(pc.conversation.id),
                 message_id=str(saved_message.id),
@@ -392,8 +392,8 @@ async def stream_isla_turn(
             return
 
         if pc.intent == "task":
-            result = await PaTaskService(history_service.relation_db).isla_propose_task(
-                pc.user, IslaProposeIn(message=pc.dto.message)
+            result = await PaTaskService(history_service.relation_db).amy_propose_task(
+                pc.user, AmyProposeIn(message=pc.dto.message)
             )
             spec = dict(result["spec"] or {})
             spec["origin"] = {
@@ -415,11 +415,11 @@ async def stream_isla_turn(
                 history_service,
                 pc.conversation,
                 assistant_content,
-                {"mode": "isla", "surface": "isla", "turn": meta_turn},
+                {"mode": "amy", "surface": "amy", "turn": meta_turn},
             )
             await activity.record_chat(
                 user=pc.user,
-                mode="isla",
+                mode="amy",
                 prompt=pc.dto.message,
                 conversation_id=str(pc.conversation.id),
                 message_id=str(saved_message.id),
@@ -499,7 +499,7 @@ async def stream_isla_turn(
                 }
             except Exception as exc:  # noqa: BLE001
                 config_logger.warning(
-                    "isla retrieval failed: %s", type(exc).__name__, exc_info=True
+                    "amy retrieval failed: %s", type(exc).__name__, exc_info=True
                 )
                 degraded = "retrieval_failed"
                 evidence_status = "degraded"
@@ -631,11 +631,11 @@ async def stream_isla_turn(
             history_service,
             pc.conversation,
             assistant_content,
-            {"mode": "isla", "surface": "isla", "turn": meta_turn},
+            {"mode": "amy", "surface": "amy", "turn": meta_turn},
         )
         await activity.record_chat(
             user=pc.user,
-            mode="isla",
+            mode="amy",
             prompt=pc.dto.message,
             conversation_id=str(pc.conversation.id),
             message_id=str(saved_message.id),
@@ -665,7 +665,7 @@ async def stream_isla_turn(
     except Exception as exc:  # noqa: BLE001 收口成结构化错误，保留已产生文本并落库
         code, message = _public_error(exc)
         config_logger.error(
-            "isla turn failed (%s/%s): %s: %s",
+            "amy turn failed (%s/%s): %s: %s",
             pc.intent,
             code,
             type(exc).__name__,
@@ -683,10 +683,10 @@ async def stream_isla_turn(
                     history_service,
                     pc.conversation,
                     assistant_content,
-                    {"mode": "isla", "surface": "isla", "turn": meta_turn},
+                    {"mode": "amy", "surface": "amy", "turn": meta_turn},
                 )
             except Exception:  # noqa: BLE001 落库失败不能盖掉原始错误
-                config_logger.exception("isla failed to persist error message")
+                config_logger.exception("amy failed to persist error message")
         _metric("failed", scope=pc.scope, error_code=code)
         yield sse(
             "error",
@@ -698,7 +698,7 @@ async def stream_isla_turn(
         if saved_message is not None:
             await activity.record_chat(
                 user=pc.user,
-                mode="isla",
+                mode="amy",
                 prompt=pc.dto.message,
                 conversation_id=str(pc.conversation.id),
                 message_id=str(saved_message.id),

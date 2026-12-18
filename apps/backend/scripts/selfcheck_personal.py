@@ -34,7 +34,7 @@ async def run(name: str) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--tenant", default="isla")
+    parser.add_argument("--tenant", default="amy")
     args = parser.parse_args(argv)
     out = asyncio.run(run(args.tenant))
     print(json.dumps(out, ensure_ascii=False, indent=2, default=str))

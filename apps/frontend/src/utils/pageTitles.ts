@@ -1,29 +1,27 @@
 // src/utils/pageTitles.ts
-// 标签页标题跟着路由走：多标签 browsing 时用户要能认出哪个是知识库、哪个是检索会话。
+// 标签页标题跟着路由走：多标签 browsing 时用户要能认出哪个是知识库、哪个是 Amy 或会话。
 // 这里只负责「路径 → 文案键」，翻译由调用方用当前语言的 t() 完成。
 import type { MsgKey } from "../i18n";
 
 export const APP_NAME = "Ametrine";
 
-/** 按路径段匹配，否则 "/chats" 会被当成 "/chat" 的子页。 */
+/** 按路径段匹配，否则 "/amys" 会被当成 "/amy" 的子页。 */
 function under(path: string, prefix: string) {
   return path === prefix || path.startsWith(`${prefix}/`);
 }
 
 const TITLES: { match: (path: string) => boolean; key: MsgKey }[] = [
   { match: (p) => under(p, "/dashboard"), key: "page.dashboard" },
-  { match: (p) => under(p, "/isla/house"), key: "page.house" },
-  { match: (p) => under(p, "/isla/day"), key: "page.day" },
-  { match: (p) => under(p, "/isla/archive"), key: "page.archive" },
-  { match: (p) => under(p, "/isla"), key: "page.isla" },
-  // 旧「个人」链接仍保留标题映射（路由会重定向到 /isla）
+  { match: (p) => under(p, "/amy/house"), key: "page.house" },
+  { match: (p) => under(p, "/amy/day"), key: "page.day" },
+  { match: (p) => under(p, "/amy/archive"), key: "page.archive" },
+  { match: (p) => under(p, "/amy"), key: "page.amy" },
+  // 旧「个人」链接仍保留标题映射（路由会重定向到 /amy）
   { match: (p) => under(p, "/personal/house"), key: "page.house" },
   { match: (p) => under(p, "/personal/day"), key: "page.day" },
   { match: (p) => under(p, "/personal/archive"), key: "page.archive" },
   { match: (p) => under(p, "/personal"), key: "page.personal" },
-  { match: (p) => under(p, "/chat"), key: "page.chat" },
   { match: (p) => under(p, "/build"), key: "page.build" },
-  { match: (p) => under(p, "/rag"), key: "page.rag" },
   { match: (p) => under(p, "/admin/vector"), key: "page.vector" },
   { match: (p) => under(p, "/admin/access"), key: "page.access" },
   // 这两条之前漏了 /admin/queue：标签页标题会退回只剩站名，
@@ -39,7 +37,7 @@ const TITLES: { match: (path: string) => boolean; key: MsgKey }[] = [
   { match: (p) => under(p, "/403"), key: "page.forbidden" },
 ];
 
-/** 返回文案键（如 "page.chat"）而不是成品文字：调用方可能是组件外，也可能是测试。 */
+/** 返回文案键（如 "page.amy"）而不是成品文字：调用方可能是组件外，也可能是测试。 */
 export function pageTitleForPath(pathname: string): MsgKey | null {
   return TITLES.find((t) => t.match(pathname))?.key ?? null;
 }

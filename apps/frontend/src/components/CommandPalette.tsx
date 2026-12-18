@@ -3,18 +3,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
+import { useQuery } from "@tanstack/react-query";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import { useI18n } from "../i18n/context";
-import useSessionStore, { type Session } from "../stores/sessionStore";
+import { buildAPI } from "../api/build";
 import {
   ChatIcon,
   GaugeIcon,
   LayersIcon,
   LibraryIcon,
   PlusIcon,
-  SearchIcon,
   SettingsIcon,
   ShieldIcon,
+  SparkIcon,
   UserIcon,
 } from "./icons";
 
@@ -27,8 +28,6 @@ interface Command {
   run: () => void;
 }
 
-const MODE_ROUTE = { rag: "rag", build: "build" } as const;
-
 export default function CommandPalette({
   onClose,
   isAdmin,
@@ -40,8 +39,11 @@ export default function CommandPalette({
 }) {
   const navigate = useNavigate();
   const { t } = useI18n();
-  const sessions = useSessionStore((s) => s.sessions);
-  const createSession = useSessionStore((s) => s.createSession);
+  const buildSessions = useQuery({
+    queryKey: ["build", "sessions", { q: "", archived: false, limit: 8 }],
+    queryFn: () => buildAPI.sessions({ limit: 8, archived: false }),
+    staleTime: 10_000,
+  });
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
@@ -61,6 +63,7 @@ export default function CommandPalette({
     };
     const nav: Command[] = [
       { id: "nav-dashboard", label: t("page.dashboard"), group: t("palette.groupNav"), Icon: GaugeIcon, run: go("/dashboard") },
+      { id: "nav-amy", label: t("page.amy"), group: t("palette.groupNav"), Icon: SparkIcon, run: go("/amy") },
       { id: "nav-build", label: t("page.build"), group: t("palette.groupNav"), Icon: LayersIcon, run: go("/build") },
       { id: "nav-vector", label: t("page.vector"), group: t("palette.groupNav"), Icon: LibraryIcon, run: go("/admin/vector") },
       ...(isAdmin
@@ -72,14 +75,16 @@ export default function CommandPalette({
 
     const actions: Command[] = [
       {
-        id: "act-rag",
-        // 对话与检索共用一个页面；这里只负责建一个新会话，检索开关在输入框上方。
-        label: t("nav.newChat"),
+        id: "act-new-session",
+        label: t("nav.newBuild"),
         group: t("palette.groupActions"),
         Icon: PlusIcon,
         run: () => {
-          createSession("rag").then((id) => navigate(`/rag/${id}`, { replace: true }));
           onClose();
+          void buildAPI
+            .createSession("build")
+            .then((session) => navigate(`/build/${session.id}`))
+            .catch(() => navigate("/build"));
         },
       },
       {
@@ -94,24 +99,20 @@ export default function CommandPalette({
       },
     ];
 
-    const recent = [...sessions]
-      .sort((a, b) => +new Date(b.updatedAt) - +new Date(a.updatedAt))
-      .slice(0, 8)
-      .map((s: Session) => ({
-        id: `session-${s.id}`,
-        label: s.title || t("session.newTitle"),
-        group: t("palette.groupRecent"),
-        hint: s.mode === "rag" ? t("nav.modeRag") : t("nav.modeChat"),
-        Icon: s.mode === "rag" ? SearchIcon : ChatIcon,
-        run: () => {
-          useSessionStore.getState().switchSession(s.id);
-          navigate(`/${MODE_ROUTE.rag}/${s.id}`);
-          onClose();
-        },
-      }));
+    const recent = (buildSessions.data?.items ?? []).map((session) => ({
+      id: `build-${session.id}`,
+      label: session.title || session.id.slice(0, 8),
+      group: t("palette.groupRecent"),
+      hint: t("nav.modeBuild"),
+      Icon: LayersIcon,
+      run: () => {
+        navigate(`/build/${session.id}`);
+        onClose();
+      },
+    }));
 
     return [...nav, ...actions, ...recent];
-  }, [sessions, isAdmin, navigate, onClose, createSession, onToggleTheme, t]);
+  }, [buildSessions.data, isAdmin, navigate, onClose, onToggleTheme, t]);
 
   const needle = query.trim().toLowerCase();
   const visible = needle

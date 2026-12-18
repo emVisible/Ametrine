@@ -31,7 +31,7 @@ export interface StoredConversationSummary {
 }
 
 export const conversationAPI = {
-  /** 按模式列出会话；Isla 统一线程 mode=isla。 */
+  /** 按模式列出会话；Amy 统一线程 mode=amy。 */
   list: (mode?: string) =>
     apiClient<StoredConversationSummary[]>(
       `/conversation/list${mode ? `?mode=${encodeURIComponent(mode)}` : ""}`,

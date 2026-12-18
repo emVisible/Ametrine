@@ -140,7 +140,7 @@ class PolicyIn(BaseModel):
     confirm: bool = False
 
 
-class IslaProposeIn(BaseModel):
+class AmyProposeIn(BaseModel):
     message: str = Field(..., min_length=1, max_length=20000)
     project_id: Optional[str] = Field(None, max_length=64)
     title: Optional[str] = Field(None, max_length=200)
@@ -166,7 +166,7 @@ class PromptPreviewIn(BaseModel):
     version: Optional[int] = Field(None, ge=1)
 
 
-class IslaMemoryIn(BaseModel):
+class AmyMemoryIn(BaseModel):
     text: str = Field(..., min_length=1, max_length=4000)
     why: str = Field("", max_length=500)
     confirm: bool = False

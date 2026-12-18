@@ -44,8 +44,8 @@ from .dto import (
     AttentionToolIn,
     ContextReadIn,
     EvidenceIn,
-    IslaMemoryIn,
-    IslaProposeIn,
+    AmyMemoryIn,
+    AmyProposeIn,
     PromptPreviewIn,
     PromptRollbackIn,
     PromptVersionIn,
@@ -956,9 +956,9 @@ class PaTaskService:
         await self.db.commit()
         await self.db.refresh(task)
         try:
-            from src.isla.task_link import link_task_to_isla_message  # noqa: PLC0415
+            from src.amy.task_link import link_task_to_amy_message  # noqa: PLC0415
 
-            await link_task_to_isla_message(self.db, user, spec.origin, task.id)
+            await link_task_to_amy_message(self.db, user, spec.origin, task.id)
         except Exception:  # noqa: BLE001 线程回写失败不能把已创建任务变成 500
             pass
         if network is not None:
@@ -2045,7 +2045,7 @@ class PaTaskService:
             await self.db.commit()
         return serialize_notification(row)
 
-    # ── Isla 工具/入口 ───────────────────────────────────────────────
+    # ── Amy 工具/入口 ───────────────────────────────────────────────
     # ── 持久 effect/outbox、输入投递与健康 ──────────────────────────
     async def enqueue_effect(
         self,
@@ -2352,7 +2352,7 @@ class PaTaskService:
                 "key": "task",
                 "status": "error",
                 "detail": f"{failed} 个失败 / {interrupted} 个中断任务",
-                "fix": "到 Isla 或 Build 工作台查看失败任务并重试/取消",
+                "fix": "到 Amy 或 Build 工作台查看失败任务并重试/取消",
                 "actionable": "need_human",
             })
         elif failed or interrupted or queued:
@@ -2441,7 +2441,7 @@ class PaTaskService:
                 "key": "attention",
                 "status": "error",
                 "detail": f"{overdue} 条注意力已过期未处理",
-                "fix": "到 Isla「待你处理」重新发起或取消对应任务",
+                "fix": "到 Amy「待你处理」重新发起或取消对应任务",
                 "actionable": "need_human",
             })
         elif pending_count:
@@ -2875,7 +2875,7 @@ class PaTaskService:
         )
         return {"scope": scope, "from": int(from_version), "to": int(to_version), "diff": diff}
 
-    async def isla_propose_task(self, user: User, body: IslaProposeIn) -> dict[str, Any]:
+    async def amy_propose_task(self, user: User, body: AmyProposeIn) -> dict[str, Any]:
         workspace = await self._resolve_workspace(user, {"project_id": body.project_id} if body.project_id else {})
         message = body.message.strip()
         title = (body.title or "").strip()
@@ -2886,7 +2886,7 @@ class PaTaskService:
             title=title,
             goal=message,
             acceptance=["完成用户目标并回报结果", "说明验证方式与产出"],
-            origin={"source": "isla", "message_excerpt": message[:200]},
+            origin={"source": "amy", "message_excerpt": message[:200]},
             project_ref={"project_id": str(workspace.id), "workspace_mode": "existing"},
         )
         from src.build.service import BuildService  # noqa: PLC0415
@@ -2902,7 +2902,7 @@ class PaTaskService:
             },
         }
 
-    async def isla_memory_write(self, user: User, body: IslaMemoryIn) -> dict[str, Any]:
+    async def amy_memory_write(self, user: User, body: AmyMemoryIn) -> dict[str, Any]:
         if body.confirm is not True:
             raise HTTPException(status_code=422, detail="写入记忆需要用户确认 confirm=true")
         from src.personal.dto import PersonalLedgerIn  # noqa: PLC0415
@@ -2917,15 +2917,15 @@ class PaTaskService:
                 text=body.text.strip(),
                 actor=actor,
                 kind="note",
-                source="isla",
-                provenance={"isla_confirmed": True, "why": body.why.strip()},
+                source="amy",
+                provenance={"amy_confirmed": True, "why": body.why.strip()},
             ),
         )
         self.db.add(
             PluginAudit(
                 tenant_id=tenant_id,
                 user_id=user.id,
-                profile="pa-isla",
+                profile="pa-amy",
                 action="memory_write",
                 target=str(row.get("id", ""))[:255],
                 status="ok",
@@ -2935,7 +2935,7 @@ class PaTaskService:
         await self.db.commit()
         return {"ok": True, "event": row}
 
-    async def isla_task_summary(self, user: User, task_id: str) -> dict[str, Any]:
+    async def amy_task_summary(self, user: User, task_id: str) -> dict[str, Any]:
         task = await self._load_task(user, task_id)
         latest = await self._latest_report(task.id)
         pending = await self._pending_attentions(task.id)

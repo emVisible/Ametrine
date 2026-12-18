@@ -1,4 +1,4 @@
-"""Isla M3/M4：任务关联、结构化状态、指标与消息回写。"""
+"""Amy M3/M4：任务关联、结构化状态、指标与消息回写。"""
 
 from __future__ import annotations
 
@@ -11,9 +11,9 @@ import pytest
 from fastapi import HTTPException
 
 from src.chat.dto import ChatRequest
-from src.isla.metrics import record_metric, summarize_metrics
-from src.isla.service import PreparedIslaTurn, stream_isla_turn
-from src.isla.task_link import link_task_to_isla_message
+from src.amy.metrics import record_metric, summarize_metrics
+from src.amy.service import PreparedAmyTurn, stream_amy_turn
+from src.amy.task_link import link_task_to_amy_message
 from src.models import Conversation, Message
 
 
@@ -58,10 +58,10 @@ class _LLM:
 
 
 def _prepared(intent="answer", message="知识库里 Q3 是多少", scope=None):
-    return PreparedIslaTurn(
+    return PreparedAmyTurn(
         user=SimpleNamespace(id=7, name="owner", tenant_id=1, system_prompt=""),
-        dto=ChatRequest(message=message, surface="isla"),
-        conversation=SimpleNamespace(id=uuid4(), mode="isla", updated_at=None),
+        dto=ChatRequest(message=message, surface="amy"),
+        conversation=SimpleNamespace(id=uuid4(), mode="amy", updated_at=None),
         user_message=SimpleNamespace(id=uuid4(), content=message, meta={}),
         history=[],
         intent=intent,
@@ -82,13 +82,13 @@ def _prepared(intent="answer", message="知识库里 Q3 是多少", scope=None):
 
 @pytest.fixture(autouse=True)
 def _isolate_metrics(tmp_path, monkeypatch):
-    monkeypatch.setenv("AMETRINE_ISLA_METRICS_FILE", str(tmp_path / "metrics.jsonl"))
-    monkeypatch.setattr("src.isla.service.activity.record_chat", lambda **kwargs: asyncio.sleep(0))
+    monkeypatch.setenv("AMETRINE_AMY_METRICS_FILE", str(tmp_path / "metrics.jsonl"))
+    monkeypatch.setattr("src.amy.service.activity.record_chat", lambda **kwargs: asyncio.sleep(0))
 
 
 def test_metrics_record_whitelist_only_and_summarize(tmp_path, monkeypatch):
     path = tmp_path / "m.jsonl"
-    monkeypatch.setenv("AMETRINE_ISLA_METRICS_FILE", str(path))
+    monkeypatch.setenv("AMETRINE_AMY_METRICS_FILE", str(path))
     record_metric("turn", intent="answer", outcome="answered", latency_ms=12, message="SECRET BODY")
     record_metric("citation_open", index=1)
     raw = path.read_text(encoding="utf-8")
@@ -103,9 +103,9 @@ def test_retrieval_failure_is_degraded_evidence_not_bare_409(monkeypatch):
     async def broken(**kwargs):
         raise HTTPException(status_code=409, detail="embedding 不一致")
 
-    monkeypatch.setattr("src.isla.service._retrieve_kb", broken)
+    monkeypatch.setattr("src.amy.service._retrieve_kb", broken)
     events = _events(
-        stream_isla_turn(
+        stream_amy_turn(
             _prepared(),
             history_service=_History(),
             llm_service=_LLM(),
@@ -120,7 +120,7 @@ def test_retrieval_failure_is_degraded_evidence_not_bare_409(monkeypatch):
 
 def test_stream_failure_persists_failed_message_and_emits_structured_error():
     events = _events(
-        stream_isla_turn(
+        stream_amy_turn(
             _prepared(message="你好", scope={"mode": "off", "has_kb": False, "sources": [], "available": [], "excluded": [], "reason": "off"}),
             history_service=_History(),
             llm_service=_LLM(fail=True),
@@ -133,9 +133,9 @@ def test_stream_failure_persists_failed_message_and_emits_structured_error():
     assert done["message_id"]
 
 
-def test_link_task_to_isla_message_updates_only_owner_thread_message():
+def test_link_task_to_amy_message_updates_only_owner_thread_message():
     conv_id, msg_id = uuid4(), uuid4()
-    conv = SimpleNamespace(id=conv_id, user_id=1, mode="isla")
+    conv = SimpleNamespace(id=conv_id, user_id=1, mode="amy")
     msg = SimpleNamespace(id=msg_id, conversation_id=conv_id, meta={"turn": {"turn_id": "t1"}})
 
     class FakeDB:
@@ -151,7 +151,7 @@ def test_link_task_to_isla_message_updates_only_owner_thread_message():
 
     db = FakeDB()
     assert asyncio.run(
-        link_task_to_isla_message(
+        link_task_to_amy_message(
             db,
             SimpleNamespace(id=1),
             {"thread_id": str(conv_id), "thread_message_id": str(msg_id)},
@@ -160,7 +160,7 @@ def test_link_task_to_isla_message_updates_only_owner_thread_message():
     )
     assert msg.meta["turn"]["task_id"] == "task-1"
     assert asyncio.run(
-        link_task_to_isla_message(
+        link_task_to_amy_message(
             db,
             SimpleNamespace(id=2),
             {"thread_id": str(conv_id), "thread_message_id": str(msg_id)},

@@ -27,7 +27,7 @@ def row(seq: int, *, text: str, kind: str = "ask", actor: str = "哥哥",
 def test_survey_matches_the_three_memory_layers():
     rows = [
         row(1, text="我喜欢这个", days=20),
-        row(2, text="[pref] ev-000001", kind="pref", actor="isla",
+        row(2, text="[pref] ev-000001", kind="pref", actor="amy",
             provenance={"pref_of": "ev-000001"}),
         row(3, text="我们在做构建", source="house", days=0),
         row(4, text="晚安", source="house", days=0),
@@ -48,10 +48,10 @@ def test_survey_matches_the_three_memory_layers():
 def test_retract_and_expiry_are_not_memories():
     rows = [
         row(1, text="撤回这句", days=0),
-        row(2, text="[retract] ev-000001", kind="retract", actor="isla",
+        row(2, text="[retract] ev-000001", kind="retract", actor="amy",
             provenance={"retract_of": "ev-000001"}),
         row(3, text="失效这句", days=0),
-        row(4, text="[expiry] ev-000003", kind="expiry", actor="isla",
+        row(4, text="[expiry] ev-000003", kind="expiry", actor="amy",
             provenance={"expiry_of": "ev-000003"}),
     ]
     out = survey(rows, today=TODAY)

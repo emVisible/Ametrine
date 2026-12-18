@@ -1,13 +1,13 @@
-"""Import old Isla chat turns and the non-secret chat settings.
+"""Import old Amy chat turns and the non-secret chat settings.
 
 The provider key in `data/settings.json` is deliberately not read. Only
 `chat.actor` and the GMT+8 default are imported; chat generation remains
 separate from this migration.
 
-  .venv/bin/python scripts/import_isla_chat.py \
-      --db /Users/young/Isla/data/isla.db \
-      --settings /Users/young/Isla/data/settings.json \
-      --tenant isla --user test@qq.com
+  .venv/bin/python scripts/import_amy_chat.py \
+      --db /Users/young/Amy/data/amy.db \
+      --settings /Users/young/Amy/data/settings.json \
+      --tenant amy --user test@qq.com
 """
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ async def run(args) -> dict:
                 created_at=_stamp(turns[0]["at"]),
                 updated_at=_stamp(turns[-1]["at"]),
                 meta={"legacy_session": session_id,
-                      "origin": "isla/chat_turns"},
+                      "origin": "amy/chat_turns"},
             )
             db.add(conversation)
             await db.flush()
@@ -87,7 +87,7 @@ async def run(args) -> dict:
                     content=row["text"], status="done",
                     created_at=_stamp(row["at"]),
                     meta={"event_id": row.get("event_id"),
-                          "origin": "isla/chat_turns"},
+                          "origin": "amy/chat_turns"},
                 ))
                 messages += 1
             created += 1
@@ -111,9 +111,9 @@ async def run(args) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--db", default="/Users/young/Isla/data/isla.db")
-    parser.add_argument("--settings", default="/Users/young/Isla/data/settings.json")
-    parser.add_argument("--tenant", default="isla")
+    parser.add_argument("--db", default="/Users/young/Amy/data/amy.db")
+    parser.add_argument("--settings", default="/Users/young/Amy/data/settings.json")
+    parser.add_argument("--tenant", default="amy")
     parser.add_argument("--user", default="test@qq.com")
     parser.add_argument("--include-test", action="store_true")
     print(json.dumps(asyncio.run(run(parser.parse_args())),

@@ -10,7 +10,7 @@ import {
   taskNetworkValid,
   toTaskNetworkChoice,
   type TaskNetworkChoice,
-} from "../../utils/isla";
+} from "../../utils/amy";
 
 type TaskSpecProject = Pick<BuildWorkspace, "id" | "name" | "root_path"> & {
   capabilities?: BuildCapabilities;
@@ -78,22 +78,22 @@ export function TaskSpecCard({
         >
           <LayersIcon className="h-3.5 w-3.5" />
         </span>
-        <h3 className="text-[13px] font-semibold text-ink">{t("isla.taskSpecTitle")}</h3>
+        <h3 className="text-[13px] font-semibold text-ink">{t("amy.taskSpecTitle")}</h3>
         <span className="rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-[10px] font-medium text-ink-subtle">
           Full
         </span>
       </header>
 
       <div className="px-4 py-3.5">
-        <p className="text-[11px] leading-relaxed text-ink-subtle">{t("isla.taskSpecHint")}</p>
+        <p className="text-[11px] leading-relaxed text-ink-subtle">{t("amy.taskSpecHint")}</p>
 
         <dl className="mt-3.5 space-y-3">
           <div className="grid gap-1 sm:grid-cols-[4.25rem_minmax(0,1fr)] sm:gap-3">
-            <dt className="pt-0.5 text-[11px] text-ink-subtle">{t("isla.titleLabel")}</dt>
+            <dt className="pt-0.5 text-[11px] text-ink-subtle">{t("amy.titleLabel")}</dt>
             <dd className="text-[13px] font-medium leading-relaxed text-ink">{spec.title}</dd>
           </div>
           <div className="grid gap-1 sm:grid-cols-[4.25rem_minmax(0,1fr)] sm:gap-3">
-            <dt className="pt-0.5 text-[11px] text-ink-subtle">{t("isla.goalLabel")}</dt>
+            <dt className="pt-0.5 text-[11px] text-ink-subtle">{t("amy.goalLabel")}</dt>
             <dd className="whitespace-pre-wrap text-[12px] leading-relaxed text-ink">
               {spec.goal}
             </dd>
@@ -101,7 +101,7 @@ export function TaskSpecCard({
           {spec.acceptance.length > 0 && (
             <div className="grid gap-1 sm:grid-cols-[4.25rem_minmax(0,1fr)] sm:gap-3">
               <dt className="pt-0.5 text-[11px] text-ink-subtle">
-                {t("isla.acceptanceLabel")}
+                {t("amy.acceptanceLabel")}
               </dt>
               <dd>
                 <ul className="space-y-1 text-[12px] leading-relaxed text-ink-muted">
@@ -116,11 +116,11 @@ export function TaskSpecCard({
             </div>
           )}
           <div className="grid gap-1 sm:grid-cols-[4.25rem_minmax(0,1fr)] sm:gap-3">
-            <dt className="pt-2 text-[11px] text-ink-subtle">{t("isla.projectLabel")}</dt>
+            <dt className="pt-2 text-[11px] text-ink-subtle">{t("amy.projectLabel")}</dt>
             <dd className="min-w-0">
               {projects.length > 0 ? (
                 <select
-                  aria-label={t("isla.projectLabel")}
+                  aria-label={t("amy.projectLabel")}
                   className="a-input !py-1.5 text-[12px]"
                   value={projectId}
                   onChange={(event) => setProjectId(event.target.value)}
@@ -145,7 +145,7 @@ export function TaskSpecCard({
           </div>
           {contextRefs.length > 0 && (
             <div className="grid gap-1 sm:grid-cols-[4.25rem_minmax(0,1fr)] sm:gap-3">
-              <dt className="pt-0.5 text-[11px] text-ink-subtle">{t("isla.contextLabel")}</dt>
+              <dt className="pt-0.5 text-[11px] text-ink-subtle">{t("amy.contextLabel")}</dt>
               <dd className="flex flex-wrap gap-1.5">
                 {contextRefs.map((ref, index) => (
                   <span
@@ -159,25 +159,25 @@ export function TaskSpecCard({
             </div>
           )}
           <div className="grid gap-1 sm:grid-cols-[4.25rem_minmax(0,1fr)] sm:gap-3">
-            <dt className="pt-2 text-[11px] text-ink-subtle">{t("isla.networkLabel")}</dt>
+            <dt className="pt-2 text-[11px] text-ink-subtle">{t("amy.networkLabel")}</dt>
             <dd className="min-w-0">
               <select
-                aria-label={t("isla.networkLabel")}
+                aria-label={t("amy.networkLabel")}
                 className="a-input !py-1.5 text-[12px]"
                 value={networkChoice}
                 onChange={(event) => chooseNetwork(toTaskNetworkChoice(event.target.value))}
               >
-                <option value="inherit">{t("isla.netInherit")}</option>
-                <option value="off">{t("isla.netOff")}</option>
-                <option value="allowlist">{t("isla.netAllowlist")}</option>
-                <option value="full">{t("isla.netFull")}</option>
+                <option value="inherit">{t("amy.netInherit")}</option>
+                <option value="off">{t("amy.netOff")}</option>
+                <option value="allowlist">{t("amy.netAllowlist")}</option>
+                <option value="full">{t("amy.netFull")}</option>
               </select>
               {networkChoice === "inherit" && (
                 <p className="mt-1 text-[10px] leading-relaxed text-ink-subtle">
-                  {t("isla.netProjectCurrent", {
+                  {t("amy.netProjectCurrent", {
                     value: projectNetwork
                       ? networkSummary(projectNetwork, t)
-                      : t("isla.netUnknown"),
+                      : t("amy.netUnknown"),
                   })}
                 </p>
               )}
@@ -185,7 +185,7 @@ export function TaskSpecCard({
                 <div className="mt-2">
                   <textarea
                     className="a-input min-h-[4.5rem] font-mono text-[11px]"
-                    placeholder={t("isla.netHostsPlaceholder")}
+                    placeholder={t("amy.netHostsPlaceholder")}
                     value={networkHosts}
                     onChange={(event) => setNetworkHosts(event.target.value)}
                   />
@@ -194,13 +194,13 @@ export function TaskSpecCard({
                       networkOk ? "text-ink-subtle" : "text-warning"
                     }`}
                   >
-                    {networkOk ? t("isla.netAllowlistHint") : t("isla.netHostsRequired")}
+                    {networkOk ? t("amy.netAllowlistHint") : t("amy.netHostsRequired")}
                   </p>
                 </div>
               )}
               {networkChoice === "full" && (
                 <p className="mt-1 text-[10px] leading-relaxed text-ink-subtle">
-                  {t("isla.netFullHint")}
+                  {t("amy.netFullHint")}
                 </p>
               )}
             </dd>
@@ -209,13 +209,13 @@ export function TaskSpecCard({
 
         <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[--radius-lg] bg-surface-sunken/70 px-3 py-2 text-[10px] text-ink-subtle">
           <span>
-            {t("isla.modelLine", {
+            {t("amy.modelLine", {
               model: spec.model_binding,
               profile: spec.capability_profile,
             })}
           </span>
           <span className="h-3 w-px bg-line" aria-hidden />
-          <span>{t("isla.policyLine", { policy: spec.approval_policy })}</span>
+          <span>{t("amy.policyLine", { policy: spec.approval_policy })}</span>
         </div>
 
         <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-line-subtle pt-3.5">
@@ -224,7 +224,7 @@ export function TaskSpecCard({
             className="a-btn a-btn-ghost !px-3 !py-1.5 text-[12px]"
             onClick={onCancel}
           >
-            {t("isla.cancel")}
+            {t("amy.cancel")}
           </button>
           <button
             type="button"
@@ -232,7 +232,7 @@ export function TaskSpecCard({
             disabled={busy || !networkOk}
             onClick={confirm}
           >
-            {t("isla.confirmTask")}
+            {t("amy.confirmTask")}
           </button>
         </div>
       </div>

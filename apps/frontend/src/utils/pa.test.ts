@@ -28,28 +28,28 @@ describe("PA presentation utils", () => {
   });
 
   it("maps stage and attention labels/tones", () => {
-    expect(paStageKey("needs_you")).toBe("isla.stageNeedsYou");
-    expect(paStageKey("unknown")).toBe("isla.stageQueued");
+    expect(paStageKey("needs_you")).toBe("amy.stageNeedsYou");
+    expect(paStageKey("unknown")).toBe("amy.stageQueued");
     expect(paStageTone("working")).toBe("accent");
     expect(paStageTone("failed")).toBe("danger");
     expect(paStageTone("review_ready")).toBe("success");
-    expect(paAttentionKindKey("approval")).toBe("isla.kindApproval");
-    expect(paAttentionKindKey("proactive_candidate")).toBe("isla.kindProactiveCandidate");
+    expect(paAttentionKindKey("approval")).toBe("amy.kindApproval");
+    expect(paAttentionKindKey("proactive_candidate")).toBe("amy.kindProactiveCandidate");
   });
 
   it("maps raw report/stage details to readable labels and keeps unknown values raw", () => {
     const t = (key: string) => `t:${key}`;
-    expect(paReportStateKey("ready")).toBe("isla.reportReady");
+    expect(paReportStateKey("ready")).toBe("amy.reportReady");
     expect(paReportStateKey("weird")).toBeNull();
     expect(paReportStateKey(undefined)).toBeNull();
-    expect(paReportStateText("ready", t)).toBe("t:isla.reportReady");
+    expect(paReportStateText("ready", t)).toBe("t:amy.reportReady");
     expect(paReportStateText("weird", t)).toBe("weird");
     expect(paReportStateText(undefined, t)).toBe("");
-    expect(paStageDetailKey("review")).toBe("isla.stageDetailReview");
-    expect(paStageDetailKey("approval")).toBe("isla.stageDetailApproval");
+    expect(paStageDetailKey("review")).toBe("amy.stageDetailReview");
+    expect(paStageDetailKey("approval")).toBe("amy.stageDetailApproval");
     expect(paStageDetailKey("raw-machine-code")).toBeNull();
     expect(paStageDetailKey("")).toBeNull();
-    expect(paStageDetailText("approval", t)).toBe("t:isla.stageDetailApproval");
+    expect(paStageDetailText("approval", t)).toBe("t:amy.stageDetailApproval");
     expect(paStageDetailText("raw-machine-code", t)).toBe("raw-machine-code");
     expect(paStageDetailText("", t)).toBe("");
   });

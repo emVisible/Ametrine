@@ -19,8 +19,8 @@ from .dto import (
     AttentionToolIn,
     ContextReadIn,
     EvidenceIn,
-    IslaMemoryIn,
-    IslaProposeIn,
+    AmyMemoryIn,
+    AmyProposeIn,
     PolicyIn,
     PromptPreviewIn,
     PromptRollbackIn,
@@ -41,7 +41,7 @@ def get_pa_service(relation_db: AsyncSession = Depends(get_relation_db)) -> PaTa
     return PaTaskService(relation_db)
 
 
-@route_pa.post("/tasks", summary="[PA] Isla 创建并派发任务（TaskSpec）")
+@route_pa.post("/tasks", summary="[PA] Amy 创建并派发任务（TaskSpec）")
 async def pa_create_task(
     body: TaskSpecIn,
     user: User = Depends(get_current_user),
@@ -175,13 +175,13 @@ async def pa_diff_prompt(
     return await service.diff_prompt(user, scope, from_version, to_version)
 
 
-@route_pa.get("/tasks/{task_id}/summary", summary="[PA] Isla 读任务摘要（非全量 trace）")
+@route_pa.get("/tasks/{task_id}/summary", summary="[PA] Amy 读任务摘要（非全量 trace）")
 async def pa_task_summary(
     task_id: str,
     user: User = Depends(get_current_user),
     service: PaTaskService = Depends(get_pa_service),
 ):
-    return await service.isla_task_summary(user, task_id)
+    return await service.amy_task_summary(user, task_id)
 
 
 @route_pa.get("/tasks/{task_id}/export", summary="[PA] 导出单任务 JSONL 评测集（脱敏）")
@@ -207,22 +207,22 @@ async def pa_delete_task_data(
     return await service.delete_task_data(user, task_id)
 
 
-@route_pa.post("/isla/propose", summary="[PA] Isla 根据对话生成 TaskSpec 草稿（待确认）")
-async def pa_isla_propose(
-    body: IslaProposeIn,
+@route_pa.post("/amy/propose", summary="[PA] Amy 根据对话生成 TaskSpec 草稿（待确认）")
+async def pa_amy_propose(
+    body: AmyProposeIn,
     user: User = Depends(get_current_user),
     service: PaTaskService = Depends(get_pa_service),
 ):
-    return await service.isla_propose_task(user, body)
+    return await service.amy_propose_task(user, body)
 
 
-@route_pa.post("/isla/memory", summary="[PA] Isla 用户确认后写个人记忆（记忆门）")
-async def pa_isla_memory(
-    body: IslaMemoryIn,
+@route_pa.post("/amy/memory", summary="[PA] Amy 用户确认后写个人记忆（记忆门）")
+async def pa_amy_memory(
+    body: AmyMemoryIn,
     user: User = Depends(get_current_user),
     service: PaTaskService = Depends(get_pa_service),
 ):
-    return await service.isla_memory_write(user, body)
+    return await service.amy_memory_write(user, body)
 
 
 @route_pa.get("/effects", summary="[PA] 持久 effect/outbox 列表")
@@ -254,7 +254,7 @@ async def pa_list_attention(
     return await service.list_attention(user, status=status, task_id=task_id, limit=limit)
 
 
-@route_pa.post("/attention/{attention_id}/respond", summary="[PA] 回答注意力（同一来源：Isla / Build）")
+@route_pa.post("/attention/{attention_id}/respond", summary="[PA] 回答注意力（同一来源：Amy / Build）")
 async def pa_respond_attention(
     attention_id: str,
     body: AttentionRespondIn,

@@ -8,7 +8,7 @@ describe("Tabs", () => {
       <Tabs
         value="workflow"
         onChange={() => {}}
-        ariaLabel="Isla views"
+        ariaLabel="Amy views"
         items={[
           { key: "workflow", label: "工作流" },
           { key: "memory", label: "记忆" },
@@ -19,7 +19,7 @@ describe("Tabs", () => {
     );
 
     expect(html).toContain('role="tablist"');
-    expect(html).toContain('aria-label="Isla views"');
+    expect(html).toContain('aria-label="Amy views"');
     expect(html.match(/role="tab"/g)).toHaveLength(4);
 
     const workflow = html.indexOf("工作流");

@@ -2,8 +2,8 @@
 // 概览回答三个问题：我能检索到什么、索引到什么程度、系统是否就绪。
 //
 // 上一版这里有四样东西被换掉了：
-//  - 「开始」两张卡：侧栏已经指向 /chat 与 /rag，页头又有「开始检索」按钮，
-//    同一屏三个地方指向同两个路由；
+//  - 「开始」两张卡：侧栏已经指向 Amy 与会话，页头又有打开入口，
+//    同一屏三个地方指向同一批路由；
 //  - 「最近会话」：侧栏本身就是可搜索的会话列表，这里再列五条是纯重复；
 //  - 「今日 token」：读的是 user.daily_token_used，而全仓库没有任何地方写入这个字段，
 //    于是它恒为 0，却以真实指标的样子摆在首屏；
@@ -261,7 +261,7 @@ export default function Dashboard() {
             )}
           </p>
         </div>
-        <Link to="/rag" className="a-btn a-btn-primary">
+        <Link to="/amy" className="a-btn a-btn-primary">
           <SearchIcon className="h-4 w-4" />
           {t("dash.startRetrieval")}
         </Link>

@@ -1,6 +1,6 @@
 """read-only house snapshot
 
-House was never writable through Isla's HTTP API; one snapshot keeps that
+House was never writable through Amy's HTTP API; one snapshot keeps that
 boundary visible instead of inventing six write models.
 """
 

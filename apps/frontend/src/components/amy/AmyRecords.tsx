@@ -21,7 +21,7 @@ import {
   ChevronRightIcon,
   ClockIcon,
 } from "../icons";
-import type { IslaRecordTab } from "../../utils/isla";
+import type { AmyRecordTab } from "../../utils/amy";
 
 const PHASE_KEY = {
   labile: "personal.phase.labile",
@@ -141,7 +141,7 @@ function Stat({ label, value }: { label: string; value: number }) {
   );
 }
 
-export function IslaRecords({ tab }: { tab: IslaRecordTab }) {
+export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
   const { t } = useI18n();
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -584,7 +584,7 @@ export function IslaRecords({ tab }: { tab: IslaRecordTab }) {
           <p className="text-[11px] text-ink-subtle">{t("personal.timelineHint")}</p>
           <div className="grid gap-3 sm:grid-cols-2">
             <Link
-              to="/isla/day"
+              to="/amy/day"
               className="a-card flex items-start gap-3 p-4 transition-colors hover:border-accent-border hover:bg-surface-sunken"
             >
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent-ink">
@@ -601,7 +601,7 @@ export function IslaRecords({ tab }: { tab: IslaRecordTab }) {
               <ChevronRightIcon className="h-3.5 w-3.5 shrink-0 text-ink-subtle" />
             </Link>
             <Link
-              to="/isla/archive"
+              to="/amy/archive"
               className="a-card flex items-start gap-3 p-4 transition-colors hover:border-accent-border hover:bg-surface-sunken"
             >
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent-ink">
@@ -783,7 +783,7 @@ export function IslaRecords({ tab }: { tab: IslaRecordTab }) {
           <Panel title={t("personal.houseLinkTitle")} description={t("personal.houseLegacyNote")}>
             <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
               <p className="min-w-0 flex-1 text-[11px] text-ink-subtle">{t("house.desc")}</p>
-              <Link to="/isla/house" className="a-btn a-btn-outline !py-1 text-[11px]">
+              <Link to="/amy/house" className="a-btn a-btn-outline !py-1 text-[11px]">
                 {t("personal.openHouse")}
                 <ChevronRightIcon className="h-3.5 w-3.5" />
               </Link>

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Amy">
+  <defs>
+    <clipPath id="leftHalf">
+      <rect x="0" y="0" width="64" height="128" />
+    </clipPath>
+    <clipPath id="rightHalf">
+      <rect x="64" y="0" width="64" height="128" />
+    </clipPath>
+    <mask id="centerCut">
+      <rect width="128" height="128" fill="#fff" />
+      <path d="M64 52 C66.2 59.8 68.2 61.8 76 64 C68.2 66.2 66.2 68.2 64 76 C61.8 68.2 59.8 66.2 52 64 C59.8 61.8 61.8 59.8 64 52 Z" fill="#000" />
+    </mask>
+  </defs>
+  <g mask="url(#centerCut)">
+    <path
+      d="M64 10 C67.5 37.5 90.5 60.5 118 64 C90.5 67.5 67.5 90.5 64 118 C60.5 90.5 37.5 67.5 10 64 C37.5 60.5 60.5 37.5 64 10 Z"
+      fill="#6C4BFF" stroke="#6C4BFF" stroke-width="7" stroke-linejoin="round"
+      clip-path="url(#leftHalf)"
+    />
+    <path
+      d="M64 10 C67.5 37.5 90.5 60.5 118 64 C90.5 67.5 67.5 90.5 64 118 C60.5 90.5 37.5 67.5 10 64 C37.5 60.5 60.5 37.5 64 10 Z"
+      fill="#FFB02E" stroke="#FFB02E" stroke-width="7" stroke-linejoin="round"
+      clip-path="url(#rightHalf)"
+    />
+  </g>
+</svg>

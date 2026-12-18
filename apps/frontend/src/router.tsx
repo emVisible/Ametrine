@@ -6,21 +6,19 @@ import LoginPage from "./pages/Login";
 import RegisterPage from "./pages/Register";
 import { pageView } from "./pageView";
 import HomeRedirect from "./components/HomeRedirect";
-import LegacyChatRedirect from "./components/LegacyChatRedirect";
-import PersonalRedirect from "./components/PersonalRedirect";
+import PersonalRedirect, { AmyPathRedirect } from "./components/PersonalRedirect";
 import {
   loadAccessPage,
   loadBuildPage,
   loadDashboard,
   loadForbidden,
-  loadIslaPage,
+  loadAmyPage,
   loadInferencePage,
   loadProfile,
   loadQueuePage,
   loadPersonalHousePage,
   loadPersonalDayPage,
   loadPersonalArchivePage,
-  loadRagChat,
   loadSettings,
   loadTenantDetailPage,
   loadVectorPage,
@@ -40,19 +38,21 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: <HomeRedirect /> },
           { path: "/dashboard", element: pageView(loadDashboard) },
-          { path: "/isla", element: pageView(loadIslaPage) },
-          { path: "/isla/house", element: pageView(loadPersonalHousePage) },
-          { path: "/isla/day", element: pageView(loadPersonalDayPage) },
-          { path: "/isla/archive", element: pageView(loadPersonalArchivePage) },
+          { path: "/isla", element: <AmyPathRedirect /> },
+          { path: "/isla/*", element: <AmyPathRedirect /> },
+          { path: "/amy", element: pageView(loadAmyPage) },
+          { path: "/amy/house", element: pageView(loadPersonalHousePage) },
+          { path: "/amy/day", element: pageView(loadPersonalDayPage) },
+          { path: "/amy/archive", element: pageView(loadPersonalArchivePage) },
           { path: "/personal", element: <PersonalRedirect /> },
           { path: "/personal/*", element: <PersonalRedirect /> },
           { path: "/profile", element: pageView(loadProfile) },
           { path: "/settings", element: pageView(loadSettings) },
-          { path: "/chat/:convId?", element: <LegacyChatRedirect /> },
-          { path: "/rag/:convId?", element: pageView(loadRagChat) },
+          { path: "/chat/*", element: <Navigate to="/amy" replace /> },
+          { path: "/rag/*", element: <Navigate to="/amy" replace /> },
           // 构建页复用同一个 loader：/build、会话子路径与插件工坊是同一份分片。
           { path: "/build", element: pageView(loadBuildPage) },
-          { path: "/build/workbench", element: <Navigate to="/isla?tab=workbench" replace /> },
+          { path: "/build/workbench", element: <Navigate to="/amy?tab=workbench" replace /> },
           { path: "/build/plugins", element: pageView(loadBuildPage) },
           { path: "/build/:sessionId", element: pageView(loadBuildPage) },
           // 知识库控制台的三级下钻由 URL 承载，刷新与分享都能回到同一位置。

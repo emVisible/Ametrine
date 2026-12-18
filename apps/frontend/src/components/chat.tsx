@@ -1,5 +1,5 @@
 // src/components/chat.tsx
-// 对话页共用外壳：消息列表、单条消息、输入区。Chat 与 RAGChat 共用同一栅格，
+// 对话页共用外壳：消息列表、单条消息、输入区。Amy 与构建会话共用同一栅格，
 // 此前两页的消息列宽 max-w-4xl 而输入框 max-w-3xl，视觉错位。
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Markdown from "./Markdown";

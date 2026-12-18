@@ -10,7 +10,7 @@ export function PaHealthBanner({ items }: { items: PaHealthItem[] }) {
       className="rounded-[--radius-lg] border border-amber-300/60 bg-amber-50/60 px-3 py-2 text-[11px] text-ink-muted dark:border-amber-500/30 dark:bg-amber-950/20"
       data-testid="pa-health-banner"
     >
-      <div className="mb-1 font-medium text-ink">{t("isla.healthTitle")}</div>
+      <div className="mb-1 font-medium text-ink">{t("amy.healthTitle")}</div>
       <ul className="space-y-1">
         {visible.map((item) => (
           <li key={item.key} className="flex flex-wrap items-baseline gap-x-2">

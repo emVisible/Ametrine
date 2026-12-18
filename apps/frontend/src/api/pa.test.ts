@@ -46,7 +46,7 @@ describe("pa API", () => {
     await paAPI.listTasks({ stage: "working", q: "登录", limit: 20 });
     await paAPI.controlTask("t1", { action: "stop" });
     await paAPI.timeline("t1", { after_seq: 5, limit: 50 });
-    expect(calls[0]?.url).toContain("/pa/isla/propose");
+    expect(calls[0]?.url).toContain("/pa/amy/propose");
     expect(calls[0]?.init?.method).toBe("POST");
     expect(calls[1]?.url).toContain("/pa/tasks");
     expect(JSON.parse(String(calls[1]?.init?.body))).toMatchObject({

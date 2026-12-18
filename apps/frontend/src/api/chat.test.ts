@@ -14,12 +14,10 @@ vi.stubGlobal("localStorage", {
 
 const {
   describeStatus,
-  buildCrossBaseSources,
   parseDataLine,
   readStream,
   errorMessageFromPayload,
 } = await import("./chat");
-const { streamChat, streamRAG } = await import("./chat");
 const { setLang, translate } = await import("../i18n");
 import type { MsgKey } from "../i18n";
 
@@ -67,155 +65,6 @@ describe("后端错误文案透出", () => {
     );
     expect(errorMessageFromPayload({ message: "  " })).toBeNull();
     expect(errorMessageFromPayload(null)).toBeNull();
-  });
-
-  function failedResponse(status: number, body: unknown): Response {
-    return {
-      ok: false,
-      status,
-      text: async () => (typeof body === "string" ? body : JSON.stringify(body)),
-    } as unknown as Response;
-  }
-
-  it("streamChat 非 2xx 时优先展示后端给的可行动原因，而不是通用不可用提示", async () => {
-    setLang("zh-CN");
-    const underlying = globalThis.fetch;
-    const reason =
-      "Provider「Opencode」限流或额度不足（HTTP 429）；约 1 小时后可重试：FreeUsageLimitError";
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => failedResponse(429, { code: 429, message: reason, data: null })),
-    );
-    let failure = "";
-    try {
-      await streamChat(
-        { prompt: "hi", chat_history: [] },
-        () => {},
-        () => {},
-        (e) => {
-          failure = e.message;
-        },
-      );
-    } finally {
-      vi.stubGlobal("fetch", underlying);
-    }
-    expect(failure).toBe(reason);
-    expect(failure).not.toBe(translate("zh-CN", "errors.unavailable"));
-  });
-
-  it("streamChat 把会话 id 一并发给后端（OpenCode Go 的 x-opencode-session 来源）", async () => {
-    setLang("zh-CN");
-    const underlying = globalThis.fetch;
-    let sentBody = "";
-    try {
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async (_url: string, init?: RequestInit) => {
-          sentBody = String(init?.body ?? "");
-          return failedResponse(503, { code: 503, message: "stop here", data: null });
-        }),
-      );
-      await streamChat(
-        { prompt: "hi", chat_history: [], session_id: "conv-abc-123" },
-        () => {},
-        () => {},
-        () => {},
-      );
-    } finally {
-      vi.stubGlobal("fetch", underlying);
-    }
-    expect(JSON.parse(sentBody)).toMatchObject({
-      prompt: "hi",
-      session_id: "conv-abc-123",
-    });
-  });
-
-  it("streamRAG 同样透出 503 的后端说明；没有 body 时才退回状态码文案", async () => {
-    setLang("zh-CN");
-    const underlying = globalThis.fetch;
-    try {
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async () =>
-          failedResponse(503, {
-            code: 503,
-            message: "当前是远端推理模式，但角色「embedding」还没有绑定模型。",
-            data: null,
-          }),
-        ),
-      );
-      let failure = "";
-      await streamRAG(
-        { prompt: "hi", chat_history: [], database_name: "d", collection_name: "c" },
-        () => {},
-        () => {},
-        (e) => {
-          failure = e.message;
-        },
-      );
-      expect(failure).toContain("角色「embedding」还没有绑定模型");
-
-      vi.stubGlobal("fetch", vi.fn(async () => failedResponse(502, "<html>bad gateway</html>")));
-      let fallback = "";
-      await streamRAG(
-        { prompt: "hi", chat_history: [], database_name: "d", collection_name: "c" },
-        () => {},
-        () => {},
-        (e) => {
-          fallback = e.message;
-        },
-      );
-      expect(fallback).toBe(translate("zh-CN", "errors.unavailable"));
-    } finally {
-      vi.stubGlobal("fetch", underlying);
-    }
-  });
-});
-
-// 跨库检索的 sources 是「用户可读的库 × 它们的集合」摊平结果。
-// 它决定了后端是否走多路召回，也决定了会不会撞到 embedding 模型守卫，
-// 所以这条映射必须是可测的纯函数，而不是藏在组件里靠视口去猜。
-describe("buildCrossBaseSources", () => {
-  const map = (entries: [number, { name: string }[]][]) =>
-    new Map<number, { name: string }[]>(entries);
-
-  it("多个库与集合时全部摊平成 sources", () => {
-    const dbs = [
-      { id: 7, name: "fffff" },
-      { id: 10, name: "middle" },
-    ];
-    const cols = map([
-      [7, [{ name: "a" }, { name: "aaa" }]],
-      [10, [{ name: "core" }]],
-    ]);
-    expect(buildCrossBaseSources(dbs, cols)).toEqual([
-      { database_name: "fffff", collection_name: "a" },
-      { database_name: "fffff", collection_name: "aaa" },
-      { database_name: "middle", collection_name: "core" },
-    ]);
-  });
-
-  it("只有一路可选时返回 undefined —— 后端因此走原来的单库标量路径", () => {
-    const dbs = [{ id: 10, name: "middle" }];
-    const cols = map([[10, [{ name: "core" }]]]);
-    expect(buildCrossBaseSources(dbs, cols)).toBeUndefined();
-  });
-
-  it("可读的库没有集合时不会凭空造出来源", () => {
-    const dbs = [{ id: 1, name: "empty" }];
-    expect(buildCrossBaseSources(dbs, map([]))).toBeUndefined();
-  });
-
-  it("集合缺失的库被跳过，不会留下 collection_name: undefined", () => {
-    const dbs = [
-      { id: 1, name: "nocols" },
-      { id: 2, name: "has" },
-    ];
-    const cols = map([[2, [{ name: "c1" }, { name: "c2" }]]]);
-    expect(buildCrossBaseSources(dbs, cols)).toEqual([
-      { database_name: "has", collection_name: "c1" },
-      { database_name: "has", collection_name: "c2" },
-    ]);
   });
 });
 

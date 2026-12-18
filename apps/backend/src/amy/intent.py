@@ -1,4 +1,4 @@
-"""Isla 统一入口的纯规则层：意图分类、引用使用判定、是否需要检索。
+"""Amy 统一入口的纯规则层：意图分类、引用使用判定、是否需要检索。
 
 这里不调用模型，也不碰数据库：规则可单测、可复现，误判由可见的覆盖按钮纠正。
 """
@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 
-ISLA_INTENTS = ("answer", "research", "task", "memory")
+AMY_INTENTS = ("answer", "research", "task", "memory")
 
 _MEMORY_RE = re.compile(
     r"^\s*(?:请\s*)?(?:(?:你|您)\s*)?(?:帮我\s*)?(?:记住|记一下|记下|remember(?:\s+that)?)",
@@ -69,7 +69,7 @@ _KB_HINT_RE = re.compile(
 
 def classify_intent(message: str, override: str | None = None) -> tuple[str, str]:
     """返回 ``(intent, source)``；source 为 ``override`` 或 ``auto``。"""
-    if override in ISLA_INTENTS:
+    if override in AMY_INTENTS:
         return override, "override"
     text = (message or "").strip()
     if not text:

@@ -1,4 +1,4 @@
-"""PA M1: TaskSpec/TaskReport/TaskState/Attention、Build 适配、Isla 入口、记忆边界、插件工具端点。"""
+"""PA M1: TaskSpec/TaskReport/TaskState/Attention、Build 适配、Amy 入口、记忆边界、插件工具端点。"""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ from src.models import (
 )
 from src.pa import bridge as pa_bridge
 from src.pa.controller import _agent_task
-from src.pa.dto import AttentionRespondIn, ContextReadIn, EvidenceIn, IslaMemoryIn, IslaProposeIn, TaskControlIn, TaskReportIn, TaskSpecIn
+from src.pa.dto import AttentionRespondIn, ContextReadIn, EvidenceIn, AmyMemoryIn, AmyProposeIn, TaskControlIn, TaskReportIn, TaskSpecIn
 from src.pa.service import PaTaskService
 
 
@@ -251,7 +251,7 @@ def test_pa_task_create_context_control_report_and_auto_report(monkeypatch, tmp_
                 context_refs=[
                     {"type": "kb_document", "document_id": str(loaded_doc.id)},
                 ],
-                origin={"isla_chat_id": "chat-1", "message_id": "m-1"},
+                origin={"amy_chat_id": "chat-1", "message_id": "m-1"},
             )
             task = await service._create_task(user, spec, start=True, supervisor=sup)
             detail = await service.get_task(user, str(task.id))
@@ -421,8 +421,8 @@ def test_pa_task_create_context_control_report_and_auto_report(monkeypatch, tmp_
             assert timeline["events"][0]["type"] == "task/created"
             assert timeline["has_more"] is False
 
-            # Isla 摘要只给摘要/证据/注意力，不给全量 trace/prompt
-            summary = await service.isla_task_summary(user, str(task4.id))
+            # Amy 摘要只给摘要/证据/注意力，不给全量 trace/prompt
+            summary = await service.amy_task_summary(user, str(task4.id))
             assert summary["title"] == "Auto report"
             assert summary["summary"] == "auto report summary"
             assert "events" not in summary and "goal" not in summary
@@ -507,7 +507,7 @@ def test_pa_context_ref_permission_denied_and_attachment_context(monkeypatch, tm
     _with_db(monkeypatch, run)
 
 
-def test_pa_attention_bridge_approval_question_timeout_and_isla_respond(monkeypatch, tmp_path):
+def test_pa_attention_bridge_approval_question_timeout_and_amy_respond(monkeypatch, tmp_path):
     async def run(factory):
         seed = await _seed(factory, tmp_path, with_kb=False)
         monkeypatch.setattr(pa_bridge, "async_session", lambda: _Ctx(factory))
@@ -669,12 +669,12 @@ def test_pa_attention_bridge_approval_question_timeout_and_isla_respond(monkeypa
     _with_db(monkeypatch, run)
 
 
-def test_pa_isla_memory_gate_and_agent_tool_auth(monkeypatch, tmp_path):
+def test_pa_amy_memory_gate_and_agent_tool_auth(monkeypatch, tmp_path):
     async def run(factory):
         seed = await _seed(factory, tmp_path, with_kb=False)
         async with factory() as db:
             user = await db.get(User, seed.user.id)
-            # personal tenant/ledger for Isla memory gate
+            # personal tenant/ledger for Amy memory gate
             tenant = Tenant(name=f"pa-mem-{uuid.uuid4().hex[:6]}", mode="personal")
             db.add(tenant)
             await db.flush()
@@ -683,9 +683,9 @@ def test_pa_isla_memory_gate_and_agent_tool_auth(monkeypatch, tmp_path):
             await db.refresh(user)
 
             service = PaTaskService(db)
-            proposed = await service.isla_propose_task(
+            proposed = await service.amy_propose_task(
                 user,
-                IslaProposeIn(message="修复登录问题\n需要跑测试", project_id=str(seed.workspace.id)),
+                AmyProposeIn(message="修复登录问题\n需要跑测试", project_id=str(seed.workspace.id)),
             )
             assert proposed["spec"]["title"] == "修复登录问题"
             assert proposed["spec"]["goal"].startswith("修复登录问题")
@@ -703,15 +703,15 @@ def test_pa_isla_memory_gate_and_agent_tool_auth(monkeypatch, tmp_path):
 
             # 记忆门：未确认拒绝；确认后只写 personal ledger 并留审计
             with pytest.raises(HTTPException) as no_confirm:
-                await service.isla_memory_write(
-                    user, IslaMemoryIn(text="记住我喜欢 pytest", confirm=False)
+                await service.amy_memory_write(
+                    user, AmyMemoryIn(text="记住我喜欢 pytest", confirm=False)
                 )
             assert no_confirm.value.status_code == 422
-            written = await service.isla_memory_write(
-                user, IslaMemoryIn(text="记住我喜欢 pytest", why="user said keep", confirm=True)
+            written = await service.amy_memory_write(
+                user, AmyMemoryIn(text="记住我喜欢 pytest", why="user said keep", confirm=True)
             )
             assert written["ok"] is True
-            assert written["event"]["source"] == "isla"
+            assert written["event"]["source"] == "amy"
             assert written["event"]["text"] == "记住我喜欢 pytest"
             ledger = (
                 await db.execute(
@@ -721,7 +721,7 @@ def test_pa_isla_memory_gate_and_agent_tool_auth(monkeypatch, tmp_path):
             assert len(ledger) == 1
             audits = (
                 await db.execute(
-                    select(PluginAudit).where(PluginAudit.profile == "pa-isla")
+                    select(PluginAudit).where(PluginAudit.profile == "pa-amy")
                 )
             ).scalars().all()
             assert len(audits) == 1 and audits[0].action == "memory_write"
@@ -910,9 +910,9 @@ def test_pa_task_network_override_validation_and_persistence(monkeypatch, tmp_pa
             allow_session = await db.get(BuildSession, allow_task.build_session_id)
             assert allow_session.meta["capabilities"]["network"] == allow_task.network
 
-            # Isla propose 返回 project.capabilities，spec.network 默认 None
-            proposed = await service.isla_propose_task(
-                user, IslaProposeIn(message="找几篇文章")
+            # Amy propose 返回 project.capabilities，spec.network 默认 None
+            proposed = await service.amy_propose_task(
+                user, AmyProposeIn(message="找几篇文章")
             )
             assert proposed["spec"]["network"] is None
             assert proposed["project"]["capabilities"]["network"] == {

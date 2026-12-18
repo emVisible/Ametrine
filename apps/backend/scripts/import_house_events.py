@@ -5,7 +5,7 @@ duplicate them. This script appends the 19 truly missing rows as `note` with
 `source=house`, so they are visible in the archive but are NOT speech and do
 not enter the memory gate.
 
-  .venv/bin/python scripts/import_house_events.py --tenant isla
+  .venv/bin/python scripts/import_house_events.py --tenant amy
 """
 from __future__ import annotations
 
@@ -65,8 +65,8 @@ async def run(args) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--db", default="/Users/young/Isla/house/truth.db")
-    parser.add_argument("--tenant", default="isla")
+    parser.add_argument("--db", default="/Users/young/Amy/house/truth.db")
+    parser.add_argument("--tenant", default="amy")
     args = parser.parse_args()
     print(json.dumps(asyncio.run(run(args)), ensure_ascii=False, indent=2))
 

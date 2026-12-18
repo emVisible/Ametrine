@@ -4,26 +4,27 @@ import { Link, useSearchParams } from "react-router";
 import { buildAPI, type BuildWorkspace } from "../../api/build";
 import { conversationAPI, type StoredMessage } from "../../api/converstion";
 import {
-  getIslaScope,
-  recordIslaMetric,
-  streamIslaTurn,
-  type IslaCitation,
-  type IslaEvent,
-  type IslaIntent,
-  type IslaMemoryContext,
-  type IslaScope,
-  type IslaSourceRef,
-  type IslaTaskProposal,
-  type IslaTurnMeta,
-} from "../../api/isla";
+  getAmyScope,
+  recordAmyMetric,
+  streamAmyTurn,
+  type AmyCitation,
+  type AmyEvent,
+  type AmyIntent,
+  type AmyMemoryContext,
+  type AmyScope,
+  type AmySourceRef,
+  type AmyTaskProposal,
+  type AmyTurnMeta,
+} from "../../api/amy";
 import { paAPI, type PaTaskSpec } from "../../api/pa";
+import amyAvatar from "../../assets/amy-avatar.svg";
 import { documentAPI } from "../../api/rag";
 import { useI18n } from "../../i18n/context";
 import type { MsgKey } from "../../i18n";
 import Markdown from "../Markdown";
 import { Composer, ErrorNotice } from "../chat";
 import { TaskSpecCard } from "../pa/TaskSpecCard";
-import { InlineTaskCard, TaskExecutionDrawer } from "./IslaTaskExecution";
+import { InlineTaskCard, TaskExecutionDrawer } from "./AmyTaskExecution";
 import {
   BookIcon,
   CheckIcon,
@@ -45,34 +46,34 @@ export interface ThreadMessage {
   role: "user" | "assistant";
   content: string;
   streaming?: boolean;
-  turn?: IslaTurnMeta;
+  turn?: AmyTurnMeta;
 }
 
-type ScopeChoice = { mode: "auto" | "explicit" | "off"; sources: IslaSourceRef[] };
+type ScopeChoice = { mode: "auto" | "explicit" | "off"; sources: AmySourceRef[] };
 
 const INTENT_LABEL: Record<string, MsgKey> = {
-  answer: "isla.thread.intentAnswer",
-  research: "isla.thread.intentResearch",
-  task: "isla.thread.intentTask",
-  memory: "isla.thread.intentMemory",
+  answer: "amy.thread.intentAnswer",
+  research: "amy.thread.intentResearch",
+  task: "amy.thread.intentTask",
+  memory: "amy.thread.intentMemory",
 };
 
 const STARTERS: { key: "qa" | "task" | "memory"; labelKey: MsgKey }[] = [
-  { key: "qa", labelKey: "isla.thread.starterQa" },
-  { key: "task", labelKey: "isla.thread.starterTask" },
-  { key: "memory", labelKey: "isla.thread.starterMemory" },
+  { key: "qa", labelKey: "amy.thread.starterQa" },
+  { key: "task", labelKey: "amy.thread.starterTask" },
+  { key: "memory", labelKey: "amy.thread.starterMemory" },
 ];
 const STARTER_ICONS = { qa: BookIcon, task: LayersIcon, memory: EditIcon } as const;
 const MESSAGE_ACTION_CLASS =
   "text-[11px] text-ink-subtle underline-offset-2 transition-ui hover:text-accent-ink hover:underline";
 
-function pairKey(source: IslaSourceRef) {
+function pairKey(source: AmySourceRef) {
   return `${source.database_name}/${source.collection_name}`;
 }
 
 function mapStoredMessage(message: StoredMessage): ThreadMessage | null {
   const turn = (message.meta?.turn && typeof message.meta.turn === "object"
-    ? (message.meta.turn as IslaTurnMeta)
+    ? (message.meta.turn as AmyTurnMeta)
     : undefined) || undefined;
   if (message.role === "user") {
     return {
@@ -92,25 +93,25 @@ function mapStoredMessage(message: StoredMessage): ThreadMessage | null {
   };
 }
 
-function evidenceNoticeKey(turn: IslaTurnMeta): MsgKey | null {
+function evidenceNoticeKey(turn: AmyTurnMeta): MsgKey | null {
   if (turn.evidence_status === "none" || turn.evidence_status === "insufficient") {
-    return "isla.thread.evidenceNone";
+    return "amy.thread.evidenceNone";
   }
-  if (turn.evidence_status === "degraded") return "isla.thread.evidenceDegraded";
-  if (turn.evidence_reason === "direct") return "isla.thread.evidenceDirect";
-  if (turn.evidence_reason === "no_kb") return "isla.thread.evidenceNoKb";
+  if (turn.evidence_status === "degraded") return "amy.thread.evidenceDegraded";
+  if (turn.evidence_reason === "direct") return "amy.thread.evidenceDirect";
+  if (turn.evidence_reason === "no_kb") return "amy.thread.evidenceNoKb";
   return null;
 }
 
-function MemoryContextBlock({ items }: { items: IslaMemoryContext[] }) {
+function MemoryContextBlock({ items }: { items: AmyMemoryContext[] }) {
   const { t } = useI18n();
   if (!items.length) return null;
   return (
     <div className="mt-2 rounded-[--radius-lg] border border-line-subtle bg-surface-sunken px-3 py-2">
       <p className="text-[10px] font-medium text-ink-muted">
-        {t("isla.thread.memoryContextTitle")}
+        {t("amy.thread.memoryContextTitle")}
         <span className="ml-1.5 font-normal text-ink-subtle">
-          {t("isla.thread.memoryContextProvided")}
+          {t("amy.thread.memoryContextProvided")}
         </span>
       </p>
       <ul className="mt-1.5 space-y-1">
@@ -121,8 +122,8 @@ function MemoryContextBlock({ items }: { items: IslaMemoryContext[] }) {
           </li>
         ))}
       </ul>
-      <Link to="/isla?tab=memory" className="mt-1 inline-block text-[10px] text-accent-ink hover:underline">
-        {t("isla.viewInMemory")}
+      <Link to="/amy?tab=memory" className="mt-1 inline-block text-[10px] text-accent-ink hover:underline">
+        {t("amy.viewInMemory")}
       </Link>
     </div>
   );
@@ -139,16 +140,16 @@ function TraceDetails({ trace }: { trace?: Record<string, unknown> | null }) {
   return (
     <details className="mt-2 text-[11px] text-ink-subtle">
       <summary className="cursor-pointer select-none hover:text-ink-muted">
-        {t("isla.thread.traceTitle")}
+        {t("amy.thread.traceTitle")}
         <span className="ml-2 tnum">
-          {t("isla.thread.traceRounds", { n: rounds })} · {t("isla.thread.traceCandidates", { n: candidates })}
-          {elapsed > 0 ? ` · ${t("isla.thread.traceElapsed", { ms: elapsed })}` : ""}
+          {t("amy.thread.traceRounds", { n: rounds })} · {t("amy.thread.traceCandidates", { n: candidates })}
+          {elapsed > 0 ? ` · ${t("amy.thread.traceElapsed", { ms: elapsed })}` : ""}
         </span>
       </summary>
       <div className="mt-1.5 space-y-1 rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-2.5 py-2">
         {queries.length > 0 && <p className="break-all">查询：{queries.join(" / ")}</p>}
         {degraded && (
-          <p className="text-warning">{t("isla.thread.traceDegraded", { reason: degraded })}</p>
+          <p className="text-warning">{t("amy.thread.traceDegraded", { reason: degraded })}</p>
         )}
       </div>
     </details>
@@ -159,13 +160,13 @@ function SourceDrawer({
   citation,
   onClose,
 }: {
-  citation: IslaCitation;
+  citation: AmyCitation;
   onClose: () => void;
 }) {
   const { t } = useI18n();
   const documentId = citation.document_id;
   const chunksQuery = useQuery({
-    queryKey: ["isla", "source", documentId],
+    queryKey: ["amy", "source", documentId],
     queryFn: () => documentAPI.getChunks(documentId!),
     enabled: !!documentId && citation.available !== false,
   });
@@ -174,7 +175,7 @@ function SourceDrawer({
     <div className="fixed inset-0 z-50 flex justify-end bg-black/30" role="dialog" aria-modal="true">
       <button
         type="button"
-        aria-label={t("isla.thread.sourceClose")}
+        aria-label={t("amy.thread.sourceClose")}
         className="min-w-0 flex-1 cursor-default"
         onClick={onClose}
       />
@@ -182,15 +183,15 @@ function SourceDrawer({
         <header className="flex items-start gap-3 border-b border-line-subtle px-4 py-3">
           <div className="min-w-0 flex-1">
             <p className="text-[10px] font-medium uppercase tracking-wide text-ink-subtle">
-              {t("isla.thread.sourceTitle")}
+              {t("amy.thread.sourceTitle")}
             </p>
             <h2 className="mt-0.5 break-words text-[--text-sm] font-semibold text-ink">
-              {citation.title || t("isla.thread.sourceUnavailable")}
+              {citation.title || t("amy.thread.sourceUnavailable")}
             </h2>
             <p className="mt-0.5 text-[11px] text-ink-subtle">
               {[citation.database_name, citation.collection_name].filter(Boolean).join(" / ")}
               {citation.chunk_id != null
-                ? ` · ${t("isla.thread.sourceChunk", { id: citation.chunk_id })}`
+                ? ` · ${t("amy.thread.sourceChunk", { id: citation.chunk_id })}`
                 : ""}
             </p>
           </div>
@@ -199,7 +200,7 @@ function SourceDrawer({
             onClick={onClose}
             className="a-btn a-btn-outline shrink-0 !py-1 text-[11px]"
           >
-            {t("isla.thread.sourceClose")}
+            {t("amy.thread.sourceClose")}
           </button>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
@@ -210,18 +211,18 @@ function SourceDrawer({
           )}
           {!documentId ? (
             citation.snippet ? (
-              <p className="text-[11px] text-ink-subtle">{t("isla.thread.memoryContextProvided")}</p>
+              <p className="text-[11px] text-ink-subtle">{t("amy.thread.memoryContextProvided")}</p>
             ) : (
-              <p className="text-[11px] text-ink-subtle">{t("isla.thread.sourceUnavailable")}</p>
+              <p className="text-[11px] text-ink-subtle">{t("amy.thread.sourceUnavailable")}</p>
             )
           ) : citation.available === false ? (
-            <p className="text-[11px] text-ink-subtle">{t("isla.thread.sourceUnavailable")}</p>
+            <p className="text-[11px] text-ink-subtle">{t("amy.thread.sourceUnavailable")}</p>
           ) : chunksQuery.isLoading ? (
-            <p className="text-[11px] text-ink-subtle">{t("isla.thread.sourceLoading")}</p>
+            <p className="text-[11px] text-ink-subtle">{t("amy.thread.sourceLoading")}</p>
           ) : chunksQuery.isError ? (
             <ErrorNotice message={(chunksQuery.error as Error).message} />
           ) : chunks.length === 0 ? (
-            <p className="text-[11px] text-ink-subtle">{t("isla.thread.sourceUnavailable")}</p>
+            <p className="text-[11px] text-ink-subtle">{t("amy.thread.sourceUnavailable")}</p>
           ) : (
             <div className="space-y-2">
               {chunks.map((chunk) => {
@@ -237,8 +238,8 @@ function SourceDrawer({
                   >
                     <p className="mb-1 flex items-center gap-2 text-[10px] text-ink-subtle">
                       <FileIcon className="h-3 w-3" />
-                      {t("isla.thread.sourceChunk", { id: chunk.id })}
-                      {active && <span className="text-accent-ink">· {t("isla.thread.sourceOpen")}</span>}
+                      {t("amy.thread.sourceChunk", { id: chunk.id })}
+                      {active && <span className="text-accent-ink">· {t("amy.thread.sourceOpen")}</span>}
                     </p>
                     <p className="whitespace-pre-wrap">{chunk.content}</p>
                   </article>
@@ -256,8 +257,8 @@ function CitationSection({
   citations,
   onOpen,
 }: {
-  citations: IslaCitation[];
-  onOpen: (citation: IslaCitation) => void;
+  citations: AmyCitation[];
+  onOpen: (citation: AmyCitation) => void;
 }) {
   const { t } = useI18n();
   if (!citations.length) return null;
@@ -266,25 +267,25 @@ function CitationSection({
     <section className="mt-3.5 rounded-[--radius-xl] border border-line-subtle bg-surface-sunken/60 px-2.5 py-3">
       <header className="flex items-center gap-2 px-1.5 text-[11px] text-ink-subtle">
         <QuoteIcon className="h-3.5 w-3.5" />
-        <span className="font-medium text-ink-muted">{t("isla.thread.sourceTitle")}</span>
+        <span className="font-medium text-ink-muted">{t("amy.thread.sourceTitle")}</span>
         <span className="ml-auto text-[10px] font-normal tnum">
           {citations.length}
-          {cited > 0 ? ` · ${t("isla.thread.sourceUsed")} ${cited}` : ""}
+          {cited > 0 ? ` · ${t("amy.thread.sourceUsed")} ${cited}` : ""}
         </span>
       </header>
       <ol className="mt-1.5 space-y-0.5">
         {citations.map((citation) => {
           const status =
             citation.usage === "cited"
-              ? t("isla.thread.sourceUsed")
+              ? t("amy.thread.sourceUsed")
               : citation.usage === "unavailable" || citation.available === false
-                ? t("isla.thread.sourceUnavailable")
-                : t("isla.thread.sourceRetrieved");
+                ? t("amy.thread.sourceUnavailable")
+                : t("amy.thread.sourceRetrieved");
           const locator = citation.chunk_id != null
-            ? t("isla.thread.sourceChunk", { id: citation.chunk_id })
+            ? t("amy.thread.sourceChunk", { id: citation.chunk_id })
             : citation.source_type === "memory"
-              ? t("isla.thread.memoryContextTitle")
-              : t("isla.thread.sourceNoLocator");
+              ? t("amy.thread.memoryContextTitle")
+              : t("amy.thread.sourceNoLocator");
           return (
             <li key={`${citation.index}-${citation.document_id || citation.title}`}>
               <button
@@ -298,7 +299,7 @@ function CitationSection({
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[12px] font-medium text-ink">
-                    {citation.title || t("isla.thread.sourceUnavailable")}
+                    {citation.title || t("amy.thread.sourceUnavailable")}
                   </span>
                   {citation.snippet && (
                     <span className="mt-0.5 line-clamp-2 block text-[11px] leading-relaxed text-ink-muted">
@@ -323,7 +324,7 @@ function CitationSection({
       </ol>
       {cited === 0 && citations.some((item) => item.available !== false) && (
         <p className="mt-1.5 px-1.5 text-[10px] text-ink-subtle">
-          {t("isla.thread.noCitationDetected")}
+          {t("amy.thread.noCitationDetected")}
         </p>
       )}
     </section>
@@ -348,22 +349,22 @@ function MemoryProposalCard({
   if (state === "saved") {
     return (
       <div className="mt-2 rounded-[--radius-lg] border border-accent-border bg-accent-soft px-3 py-2 text-[11px] text-accent-ink">
-        {t("isla.memorySaved")}
-        <Link to="/isla?tab=memory" className="ml-2 underline">
-          {t("isla.viewInMemory")}
+        {t("amy.memorySaved")}
+        <Link to="/amy?tab=memory" className="ml-2 underline">
+          {t("amy.viewInMemory")}
         </Link>
       </div>
     );
   }
   if (state === "cancelled") {
-    return <p className="mt-2 text-[11px] text-ink-subtle">{t("isla.cancel")}</p>;
+    return <p className="mt-2 text-[11px] text-ink-subtle">{t("amy.cancel")}</p>;
   }
   const confirm = async () => {
     setBusy(true);
     setError(null);
     try {
       await paAPI.writeMemory({ text: proposal.text, why: proposal.why, confirm: true });
-      recordIslaMetric("memory_confirmed", { conversation_id: conversationId, turn_id: turnId });
+      recordAmyMetric("memory_confirmed", { conversation_id: conversationId, turn_id: turnId });
       setState("saved");
       onConfirmed();
     } catch (err) {
@@ -377,11 +378,11 @@ function MemoryProposalCard({
       <header className="flex items-center gap-2 border-b border-line-subtle bg-accent-soft/35 px-4 py-3">
         <EditIcon className="h-4 w-4 text-accent" />
         <h3 className="text-[13px] font-semibold text-ink">
-          {t("isla.thread.memoryProposalTitle")}
+          {t("amy.thread.memoryProposalTitle")}
         </h3>
       </header>
       <div className="px-4 py-3.5">
-        <p className="text-[11px] leading-relaxed text-ink-subtle">{t("isla.memoryConfirmDesc")}</p>
+        <p className="text-[11px] leading-relaxed text-ink-subtle">{t("amy.memoryConfirmDesc")}</p>
         <blockquote className="mt-2.5 whitespace-pre-wrap rounded-[--radius-lg] border-l-2 border-accent bg-surface-sunken px-3 py-2 text-[12px] leading-relaxed text-ink">
           {proposal.text}
         </blockquote>
@@ -393,7 +394,7 @@ function MemoryProposalCard({
             disabled={busy}
             onClick={() => setState("cancelled")}
           >
-            {t("isla.cancel")}
+            {t("amy.cancel")}
           </button>
           <button
             type="button"
@@ -401,7 +402,7 @@ function MemoryProposalCard({
             disabled={busy}
             onClick={() => void confirm()}
           >
-            {busy ? t("isla.memorySaving") : t("isla.memoryConfirm")}
+            {busy ? t("amy.memorySaving") : t("amy.memoryConfirm")}
           </button>
         </div>
       </div>
@@ -418,7 +419,7 @@ function TaskProposalCard({
   onDispatched,
   onOpenExecution,
 }: {
-  proposal: IslaTaskProposal;
+  proposal: AmyTaskProposal;
   projects: BuildWorkspace[];
   linkedTaskId?: string;
   conversationId?: string;
@@ -455,22 +456,22 @@ function TaskProposalCard({
     if (taskId) {
       return (
         <div className="mt-2 space-y-1">
-          <p className="text-[11px] text-success">{t("isla.taskDispatched")}</p>
+          <p className="text-[11px] text-success">{t("amy.taskDispatched")}</p>
           <InlineTaskCard taskId={taskId} onOpen={onOpenExecution} />
         </div>
       );
     }
     return (
       <div className="mt-2 rounded-[--radius-lg] border border-accent-border bg-accent-soft px-3 py-2 text-[11px] text-accent-ink">
-        {t("isla.taskDispatched")}
-        <Link to="/isla?tab=workbench" className="ml-2 underline">
-          {t("isla.thread.taskOpenWorkbench")}
+        {t("amy.taskDispatched")}
+        <Link to="/amy?tab=workbench" className="ml-2 underline">
+          {t("amy.thread.taskOpenWorkbench")}
         </Link>
       </div>
     );
   }
   if (state === "cancelled") {
-    return <p className="mt-2 text-[11px] text-ink-subtle">{t("isla.cancel")}</p>;
+    return <p className="mt-2 text-[11px] text-ink-subtle">{t("amy.cancel")}</p>;
   }
   const confirm = async (spec: PaTaskSpec) => {
     setBusy(true);
@@ -478,7 +479,7 @@ function TaskProposalCard({
     try {
       const task = await paAPI.createTask(spec);
       setTaskId(task.id);
-      recordIslaMetric("task_confirmed", {
+      recordAmyMetric("task_confirmed", {
         conversation_id: conversationId,
         turn_id: turnId,
         task_id: task.id,
@@ -498,7 +499,7 @@ function TaskProposalCard({
         projects={mergedProjects}
         busy={busy}
         onCancel={() => {
-          recordIslaMetric("task_cancelled", { conversation_id: conversationId, turn_id: turnId });
+          recordAmyMetric("task_cancelled", { conversation_id: conversationId, turn_id: turnId });
           setState("cancelled");
         }}
         onConfirm={(spec) => void confirm(spec)}
@@ -518,10 +519,10 @@ function ScopePanel({
   onClose,
   canRetry,
 }: {
-  available: IslaSourceRef[];
+  available: AmySourceRef[];
   draft: ScopeChoice;
   setDraft: (next: ScopeChoice) => void;
-  excluded: IslaScope["excluded"];
+  excluded: AmyScope["excluded"];
   onApply: () => void;
   onApplyRetry: () => void;
   onClose: () => void;
@@ -529,7 +530,7 @@ function ScopePanel({
 }) {
   const { t } = useI18n();
   const grouped = useMemo(() => {
-    const map = new Map<string, IslaSourceRef[]>();
+    const map = new Map<string, AmySourceRef[]>();
     for (const item of available) {
       const list = map.get(item.database_name) || [];
       list.push(item);
@@ -538,7 +539,7 @@ function ScopePanel({
     return Array.from(map.entries());
   }, [available]);
   const selectedKeys = new Set(draft.sources.map(pairKey));
-  const toggle = (source: IslaSourceRef) => {
+  const toggle = (source: AmySourceRef) => {
     const key = pairKey(source);
     const nextSources = selectedKeys.has(key)
       ? draft.sources.filter((item) => pairKey(item) !== key)
@@ -556,21 +557,21 @@ function ScopePanel({
     <section className="mb-2 rounded-[--radius-xl] border border-line bg-surface p-4 text-[11px] shadow-pop">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h3 className="text-[13px] font-semibold text-ink">{t("isla.thread.scopePanelTitle")}</h3>
-          <p className="mt-0.5 leading-relaxed text-ink-subtle">{t("isla.thread.scopeAutoHint")}</p>
+          <h3 className="text-[13px] font-semibold text-ink">{t("amy.thread.scopePanelTitle")}</h3>
+          <p className="mt-0.5 leading-relaxed text-ink-subtle">{t("amy.thread.scopeAutoHint")}</p>
         </div>
         <button
           type="button"
           onClick={onClose}
-          aria-label={t("isla.thread.scopeCancel")}
-          title={t("isla.thread.scopeCancel")}
+          aria-label={t("amy.thread.scopeCancel")}
+          title={t("amy.thread.scopeCancel")}
           className="rounded-[--radius-sm] p-1 text-ink-subtle transition-ui hover:bg-surface-hover hover:text-ink"
         >
           <CloseIcon className="h-3.5 w-3.5" />
         </button>
       </div>
       {available.length === 0 && (
-        <p className="mt-2 text-ink-subtle">{t("isla.thread.scopeNoKb")}</p>
+        <p className="mt-2 text-ink-subtle">{t("amy.thread.scopeNoKb")}</p>
       )}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <button
@@ -580,7 +581,7 @@ function ScopePanel({
           onClick={() => setDraft({ mode: "auto", sources: [] })}
         >
           {draft.mode === "auto" && <CheckIcon className="h-3 w-3" />}
-          {t("isla.thread.scopeAuto", { n: available.length })}
+          {t("amy.thread.scopeAuto", { n: available.length })}
         </button>
         <button
           type="button"
@@ -589,15 +590,15 @@ function ScopePanel({
           onClick={() => setDraft({ mode: "off", sources: [] })}
         >
           {draft.mode === "off" && <CheckIcon className="h-3 w-3" />}
-          {t("isla.thread.scopeOff")}
+          {t("amy.thread.scopeOff")}
         </button>
       </div>
       {available.length > 0 && (
         <div className="mt-3 rounded-[--radius-lg] border border-line-subtle bg-surface-sunken/70 px-3 py-2.5">
           <p className="text-[10px] font-medium tracking-wide text-ink-subtle">
             {draft.mode === "explicit" && draft.sources.length > 0
-              ? t("isla.thread.scopeExplicit", { n: draft.sources.length })
-              : t("isla.thread.scopeSourcesLabel")}
+              ? t("amy.thread.scopeExplicit", { n: draft.sources.length })
+              : t("amy.thread.scopeSourcesLabel")}
           </p>
           <div className="mt-2 max-h-44 space-y-2 overflow-y-auto overscroll-contain pr-1">
             {grouped.map(([db, collections]) => (
@@ -632,7 +633,7 @@ function ScopePanel({
       )}
       {excluded.length > 0 && (
         <p className="mt-2.5 leading-relaxed text-warning">
-          {t("isla.thread.scopeExcluded", { n: excluded.length })}:{" "}
+          {t("amy.thread.scopeExcluded", { n: excluded.length })}:{" "}
           {excluded.map((item) => `${item.database_name}/${item.collection_name}`).join("、")}
         </p>
       )}
@@ -643,7 +644,7 @@ function ScopePanel({
           disabled={emptyExplicit}
           onClick={onApply}
         >
-          {t("isla.thread.scopeApply")}
+          {t("amy.thread.scopeApply")}
         </button>
         {canRetry && (
           <button
@@ -652,7 +653,7 @@ function ScopePanel({
             disabled={emptyExplicit}
             onClick={onApplyRetry}
           >
-            {t("isla.thread.scopeRetry")}
+            {t("amy.thread.scopeRetry")}
           </button>
         )}
       </div>
@@ -660,22 +661,22 @@ function ScopePanel({
   );
 }
 
-export function IslaThread() {
+export function AmyThread() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const threadParam = searchParams.get("thread");
   const threadsQuery = useQuery({
-    queryKey: ["isla", "threads"],
+    queryKey: ["amy", "threads"],
     queryFn: () => conversationAPI.list(),
   });
-  const islaThreads = useMemo(
-    () => (threadsQuery.data ?? []).filter((item) => item.mode === "isla"),
+  const amyThreads = useMemo(
+    () => (threadsQuery.data ?? []).filter((item) => item.mode === "amy"),
     [threadsQuery.data],
   );
   const scopeQuery = useQuery({
-    queryKey: ["isla", "scope"],
-    queryFn: getIslaScope,
+    queryKey: ["amy", "scope"],
+    queryFn: getAmyScope,
     staleTime: 30_000,
   });
   const workspacesQuery = useQuery({
@@ -686,11 +687,11 @@ export function IslaThread() {
   const activeThreadId = useMemo(() => {
     if (threadParam === "new") return null;
     if (threadParam) return threadParam;
-    return islaThreads[0]?.id ?? null;
-  }, [threadParam, islaThreads]);
+    return amyThreads[0]?.id ?? null;
+  }, [threadParam, amyThreads]);
 
   const messagesQuery = useQuery({
-    queryKey: ["isla", "messages", activeThreadId],
+    queryKey: ["amy", "messages", activeThreadId],
     queryFn: () => conversationAPI.getMessages(activeThreadId!),
     enabled: !!activeThreadId,
   });
@@ -711,13 +712,15 @@ export function IslaThread() {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [intentChoice, setIntentChoice] = useState<"auto" | IslaIntent>("auto");
+  const [intentChoice, setIntentChoice] = useState<"auto" | AmyIntent>("auto");
   const [scopeChoice, setScopeChoice] = useState<ScopeChoice>({ mode: "auto", sources: [] });
   const [scopeDraft, setScopeDraft] = useState<ScopeChoice>({ mode: "auto", sources: [] });
   const [scopeOpen, setScopeOpen] = useState(false);
-  const [activeCitation, setActiveCitation] = useState<IslaCitation | null>(null);
+  const [activeCitation, setActiveCitation] = useState<AmyCitation | null>(null);
   const [executionTaskId, setExecutionTaskId] = useState<string | null>(null);
-  const [lastScope, setLastScope] = useState<IslaScope | null>(null);
+  const [lastScope, setLastScope] = useState<AmyScope | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const historyRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -726,6 +729,22 @@ export function IslaThread() {
     if (!el) return;
     el.scrollTop = el.scrollHeight;
   }, [messages.length, sending, scopeOpen]);
+
+  useEffect(() => {
+    if (!historyOpen) return;
+    const onDoc = (event: MouseEvent) => {
+      if (!historyRef.current?.contains(event.target as Node)) setHistoryOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setHistoryOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [historyOpen]);
 
   const mutateMessages = useCallback(
     (updater: (prev: ThreadMessage[]) => ThreadMessage[]) => {
@@ -762,7 +781,7 @@ export function IslaThread() {
   );
 
   const send = useCallback(
-    async (rawText: string, overrideIntent?: IslaIntent, overrideScope?: ScopeChoice) => {
+    async (rawText: string, overrideIntent?: AmyIntent, overrideScope?: ScopeChoice) => {
       const text = rawText.trim();
       if (!text || sending) return;
       const now = Date.now();
@@ -794,14 +813,14 @@ export function IslaThread() {
       setSending(true);
       const controller = new AbortController();
       abortRef.current = controller;
-      await streamIslaTurn(
+      await streamAmyTurn(
         {
           message: text,
           conversation_id: conversationId || undefined,
           intent: overrideIntent,
           scope: scopePayload,
         },
-        (event: IslaEvent) => {
+        (event: AmyEvent) => {
           switch (event.type) {
             case "turn_started": {
               const cid = typeof event.conversation_id === "string" ? event.conversation_id : "";
@@ -814,7 +833,7 @@ export function IslaThread() {
                 turn: {
                   ...(message.turn || {}),
                   turn_id: typeof event.turn_id === "string" ? event.turn_id : undefined,
-                  intent: event.intent as IslaIntent,
+                  intent: event.intent as AmyIntent,
                   intent_source: typeof event.intent_source === "string" ? event.intent_source : "auto",
                   status: "streaming",
                 },
@@ -828,13 +847,13 @@ export function IslaThread() {
               }));
               break;
             case "scope": {
-              const scope: IslaScope = {
+              const scope: AmyScope = {
                 mode: String(event.mode || "auto"),
                 has_kb: Boolean(event.has_kb),
-                sources: (event.sources as IslaSourceRef[]) || [],
-                available: (event.available as IslaSourceRef[]) || [],
+                sources: (event.sources as AmySourceRef[]) || [],
+                available: (event.available as AmySourceRef[]) || [],
                 excluded:
-                  (event.excluded as IslaScope["excluded"]) || [],
+                  (event.excluded as AmyScope["excluded"]) || [],
                 reason: typeof event.reason === "string" ? event.reason : null,
               };
               setLastScope(scope);
@@ -849,7 +868,7 @@ export function IslaThread() {
                 ...message,
                 turn: {
                   ...(message.turn || {}),
-                  memory_context: (event.items as IslaMemoryContext[]) || [],
+                  memory_context: (event.items as AmyMemoryContext[]) || [],
                   memory_event_ids: (event.event_ids as string[]) || [],
                 },
               }));
@@ -859,7 +878,7 @@ export function IslaThread() {
                 ...message,
                 turn: {
                   ...(message.turn || {}),
-                  citations: Array.isArray(event.data) ? (event.data as IslaCitation[]) : [],
+                  citations: Array.isArray(event.data) ? (event.data as AmyCitation[]) : [],
                 },
               }));
               break;
@@ -904,7 +923,7 @@ export function IslaThread() {
                   status: "done",
                   task_proposal: {
                     spec: (event.spec as Record<string, unknown>) || {},
-                    project: (event.project as IslaTaskProposal["project"]) || {
+                    project: (event.project as AmyTaskProposal["project"]) || {
                       id: "",
                       name: "",
                     },
@@ -952,9 +971,9 @@ export function IslaThread() {
       setSending(false);
       patchAssistant((message) => ({ ...message, streaming: false }));
       const finalConversationId = conversationIdRef.current;
-      queryClient.invalidateQueries({ queryKey: ["isla", "threads"] });
+      queryClient.invalidateQueries({ queryKey: ["amy", "threads"] });
       if (finalConversationId) {
-        queryClient.invalidateQueries({ queryKey: ["isla", "messages", finalConversationId] });
+        queryClient.invalidateQueries({ queryKey: ["amy", "messages", finalConversationId] });
         if (finalConversationId !== activeThreadId) updateThreadParam(finalConversationId);
       }
     },
@@ -980,11 +999,11 @@ export function IslaThread() {
     return null;
   }, [messages]);
   const scopeLabel = useMemo(() => {
-    if (scopeChoice.mode === "off") return t("isla.thread.scopeOff");
+    if (scopeChoice.mode === "off") return t("amy.thread.scopeOff");
     if (scopeChoice.mode === "explicit") {
-      return t("isla.thread.scopeExplicit", { n: scopeChoice.sources.length });
+      return t("amy.thread.scopeExplicit", { n: scopeChoice.sources.length });
     }
-    return t("isla.thread.scopeAuto", { n: available.length });
+    return t("amy.thread.scopeAuto", { n: available.length });
   }, [available.length, scopeChoice, t]);
 
   const openScope = () => {
@@ -1007,32 +1026,88 @@ export function IslaThread() {
   };
 
   const activeTitle =
-    islaThreads.find((item) => item.id === activeThreadId)?.title?.trim() ||
-    t("isla.thread.title");
+    amyThreads.find((item) => item.id === activeThreadId)?.title?.trim() ||
+    t("amy.thread.title");
 
   return (
     <section
       className="flex h-[calc(100dvh-9rem)] min-h-[26rem] shrink-0 flex-col overflow-hidden rounded-[18px] border border-line-subtle bg-surface shadow-card lg:h-auto lg:min-h-0 lg:flex-1 lg:shrink"
-      aria-label={t("isla.thread.title")}
+      aria-label={t("amy.thread.title")}
     >
-      <header className="shrink-0 border-b border-line-subtle/80 px-4 py-3 md:px-6">
-        <div className="mx-auto flex w-full max-w-3xl items-center gap-2.5">
-          <span
-            aria-hidden
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent-ink"
-          >
-            <SparkIcon className="h-3 w-3" />
-          </span>
-          <h2 className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink">
-            {activeTitle}
-          </h2>
+      <header className="relative z-20 shrink-0 border-b border-line-subtle/80 px-4 py-3 md:px-6">
+        <div className="mx-auto flex w-full max-w-3xl items-center gap-2">
+          <div ref={historyRef} className="relative min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => setHistoryOpen((value) => !value)}
+              aria-expanded={historyOpen}
+              aria-haspopup="listbox"
+              className="inline-flex max-w-full items-center gap-2 rounded-full py-1 pl-1 pr-2 text-left transition-ui hover:bg-surface-hover"
+            >
+              <span
+                aria-hidden
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-surface ring-1 ring-line-subtle"
+              >
+                <img src={amyAvatar} alt="" className="h-4 w-4" />
+              </span>
+              <span className="min-w-0 truncate text-[13px] font-semibold text-ink">
+                {activeTitle}
+              </span>
+              <ChevronDownIcon
+                className={`h-3.5 w-3.5 shrink-0 text-ink-subtle transition-ui ${
+                  historyOpen ? "rotate-180" : ""
+                }`}
+              />
+            </button>
+            {historyOpen && (
+              <div className="absolute left-0 top-full z-30 mt-1.5 w-72 max-w-[calc(100vw-2.5rem)] rounded-[--radius-xl] border border-line bg-surface p-1.5 shadow-pop">
+                <p className="px-2 pb-1 pt-1.5 text-[10px] font-medium tracking-wide text-ink-subtle">
+                  {t("amy.thread.historyTitle")}
+                </p>
+                {amyThreads.length === 0 ? (
+                  <p className="px-2 py-2 text-[11px] text-ink-subtle">
+                    {t("amy.thread.emptyTitle")}
+                  </p>
+                ) : (
+                  <ul className="max-h-72 space-y-0.5 overflow-y-auto overscroll-contain">
+                    {amyThreads.map((thread) => {
+                      const active = thread.id === activeThreadId;
+                      return (
+                        <li key={thread.id}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = new URLSearchParams(searchParams);
+                              next.set("thread", thread.id);
+                              next.delete("tab");
+                              setSearchParams(next, { replace: true });
+                              setHistoryOpen(false);
+                            }}
+                            className={`flex w-full items-center gap-2 rounded-[--radius-md] px-2 py-1.5 text-left text-[12px] transition-ui ${
+                              active
+                                ? "bg-accent-soft font-medium text-accent-ink"
+                                : "text-ink-muted hover:bg-surface-hover hover:text-ink"
+                            }`}
+                          >
+                            <span className="min-w-0 flex-1 truncate">
+                              {thread.title || t("amy.thread.new")}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
           <button
             type="button"
             onClick={startNewThread}
             className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] text-ink-muted transition-ui hover:border-line-strong hover:bg-surface-hover hover:text-ink"
           >
             <PlusIcon className="h-3 w-3" />
-            {t("isla.thread.new")}
+            {t("amy.thread.new")}
           </button>
         </div>
       </header>
@@ -1043,19 +1118,19 @@ export function IslaThread() {
             <p className="text-[11px] text-ink-subtle">{t("common.loading")}</p>
           ) : messagesQuery.isError && messages.length === 0 ? (
             <ErrorNotice
-              message={t("isla.thread.loadFailed", { msg: (messagesQuery.error as Error).message })}
+              message={t("amy.thread.loadFailed", { msg: (messagesQuery.error as Error).message })}
               onRetry={() => void messagesQuery.refetch()}
             />
           ) : messages.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center px-2 py-10 text-center">
-              <span className="flex h-14 w-14 items-center justify-center rounded-full bg-accent-soft text-accent-ink ring-1 ring-accent-border/60">
-                <SparkIcon className="h-5 w-5" />
+              <span className="flex h-14 w-14 items-center justify-center rounded-full bg-surface shadow-card ring-1 ring-line-subtle">
+                <img src={amyAvatar} alt="" className="h-9 w-9" />
               </span>
               <h3 className="mt-4 text-[16px] font-semibold tracking-tight text-ink">
-                {t("isla.thread.emptyTitle")}
+                {t("amy.thread.emptyTitle")}
               </h3>
               <p className="mx-auto mt-1.5 max-w-sm text-[12px] leading-relaxed text-ink-subtle">
-                {t("isla.thread.emptyDesc")}
+                {t("amy.thread.emptyDesc")}
               </p>
               <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
                 {STARTERS.map((starter) => {
@@ -1106,19 +1181,19 @@ export function IslaThread() {
                   <article key={message.key} className="flex items-start gap-3">
                     <span
                       aria-hidden
-                      className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-accent-border/60 bg-accent-soft text-accent-ink"
+                      className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-line-subtle bg-surface"
                     >
-                      <SparkIcon className="h-3.5 w-3.5" />
+                      <img src={amyAvatar} alt="" className="h-[18px] w-[18px]" />
                     </span>
                     <div className="min-w-0 flex-1 pt-0.5">
                       <header className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                        <span className="text-[12px] font-semibold text-ink">Isla</span>
+                        <span className="text-[12px] font-semibold text-ink">Amy</span>
                         {intentLabel && (
                           <span className="inline-flex items-center gap-1 text-[10px] text-ink-subtle">
                             <span aria-hidden>·</span>
-                            {t("isla.thread.intentLabel")} {intentLabel}
+                            {t("amy.thread.intentLabel")} {intentLabel}
                             {turn.intent_source === "override"
-                              ? ` · ${t("isla.thread.intentOverride")}`
+                              ? ` · ${t("amy.thread.intentOverride")}`
                               : ""}
                           </span>
                         )}
@@ -1134,8 +1209,8 @@ export function IslaThread() {
                       ) : kind !== "task_proposal" && kind !== "memory_proposal" && !errorFromTurn && (
                         <p className="flex items-center gap-2 text-[11px] text-ink-subtle">
                           {message.streaming
-                            ? t("isla.thread.working")
-                            : t("isla.thread.noCitationDetected")}
+                            ? t("amy.thread.working")
+                            : t("amy.thread.noCitationDetected")}
                         </p>
                       )}
 
@@ -1172,7 +1247,7 @@ export function IslaThread() {
                         <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-[--radius-lg] bg-surface-sunken/80 px-3 py-2 text-[11px] text-ink-muted">
                           <WarningIcon className="h-3.5 w-3.5 shrink-0 text-warning" />
                           <span className="min-w-0 flex-1">
-                            {noticeKey === "isla.thread.evidenceDegraded"
+                            {noticeKey === "amy.thread.evidenceDegraded"
                               ? t(noticeKey, { reason: turn.evidence_reason || "unavailable" })
                               : t(noticeKey)}
                           </span>
@@ -1185,7 +1260,7 @@ export function IslaThread() {
                                   openScope();
                                 }}
                               >
-                                {t("isla.thread.scopeApply")}
+                                {t("amy.thread.scopeApply")}
                               </button>
                               <button
                                 type="button"
@@ -1194,7 +1269,7 @@ export function IslaThread() {
                                   void send(priorPrompt, "answer", { mode: "off", sources: [] })
                                 }
                               >
-                                {t("isla.thread.evidenceDirect")}
+                                {t("amy.thread.evidenceDirect")}
                               </button>
                             </>
                           )}
@@ -1210,8 +1285,8 @@ export function IslaThread() {
                             >
                               <BookIcon className="h-3.5 w-3.5" />
                               {turn.scope.has_kb
-                                ? t("isla.thread.scopeExplicit", { n: turn.scope.sources.length })
-                                : t("isla.thread.scopeOff")}
+                                ? t("amy.thread.scopeExplicit", { n: turn.scope.sources.length })
+                                : t("amy.thread.scopeOff")}
                             </button>
                           )}
                           {!sending && priorPrompt && (
@@ -1222,7 +1297,7 @@ export function IslaThread() {
                                   onClick={() => void send(priorPrompt, "answer")}
                                   className={MESSAGE_ACTION_CLASS}
                                 >
-                                  {t("isla.thread.overrideAnswer")}
+                                  {t("amy.thread.overrideAnswer")}
                                 </button>
                               )}
                               {turn.intent !== "task" && (
@@ -1231,7 +1306,7 @@ export function IslaThread() {
                                   onClick={() => void send(priorPrompt, "task")}
                                   className={MESSAGE_ACTION_CLASS}
                                 >
-                                  {t("isla.thread.overrideTask")}
+                                  {t("amy.thread.overrideTask")}
                                 </button>
                               )}
                               {turn.intent !== "memory" && (
@@ -1240,7 +1315,7 @@ export function IslaThread() {
                                   onClick={() => void send(priorPrompt, "memory")}
                                   className={MESSAGE_ACTION_CLASS}
                                 >
-                                  {t("isla.thread.overrideMemory")}
+                                  {t("amy.thread.overrideMemory")}
                                 </button>
                               )}
                             </>
@@ -1280,7 +1355,7 @@ export function IslaThread() {
               onApply={() => {
                 setScopeChoice(scopeDraft);
                 setScopeOpen(false);
-                recordIslaMetric("scope_changed", {
+                recordAmyMetric("scope_changed", {
                   conversation_id: conversationId ?? undefined,
                   detail: scopeDraft.mode,
                 });
@@ -1288,7 +1363,7 @@ export function IslaThread() {
               onApplyRetry={() => {
                 setScopeChoice(scopeDraft);
                 setScopeOpen(false);
-                recordIslaMetric("scope_changed", {
+                recordAmyMetric("scope_changed", {
                   conversation_id: conversationId ?? undefined,
                   detail: scopeDraft.mode,
                 });
@@ -1303,10 +1378,10 @@ export function IslaThread() {
           onSubmit={submit}
           busy={sending}
           onStop={() => {
-            recordIslaMetric("stop_requested", { conversation_id: conversationId ?? undefined });
+            recordAmyMetric("stop_requested", { conversation_id: conversationId ?? undefined });
             abortRef.current?.abort();
           }}
-          placeholder={t("isla.thread.placeholder")}
+          placeholder={t("amy.thread.placeholder")}
           context={
             <>
               <button
@@ -1319,25 +1394,25 @@ export function IslaThread() {
               </button>
               <label className="relative inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] text-ink-muted transition-ui hover:border-line-strong">
                 <SparkIcon className="h-3.5 w-3.5" />
-                <span>{t("isla.thread.intentLabel")}</span>
+                <span>{t("amy.thread.intentLabel")}</span>
                 <select
-                  aria-label={t("isla.thread.intentLabel")}
+                  aria-label={t("amy.thread.intentLabel")}
                   value={intentChoice}
-                  onChange={(event) => setIntentChoice(event.target.value as "auto" | IslaIntent)}
+                  onChange={(event) => setIntentChoice(event.target.value as "auto" | AmyIntent)}
                   className="cursor-pointer appearance-none bg-transparent pr-4 text-[11px] font-medium text-ink-muted outline-none"
                 >
-                  <option value="auto">{t("isla.thread.intentAuto")}</option>
-                  <option value="answer">{t("isla.thread.intentAnswer")}</option>
-                  <option value="research">{t("isla.thread.intentResearch")}</option>
-                  <option value="task">{t("isla.thread.intentTask")}</option>
-                  <option value="memory">{t("isla.thread.intentMemory")}</option>
+                  <option value="auto">{t("amy.thread.intentAuto")}</option>
+                  <option value="answer">{t("amy.thread.intentAnswer")}</option>
+                  <option value="research">{t("amy.thread.intentResearch")}</option>
+                  <option value="task">{t("amy.thread.intentTask")}</option>
+                  <option value="memory">{t("amy.thread.intentMemory")}</option>
                 </select>
                 <ChevronDownIcon className="pointer-events-none absolute right-2 h-3 w-3 text-ink-subtle" />
               </label>
               {lastScope?.excluded && lastScope.excluded.length > 0 && (
                 <span className="inline-flex items-center gap-1 text-[11px] text-warning">
                   <WarningIcon className="h-3.5 w-3.5" />
-                  {t("isla.thread.scopeExcluded", { n: lastScope.excluded.length })}
+                  {t("amy.thread.scopeExcluded", { n: lastScope.excluded.length })}
                 </span>
               )}
             </>

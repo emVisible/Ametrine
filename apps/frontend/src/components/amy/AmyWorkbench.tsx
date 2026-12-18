@@ -6,7 +6,7 @@ import { ErrorNotice } from "../chat";
 import { useI18n } from "../../i18n/context";
 import { useToast } from "../../hooks/useToast";
 
-export function IslaWorkbench() {
+export function AmyWorkbench() {
   const { t } = useI18n();
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -54,19 +54,19 @@ export function IslaWorkbench() {
     }) => paAPI.controlTask(id, { action }),
     onSuccess: () => invalidate(),
     onError: (error: Error) =>
-      toast(t("isla.taskFailed", { msg: error.message }), "error"),
+      toast(t("amy.taskFailed", { msg: error.message }), "error"),
   });
   const respond = useMutation({
     mutationFn: ({ id, body }: { id: string; body: PaAttentionRespond }) =>
       paAPI.respondAttention(id, body),
     onSuccess: () => invalidate(),
     onError: (error: Error) =>
-      toast(t("isla.taskFailed", { msg: error.message }), "error"),
+      toast(t("amy.taskFailed", { msg: error.message }), "error"),
   });
 
   return (
     <div className="space-y-4">
-      <p className="text-[11px] text-ink-subtle">{t("isla.workbenchDesc")}</p>
+      <p className="text-[11px] text-ink-subtle">{t("amy.workbenchDesc")}</p>
       {tasks.isError && (
         <ErrorNotice
           message={(tasks.error as Error).message}
