@@ -48,12 +48,16 @@ export function chooseActiveWorkspace(
 }
 
 export interface CapabilityForm {
-  mode: "off" | "allowlist";
+  mode: "off" | "allowlist" | "full";
   hostsText: string;
   extraRootsText: string;
   write: boolean;
   gitEnabled: boolean;
   gitScopesText: string;
+}
+
+export function toNetworkMode(value: unknown): CapabilityForm["mode"] {
+  return value === "allowlist" || value === "full" ? value : "off";
 }
 
 export function parseLineList(text: string): string[] {
@@ -67,7 +71,7 @@ export function capabilityFormFrom(caps: BuildCapabilities | undefined): Capabil
   const network = caps?.network ?? { mode: "off", hosts: [] };
   const git = caps?.git ?? { enabled: false, provider: "github", scopes: [] };
   return {
-    mode: network.mode === "allowlist" ? "allowlist" : "off",
+    mode: toNetworkMode(network.mode),
     hostsText: (network.hosts ?? []).join("\n"),
     extraRootsText: (caps?.extra_read_roots ?? []).join("\n"),
     write: caps?.write ?? true,
@@ -100,7 +104,9 @@ export function capabilitySummary(
   if (!caps) return "—";
   const bits: string[] = [];
   bits.push(caps.write ? "write" : "read-only");
-  if (caps.network?.mode === "allowlist" && (caps.network.hosts?.length ?? 0) > 0) {
+  if (caps.network?.mode === "full") {
+    bits.push("net: full");
+  } else if (caps.network?.mode === "allowlist" && (caps.network.hosts?.length ?? 0) > 0) {
     bits.push(`net: ${caps.network.hosts.join(", ")}`);
   } else {
     bits.push("net: off");

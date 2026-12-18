@@ -2,8 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   buildIslaBrief,
   islaBriefFocus,
+  networkSummary,
   parseIslaTab,
   splitIslaTasks,
+  taskNetworkDraft,
+  taskNetworkPayload,
+  taskNetworkValid,
+  toTaskNetworkChoice,
 } from "./isla";
 
 describe("Isla layout utils", () => {
@@ -57,5 +62,43 @@ describe("Isla layout utils", () => {
     expect(parseIslaTab("today")).toBe("memory");
     expect(parseIslaTab(null)).toBe("workflow");
     expect(parseIslaTab("unknown")).toBe("workflow");
+  });
+
+  it("builds task network drafts, payloads and validation", () => {
+    expect(toTaskNetworkChoice("full")).toBe("full");
+    expect(toTaskNetworkChoice("allowlist")).toBe("allowlist");
+    expect(toTaskNetworkChoice("raw")).toBe("inherit");
+
+    expect(taskNetworkDraft(null)).toEqual({ choice: "inherit", hostsText: "" });
+    expect(
+      taskNetworkDraft({ mode: "allowlist", hosts: ["a.com", "b.com"] }),
+    ).toEqual({ choice: "allowlist", hostsText: "a.com\nb.com" });
+
+    expect(taskNetworkPayload("inherit", "ignored")).toBeNull();
+    expect(taskNetworkPayload("off", "ignored")).toEqual({ mode: "off", hosts: [] });
+    expect(taskNetworkPayload("full", "ignored")).toEqual({ mode: "full", hosts: [] });
+    expect(taskNetworkPayload("allowlist", " A.com\n\na.com, b.example:443")).toEqual({
+      mode: "allowlist",
+      hosts: ["a.com", "b.example:443"],
+    });
+
+    expect(taskNetworkValid("allowlist", "  \n ")).toBe(false);
+    expect(taskNetworkValid("allowlist", "a.com")).toBe(true);
+    expect(taskNetworkValid("full", "")).toBe(true);
+    expect(taskNetworkValid("inherit", "")).toBe(true);
+  });
+
+  it("summarizes project and task network modes", () => {
+    const t = (key: string, vars?: Record<string, string | number>) =>
+      vars?.hosts ? `${key}:${vars.hosts}` : key;
+    expect(networkSummary(null, t)).toBe("isla.netOff");
+    expect(networkSummary({ mode: "off", hosts: ["stale.example"] }, t)).toBe(
+      "isla.netOff",
+    );
+    expect(networkSummary({ mode: "full", hosts: [] }, t)).toBe("isla.netFull");
+    expect(
+      networkSummary({ mode: "allowlist", hosts: ["a.com", "b.com"] }, t),
+    ).toBe("isla.netAllowlistValue:a.com, b.com");
+    expect(networkSummary({ mode: "allowlist", hosts: [] }, t)).toBe("isla.netOff");
   });
 });

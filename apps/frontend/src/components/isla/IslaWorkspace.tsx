@@ -219,6 +219,7 @@ export function IslaWorkspace({ active = true }: { active?: boolean }) {
     id: item.id,
     name: item.name,
     root_path: item.root_path,
+    capabilities: item.capabilities,
   }));
   const dateLabel = new Intl.DateTimeFormat(
     lang === "zh-CN" ? "zh-CN" : "en-US",

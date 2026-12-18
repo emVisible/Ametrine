@@ -28,6 +28,11 @@ ATTENTION_KINDS = (
 CONTROL_ACTIONS = ("continue", "retry", "stop", "steer", "done")
 
 
+class TaskNetworkIn(BaseModel):
+    mode: Literal["off", "allowlist", "full"] = "off"
+    hosts: list[str] = Field(default_factory=list, max_length=100)
+
+
 class TaskSpecIn(BaseModel):
     title: Optional[str] = Field(None, max_length=200)
     goal: str = Field(..., min_length=1, max_length=20000)
@@ -37,6 +42,7 @@ class TaskSpecIn(BaseModel):
     context_refs: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
     capability_profile: Literal["full"] = "full"
     model_binding: Literal["build"] = "build"
+    network: Optional[TaskNetworkIn] = None
     budget: dict[str, Any] = Field(default_factory=dict)
     approval_policy: Literal["standard", "strict"] = "standard"
     proactive: Optional[dict[str, Any]] = None

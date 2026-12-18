@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.build import capabilities as build_capabilities
 from src.build import lock
 from src.inference import bindings as inference_bindings
 from src.models import (
@@ -49,6 +50,7 @@ from .dto import (
     PromptRollbackIn,
     PromptVersionIn,
     TaskControlIn,
+    TaskNetworkIn,
     TaskReportIn,
     TaskSpecIn,
 )
@@ -107,6 +109,28 @@ def _uuid(value: Any, label: str) -> UUID:
 
 def _clean_lines(values: list[Any] | None) -> list[str]:
     return [str(item).strip() for item in (values or []) if str(item).strip()]
+
+
+def _normalize_task_network(raw: TaskNetworkIn | None) -> dict[str, Any] | None:
+    """任务级网络覆盖：None=继承项目；显式 off/full/allowlist 统一走 build 能力校验。"""
+    if raw is None:
+        return None
+    try:
+        normalized = build_capabilities.normalize_capabilities(
+            {"network": raw.model_dump()}, partial=True
+        )["network"]
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    mode = normalized["mode"]
+    hosts = list(normalized.get("hosts") or [])
+    if mode == "allowlist" and not hosts:
+        raise HTTPException(
+            status_code=422,
+            detail="network.hosts 在 allowlist 模式下至少需要一个主机",
+        )
+    if mode in ("off", "full"):
+        hosts = []
+    return {"mode": mode, "hosts": hosts}
 
 
 def _task_prompt(task: PaTask, extra_prompt: str = "") -> str:
@@ -494,6 +518,7 @@ class PaTaskService:
             "context_truncated": bool((task.meta or {}).get("context_truncated")),
             "capability_profile": task.capability_profile,
             "model_binding": task.model_binding,
+            "network": getattr(task, "network", None),
             "budget": task.budget or {},
             "approval_policy": task.approval_policy,
             "proactive": task.proactive,
@@ -883,6 +908,7 @@ class PaTaskService:
         start: bool = True,
         supervisor: Any = None,
     ) -> PaTask:
+        network = _normalize_task_network(spec.network)
         workspace = await self._resolve_workspace(user, spec.project_ref)
         context_refs: list[dict[str, Any]] = []
         context_text = ""
@@ -914,6 +940,7 @@ class PaTaskService:
             context_text=context_text,
             capability_profile=spec.capability_profile,
             model_binding=spec.model_binding,
+            network=network,
             budget=dict(spec.budget or {}),
             approval_policy=spec.approval_policy,
             proactive=spec.proactive,
@@ -928,6 +955,18 @@ class PaTaskService:
         self.db.add(task)
         await self.db.commit()
         await self.db.refresh(task)
+        if network is not None:
+            self.db.add(
+                PluginAudit(
+                    tenant_id=user.tenant_id,
+                    user_id=user.id,
+                    profile="pa",
+                    action="task_network",
+                    target=str(task.id),
+                    status="ok",
+                    detail={"network": network, "confirm": True},
+                )
+            )
         active_prompt = await self._active_prompt("default")
         prompt_extra = render_prompt_content(active_prompt.content) if active_prompt else ""
         task.meta = {
@@ -948,6 +987,7 @@ class PaTaskService:
                 "context_refs": task.context_refs,
                 "capability_profile": task.capability_profile,
                 "model_binding": task.model_binding,
+                "network": network,
                 "approval_policy": task.approval_policy,
                 "prompt_revision": active_prompt.version if active_prompt else None,
                 "skill_roots": task.meta.get("skill_roots") or [],
@@ -967,11 +1007,14 @@ class PaTaskService:
             workspace_id=str(task_workspace.id),
         )
         session.task_id = task.id
-        session.meta = {
+        session_meta = {
             **(session.meta or {}),
             "task_id": str(task.id),
             "pa_task": True,
         }
+        if network is not None:
+            session_meta["capabilities"] = {"network": dict(network)}
+        session.meta = session_meta
         task.build_session_id = session.id
         prompt = _task_prompt(task, prompt_extra)
         task.meta = {**(task.meta or {}), "initial_prompt": prompt}
@@ -2494,6 +2537,7 @@ class PaTaskService:
             ],
             "capability_profile": task.capability_profile,
             "model_binding": task.model_binding,
+            "network": getattr(task, "network", None),
             "budget": task.budget or {},
             "approval_policy": task.approval_policy,
             "proactive": task.proactive,
@@ -2839,12 +2883,16 @@ class PaTaskService:
             origin={"source": "isla", "message_excerpt": message[:200]},
             project_ref={"project_id": str(workspace.id), "workspace_mode": "existing"},
         )
+        from src.build.service import BuildService  # noqa: PLC0415
+
+        project_caps = BuildService.serialize_workspace(workspace)["capabilities"]
         return {
             "spec": spec.model_dump(),
             "project": {
                 "id": str(workspace.id),
                 "name": workspace.name,
                 "root_path": getattr(workspace, "root_path", "") or workspace.path,
+                "capabilities": project_caps,
             },
         }
 

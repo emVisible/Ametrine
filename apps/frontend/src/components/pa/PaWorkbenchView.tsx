@@ -6,6 +6,7 @@ import type {
   PaTaskEvent,
 } from "../../api/pa";
 import { useI18n } from "../../i18n/context";
+import { networkSummary } from "../../utils/isla";
 import {
   PA_ACTION_KEY,
   PA_CONTROL_ACTIONS,
@@ -124,6 +125,13 @@ export function PaWorkbenchView({
               })}
             </span>
             <span>{selected.model_binding} · {selected.capability_profile}</span>
+            <span>
+              {t("isla.networkLine", {
+                value: selected.network
+                  ? networkSummary(selected.network, t)
+                  : t("isla.netInherit"),
+              })}
+            </span>
             {selected.build_session_id && (
               <a href={`/build/${selected.build_session_id}`} className="text-accent-ink hover:underline">
                 {t("isla.backToBuild")}

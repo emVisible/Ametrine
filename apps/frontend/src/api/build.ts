@@ -2,7 +2,7 @@ import { apiClient } from "./client";
 import type { AttachmentPayload } from "./chat";
 
 export interface BuildCapabilities {
-  network: { mode: "off" | "allowlist"; hosts: string[] };
+  network: { mode: "off" | "allowlist" | "full"; hosts: string[] };
   extra_read_roots: string[];
   git: { enabled: boolean; provider: string; scopes: string[] };
   write: boolean;

@@ -101,7 +101,19 @@ describe("PA cards", () => {
     const html = wrap(
       <TaskSpecCard
         spec={spec}
-        projects={[{ id: "p1", name: "Ametrine", root_path: "/tmp/ametrine" }]}
+        projects={[
+          {
+            id: "p1",
+            name: "Ametrine",
+            root_path: "/tmp/ametrine",
+            capabilities: {
+              network: { mode: "allowlist", hosts: ["docs.example.com"] },
+              extra_read_roots: [],
+              git: { enabled: false, provider: "github", scopes: [] },
+              write: true,
+            },
+          },
+        ]}
         onConfirm={() => {}}
         onCancel={() => {}}
       />,
@@ -112,8 +124,40 @@ describe("PA cards", () => {
     expect(html).toContain("测试通过");
     expect(html).toContain("@guide.md");
     expect(html).toContain("Ametrine");
+    expect(html).toContain("网络");
+    expect(html).toContain("沿用项目");
+    expect(html).toContain("项目当前：allowlist：docs.example.com");
+    expect(html).toContain("关闭（离线）");
+    expect(html).toContain("仅 allowlist 域名");
+    expect(html).toContain("完全联网（任意公网）");
     expect(html).toContain("确认并派发");
     expect(html).toContain("取消");
+  });
+
+  it("TaskSpecCard shows unknown project network when capabilities are unavailable", () => {
+    const html = wrap(
+      <TaskSpecCard
+        spec={spec}
+        projects={[{ id: "p1", name: "Ametrine", root_path: "/tmp/ametrine" }]}
+        onConfirm={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+    expect(html).toContain("项目当前：未知");
+  });
+
+  it("TaskSpecCard renders explicit full network with the proxy safety hint", () => {
+    const html = wrap(
+      <TaskSpecCard
+        spec={{ ...spec, network: { mode: "full", hosts: [] } }}
+        projects={[{ id: "p1", name: "Ametrine", root_path: "/tmp/ametrine" }]}
+        onConfirm={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+    expect(html).toContain("完全联网（任意公网）");
+    expect(html).toContain("仍经每会话代理");
+    expect(html).not.toContain("项目当前：");
   });
 
   it("TaskCard shows stage, report, session link and allowed controls", () => {
@@ -159,6 +203,19 @@ describe("PA cards", () => {
     ).toBe("");
   });
 
+  it("PaWorkbenchView shows network mode and inherited network state", () => {
+    const inherited: PaTask = { ...task, network: null };
+    const html = wrap(
+      <PaWorkbenchView tasks={[inherited]} selected={inherited} />,
+    );
+    expect(html).toContain("网络：沿用项目");
+    const full: PaTask = { ...task, network: { mode: "full", hosts: [] } };
+    const fullHtml = wrap(
+      <PaWorkbenchView tasks={[full]} selected={full} />,
+    );
+    expect(fullHtml).toContain("网络：完全联网（任意公网）");
+  });
+
   it("PaWorkbenchView shows stage board, slots/health, task detail timeline/evidence/attention", () => {
     const selected: PaTask = {
       ...task,
@@ -166,6 +223,7 @@ describe("PA cards", () => {
       title: "修复支付回调",
       stage: "needs_you",
       stage_detail: "answer",
+      network: { mode: "full", hosts: [] },
       allowed_actions: ["answer", "stop"],
       build_session_id: "s-work",
       prompt_revision: 3,
@@ -228,6 +286,7 @@ describe("PA cards", () => {
     expect(html).toContain("1 个 effect 已终止失败");
     expect(html).toContain("任务详情 · 修复支付回调");
     expect(html).toContain("需要你 · 等回答");
+    expect(html).toContain("网络：完全联网（任意公网）");
     expect(html).not.toContain("· answer");
     expect(html).toContain("提示词版本：3");
     expect(html).toContain("pytest 全绿");

@@ -460,9 +460,12 @@ export const zh = {
     capsNetworkMode: "网络访问",
     capsNetworkOff: "关闭（离线）",
     capsNetworkAllowlist: "仅 allowlist 域名",
+    capsNetworkFull: "完全联网（任意公网）",
     capsHosts: "允许的主机（每行一个，可带 :port）",
     capsHostsHint:
       "裸主机只允许标准端口 80/443；直接 IP、私网/内网与元数据地址一律拒绝。",
+    capsFullHint:
+      "仍经每会话代理：仅公网 80/443，拒绝本机/私网/元数据地址与直接 IP，访问会写审计（不含正文/头）。",
     capsExtraRoots: "额外只读根（每行一个）",
     capsExtraHint: "每个额外根必须位于允许的项目根白名单内，且保持只读。",
     capsWrite: "允许写入项目根",
@@ -1499,6 +1502,20 @@ export const zh = {
     taskFailed: "操作失败：{msg}",
     modelLine: "模型绑定：{model} · 能力集：{profile}",
     policyLine: "审批策略：{policy}",
+    networkLabel: "网络",
+    networkLine: "网络：{value}",
+    netInherit: "沿用项目",
+    netUnknown: "未知",
+    netOff: "关闭（离线）",
+    netAllowlist: "仅 allowlist 域名",
+    netFull: "完全联网（任意公网）",
+    netAllowlistValue: "allowlist：{hosts}",
+    netProjectCurrent: "项目当前：{value}",
+    netAllowlistHint: "每行一个主机，可带 :port；仅允许这些域名。",
+    netHostsPlaceholder: "example.com 或 docs.example.com:443",
+    netHostsRequired: "仅 allowlist 域名至少需要一个主机",
+    netFullHint:
+      "仍经每会话代理：仅公网 80/443，拒绝本机/私网/元数据与直接 IP，访问写审计。",
   },
   export: {
     exportedAt: "导出时间: {time}",

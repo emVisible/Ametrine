@@ -10,9 +10,27 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.build import dsh as dsh_module, lock, runtime_sandbox
+from src.build import capabilities, dsh as dsh_module, lock, runtime_sandbox
 from src.build.dsh import EngineSupervisor
 from src.build.gateway import GatewayGrant
+
+
+def test_capabilities_accept_full_network_and_reject_unknown_mode():
+    caps = capabilities.normalize_capabilities({"network": {"mode": "full"}})
+    assert caps["network"] == {"mode": "full", "hosts": []}
+
+    effective = capabilities.effective_capabilities(
+        {"network": {"mode": "allowlist", "hosts": ["registry.npmjs.org"]}},
+        {"network": {"mode": "full"}},
+    )
+    assert effective["network"] == {"mode": "full", "hosts": ["registry.npmjs.org"]}
+
+    with pytest.raises(ValueError, match="network.mode"):
+        capabilities.normalize_capabilities({"network": {"mode": "raw"}})
+    with pytest.raises(ValueError, match="network.hosts"):
+        capabilities.normalize_capabilities(
+            {"network": {"mode": "full", "hosts": ["https://example.com/x"]}}
+        )
 
 
 def _policy(tmp_path: Path, **kwargs) -> runtime_sandbox.SandboxPolicy:
@@ -339,3 +357,130 @@ def test_start_turn_policy_uses_effective_capabilities(monkeypatch, tmp_path):
     assert captured["workspace"] == workspace.resolve()
     assert captured["write_enabled"] is False
     assert [Path(p) for p in captured["extra_read_roots"]] == [extra.resolve()]
+
+
+def test_start_turn_full_network_starts_proxy_with_proxy_port(monkeypatch, tmp_path):
+    """full 模式即使 hosts 为空也要起代理，并把代理端口交给沙箱策略与环境。"""
+    from src.build import service as service_module
+
+    sid = "66666666-6666-6666-6666-666666666666"
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    monkeypatch.setattr(lock, "runtimes_root", lambda: tmp_path / "runtimes")
+    monkeypatch.setattr(lock, "migrate_legacy_sessions", lambda uid: 0)
+    monkeypatch.setattr(lock, "user_build_home", lambda uid: tmp_path / "home" / f"u{uid}")
+    monkeypatch.setattr(lock, "user_tmp", lambda uid: tmp_path / "home" / f"u{uid}" / "tmp")
+    monkeypatch.setattr(lock, "user_dsh_home", lambda uid: tmp_path / "dsh" / f"u{uid}")
+    monkeypatch.setattr(lock, "project_roots", lambda: [tmp_path.resolve()])
+    monkeypatch.setattr(lock, "asset_roots", lambda: [])
+
+    class _Db:
+        async def get(self, model, key):
+            if model is dsh_module.BuildWorkspace:
+                return SimpleNamespace(
+                    path=str(workspace),
+                    root_path=str(workspace),
+                    capabilities={"network": {"mode": "full", "hosts": []}},
+                )
+            return None
+
+        async def commit(self):
+            return None
+
+    class _Ctx:
+        async def __aenter__(self):
+            return _Db()
+
+        async def __aexit__(self, *args):
+            return False
+
+    class _Service:
+        def __init__(self, db):
+            self.db = db
+
+        async def get_session(self, user, session_id):
+            return SimpleNamespace(
+                id=sid,
+                workspace_id="ws-1",
+                kind="build",
+                meta={},
+            )
+
+        async def begin_run(self, user, session, prompt, attachments=None):
+            return SimpleNamespace(id=uuid.uuid4())
+
+        async def finish_run(self, *args, **kwargs):
+            return None
+
+        async def cancel_interactions(self, *args, **kwargs):
+            return None
+
+        async def append_event(self, *args, **kwargs):
+            return None
+
+    started_proxies: list[dict] = []
+
+    class _FakeProxy:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.port = 43219
+            self.url = f"http://127.0.0.1:{self.port}"
+            self.stopped = False
+
+        async def start(self):
+            started_proxies.append({"args": self.kwargs, "port": self.port})
+
+        async def stop(self):
+            self.stopped = True
+
+    captured: dict = {}
+
+    def fake_for_user(user_id, workspace_arg, dsh_home, **kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(**kwargs)
+
+    class _Runtime:
+        def __init__(self, **kwargs):
+            self.proc = None
+            self.grant = kwargs["grant"]
+            captured["env"] = kwargs["env"]
+
+        async def start(self):
+            raise RuntimeError("stop-after-start")
+
+        async def kill(self):
+            return None
+
+    monkeypatch.setattr(dsh_module, "async_session", lambda: _Ctx())
+    monkeypatch.setattr(dsh_module, "BuildService", _Service)
+    monkeypatch.setattr(dsh_module, "DshRuntime", _Runtime)
+    monkeypatch.setattr(dsh_module.proxy_module, "BuildProxy", _FakeProxy)
+    monkeypatch.setattr(service_module.activity, "record", lambda **kw: asyncio.sleep(0))
+    monkeypatch.setattr(
+        runtime_sandbox.SandboxPolicy, "for_user", staticmethod(fake_for_user)
+    )
+    supervisor = EngineSupervisor()
+    monkeypatch.setattr(supervisor, "ensure_profiles", lambda: asyncio.sleep(0))
+    monkeypatch.setattr(
+        dsh_module,
+        "issue_grant",
+        lambda **kw: GatewayGrant(
+            token="t",
+            user_id=kw["user_id"],
+            tenant_id=kw["tenant_id"],
+            session_id=kw["session_id"],
+        ),
+    )
+    monkeypatch.setattr(supervisor, "_session_overlay", lambda *a, **k: tmp_path / "overlay.yml")
+
+    async def run():
+        with pytest.raises(RuntimeError, match="stop-after-start"):
+            await supervisor.start_turn(SimpleNamespace(id=7, tenant_id=1), sid, "hi")
+
+    asyncio.run(run())
+    assert len(started_proxies) == 1
+    assert started_proxies[0]["args"]["mode"] == "full"
+    assert started_proxies[0]["args"]["allowlist"] == []
+    assert captured["proxy_port"] == 43219
+    assert captured["env"]["HTTP_PROXY"] == "http://127.0.0.1:43219"
+    assert captured["env"]["HTTPS_PROXY"] == "http://127.0.0.1:43219"

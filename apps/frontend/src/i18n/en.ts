@@ -466,9 +466,12 @@ export const en: Messages = {
     capsNetworkMode: "Network access",
     capsNetworkOff: "Off (offline)",
     capsNetworkAllowlist: "Allowlist only",
+    capsNetworkFull: "Full internet (any public host)",
     capsHosts: "Allowed hosts (one per line, optional :port)",
     capsHostsHint:
       "Bare hosts allow standard ports 80/443. Direct IPs, private/LAN and metadata addresses are always rejected.",
+    capsFullHint:
+      "Still goes through the per-session proxy: public 80/443 only; loopback/private/metadata addresses and direct IPs are still rejected; requests are audited (metadata only).",
     capsExtraRoots: "Extra read-only roots (one per line)",
     capsExtraHint: "Each extra root must live inside an allowed project root; it stays read-only.",
     capsWrite: "Allow writing the project root",
@@ -1540,6 +1543,20 @@ export const en: Messages = {
     taskFailed: "Action failed: {msg}",
     modelLine: "Model binding: {model} · capability: {profile}",
     policyLine: "Approval policy: {policy}",
+    networkLabel: "Network",
+    networkLine: "Network: {value}",
+    netInherit: "Inherit project",
+    netUnknown: "Unknown",
+    netOff: "Off (offline)",
+    netAllowlist: "Allowlist only",
+    netFull: "Full internet (any public host)",
+    netAllowlistValue: "allowlist: {hosts}",
+    netProjectCurrent: "Project currently: {value}",
+    netAllowlistHint: "One host per line, optional :port; only these hosts are allowed.",
+    netHostsPlaceholder: "example.com or docs.example.com:443",
+    netHostsRequired: "Allowlist mode needs at least one host",
+    netFullHint:
+      "Still goes through the per-session proxy: public 80/443 only; loopback/private/metadata addresses and direct IPs are rejected; requests are audited.",
   },
   export: {
     exportedAt: "Exported: {time}",

@@ -1,7 +1,19 @@
 import { useState } from "react";
 import type { PaTaskSpec } from "../../api/pa";
-import type { BuildWorkspace } from "../../api/build";
+import type { BuildCapabilities, BuildWorkspace } from "../../api/build";
 import { useI18n } from "../../i18n/context";
+import {
+  networkSummary,
+  taskNetworkDraft,
+  taskNetworkPayload,
+  taskNetworkValid,
+  toTaskNetworkChoice,
+  type TaskNetworkChoice,
+} from "../../utils/isla";
+
+type TaskSpecProject = Pick<BuildWorkspace, "id" | "name" | "root_path"> & {
+  capabilities?: BuildCapabilities;
+};
 
 export function TaskSpecCard({
   spec,
@@ -11,7 +23,7 @@ export function TaskSpecCard({
   onCancel,
 }: {
   spec: PaTaskSpec;
-  projects?: Pick<BuildWorkspace, "id" | "name" | "root_path">[];
+  projects?: TaskSpecProject[];
   busy?: boolean;
   onConfirm: (spec: PaTaskSpec) => void;
   onCancel: () => void;
@@ -19,8 +31,39 @@ export function TaskSpecCard({
   const { t } = useI18n();
   const initialProject = String(spec.project_ref?.project_id ?? "");
   const [projectId, setProjectId] = useState(initialProject);
+  const [networkChoice, setNetworkChoice] = useState<TaskNetworkChoice>(
+    () => taskNetworkDraft(spec.network).choice,
+  );
+  const [networkHosts, setNetworkHosts] = useState(
+    () => taskNetworkDraft(spec.network).hostsText,
+  );
   const selectedProject = projects.find((item) => item.id === projectId);
+  const projectNetwork = selectedProject?.capabilities?.network ?? null;
+  const networkOk = taskNetworkValid(networkChoice, networkHosts);
   const contextRefs = spec.context_refs ?? [];
+
+  const chooseNetwork = (next: TaskNetworkChoice) => {
+    setNetworkChoice(next);
+    if (
+      next === "allowlist" &&
+      !networkHosts.trim() &&
+      projectNetwork?.mode === "allowlist" &&
+      (projectNetwork.hosts?.length ?? 0) > 0
+    ) {
+      setNetworkHosts(projectNetwork.hosts.join("\n"));
+    }
+  };
+
+  const confirm = () => {
+    const network = taskNetworkPayload(networkChoice, networkHosts);
+    const next: PaTaskSpec = {
+      ...spec,
+      project_ref: { ...spec.project_ref, project_id: projectId || undefined },
+    };
+    if (network) next.network = network;
+    else delete next.network;
+    onConfirm(next);
+  };
 
   return (
     <section className="a-card border-accent/40 p-3.5" data-testid="task-spec-card">
@@ -101,6 +144,56 @@ export function TaskSpecCard({
             </div>
           </div>
         )}
+        <div>
+          <label className="block text-[10px] text-ink-subtle">
+            {t("isla.networkLabel")}
+            <select
+              className="a-input mt-1"
+              value={networkChoice}
+              onChange={(event) =>
+                chooseNetwork(toTaskNetworkChoice(event.target.value))
+              }
+            >
+              <option value="inherit">{t("isla.netInherit")}</option>
+              <option value="off">{t("isla.netOff")}</option>
+              <option value="allowlist">{t("isla.netAllowlist")}</option>
+              <option value="full">{t("isla.netFull")}</option>
+            </select>
+          </label>
+          {networkChoice === "inherit" && (
+            <p className="mt-1 text-[10px] text-ink-subtle">
+              {t("isla.netProjectCurrent", {
+                value: projectNetwork
+                  ? networkSummary(projectNetwork, t)
+                  : t("isla.netUnknown"),
+              })}
+            </p>
+          )}
+          {networkChoice === "allowlist" && (
+            <div className="mt-2">
+              <textarea
+                className="a-input min-h-[4.5rem] font-mono text-[11px]"
+                placeholder={t("isla.netHostsPlaceholder")}
+                value={networkHosts}
+                onChange={(event) => setNetworkHosts(event.target.value)}
+              />
+              <p
+                className={`mt-1 text-[10px] ${
+                  networkOk ? "text-ink-subtle" : "text-warning"
+                }`}
+              >
+                {networkOk
+                  ? t("isla.netAllowlistHint")
+                  : t("isla.netHostsRequired")}
+              </p>
+            </div>
+          )}
+          {networkChoice === "full" && (
+            <p className="mt-1 text-[10px] text-ink-subtle">
+              {t("isla.netFullHint")}
+            </p>
+          )}
+        </div>
         <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-ink-subtle">
           <span>
             {t("isla.modelLine", {
@@ -119,13 +212,8 @@ export function TaskSpecCard({
         <button
           type="button"
           className="a-btn a-btn-primary !py-1 text-[11px]"
-          disabled={busy}
-          onClick={() =>
-            onConfirm({
-              ...spec,
-              project_ref: { ...spec.project_ref, project_id: projectId || undefined },
-            })
-          }
+          disabled={busy || !networkOk}
+          onClick={confirm}
         >
           {t("isla.confirmTask")}
         </button>

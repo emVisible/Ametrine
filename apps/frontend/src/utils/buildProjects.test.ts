@@ -9,6 +9,7 @@ import {
   isPathWithinRoot,
   normalizePath,
   parseLineList,
+  toNetworkMode,
 } from "./buildProjects";
 
 const workspace = (id: string): BuildWorkspace => ({
@@ -66,6 +67,14 @@ describe("workspace selection", () => {
       }),
     ).toBe("read-only · net: registry.npmjs.org · git: github · extra: 1");
     expect(capabilitySummary(undefined)).toBe("—");
+    expect(
+      capabilitySummary({
+        network: { mode: "full", hosts: [] },
+        extra_read_roots: [],
+        git: { enabled: false, provider: "github", scopes: [] },
+        write: true,
+      }),
+    ).toBe("write · net: full");
   });
 });
 
@@ -109,5 +118,22 @@ describe("capability form payload", () => {
     expect(form.extraRootsText).toBe("/tmp/x");
     expect(form.gitEnabled).toBe(true);
     expect(form.write).toBe(true);
+  });
+
+  it("supports full network mode and normalizes unknown modes to off", () => {
+    expect(toNetworkMode("full")).toBe("full");
+    expect(toNetworkMode("allowlist")).toBe("allowlist");
+    expect(toNetworkMode("off")).toBe("off");
+    expect(toNetworkMode("raw")).toBe("off");
+
+    const form = capabilityFormFrom({
+      network: { mode: "full", hosts: [] },
+      extra_read_roots: [],
+      git: { enabled: false, provider: "github", scopes: [] },
+      write: true,
+    });
+    expect(form.mode).toBe("full");
+    const payload = buildCapabilityPayload(form);
+    expect(payload.network).toEqual({ mode: "full", hosts: [] });
   });
 });

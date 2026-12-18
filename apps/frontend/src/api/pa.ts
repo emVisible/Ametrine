@@ -1,6 +1,13 @@
 import { apiClient } from "./client";
-import type { BuildContextRef } from "./build";
+import type { BuildCapabilities, BuildContextRef } from "./build";
 import type { PersonalLedgerRow } from "./personal";
+
+export type PaNetworkMode = "off" | "allowlist" | "full";
+
+export interface PaTaskNetwork {
+  mode: PaNetworkMode;
+  hosts: string[];
+}
 
 export interface PaTaskReport {
   id: string;
@@ -44,6 +51,7 @@ export interface PaTaskSpec {
   context_refs: BuildContextRef[];
   capability_profile: "full";
   model_binding: "build";
+  network?: PaTaskNetwork | null;
   budget: Record<string, unknown>;
   approval_policy: "standard" | "strict";
   proactive?: Record<string, unknown> | null;
@@ -60,6 +68,7 @@ export interface PaTask {
   context_truncated?: boolean;
   capability_profile: string;
   model_binding: string;
+  network?: PaTaskNetwork | null;
   budget: Record<string, unknown>;
   approval_policy: string;
   proactive: Record<string, unknown> | null;
@@ -142,7 +151,12 @@ export interface PaNotificationList {
 
 export interface PaProposeResult {
   spec: PaTaskSpec;
-  project: { id: string; name: string; root_path: string };
+  project: {
+    id: string;
+    name: string;
+    root_path: string;
+    capabilities?: BuildCapabilities;
+  };
 }
 
 export interface PaAttentionRespond {

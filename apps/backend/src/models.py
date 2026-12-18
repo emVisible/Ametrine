@@ -822,6 +822,7 @@ class PaTask(Base):
     context_text = Column(Text, nullable=True)
     capability_profile = Column(String(32), nullable=False, default="full")
     model_binding = Column(String(32), nullable=False, default="build")
+    network = Column(JSONB, nullable=True)
     budget = Column(JSONB, nullable=False, default=dict,
                     server_default=text("'{}'::jsonb"))
     approval_policy = Column(String(16), nullable=False, default="standard")

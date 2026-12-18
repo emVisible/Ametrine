@@ -145,8 +145,8 @@ def normalize_capabilities(
             raise ValueError(f"未知网络能力项：{', '.join(sorted(unknown_net))}")
         if "mode" in net:
             mode = net["mode"]
-            if mode not in ("off", "allowlist"):
-                raise ValueError("network.mode 只能是 off 或 allowlist")
+            if mode not in ("off", "allowlist", "full"):
+                raise ValueError("network.mode 只能是 off、allowlist 或 full")
             existing["mode"] = mode
         if "hosts" in net:
             hosts_raw = net["hosts"]

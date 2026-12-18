@@ -1230,13 +1230,15 @@ class EngineSupervisor:
         entry = None
         try:
             network_caps = effective_caps.get("network") or {}
-            hosts = list(network_caps.get("hosts") or [])
-            if network_caps.get("mode") == "allowlist" and hosts:
+            network_mode = str(network_caps.get("mode") or "off")
+            hosts = [str(h) for h in (network_caps.get("hosts") or [])]
+            if network_mode == "full" or (network_mode == "allowlist" and hosts):
                 proxy_obj = proxy_module.BuildProxy(
                     session_id=sid,
                     user_id=user.id,
                     tenant_id=user.tenant_id,
-                    allowlist=hosts,
+                    allowlist=hosts if network_mode == "allowlist" else [],
+                    mode=network_mode,
                 )
                 await proxy_obj.start()
             policy = runtime_sandbox.SandboxPolicy.for_user(

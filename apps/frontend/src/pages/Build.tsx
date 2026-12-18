@@ -57,6 +57,7 @@ import {
   capabilitySummary,
   chooseActiveWorkspace,
   formatProjectRoots,
+  toNetworkMode,
   type CapabilityForm,
 } from "../utils/buildProjects";
 import {
@@ -1081,10 +1082,12 @@ export default function BuildPage() {
   const openSessionCaps = () => {
     const base = capabilityFormFrom(activeWorkspace?.capabilities);
     const override = (activeSession as (typeof activeSession & {
-      capabilities_override?: { network?: { mode: "off" | "allowlist"; hosts: string[] } };
+      capabilities_override?: {
+        network?: { mode: "off" | "allowlist" | "full"; hosts: string[] };
+      };
     }))?.capabilities_override;
     if (override?.network) {
-      base.mode = override.network.mode === "allowlist" ? "allowlist" : "off";
+      base.mode = toNetworkMode(override.network.mode);
       base.hostsText = (override.network.hosts ?? []).join("\n");
     }
     setSessionCapForm(base);
@@ -2151,12 +2154,13 @@ export default function BuildPage() {
               onChange={(event) =>
                 setCapForm((f) => ({
                   ...f,
-                  mode: event.target.value === "allowlist" ? "allowlist" : "off",
+                  mode: toNetworkMode(event.target.value),
                 }))
               }
             >
               <option value="off">{t("build.capsNetworkOff")}</option>
               <option value="allowlist">{t("build.capsNetworkAllowlist")}</option>
+              <option value="full">{t("build.capsNetworkFull")}</option>
             </select>
           </label>
           {capForm.mode === "allowlist" && (
@@ -2171,6 +2175,9 @@ export default function BuildPage() {
               />
               <p className="mt-1 text-[11px] text-ink-subtle">{t("build.capsHostsHint")}</p>
             </div>
+          )}
+          {capForm.mode === "full" && (
+            <p className="text-[11px] text-ink-subtle">{t("build.capsFullHint")}</p>
           )}
           <div>
             <textarea
@@ -2333,12 +2340,13 @@ export default function BuildPage() {
               onChange={(event) =>
                 setSessionCapForm((f) => ({
                   ...f,
-                  mode: event.target.value === "allowlist" ? "allowlist" : "off",
+                  mode: toNetworkMode(event.target.value),
                 }))
               }
             >
               <option value="off">{t("build.capsNetworkOff")}</option>
               <option value="allowlist">{t("build.capsNetworkAllowlist")}</option>
+              <option value="full">{t("build.capsNetworkFull")}</option>
             </select>
           </label>
           {sessionCapForm.mode === "allowlist" && (
@@ -2353,6 +2361,9 @@ export default function BuildPage() {
               />
               <p className="mt-1 text-[11px] text-ink-subtle">{t("build.capsHostsHint")}</p>
             </div>
+          )}
+          {sessionCapForm.mode === "full" && (
+            <p className="text-[11px] text-ink-subtle">{t("build.capsFullHint")}</p>
           )}
           {saveSessionCaps.isError && (
             <ErrorNotice message={(saveSessionCaps.error as Error).message} />

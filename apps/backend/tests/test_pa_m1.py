@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -770,5 +772,152 @@ def test_pa_isla_memory_gate_and_agent_tool_auth(monkeypatch, tmp_path):
                 item["status"] == "withdrawn"
                 for item in (await service.list_notifications(user))["items"]
             )
+
+    _with_db(monkeypatch, run)
+
+
+def test_pa_task_network_override_validation_and_persistence(monkeypatch, tmp_path):
+    async def run(factory):
+        seed = await _seed(factory, tmp_path, with_kb=False)
+        async with factory() as db:
+            service = PaTaskService(db)
+            user = seed.user
+            project_ref = {"project_id": str(seed.workspace.id), "workspace_mode": "existing"}
+
+            # allowlist 空 hosts / 非法 host / 未知 mode 拒绝，且不落任务
+            for bad in (
+                {"mode": "allowlist", "hosts": []},
+                {"mode": "allowlist", "hosts": ["https://example.com/x"]},
+            ):
+                with pytest.raises(HTTPException) as exc:
+                    await service._create_task(
+                        user,
+                        TaskSpecIn(
+                            title="bad-net",
+                            goal="bad",
+                            project_ref=project_ref,
+                            network=bad,
+                        ),
+                        start=False,
+                    )
+                assert exc.value.status_code == 422
+            with pytest.raises(ValidationError):
+                TaskSpecIn(
+                    title="bad-mode",
+                    goal="bad",
+                    project_ref=project_ref,
+                    network={"mode": "raw", "hosts": []},
+                )
+            remaining = (
+                await db.execute(select(PaTask).where(PaTask.user_id == user.id))
+            ).scalars().all()
+            assert remaining == []
+
+            # 缺省 network = 继承项目：不写会话级 capabilities 覆盖
+            inherited = await service._create_task(
+                user,
+                TaskSpecIn(
+                    title="inherit-net",
+                    goal="inherit project capabilities",
+                    project_ref=project_ref,
+                ),
+                start=False,
+            )
+            await db.refresh(inherited)
+            assert inherited.network is None
+            inherit_session = await db.get(BuildSession, inherited.build_session_id)
+            assert "capabilities" not in (inherit_session.meta or {})
+            inherited_detail = await service.get_task(user, str(inherited.id))
+            assert inherited_detail["network"] is None
+
+            # 显式 full：规范化 hosts=[]，写任务列/会话覆盖/事件/审计/导出
+            full_task = await service._create_task(
+                user,
+                TaskSpecIn(
+                    title="full-net",
+                    goal="fetch public web",
+                    project_ref=project_ref,
+                    network={"mode": "full", "hosts": ["ignored.example.com"]},
+                ),
+                start=False,
+            )
+            await db.refresh(full_task)
+            assert full_task.network == {"mode": "full", "hosts": []}
+            full_session = await db.get(BuildSession, full_task.build_session_id)
+            assert full_session.meta["capabilities"] == {
+                "network": {"mode": "full", "hosts": []}
+            }
+            detail = await service.get_task(user, str(full_task.id))
+            assert detail["network"] == {"mode": "full", "hosts": []}
+
+            created_events = (
+                await db.execute(
+                    select(PaTaskEvent).where(
+                        PaTaskEvent.task_id == full_task.id,
+                        PaTaskEvent.type == "task/created",
+                    )
+                )
+            ).scalars().all()
+            assert created_events
+            assert created_events[0].payload["network"] == {
+                "mode": "full",
+                "hosts": [],
+            }
+            audits = (
+                await db.execute(
+                    select(PluginAudit).where(
+                        PluginAudit.profile == "pa",
+                        PluginAudit.action == "task_network",
+                        PluginAudit.target == str(full_task.id),
+                    )
+                )
+            ).scalars().all()
+            assert len(audits) == 1
+            assert audits[0].detail["network"] == {"mode": "full", "hosts": []}
+            assert audits[0].detail["confirm"] is True
+
+            exported = await service.export_task(user, str(full_task.id))
+            spec_rows = [
+                json.loads(line)
+                for line in exported.splitlines()
+                if line.strip()
+            ]
+            task_spec = next(
+                row["spec"] for row in spec_rows if row.get("type") == "task"
+            )
+            assert task_spec["network"] == {"mode": "full", "hosts": []}
+
+            # 显式 allowlist：主机规范化并保留（仅任务会话覆盖）
+            allow_task = await service._create_task(
+                user,
+                TaskSpecIn(
+                    title="allow-net",
+                    goal="fetch allowlisted web",
+                    project_ref=project_ref,
+                    network={
+                        "mode": "allowlist",
+                        "hosts": ["Example.COM", "example.com", "docs.example.com:443"],
+                    },
+                ),
+                start=True,
+                supervisor=FakeSupervisor(),
+            )
+            await db.refresh(allow_task)
+            assert allow_task.network == {
+                "mode": "allowlist",
+                "hosts": ["example.com", "docs.example.com:443"],
+            }
+            allow_session = await db.get(BuildSession, allow_task.build_session_id)
+            assert allow_session.meta["capabilities"]["network"] == allow_task.network
+
+            # Isla propose 返回 project.capabilities，spec.network 默认 None
+            proposed = await service.isla_propose_task(
+                user, IslaProposeIn(message="找几篇文章")
+            )
+            assert proposed["spec"]["network"] is None
+            assert proposed["project"]["capabilities"]["network"] == {
+                "mode": "off",
+                "hosts": [],
+            }
 
     _with_db(monkeypatch, run)

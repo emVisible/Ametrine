@@ -9,5 +9,5 @@ from src.migration import alembic_head
 
 def test_alembic_head_reads_current_script_head():
     backend = Path(__file__).resolve().parents[1]
-    assert alembic_head(backend) == "g3b4c5d6e7f8"
-    assert alembic_head() == "g3b4c5d6e7f8"
+    assert alembic_head(backend) == "h4c5d6e7f8a9"
+    assert alembic_head() == "h4c5d6e7f8a9"

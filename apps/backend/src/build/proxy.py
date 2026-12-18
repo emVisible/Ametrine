@@ -1,8 +1,10 @@
-"""每会话回环出网代理（HTTP/CONNECT allowlist + SSRF 防护 + 元数据审计）。
+"""每会话回环出网代理（HTTP/CONNECT 出口策略 + SSRF 防护 + 元数据审计）。
 
-默认完全离线；只有项目/会话显式开启 `network.mode=allowlist` 并列出 hosts 时才启动。
-代理只监听 127.0.0.1 随机端口，Seatbelt 只额外放行这个端口；未列域名、直接 IP、
-解析到私网/元数据地址的请求一律拒绝。审计只写 host/方法/字节数/状态码，不记正文与头。
+默认完全离线；只有项目/会话显式开启 `network.mode=allowlist`（列 hosts）或
+`network.mode=full`（任意公网）时才启动。代理只监听 127.0.0.1 随机端口，
+Seatbelt 只额外放行这个端口；未列域名/直接 IP/解析到私网或元数据地址的请求
+一律拒绝。`full` 仍拒绝直接 IP、私网/回环/元数据地址，且只放行 80/443。
+审计只写 host/方法/字节数/状态码，不记正文与头。
 """
 
 from __future__ import annotations
@@ -107,8 +109,13 @@ async def resolve_and_authorize(
     allowlist: list[AllowEntry],
     *,
     allow_local: bool | None = None,
+    mode: str = "allowlist",
 ) -> list[str]:
-    """校验 allowlist + 解析后拒绝私网/元数据；返回用于直连的 IP 列表（防 DNS rebinding）。"""
+    """校验出口策略 + 解析后拒绝私网/元数据；返回用于直连的 IP 列表（防 DNS rebinding）。
+
+    mode=allowlist 保持旧语义；mode=full 允许任意合法公网域名，但仅限 80/443，
+    且仍拒绝直接 IP、保留/内部主机名与解析到私网/回环/元数据的地址。
+    """
     host = (host or "").strip().lower().rstrip(".")
     if not host:
         raise ProxyDenied("invalid_host", "empty host")
@@ -116,8 +123,14 @@ async def resolve_and_authorize(
         raise ProxyDenied("blocked_hostname", host)
     if _is_ip_literal(host):
         raise ProxyDenied("direct_ip", "direct IP addresses are not allowed")
-    if not host_matches(host, port, allowlist):
-        raise ProxyDenied("not_allowlisted", f"{host}:{port}")
+    if mode == "full":
+        if port not in (80, 443):
+            raise ProxyDenied("port_not_allowed", f"{host}:{port}")
+    elif mode == "allowlist":
+        if not host_matches(host, port, allowlist):
+            raise ProxyDenied("not_allowlisted", f"{host}:{port}")
+    else:
+        raise ProxyDenied("invalid_mode", str(mode))
     if allow_local is None:
         allow_local = allow_local_enabled()
     loop = asyncio.get_running_loop()
@@ -159,6 +172,7 @@ async def audit_proxy_access(record: dict[str, Any]) -> None:
                     status=str(record.get("audit_status") or "ok")[:16],
                     detail={
                         "session_id": record.get("session_id"),
+                        "mode": record.get("mode"),
                         "method": record.get("method"),
                         "host": record.get("host"),
                         "port": record.get("port"),
@@ -222,12 +236,16 @@ class BuildProxy:
         user_id: int,
         tenant_id: int | None,
         allowlist: Iterable[str],
+        mode: str = "allowlist",
         allow_local: bool | None = None,
         audit: AuditSink | None = None,
     ) -> None:
+        if mode not in ("allowlist", "full"):
+            raise ValueError("network mode must be allowlist or full")
         self.session_id = session_id
         self.user_id = int(user_id)
         self.tenant_id = tenant_id
+        self.mode = mode
         self.allowlist = parse_allowlist(allowlist)
         self.allow_local = allow_local_enabled() if allow_local is None else bool(allow_local)
         self.audit: AuditSink = audit or audit_proxy_access
@@ -278,6 +296,7 @@ class BuildProxy:
             "session_id": self.session_id,
             "user_id": self.user_id,
             "tenant_id": self.tenant_id,
+            "mode": self.mode,
             "method": method,
             "host": host,
             "port": port,
@@ -325,7 +344,11 @@ class BuildProxy:
 
     async def _authorize(self, host: str, port: int) -> list[str]:
         return await resolve_and_authorize(
-            host, port, self.allowlist, allow_local=self.allow_local
+            host,
+            port,
+            self.allowlist,
+            allow_local=self.allow_local,
+            mode=self.mode,
         )
 
     async def _dial(self, addresses: list[str], port: int):

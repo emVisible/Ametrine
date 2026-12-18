@@ -185,6 +185,7 @@ def test_proxy_allows_allowlisted_host_and_audits_metadata():
     asyncio.run(run())
     ok_records = [r for r in records if r["allowed"] and r["method"] == "POST"]
     assert ok_records and ok_records[0]["host"] == "localhost"
+    assert ok_records[0]["mode"] == "allowlist"
     assert ok_records[0]["status"] == 200
     assert ok_records[0]["bytes_in"] > 0 and ok_records[0]["bytes_out"] > 0
     # 审计只记元数据，不出现响应正文/请求正文/头
@@ -229,6 +230,62 @@ def test_proxy_rejects_loopback_resolution_without_test_flag():
     assert records[0]["reason"] == "private_address"
     assert upstream.requests == []
     upstream.close()
+
+
+def test_full_mode_allows_any_public_host_on_standard_ports_only(monkeypatch):
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        if host == "public.test":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+        if host == "private.test":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", port))]
+        raise OSError("no dns")
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+
+    async def run():
+        allow = proxy_module.parse_allowlist([])
+        assert await proxy_module.resolve_and_authorize(
+            "public.test", 443, allow, allow_local=False, mode="full"
+        ) == ["93.184.216.34"]
+        assert await proxy_module.resolve_and_authorize(
+            "public.test", 80, allow, allow_local=False, mode="full"
+        ) == ["93.184.216.34"]
+
+        with pytest.raises(proxy_module.ProxyDenied) as exc:
+            await proxy_module.resolve_and_authorize(
+                "public.test", 8080, allow, allow_local=False, mode="full"
+            )
+        assert exc.value.reason == "port_not_allowed"
+
+        with pytest.raises(proxy_module.ProxyDenied) as exc:
+            await proxy_module.resolve_and_authorize(
+                "1.1.1.1", 443, allow, allow_local=False, mode="full"
+            )
+        assert exc.value.reason == "direct_ip"
+
+        with pytest.raises(proxy_module.ProxyDenied) as exc:
+            await proxy_module.resolve_and_authorize(
+                "metadata.google.internal", 443, allow, allow_local=False, mode="full"
+            )
+        assert exc.value.reason == "blocked_hostname"
+
+        with pytest.raises(proxy_module.ProxyDenied) as exc:
+            await proxy_module.resolve_and_authorize(
+                "private.test", 443, allow, allow_local=False, mode="full"
+            )
+        assert exc.value.reason == "private_address"
+
+        with pytest.raises(proxy_module.ProxyDenied) as exc:
+            await proxy_module.resolve_and_authorize(
+                "example.invalid", 443, allow, allow_local=False, mode="full"
+            )
+        assert exc.value.reason == "dns_failed"
+
+    asyncio.run(run())
+    with pytest.raises(ValueError):
+        proxy_module.BuildProxy(
+            session_id="s1", user_id=7, tenant_id=1, allowlist=[], mode="raw"
+        )
 
 
 def test_proxy_audit_writes_plugin_audit_row(monkeypatch):
