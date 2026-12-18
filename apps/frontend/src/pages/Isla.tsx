@@ -4,6 +4,8 @@ import { personalAPI } from "../api/personal";
 import { IslaRecords } from "../components/isla/IslaRecords";
 import { IslaWorkbench } from "../components/isla/IslaWorkbench";
 import { IslaWorkspace } from "../components/isla/IslaWorkspace";
+import { IslaWorkspace as IslaWorkspaceLegacy } from "../components/isla/IslaWorkspaceLegacy";
+import { isIslaUnifiedEntryEnabled, setIslaUnifiedEntryEnabled } from "../utils/islaFeature";
 import { EmptyState, PageHeader, Tabs } from "../components/ui";
 import { SparkIcon } from "../components/icons";
 import { useCurrentUser } from "../hooks/useAuth";
@@ -78,6 +80,7 @@ export default function IslaPage() {
     );
   }
 
+  const unified = isIslaUnifiedEntryEnabled();
   return (
     <div className="mx-auto flex min-h-full w-full max-w-7xl flex-col px-4 py-5 md:px-6">
       <PageHeader title={t("isla.title")} description={t("isla.desc")} />
@@ -93,7 +96,26 @@ export default function IslaPage() {
       />
       {/* 工作流保持挂载（隐藏时暂停轮询），切去记忆/时间线再回来不丢未确认草稿 */}
       <div className={tab === "workflow" ? "contents" : "hidden"}>
-        <IslaWorkspace active={tab === "workflow"} />
+        {unified ? (
+          <IslaWorkspace active={tab === "workflow"} />
+        ) : (
+          <div className="space-y-3">
+            <div className="a-card flex flex-wrap items-center gap-2 px-3.5 py-2.5 text-[11px] text-ink-muted">
+              <span className="min-w-0 flex-1">{t("isla.tryUnifiedHint")}</span>
+              <button
+                type="button"
+                className="a-btn a-btn-outline !py-1 text-[11px]"
+                onClick={() => {
+                  setIslaUnifiedEntryEnabled(true);
+                  window.location.reload();
+                }}
+              >
+                {t("isla.enableUnified")}
+              </button>
+            </div>
+            <IslaWorkspaceLegacy active={tab === "workflow"} />
+          </div>
+        )}
       </div>
       {tab === "workbench" ? (
         <IslaWorkbench />

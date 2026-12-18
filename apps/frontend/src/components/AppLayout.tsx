@@ -16,6 +16,8 @@ import type { MsgKey } from "../i18n";
 import { applyDocumentTitle, pageTitleForPath } from "../utils/pageTitles";
 import { pageLoaders, preloadRoute } from "../pageLoaders";
 import { buildAPI, type BuildSession } from "../api/build";
+import { conversationAPI } from "../api/converstion";
+import { isIslaUnifiedEntryEnabled } from "../utils/islaFeature";
 import CommandPalette from "./CommandPalette";
 import {
   ArchiveIcon,
@@ -821,9 +823,114 @@ function UserMenu({ name, email }: { name: string; email: string }) {
   );
 }
 
+function IslaSidebarZone({ onNavigate }: { onNavigate?: () => void }) {
+  const { t } = useI18n();
+  const location = useLocation();
+  const activeThreadId = new URLSearchParams(location.search).get("thread");
+  const threadsQuery = useQuery({
+    queryKey: ["isla", "threads"],
+    queryFn: () => conversationAPI.list("isla"),
+    staleTime: 10_000,
+  });
+  const items = threadsQuery.data ?? [];
+  return (
+    <section className="flex min-h-0 flex-1 flex-col pt-2">
+      <div className="mx-2 border-t border-line-subtle" />
+      <div className="flex items-center gap-1 px-2 py-2">
+        <h2 className="min-w-0 flex-1 truncate text-[11px] font-medium text-ink-muted">
+          {t("isla.thread.title")}
+        </h2>
+        <NavLink
+          to="/isla?thread=new"
+          onClick={onNavigate}
+          className="a-btn a-btn-ghost !px-1.5 !py-1"
+          aria-label={t("isla.thread.new")}
+          title={t("isla.thread.new")}
+        >
+          <PlusIcon className="h-3.5 w-3.5" />
+        </NavLink>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+        {threadsQuery.isLoading && items.length === 0 ? (
+          <p className="px-2 text-[11px] text-ink-subtle">{t("common.loading")}</p>
+        ) : items.length === 0 ? (
+          <p className="rounded-[--radius-md] border border-line-subtle bg-surface-sunken/50 px-2.5 py-2 text-[11px] text-ink-subtle">
+            {t("isla.thread.emptyTitle")}
+          </p>
+        ) : (
+          <ul className="space-y-0.5">
+            {items.map((thread) => {
+              const active = activeThreadId === thread.id;
+              return (
+                <li key={thread.id}>
+                  <NavLink
+                    to={`/isla?thread=${encodeURIComponent(thread.id)}`}
+                    onClick={onNavigate}
+                    className={`block truncate rounded-[--radius-md] px-2 py-1.5 text-[11px] transition-ui ${
+                      active
+                        ? "bg-accent-soft font-medium text-accent-ink"
+                        : "text-ink-muted hover:bg-surface-hover hover:text-ink"
+                    }`}
+                    title={thread.title || t("isla.thread.new")}
+                  >
+                    {thread.title || t("isla.thread.new")}
+                  </NavLink>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+      <div className="shrink-0 space-y-0.5 border-t border-line-subtle px-2 py-2">
+        <NavLink
+          to="/admin/vector"
+          onClick={onNavigate}
+          className="flex items-center gap-2 rounded-[--radius-md] px-2 py-1.5 text-[11px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+        >
+          <LibraryIcon className="h-3.5 w-3.5" />
+          {t("page.vector")}
+        </NavLink>
+        <NavLink
+          to="/isla?tab=workbench"
+          onClick={onNavigate}
+          className="flex items-center gap-2 rounded-[--radius-md] px-2 py-1.5 text-[11px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+        >
+          <LayersIcon className="h-3.5 w-3.5" />
+          {t("isla.tabWorkbench")}
+        </NavLink>
+        <NavLink
+          to="/isla?tab=memory"
+          onClick={onNavigate}
+          className="flex items-center gap-2 rounded-[--radius-md] px-2 py-1.5 text-[11px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+        >
+          <SparkIcon className="h-3.5 w-3.5" />
+          {t("isla.tabMemory")}
+        </NavLink>
+        <NavLink
+          to="/isla?tab=system"
+          onClick={onNavigate}
+          className="flex items-center gap-2 rounded-[--radius-md] px-2 py-1.5 text-[11px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+        >
+          <SettingsIcon className="h-3.5 w-3.5" />
+          {t("isla.tabSystem")}
+        </NavLink>
+        <NavLink
+          to="/build"
+          onClick={onNavigate}
+          className="flex items-center gap-2 rounded-[--radius-md] px-2 py-1.5 text-[11px] text-ink-muted hover:bg-surface-hover hover:text-ink"
+        >
+          <LayersIcon className="h-3.5 w-3.5" />
+          {t("isla.executionWorkbench")}
+        </NavLink>
+      </div>
+    </section>
+  );
+}
+
 function SidebarBody({
   isAdmin,
   isPersonal,
+  unifiedPersonal,
   mode,
   userName,
   userEmail,
@@ -832,6 +939,7 @@ function SidebarBody({
 }: {
   isAdmin: boolean;
   isPersonal: boolean;
+  unifiedPersonal: boolean;
   mode: Mode;
   userName: string;
   userEmail: string;
@@ -930,7 +1038,11 @@ function SidebarBody({
         </div>
       )}
 
-      <ConversationZone mode={mode} onNavigate={onNavigate} />
+      {unifiedPersonal ? (
+        <IslaSidebarZone onNavigate={onNavigate} />
+      ) : (
+        <ConversationZone mode={mode} onNavigate={onNavigate} />
+      )}
 
       <div className="flex shrink-0 items-center gap-1 border-t border-line-subtle p-2">
         <UserMenu name={userName} email={userEmail} />
@@ -972,6 +1084,7 @@ export default function AppLayout() {
   const routeRoot = `/${location.pathname.split("/")[1] ?? ""}`;
   const isAdmin = !!user?.permissions?.includes("admin");
   const isPersonal = user?.tenant_mode === "personal";
+  const unifiedPersonal = isPersonal && isIslaUnifiedEntryEnabled();
   const userName = user?.name ?? t("nav.signedOut");
   const userEmail = user?.email ?? "";
 
@@ -1027,6 +1140,7 @@ export default function AppLayout() {
         <SidebarBody
           isAdmin={isAdmin}
           isPersonal={isPersonal}
+          unifiedPersonal={unifiedPersonal}
           mode={activeMode}
           userName={userName}
           userEmail={userEmail}
@@ -1044,6 +1158,7 @@ export default function AppLayout() {
             <SidebarBody
               isAdmin={isAdmin}
               isPersonal={isPersonal}
+              unifiedPersonal={unifiedPersonal}
               mode={activeMode}
               userName={userName}
               userEmail={userEmail}

@@ -14,6 +14,9 @@ from src.llm.prompt import (
 )
 from src.llm.service import LLMService, get_llm_service
 from src.inference import usage as inference_usage
+from src.isla.metrics import record_metric
+from src.isla.scope import resolve_scope
+from src.isla.service import prepare_isla_turn, stream_isla_turn
 from src.llm.streaming import aiter_sync, inference_slot, public_stream_error
 from src.middleware.logger import config_logger
 from src.middleware.tags import ControllerTag
@@ -23,7 +26,7 @@ from src.personal.service import PersonalService, get_personal_service
 from src.user.quota import enforce_quota
 from src.vector.documents.service import DocumentService, get_document_service
 
-from .dto import ChatRequest, ChatResponse
+from .dto import ChatRequest, ChatResponse, IslaMetricIn
 from .history import ChatHistoryService, get_chat_history_service
 
 route_chat = APIRouter(prefix="/chat", tags=[ControllerTag.chat])
@@ -35,6 +38,35 @@ async def chat_attachment(
     current_user=Depends(get_current_user),
 ):
     return await extract_attachment(file)
+
+
+@route_chat.get("/isla/scope", summary="[Isla] 解析当前用户可读知识库自动范围")
+async def isla_scope(
+    current_user=Depends(get_current_user),
+    history_service: ChatHistoryService = Depends(get_chat_history_service),
+    perm_service: PermissionService = Depends(get_permission_service),
+):
+    return await resolve_scope(
+        current_user, history_service.relation_db, perm_service, mode="auto"
+    )
+
+
+@route_chat.post("/isla/metrics", summary="[Isla] 记录 Turn 级本地交互指标（不含正文）")
+async def isla_metric(
+    dto: IslaMetricIn,
+    current_user=Depends(get_current_user),
+):
+    record_metric(
+        dto.event,
+        user_id=current_user.id,
+        conversation_id=dto.conversation_id,
+        turn_id=dto.turn_id,
+        task_id=dto.task_id,
+        intent=dto.intent,
+        index=dto.index,
+        detail=dto.detail,
+    )
+    return {"ok": True}
 
 
 def _error_event(exc: Exception) -> str:
@@ -180,7 +212,7 @@ async def _collect_stream(stream):
         payload = loads(event)
         if payload["type"] == "token":
             content += payload.get("content", "")
-        elif payload["type"] == "reference":
+        elif payload["type"] in ("reference", "citation"):
             references = payload.get("data", [])
         elif payload["type"] == "error":
             raise RuntimeError(payload.get("message", "Chat stream failed"))
@@ -269,6 +301,26 @@ async def chat(
         rag = dto.rag
         await perm_service.require_read_database(
             current_user.id, rag.database_name if rag else "default"
+        )
+
+    # Isla 统一入口：单一 composer/Turn 编排（意图/范围/引用/提案），旧 mode 分支保持兼容。
+    if dto.surface == "isla":
+        prepared = await prepare_isla_turn(
+            user=current_user,
+            dto=dto,
+            history_service=history_service,
+            perm_service=perm_service,
+            personal_service=personal_service,
+        )
+        return StreamingResponse(
+            stream_isla_turn(
+                prepared,
+                history_service=history_service,
+                llm_service=llm_service,
+                document_service=document_service,
+                redis_client=redis_client,
+            ),
+            media_type="text/event-stream",
         )
 
     validate_attachment_budget(dto.attachments)

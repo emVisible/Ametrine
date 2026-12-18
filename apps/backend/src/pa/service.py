@@ -955,6 +955,12 @@ class PaTaskService:
         self.db.add(task)
         await self.db.commit()
         await self.db.refresh(task)
+        try:
+            from src.isla.task_link import link_task_to_isla_message  # noqa: PLC0415
+
+            await link_task_to_isla_message(self.db, user, spec.origin, task.id)
+        except Exception:  # noqa: BLE001 线程回写失败不能把已创建任务变成 500
+            pass
         if network is not None:
             self.db.add(
                 PluginAudit(

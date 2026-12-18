@@ -14,11 +14,28 @@ export interface StoredMessage {
    *  原来它只活在 Redis 的 600 秒里，服务器对「这句引了哪些分块」毫无记录。 */
   meta?: {
     references?: unknown[]
+    citations?: unknown[]
     attachments?: { name: string; size?: number | null; truncated?: boolean }[]
+    turn?: Record<string, unknown>
+    [key: string]: unknown
   } | null
 }
 
+export interface StoredConversationSummary {
+  id: string
+  title: string
+  mode: string
+  created_at: string
+  updated_at: string
+  last_message?: string | null
+}
+
 export const conversationAPI = {
+  /** 按模式列出会话；Isla 统一线程 mode=isla。 */
+  list: (mode?: string) =>
+    apiClient<StoredConversationSummary[]>(
+      `/conversation/list${mode ? `?mode=${encodeURIComponent(mode)}` : ""}`,
+    ),
   /**
    * 不传 title：让后端用它自己的默认值。
    * 以前这里硬编码 '新对话'，等于把界面语言写进了数据层；

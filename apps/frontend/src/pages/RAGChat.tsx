@@ -1,5 +1,6 @@
 // src/pages/RAGChat.tsx
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router";
 import { buildCrossBaseSources, streamChat, streamRAG } from "../api/chat";
 import { conversationAPI, type StoredMessage } from "../api/converstion";
 import { attachmentMeta, type UploadedAttachment } from "../api/attachments";
@@ -30,6 +31,7 @@ import { Select, StatusBadge, Toggle } from "../components/ui";
 import { InferenceModeBar } from "../components/InferenceModeBadge";
 import ScopePicker from "../components/ScopePicker";
 import type { KbCollection } from "../types/knowledge";
+import { isIslaUnifiedEntryEnabled } from "../utils/islaFeature";
 import {
   ChatIcon,
   FileIcon,
@@ -41,6 +43,7 @@ import {
 
 interface Reference {
   title: string;
+  document_id?: string;
   uploader?: string;
   source?: string;
   created_at?: string;
@@ -113,6 +116,11 @@ function ReferencePanel({ refs }: { refs: Reference[] }) {
                       </>
                     )}
                   </p>
+                  {!ref.document_id && (
+                    <p className="mt-1 text-[10px] text-ink-subtle">
+                      {t("isla.thread.sourceNoLocator")}
+                    </p>
+                  )}
                   {ref.source && (
                     // 后端只给文件来源、不给命中片段，所以这里不能排成「引用原文」的样子
                     <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-ink-subtle">
@@ -191,6 +199,7 @@ const RETRIEVAL_PREF = "ametrine.retrieval-enabled";
 
 export default function RAGChatPage() {
   const { t } = useI18n();
+  const legacyReadOnly = isIslaUnifiedEntryEnabled();
   const [input, setInput] = useState("");
   // 对话与检索合并后的唯一开关：关掉就是不检索知识库的普通对话。
   // 记住上次选择，避免每次进入页面都要重新拨一次。
@@ -556,6 +565,14 @@ export default function RAGChatPage() {
 
       {/* 检索范围、重排序与发送都排在输入框的同一条 band 里：
           横向空间本来就有，不必再叠一层工具行把正文顶高 */}
+      {legacyReadOnly ? (
+        <div className="border-t border-line bg-surface px-4 py-3 text-center text-[11px] text-ink-subtle">
+          {t("isla.thread.legacyBanner")}{" "}
+          <Link to="/isla" className="text-accent-ink hover:underline">
+            {t("isla.thread.openUnified")}
+          </Link>
+        </div>
+      ) : (
       <Composer
         value={input}
         onChange={setInput}
@@ -641,6 +658,7 @@ export default function RAGChatPage() {
           />
         }
       />
+      )}
     </div>
   );
 }

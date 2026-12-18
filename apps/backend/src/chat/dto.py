@@ -11,9 +11,33 @@ class ChatRAGOptions(BaseModel):
     collection_name: str = "default"
 
 
+class IslaScopeIn(BaseModel):
+    mode: Literal["auto", "explicit", "off"] = "auto"
+    sources: list[ChatRAGOptions] = Field(default_factory=list, max_length=50)
+
+
 class ChatOptions(BaseModel):
     stream: bool = True
     voice_reply: bool = False
+
+
+class IslaMetricIn(BaseModel):
+    event: Literal[
+        "citation_open",
+        "scope_changed",
+        "intent_overridden",
+        "task_confirmed",
+        "task_cancelled",
+        "memory_confirmed",
+        "stop_requested",
+        "thread_abandoned",
+    ]
+    conversation_id: Optional[str] = Field(None, max_length=64)
+    turn_id: Optional[str] = Field(None, max_length=64)
+    task_id: Optional[str] = Field(None, max_length=64)
+    intent: Optional[str] = Field(None, max_length=32)
+    index: Optional[int] = Field(None, ge=0, le=1000)
+    detail: Optional[str] = Field(None, max_length=200)
 
 
 class ChatRequest(BaseModel):
@@ -22,6 +46,10 @@ class ChatRequest(BaseModel):
     # 会静默走 llm 分支，并把 mode 原样写进 message.meta —— API 承诺了一个不存在的能力。
     # 删掉这个取值之后，pydantic 直接给 422，不需要再手写拒绝。
     mode: Literal["llm", "rag"] = "llm"
+    # Isla 统一入口：surface=isla 时走意图/范围/引用/提案编排；旧客户端不传则保持 llm/rag 原行为。
+    surface: Literal["chat", "isla"] = "chat"
+    intent: Optional[Literal["answer", "research", "task", "memory"]] = None
+    scope: Optional[IslaScopeIn] = None
     # 入侧预算：与 /api/llm/* 同一组上限（同一个配置键，不另立口径）
     message: str = Field(..., min_length=1, max_length=max_prompt_chars)
     chat_history: list[ChatMessage] = Field(
