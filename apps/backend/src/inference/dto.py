@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Dict, Literal, Optional
 
@@ -171,6 +172,59 @@ class BindingBody(BaseModel):
             raise ValueError(f"model 最长 {UID_MAX_LEN} 字符")
         self.model = chosen
         return self
+
+
+class CostSettingsIn(BaseModel):
+    currency: str
+    monthly_budget: Optional[float] = None
+
+    @field_validator("currency")
+    @classmethod
+    def _currency(cls, v: str) -> str:
+        v = (v or "").strip().upper()
+        if not re.fullmatch(r"[A-Z]{3}", v):
+            raise ValueError("currency 必须是 3 位字母代码（如 USD、CNY）")
+        return v
+
+    @field_validator("monthly_budget")
+    @classmethod
+    def _monthly_budget(cls, v: Optional[float]) -> Optional[float]:
+        if v is None:
+            return None
+        number = float(v)
+        if not math.isfinite(number) or number <= 0:
+            raise ValueError("monthly_budget 必须大于 0 的有限数字；留空表示不设预算")
+        return number
+
+
+class PriceIn(BaseModel):
+    provider_id: int
+    model: str
+    input_price: float
+    output_price: float
+    cache_read_price: Optional[float] = None
+
+    @field_validator("model")
+    @classmethod
+    def _model(cls, v: str) -> str:
+        v = (v or "").strip()
+        if not v:
+            raise ValueError("model 不能为空")
+        if len(v) > 160:
+            raise ValueError("model 最长 160 字符")
+        return v
+
+    @field_validator("input_price", "output_price", "cache_read_price")
+    @classmethod
+    def _price(cls, v: Optional[float]) -> Optional[float]:
+        if v is None:
+            return None
+        if isinstance(v, bool):
+            raise ValueError("单价必须是非负有限数字")
+        number = float(v)
+        if not math.isfinite(number) or number < 0:
+            raise ValueError("单价必须是非负有限数字")
+        return number
 
 
 class AutostartBody(BaseModel):

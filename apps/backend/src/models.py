@@ -5,6 +5,7 @@ from sqlalchemy import (
     Boolean,
     Column,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -488,16 +489,54 @@ class PersonalJob(Base):
 
 
 class InferenceSetting(Base):
-    """全局推理模式：local（本地优先，默认）或 remote（OpenAI 兼容远程 Provider）。"""
+    """全局推理设置：模式（local 本地优先 / remote 远端 Provider）与成本预算。
+
+    currency / monthly_budget 是成本报表与月度预算的唯一设置源；金额只按
+    已配置的远端模型单价估算，不是账单。monthly_budget=None 表示不设预算。
+    """
 
     __tablename__ = "inference_setting"
 
     id = Column(Integer, primary_key=True)
     mode = Column(String(16), nullable=False, default="local", server_default="local")
+    currency = Column(String(8), nullable=False, default="USD", server_default="USD")
+    monthly_budget = Column(Float, nullable=True)
     updated_at = Column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
     updated_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+
+
+class InferencePrice(Base):
+    """远端模型单价：每百万 token，按 (provider_id, model) 唯一。
+
+    价格是查询时计价的唯一真相源；inference_usage 只存 token 事实，不抄价格。
+    cache_read_price 为空时，缓存命中输入也按 input_price 计。
+    """
+
+    __tablename__ = "inference_price"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    provider_id = Column(
+        Integer,
+        ForeignKey("inference_provider.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    model = Column(String(160), nullable=False)
+    input_price = Column(Float, nullable=False, default=0.0)
+    output_price = Column(Float, nullable=False, default=0.0)
+    cache_read_price = Column(Float, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "provider_id", "model", name="uq_inference_price_provider_model"
+        ),
+    )
 
 
 class ActivityEvent(Base):

@@ -4,6 +4,7 @@
 //  2) 这些判断（显存百分比、进度是否终态、uid 到底在哪个字段）是**唯一能被单测钉住**的部分
 //     —— 隐藏标签页里量不到布局，但量得到算术。
 import type {
+  BudgetLevel,
   CatalogVersion,
   EngineSpec,
   InferenceOverview,
@@ -404,4 +405,64 @@ export function defaultInferenceMode(
   roles: { provider_kind?: string | null }[] = [],
 ): InferenceMode {
   return roles.some((r) => isRemoteProviderKind(r.provider_kind)) ? "remote" : "local";
+}
+
+/**
+ * 成本文本。null / 非有限数一律返回「—」：
+ * 未配价、缺用量和「真的是 0 元」是三件事，0 元只能由有价且 token 为 0 得出。
+ * 金额从小到大保留到不同精度（≥1 两位、≥0.01 四位、更小六位），避免小额被四舍五入成 0。
+ */
+export function formatCost(
+  value: number | null | undefined,
+  currency: string,
+): string {
+  if (value == null || !Number.isFinite(value)) return "—";
+  const abs = Math.abs(value);
+  const maximumFractionDigits = abs >= 1 ? 2 : abs >= 0.01 ? 4 : 6;
+  const formatted = new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits,
+  }).format(value);
+  const code = (currency || "USD").trim().toUpperCase();
+  return `${code} ${formatted}`;
+}
+
+/** 预算百分比文本：可以超过 100%（不截断），无预算/未计算时为「—」。 */
+export function budgetPercentText(ratio: number | null | undefined): string {
+  if (ratio == null || !Number.isFinite(ratio)) return "—";
+  return `${(ratio * 100).toFixed(1)}%`;
+}
+
+/** 进度条宽度：0–100 截断；ratio 缺失时 0 宽（配合文字「—」，不画假进度）。 */
+export function budgetBarWidth(ratio: number | null | undefined): number {
+  if (ratio == null || !Number.isFinite(ratio)) return 0;
+  return Math.min(100, Math.max(0, ratio * 100));
+}
+
+/** 预算档位徽章色调：disabled 中性、ok 成功、warning 提醒、critical/exceeded 危险。 */
+export function budgetTone(
+  level: BudgetLevel,
+): "neutral" | "success" | "warning" | "danger" {
+  if (level === "ok") return "success";
+  if (level === "warning") return "warning";
+  if (level === "critical" || level === "exceeded") return "danger";
+  return "neutral";
+}
+
+/**
+ * 单价表单是否被用户填过（只看模型与三档价格）。
+ * Provider 有默认选中值不算改动 —— 否则保存后重置表单仍会弹「请填写」和取消按钮。
+ */
+export function priceDraftTouched(draft: {
+  model: string;
+  input: string;
+  output: string;
+  cache: string;
+}): boolean {
+  return (
+    draft.model.trim() !== "" ||
+    draft.input.trim() !== "" ||
+    draft.output.trim() !== "" ||
+    draft.cache.trim() !== ""
+  );
 }

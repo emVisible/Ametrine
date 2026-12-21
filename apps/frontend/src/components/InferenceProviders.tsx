@@ -38,6 +38,7 @@ import {
 } from "../hooks/queries";
 import { useI18n } from "../i18n/context";
 import {
+  formatCost,
   mergeProviderExtra,
   providerDefaults,
   providerModels,
@@ -238,6 +239,12 @@ export function InferenceProviders() {
   };
 
   const usageItems = usage.data?.items ?? [];
+  const usageCurrency = usage.data?.currency ?? "USD";
+  const usageTotals = usage.data?.totals;
+  const totalsCost =
+    usageTotals && usageTotals.priced_requests > 0
+      ? formatCost(usageTotals.cost, usageCurrency)
+      : "—";
 
   return (
     <>
@@ -395,12 +402,57 @@ export function InferenceProviders() {
               <span>
                 {t("admin.inference.usageTokens")}: {u.input_tokens} / {u.output_tokens}
               </span>
+              <span className="tnum">
+                {t("admin.inference.usageCost")}:{" "}
+                {u.cost_status === "unpriced" ? (
+                  <span className="text-warning">
+                    {t("admin.inference.usageCostUnpriced")}
+                  </span>
+                ) : (
+                  <>
+                    {formatCost(u.cost, usageCurrency)}
+                    {u.cost_status === "missing_usage" && (
+                      <span className="ml-1 text-warning">
+                        (
+                        {u.missing_requests > 0
+                          ? t("admin.inference.usageCostMissingCount", {
+                              n: u.missing_requests,
+                            })
+                          : t("admin.inference.usageCostMissing")}
+                        )
+                      </span>
+                    )}
+                  </>
+                )}
+              </span>
               <span>
                 {t("admin.inference.usageLatency")}:{" "}
                 {u.avg_latency_ms != null ? `${u.avg_latency_ms} ms` : "—"}
               </span>
             </div>
           ))
+        )}
+        {usageItems.length > 0 && usageTotals && (
+          <div className="flex flex-wrap items-center gap-3 bg-surface-sunken/50 px-4 py-2.5 text-[11px] text-ink-subtle">
+            <span className="min-w-0 flex-1 font-medium text-ink">
+              {t("admin.inference.usageTotals")}
+            </span>
+            <span className="tnum">
+              {t("admin.inference.usageCost")}: {totalsCost}
+            </span>
+            <span>
+              {t("admin.inference.usageRequests")}: {usageTotals.requests}
+            </span>
+            {(usageTotals.unpriced_requests > 0 ||
+              usageTotals.missing_usage_requests > 0) && (
+              <span className="text-warning">
+                {t("admin.inference.usageTotalsPartial", {
+                  unpriced: usageTotals.unpriced_requests,
+                  missing: usageTotals.missing_usage_requests,
+                })}
+              </span>
+            )}
+          </div>
         )}
       </Panel>
 

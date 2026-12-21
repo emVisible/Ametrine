@@ -566,6 +566,37 @@ class PaSourceService:
             trigger.updated_at = _now()
             await self.db.commit()
             return {"trigger": serialize_trigger(trigger), "decision": "would_create"}
+        from src.inference.costs import InferenceCostService  # noqa: PLC0415
+
+        budget = await InferenceCostService(self.db).budget_state()
+        if (
+            budget.get("enabled")
+            and budget.get("level") in ("critical", "exceeded")
+        ):
+            ratio = float(budget.get("ratio") or 0.0)
+            pct = round(ratio * 100, 1)
+            meta.update(
+                {
+                    "decision": "rejected",
+                    "reason": "budget_guard",
+                    "would_create_task": False,
+                    "proposed_spec": spec_dict,
+                    "budget_level": budget.get("level"),
+                    "budget_ratio": ratio,
+                    "why": (
+                        f"月度推理预算已用 {pct}%（{budget.get('currency')} "
+                        f"{budget.get('used')} / {budget.get('monthly_budget')}，"
+                        f"档位 {budget.get('level')}），auto 自动派发暂停；手动派发仍可用"
+                    ),
+                }
+            )
+            trigger.meta = meta
+            trigger.status = "observed"
+            trigger.policy_version = policy.get("version")
+            trigger.processed_at = _now()
+            trigger.updated_at = _now()
+            await self.db.commit()
+            return {"trigger": serialize_trigger(trigger), "decision": "rejected"}
         if supervisor is None:
             from src.build.dsh import get_supervisor  # noqa: PLC0415
 

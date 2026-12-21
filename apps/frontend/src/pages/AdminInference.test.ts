@@ -10,8 +10,13 @@ import type {
   RunningModel,
 } from "../api/inference";
 import {
+  budgetBarWidth,
+  budgetPercentText,
+  budgetTone,
   describeChoice,
   filterRegistrations,
+  formatCost,
+  priceDraftTouched,
   gibText,
   instanceLabel,
   isRunning,
@@ -554,5 +559,52 @@ describe("provider model helpers", () => {
       }),
     ).toEqual({ llm: "chat-1", build: "chat-2", embedding: "emb-1", rerank: "rk-1" });
     expect(providerDefaults({ extra: { defaults: { llm: 3 } } })).toEqual({});
+  });
+});
+
+describe("formatCost / budget helpers", () => {
+  it("缺价或非法值显示「—」而不是 0；真实 0 元显示 0.00", () => {
+    expect(formatCost(null, "USD")).toBe("—");
+    expect(formatCost(undefined, "USD")).toBe("—");
+    expect(formatCost(Number.NaN, "USD")).toBe("—");
+    expect(formatCost(Number.POSITIVE_INFINITY, "USD")).toBe("—");
+    expect(formatCost(0, "USD")).toBe("USD 0.00");
+  });
+
+  it("按金额量级保留精度，小额不四舍五入成 0，币种统一大写", () => {
+    expect(formatCost(4.5, "usd")).toBe("USD 4.50");
+    expect(formatCost(7.7, "CNY")).toBe("CNY 7.70");
+    expect(formatCost(0.0123, "USD")).toBe("USD 0.0123");
+    expect(formatCost(0.000123, "USD")).toBe("USD 0.000123");
+    expect(formatCost(1234.5, "USD")).toBe("USD 1,234.50");
+  });
+
+  it("预算百分比可以超过 100%，进度条封顶 100，缺失时返回「—」/0", () => {
+    expect(budgetPercentText(0.077)).toBe("7.7%");
+    expect(budgetPercentText(0.95)).toBe("95.0%");
+    expect(budgetPercentText(1.23)).toBe("123.0%");
+    expect(budgetPercentText(null)).toBe("—");
+    expect(budgetPercentText(Number.NaN)).toBe("—");
+    expect(budgetBarWidth(0.5)).toBe(50);
+    expect(budgetBarWidth(1.7)).toBe(100);
+    expect(budgetBarWidth(-0.2)).toBe(0);
+    expect(budgetBarWidth(null)).toBe(0);
+  });
+
+  it("预算档位映射到徽章色调", () => {
+    expect(budgetTone("disabled")).toBe("neutral");
+    expect(budgetTone("ok")).toBe("success");
+    expect(budgetTone("warning")).toBe("warning");
+    expect(budgetTone("critical")).toBe("danger");
+    expect(budgetTone("exceeded")).toBe("danger");
+  });
+
+  it("单价表单重置后（Provider 仍有默认选中）不算被填过", () => {
+    const empty = { model: "", input: "", output: "", cache: "" };
+    expect(priceDraftTouched(empty)).toBe(false);
+    expect(priceDraftTouched({ ...empty, model: " deepseek-chat " })).toBe(true);
+    expect(priceDraftTouched({ ...empty, input: "1" })).toBe(true);
+    expect(priceDraftTouched({ ...empty, output: "0" })).toBe(true);
+    expect(priceDraftTouched({ ...empty, cache: "0.5" })).toBe(true);
   });
 });

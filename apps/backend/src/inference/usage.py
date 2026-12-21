@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, Optional
 from uuid import uuid4
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, or_, select
 
 from src.middleware.logger import config_logger
 
@@ -298,6 +298,18 @@ async def summary(session, *, days: int = 7, mode: Optional[str] = None) -> Dict
             InferenceUsage.model,
             func.count().label("requests"),
             func.sum(case((InferenceUsage.status != "ok", 1), else_=0)).label("errors"),
+            func.sum(
+                case(
+                    (
+                        or_(
+                            InferenceUsage.input_tokens.is_(None),
+                            InferenceUsage.output_tokens.is_(None),
+                        ),
+                        1,
+                    ),
+                    else_=0,
+                )
+            ).label("missing_requests"),
             func.sum(InferenceUsage.input_tokens).label("input_tokens"),
             func.sum(InferenceUsage.output_tokens).label("output_tokens"),
             func.sum(InferenceUsage.cache_read_tokens).label("cache_read_tokens"),
@@ -327,6 +339,7 @@ async def summary(session, *, days: int = 7, mode: Optional[str] = None) -> Dict
                 "model": row.model,
                 "requests": int(row.requests or 0),
                 "errors": int(row.errors or 0),
+                "missing_requests": int(row.missing_requests or 0),
                 "input_tokens": int(row.input_tokens or 0),
                 "output_tokens": int(row.output_tokens or 0),
                 "cache_read_tokens": int(row.cache_read_tokens or 0),

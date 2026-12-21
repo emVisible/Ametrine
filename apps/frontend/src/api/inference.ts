@@ -74,6 +74,8 @@ export interface ProviderTestResult {
   detail: string;
 }
 
+export type CostStatus = "priced" | "unpriced" | "missing_usage";
+
 export interface UsageSummaryItem {
   role: string;
   provider_id: number | null;
@@ -81,15 +83,77 @@ export interface UsageSummaryItem {
   model: string;
   requests: number;
   errors: number;
+  /** 缺 input/output token 的请求数（这些请求计入 missing_usage，不参与该行成本） */
+  missing_requests: number;
   input_tokens: number;
   output_tokens: number;
   cache_read_tokens: number;
   avg_latency_ms: number | null;
+  /** 按当前单价估算的成本；未配价或缺用量（整行无可用 token）时为 null，绝不是 0 */
+  cost: number | null;
+  cost_status: CostStatus;
+}
+
+export interface UsageTotals {
+  requests: number;
+  cost: number;
+  priced_requests: number;
+  unpriced_requests: number;
+  missing_usage_requests: number;
 }
 
 export interface UsageSummary {
   days: number;
+  currency: string;
   items: UsageSummaryItem[];
+  totals: UsageTotals;
+}
+
+export type BudgetLevel = "disabled" | "ok" | "warning" | "critical" | "exceeded";
+
+export interface BudgetState {
+  enabled: boolean;
+  currency: string;
+  monthly_budget: number | null;
+  used: number;
+  ratio: number | null;
+  level: BudgetLevel;
+  partial: boolean;
+  unpriced_requests: number;
+  missing_usage_requests: number;
+  month_start: string;
+}
+
+export interface InferencePrice {
+  id: number;
+  provider_id: number;
+  provider_name: string;
+  model: string;
+  /** 每百万 token 的单价（与 inference_setting.currency 同一币种） */
+  input_price: number;
+  output_price: number;
+  cache_read_price: number | null;
+  updated_at: string | null;
+}
+
+export interface InferenceCosts {
+  currency: string;
+  monthly_budget: number | null;
+  budget: BudgetState;
+  prices: InferencePrice[];
+}
+
+export interface CostSettingsBody {
+  currency: string;
+  monthly_budget: number | null;
+}
+
+export interface PriceBody {
+  provider_id: number;
+  model: string;
+  input_price: number;
+  output_price: number;
+  cache_read_price: number | null;
 }
 
 export interface ProviderBody {
@@ -316,6 +380,27 @@ export const inferenceAPI = {
     apiClient<UsageSummary>(
       `/inference/usage/summary?days=${days}${mode ? `&mode=${mode}` : ""}`,
     ),
+
+  costs: () => apiClient<InferenceCosts>("/inference/costs"),
+
+  /** 保存币种与月度预算；monthly_budget=null 表示不设预算（关闭自动派发护栏）。 */
+  updateCostSettings: (body: CostSettingsBody) =>
+    apiClient<InferenceCosts>("/inference/costs/settings", {
+      method: "PUT",
+      body,
+    }),
+
+  /** 按 (provider_id, model) 新增或更新单价（每百万 token）。 */
+  upsertPrice: (body: PriceBody) =>
+    apiClient<InferencePrice>("/inference/costs/prices", {
+      method: "PUT",
+      body,
+    }),
+
+  deletePrice: (priceId: number) =>
+    apiClient<{ ok: boolean }>(`/inference/costs/prices/${priceId}`, {
+      method: "DELETE",
+    }),
 
   catalog: (modelType: string, modelName: string) =>
     apiClient<{ engines: Record<string, EngineSpec[]>; versions: CatalogVersion[] }>(

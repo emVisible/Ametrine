@@ -12,11 +12,14 @@ import { conversationAPI, type UnresolvedRow } from "../api/converstion";
 import { systemAPI, type SystemOverview } from "../api/system";
 import {
   inferenceAPI,
+  type CostSettingsBody,
+  type InferenceCosts,
   type InferenceOverview,
   type InferenceRole,
   type LaunchBody,
   type LaunchProgress,
   type InferenceMode,
+  type PriceBody,
   type ProviderBody,
   type ProviderInfo,
   type ProviderTestResult,
@@ -57,6 +60,7 @@ export const qk = {
   launchProgress: (uid: string) => ["inference", "progress", uid] as const,
   inferenceProviders: ["inference", "providers"] as const,
   inferenceUsage: ["inference", "usage"] as const,
+  inferenceCosts: ["inference", "costs"] as const,
   inferenceGoUsage: ["inference", "opencode-go-usage"] as const,
 };
 
@@ -564,6 +568,8 @@ function useInferenceMutation<TVars>(options: {
       queryClient.invalidateQueries({ queryKey: qk.inferenceRegistrationsAll });
       queryClient.invalidateQueries({ queryKey: qk.inferenceProviders });
       queryClient.invalidateQueries({ queryKey: qk.inferenceUsage });
+      // 删除 Provider 会级联删掉它的单价，成本设置/预算状态必须一起失效。
+      queryClient.invalidateQueries({ queryKey: qk.inferenceCosts });
       queryClient.invalidateQueries({ queryKey: qk.inferenceGoUsage });
       if (options.successKey) toast(t(options.successKey), "success");
       // 后端把「其实失败了」写在 message 里（例如卸载时服务器报错但模型确实没了）
@@ -720,6 +726,61 @@ export function useUsageSummary(days = 7, mode?: InferenceMode) {
     queryKey: [...qk.inferenceUsage, days, mode ?? "all"] as const,
     queryFn: () => inferenceAPI.usageSummary(days, mode),
     staleTime: 30_000,
+  });
+}
+
+/* ───────────────────────── 推理成本与月度预算 ───────────────────────── */
+
+export function useInferenceCosts() {
+  return useQuery<InferenceCosts>({
+    queryKey: qk.inferenceCosts,
+    queryFn: () => inferenceAPI.costs(),
+    staleTime: 15_000,
+  });
+}
+
+/** 改设置/改价/删价都会同时改变成本配置、用量成本与预算档位。 */
+function useInferenceCostMutation<TVars>(options: {
+  mutationFn: (vars: TVars) => Promise<unknown>;
+  successKey: MsgKey;
+  errorKey: MsgKey;
+}) {
+  const queryClient = useQueryClient();
+  const { t } = useI18n();
+  const { toast } = useToast();
+  return useMutation({
+    mutationFn: options.mutationFn,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: qk.inferenceCosts });
+      queryClient.invalidateQueries({ queryKey: qk.inferenceUsage });
+      toast(t(options.successKey), "success");
+    },
+    onError: (error: Error) =>
+      toast(t(options.errorKey, { msg: error.message }), "error"),
+  });
+}
+
+export function useUpdateCostSettings() {
+  return useInferenceCostMutation({
+    mutationFn: (body: CostSettingsBody) => inferenceAPI.updateCostSettings(body),
+    successKey: "admin.inference.settingsSaved",
+    errorKey: "admin.inference.settingsFailed",
+  });
+}
+
+export function useUpsertPrice() {
+  return useInferenceCostMutation({
+    mutationFn: (body: PriceBody) => inferenceAPI.upsertPrice(body),
+    successKey: "admin.inference.priceSaved",
+    errorKey: "admin.inference.priceFailed",
+  });
+}
+
+export function useDeletePrice() {
+  return useInferenceCostMutation({
+    mutationFn: (priceId: number) => inferenceAPI.deletePrice(priceId),
+    successKey: "admin.inference.priceDeleted",
+    errorKey: "admin.inference.priceDeleteFailed",
   });
 }
 

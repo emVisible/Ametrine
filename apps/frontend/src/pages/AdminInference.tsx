@@ -66,6 +66,7 @@ import {
 } from "../hooks/queries";
 import { useI18n } from "../i18n/context";
 import { InferenceProviders } from "../components/InferenceProviders";
+import { InferenceCosts } from "../components/InferenceCosts";
 import type { ProviderInfo } from "../api/inference";
 import type { MsgKey } from "../i18n";
 import { useConfirm } from "../hooks/useConfirm";
@@ -1691,8 +1692,13 @@ export default function AdminInference() {
           )}
         </Panel>
 
-        {/* 远端模式：Provider 管理与用量台账；本地模式下整块不出现，避免混淆 */}
-        {isRemoteMode && <InferenceProviders />}
+        {/* 远端模式：Provider 管理、成本预算与用量台账；本地模式下整块不出现，避免混淆 */}
+        {isRemoteMode && (
+          <>
+            <InferenceProviders />
+            <InferenceCosts />
+          </>
+        )}
 
         {!isRemoteMode && (
         <>

@@ -26,12 +26,15 @@ from src.models import Document, InferenceProvider
 from src.user.auth.service import get_admin_user
 
 from . import auth, bindings, liveness, providers, service, usage
+from .costs import InferenceCostService
 from .dto import (
     MODEL_TYPES,
     AutostartBody,
     BindingBody,
+    CostSettingsIn,
     InferenceModeBody,
     LaunchBody,
+    PriceIn,
     ProviderBody,
     ProviderPatchBody,
 )
@@ -589,7 +592,7 @@ async def opencode_go_usage(
     return await _call(providers.opencode_go_usage, row)
 
 
-@route_inference.get("/usage/summary", summary="近 N 天推理用量汇总（不含正文）")
+@route_inference.get("/usage/summary", summary="近 N 天推理用量汇总（附估算成本，不含正文）")
 async def usage_summary(
     days: int = Query(default=7, ge=1, le=90),
     mode: Optional[str] = Query(default=None),
@@ -597,7 +600,49 @@ async def usage_summary(
 ) -> Dict[str, Any]:
     if mode is not None and mode not in ("local", "remote"):
         raise HTTPException(status_code=422, detail="mode 只接受 local 或 remote")
-    return await usage.summary(db, days=days, mode=mode)
+    summary = await usage.summary(db, days=days, mode=mode)
+    return await InferenceCostService(db).enrich_usage_summary(summary)
+
+
+@route_inference.get("/costs", summary="推理成本设置、月度预算状态与模型单价表")
+async def get_costs(db: AsyncSession = Depends(get_relation_db)) -> Dict[str, Any]:
+    return await InferenceCostService(db).config()
+
+
+@route_inference.put("/costs/settings", summary="保存币种与月度预算（留空预算表示关闭护栏）")
+async def put_cost_settings(
+    body: CostSettingsIn,
+    db: AsyncSession = Depends(get_relation_db),
+    current_user=Depends(get_admin_user),
+) -> Dict[str, Any]:
+    return await InferenceCostService(db).update_settings(
+        current_user, currency=body.currency, monthly_budget=body.monthly_budget
+    )
+
+
+@route_inference.put("/costs/prices", summary="新增/更新远端模型单价（每百万 token）")
+async def put_cost_price(
+    body: PriceIn,
+    db: AsyncSession = Depends(get_relation_db),
+    current_user=Depends(get_admin_user),
+) -> Dict[str, Any]:
+    return await InferenceCostService(db).upsert_price(
+        current_user,
+        provider_id=body.provider_id,
+        model=body.model,
+        input_price=body.input_price,
+        output_price=body.output_price,
+        cache_read_price=body.cache_read_price,
+    )
+
+
+@route_inference.delete("/costs/prices/{price_id}", summary="删除模型单价")
+async def delete_cost_price(
+    price_id: int,
+    db: AsyncSession = Depends(get_relation_db),
+    current_user=Depends(get_admin_user),
+) -> Dict[str, Any]:
+    return await InferenceCostService(db).delete_price(current_user, price_id)
 
 
 @route_inference.post(
