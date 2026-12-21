@@ -156,12 +156,13 @@ async def lifespan(app: FastAPI):
             config_logger.critical("CUDA not available. Proceeding without GPU.")
         config_logger.critical("Ametrine mode=%s worker=single", "production" if production_mode() else "development")
         await create_all()
-        # Amy 的系统级 SOUL 是运行时必需文件：缺失/损坏就直接启动失败，
-        # 不静默回退到通用助手提示词。版本与哈希会写进每轮 turn meta。
-        from src.amy.soul import load_soul  # noqa: PLC0415
+        # Amy 的系统级 SOUL 来自 DB 不可变版本：空库用仓库种子播种 1.0.0；
+        # 已有版本不覆盖。无 active 版本时运行时明确失败，不静默回退到仓库文件。
+        from src.amy.soul_service import AmySoulService  # noqa: PLC0415
 
-        soul = load_soul()
-        config_logger.info("Amy SOUL loaded: v%s (%s)", soul.version, soul.sha256[:12])
+        async with async_session() as session:
+            soul = await AmySoulService(session).ensure_seed()
+        config_logger.info("Amy SOUL active: v%s (%s)", soul.version, soul.sha256[:12])
         # 上一进程留下的 running/waiting 构建会话没有活 runtime 了；先收尾再对外服务，
         # 否则界面会永久停在「运行中」，输入框也一直不可用。
         try:

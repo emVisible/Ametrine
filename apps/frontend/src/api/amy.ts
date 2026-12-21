@@ -201,13 +201,50 @@ export async function streamAmyTurn(
   if (!completed) onError(new Error(t("errors.emptyStream")));
 }
 
+export interface AmySoulVersionInfo {
+  version: string;
+  revision: number;
+  sha256: string;
+  note: string;
+  is_active: boolean;
+  created_by: number | null;
+  created_at: string | null;
+}
+
 export interface AmySoulView {
   version: string;
+  revision: number;
   sha256: string;
   content: string;
-  changelog: string;
+  versions: AmySoulVersionInfo[];
+}
+
+export interface AmySoulPreview {
+  base_version: string;
+  changed: boolean;
+  diff: string;
+  sha256: string;
 }
 
 export const amyAPI = {
   soul: () => apiClient<AmySoulView>("/chat/amy/soul"),
+  previewSoul: (content: string) =>
+    apiClient<AmySoulPreview>("/chat/amy/soul/preview", {
+      method: "POST",
+      body: { content },
+    }),
+  createSoulVersion: (body: {
+    content: string;
+    note: string;
+    base_version: string;
+  }) =>
+    apiClient<AmySoulVersionInfo>("/chat/amy/soul", {
+      method: "POST",
+      body,
+    }),
+  rollbackSoul: (body: { version: string; base_version: string; note: string }) =>
+    apiClient<AmySoulVersionInfo>("/chat/amy/soul/rollback", {
+      method: "POST",
+      body,
+    }),
 };

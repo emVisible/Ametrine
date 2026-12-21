@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -11,11 +10,9 @@ from src.amy.soul import (
     AMY_CITATION_POLICY,
     AMY_CONTEXT_POLICY,
     AMY_EVIDENCE_POLICY,
-    load_soul,
-    load_soul_changelog,
-    soul_view,
+    load_seed_soul,
+    make_soul_document,
 )
-from src.chat.controller import amy_soul
 from src.chat.dto import ChatRequest
 
 
@@ -31,7 +28,7 @@ def _user(**overrides):
     return SimpleNamespace(**base)
 
 
-def _prepared(*, user=None, message="你好", personal=None):
+def _prepared(*, user=None, message="你好", personal=None, soul=None):
     return PreparedAmyTurn(
         user=user or _user(),
         dto=ChatRequest(message=message, surface="amy"),
@@ -43,18 +40,19 @@ def _prepared(*, user=None, message="你好", personal=None):
         turn_id=str(uuid4()),
         scope={"mode": "auto", "has_kb": True, "sources": [], "excluded": []},
         personal=personal or {"prompt": "", "references": [], "event_ids": []},
+        soul=soul or load_seed_soul(),
     )
 
 
 def _messages(*, prefs=None, system_prompt="", message="你好", personal=None,
-              citations=None, evidence_status="ok"):
+              citations=None, evidence_status="ok", soul=None):
     user = _user(
         preferences=prefs if prefs is not None else {},
         system_prompt=system_prompt,
     )
     citations = citations or []
     messages, meta = _build_messages(
-        _prepared(user=user, message=message, personal=personal),
+        _prepared(user=user, message=message, personal=personal, soul=soul),
         citations,
         ["资料正文"] if citations else [],
         evidence_status,
@@ -159,28 +157,23 @@ def test_soul_message_eval_cases():
         )
         system = messages[0]["content"]
         user_message = messages[-1]["content"]
-        assert load_soul().content in system, case["name"]
+        assert load_seed_soul().content in system, case["name"]
         for text in case.get("required_system", []):
             assert text in system, (case["name"], text)
         for text in case.get("forbidden_system", []):
             assert text not in system, (case["name"], text)
         for text in case.get("expected_user", []):
             assert text in user_message, (case["name"], text)
-        assert meta["soul_version"] == load_soul().version, case["name"]
-        assert meta["soul_hash"] == load_soul().sha256, case["name"]
+        assert meta["soul_version"] == load_seed_soul().version, case["name"]
+        assert meta["soul_hash"] == load_seed_soul().sha256, case["name"]
 
 
-def test_soul_view_matches_current_file_and_changelog():
-    soul = load_soul()
-    view = soul_view()
-    assert view == {
-        "version": soul.version,
-        "sha256": soul.sha256,
-        "content": soul.content,
-        "changelog": load_soul_changelog(),
-    }
-    assert "1.0.0" in view["changelog"]
-
-
-def test_amy_soul_route_is_read_only_view():
-    assert asyncio.run(amy_soul()) == soul_view()
+def test_messages_use_provided_soul_snapshot_version_and_hash():
+    seed = load_seed_soul()
+    custom = make_soul_document("1.0.7", "自定义原则：先核实，再回答。")
+    messages, meta = _messages(soul=custom, message="你好")
+    system = messages[0]["content"]
+    assert custom.content in system
+    assert seed.content not in system
+    assert meta["soul_version"] == "1.0.7"
+    assert meta["soul_hash"] == custom.sha256

@@ -35,9 +35,10 @@ from src.amy.retrieval import retrieve_with_policy
 from src.amy.scope import resolve_scope
 from src.amy.soul import (
     TASK_POLICY_VERSION,
+    SoulDocument,
     build_amy_system_prompt,
-    load_soul,
 )
+from src.amy.soul_service import AmySoulService
 from src.llm.prompt import wrap_memory_evidence, wrap_reference_material
 from src.llm.service import LLMService
 from src.llm.streaming import aiter_sync, inference_slot, public_stream_error
@@ -61,6 +62,7 @@ class PreparedAmyTurn:
     turn_id: str
     scope: dict[str, Any] | None
     personal: dict[str, Any]
+    soul: SoulDocument
 
 
 def sse(event_type: str, **payload) -> str:
@@ -100,6 +102,7 @@ async def prepare_amy_turn(
 ) -> PreparedAmyTurn:
     """校验、判定意图与范围、创建用户消息；在流开始前完成，HTTP 错误能正常返回。"""
     validate_attachment_budget(dto.attachments)
+    soul = await AmySoulService(history_service.relation_db).current_snapshot()
     intent, intent_source = classify_intent(dto.message, dto.intent)
     try:
         conversation = await history_service.ensure_conversation(
@@ -160,6 +163,7 @@ async def prepare_amy_turn(
         turn_id=turn_id,
         scope=scope,
         personal=personal,
+        soul=soul,
     )
 
 
@@ -251,6 +255,7 @@ def _build_messages(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     has_citations = bool(citations)
     system_prompt, prompt_meta = build_amy_system_prompt(
+        prepared.soul,
         has_citations=has_citations,
         evidence_status=evidence_status,
     )
@@ -336,7 +341,7 @@ async def stream_amy_turn(
             latency_ms=int((perf_counter() - turn_started_at) * 1000),
         )
 
-    soul = load_soul()
+    soul = pc.soul
     base_turn = {
         "turn_id": pc.turn_id,
         "intent": pc.intent,

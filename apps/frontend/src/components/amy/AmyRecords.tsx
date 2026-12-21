@@ -883,7 +883,11 @@ export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
             ) : soul.isError ? (
               <ErrorState error={soul.error} onRetry={() => soul.refetch()} />
             ) : soul.data ? (
-              <SoulPrinciplesPanel data={soul.data} />
+              <SoulPrinciplesPanel
+                key={soul.data.version}
+                data={soul.data}
+                canEdit={Boolean(user?.permissions?.includes("admin"))}
+              />
             ) : null}
           </Panel>
           <div className="grid gap-4 lg:grid-cols-2">

@@ -1022,6 +1022,26 @@ class PaPromptVersion(Base):
     )
 
 
+class AmySoulVersion(Base):
+    """Amy 系统级 SOUL 的不可变版本；更新/回滚都追加新版本。"""
+
+    __tablename__ = "amy_soul_version"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    version = Column(String(32), nullable=False, unique=True)
+    revision = Column(Integer, nullable=False, unique=True)
+    content = Column(Text, nullable=False)
+    sha256 = Column(String(64), nullable=False)
+    note = Column(String(200), nullable=False, default="")
+    is_active = Column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    created_by = Column(
+        Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
 class PaEffect(Base):
     """PA 持久副作用/outbox：dedupe key 幂等、退避重试、失败不静默丢。"""
 

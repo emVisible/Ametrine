@@ -17,6 +17,7 @@ from src.amy.intent import (
     strip_memory_prefix,
 )
 from src.amy.scope import select_scope_sources
+from src.amy.soul import load_seed_soul
 from src.amy.service import PreparedAmyTurn, stream_amy_turn
 
 
@@ -135,6 +136,7 @@ def _prepared(intent="answer", message="你好", scope=None, personal=None):
         turn_id=str(uuid.uuid4()),
         scope=scope,
         personal=personal or {"prompt": "", "references": [], "event_ids": []},
+        soul=load_seed_soul(),
     )
 
 

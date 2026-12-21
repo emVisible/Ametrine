@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 from src.chat.dto import ChatRequest
 from src.amy.metrics import record_metric, summarize_metrics
+from src.amy.soul import load_seed_soul
 from src.amy.service import PreparedAmyTurn, stream_amy_turn
 from src.amy.task_link import link_task_to_amy_message
 from src.models import Conversation, Message
@@ -77,6 +78,7 @@ def _prepared(intent="answer", message="知识库里 Q3 是多少", scope=None):
             "reason": None,
         },
         personal={"prompt": "", "references": [], "event_ids": []},
+        soul=load_seed_soul(),
     )
 
 

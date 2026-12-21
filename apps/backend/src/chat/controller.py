@@ -2,10 +2,11 @@ from json import dumps, loads
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import StreamingResponse
+from sqlalchemy.ext.asyncio import AsyncSession
 from src.activity import service as activity
 from src.attachments import (attachment_metadata, chat_user_content,
                               extract_attachment, validate_attachment_budget)
-from src.client import TaskType, get_redis
+from src.client import TaskType, get_redis, get_relation_db
 from src.config import max_model_len
 from src.llm.prompt import (
     compose_user_context,
@@ -16,14 +17,15 @@ from src.llm.prompt import (
 )
 from src.llm.service import LLMService, get_llm_service
 from src.inference import usage as inference_usage
+from src.amy.dto import SoulPreviewIn, SoulRollbackIn, SoulVersionIn
 from src.amy.metrics import record_metric
 from src.amy.scope import resolve_scope
-from src.amy.soul import soul_view
 from src.amy.service import prepare_amy_turn, stream_amy_turn
+from src.amy.soul_service import AmySoulService
 from src.llm.streaming import aiter_sync, inference_slot, public_stream_error
 from src.middleware.logger import config_logger
 from src.middleware.tags import ControllerTag
-from src.user.auth.service import get_current_user
+from src.user.auth.service import get_admin_user, get_current_user
 from src.user.permissions import PermissionService, get_permission_service
 from src.user.preferences import render_user_preferences
 from src.personal.service import PersonalService, get_personal_service
@@ -55,9 +57,52 @@ async def amy_scope(
     )
 
 
-@route_chat.get("/amy/soul", summary="[Amy] 只读当前系统级 SOUL 版本与变更记录")
-async def amy_soul(_current_user=Depends(get_current_user)):
-    return soul_view()
+def get_amy_soul_service(
+    relation_db: AsyncSession = Depends(get_relation_db),
+) -> AmySoulService:
+    return AmySoulService(relation_db)
+
+
+@route_chat.get("/amy/soul", summary="[Amy] 只读当前系统级 SOUL 与版本历史")
+async def amy_soul(
+    _current_user=Depends(get_current_user),
+    service: AmySoulService = Depends(get_amy_soul_service),
+):
+    return await service.view()
+
+
+@route_chat.post("/amy/soul/preview", summary="[Amy] 预览 SOUL 变更 diff（管理员）")
+async def amy_soul_preview(
+    body: SoulPreviewIn,
+    _admin=Depends(get_admin_user),
+    service: AmySoulService = Depends(get_amy_soul_service),
+):
+    return await service.preview(body.content)
+
+
+@route_chat.post("/amy/soul", summary="[Amy] 发布新的 SOUL 不可变版本（管理员）")
+async def amy_soul_create(
+    body: SoulVersionIn,
+    admin=Depends(get_admin_user),
+    service: AmySoulService = Depends(get_amy_soul_service),
+):
+    return await service.create_version(
+        admin, content=body.content, note=body.note, base_version=body.base_version
+    )
+
+
+@route_chat.post("/amy/soul/rollback", summary="[Amy] 回滚 SOUL 为追加新版本（管理员）")
+async def amy_soul_rollback(
+    body: SoulRollbackIn,
+    admin=Depends(get_admin_user),
+    service: AmySoulService = Depends(get_amy_soul_service),
+):
+    return await service.rollback(
+        admin,
+        target_version=body.version,
+        base_version=body.base_version,
+        note=body.note,
+    )
 
 
 @route_chat.post("/amy/metrics", summary="[Amy] 记录 Turn 级本地交互指标（不含正文）")
