@@ -19,6 +19,10 @@ def test_build_session_routes_are_registered():
     assert "get" in paths["/api/build/sessions/{session_id}/events"]
     assert "post" in paths["/api/build/sessions/{session_id}/jobs/{job_id}/kill"]
     assert "get" in paths["/api/build/sessions/{session_id}/jobs/control"]
+    assert "get" in paths["/api/build/local-roots"]
+    assert "post" in paths["/api/build/local-roots"]
+    assert "delete" in paths["/api/build/local-roots/{root_id}"]
+    assert "get" in paths["/api/build/local-roots/{root_id}/entries"]
 
 
 def test_ref_candidates_endpoint_delegates_to_context_service(monkeypatch):

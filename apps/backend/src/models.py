@@ -609,6 +609,34 @@ class BuildWorkspace(Base):
                   server_default=text("'{}'::jsonb"))
 
 
+class LocalReferenceRoot(Base):
+    """用户显式授权给引用的本地只读根；只存路径元数据，不向用户目录写任何文件。"""
+
+    __tablename__ = "local_reference_root"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    path = Column(String(1024), nullable=False)
+    name = Column(String(200), nullable=False, default="")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index(
+            "uq_local_reference_root_active",
+            "user_id",
+            "path",
+            unique=True,
+            postgresql_where=text("revoked_at IS NULL"),
+        ),
+    )
+
+
 class BuildGitCredential(Base):
     """加密保存的 git 凭据（明文只在 broker 响应里出现，不进 env/文件/日志）。"""
 

@@ -6,6 +6,8 @@ import {
   contextRefLabel,
   formatContextTokens,
   latestContextUsage,
+  mergeContextRef,
+  pruneRootContextRefs,
   slashCommandOf,
 } from "./buildContext";
 
@@ -65,5 +67,48 @@ describe("build context utils", () => {
     expect(formatContextTokens(950)).toBe("950");
     expect(formatContextTokens(9500)).toBe("9.5k");
     expect(formatContextTokens(128000)).toBe("128k");
+  });
+
+  it("labels, keys, dedupes and prunes local reference folders", () => {
+    const file = {
+      type: "local_file",
+      root_id: "r1",
+      path: "notes/plan.md",
+      label: "本地文件 docs/notes/plan.md",
+    };
+    const dir = {
+      type: "local_dir",
+      root_id: "r1",
+      path: "",
+      label: "本地文件夹 docs",
+    };
+    expect(contextRefLabel(file)).toBe("本地文件 docs/notes/plan.md");
+    expect(contextRefLabel({ type: "local_file", path: "a.md" })).toBe("本地文件 a.md");
+    expect(contextRefLabel({ type: "local_dir" })).toBe("本地文件夹");
+    expect(contextRefKey(file)).toBe("local_file:r1:notes/plan.md");
+    expect(contextRefKey(dir)).toBe("local_dir:r1:");
+
+    const merged = mergeContextRef([file], { ...file, label: "changed" });
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.label).toBe("本地文件 docs/notes/plan.md");
+    const added = mergeContextRef(merged, {
+      type: "kb_document",
+      document_id: "d1",
+      title: "guide.md",
+    });
+    expect(added).toHaveLength(2);
+
+    const mixed = [
+      file,
+      dir,
+      { type: "local_file", root_id: "r2", path: "other.md", label: "其他" },
+      { type: "kb_document", document_id: "d1", title: "guide.md" },
+    ];
+    const pruned = pruneRootContextRefs(mixed, "r1");
+    expect(pruned.map(contextRefKey)).toEqual([
+      "local_file:r2:other.md",
+      "kb_document:d1",
+    ]);
+    expect(pruneRootContextRefs(mixed, "")).toBe(mixed);
   });
 });

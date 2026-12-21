@@ -156,4 +156,26 @@ describe("build API session management params", () => {
     expect(calls[3]?.url).toContain("/build/sessions/s1/artifacts/a1?confirm=true");
     expect(calls[3]?.init?.method).toBe("DELETE");
   });
+
+  it("manages read-only local roots and lists bounded folder entries", async () => {
+    const calls = mockFetch({ roots: [] });
+    await buildAPI.localRoots();
+    await buildAPI.addLocalRoot("~/Documents/notes");
+    await buildAPI.localEntries("r1", "sub dir", "plan");
+    await buildAPI.localEntries("r1");
+    await buildAPI.removeLocalRoot("r1");
+    expect(calls[0]?.url).toContain("/build/local-roots");
+    expect(calls[0]?.init?.method ?? "GET").toBe("GET");
+    expect(calls[1]?.url).toContain("/build/local-roots");
+    expect(calls[1]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({
+      path: "~/Documents/notes",
+    });
+    expect(calls[2]?.url).toContain(
+      "/build/local-roots/r1/entries?path=sub+dir&q=plan",
+    );
+    expect(calls[3]?.url).toMatch(/\/build\/local-roots\/r1\/entries$/);
+    expect(calls[4]?.url).toContain("/build/local-roots/r1");
+    expect(calls[4]?.init?.method).toBe("DELETE");
+  });
 });

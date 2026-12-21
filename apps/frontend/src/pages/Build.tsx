@@ -22,6 +22,7 @@ import { ErrorState, Loading, Modal, StatusBadge } from "../components/ui";
 import PluginStudio from "../components/build/PluginStudio";
 import { ArtifactFinderButton } from "../components/build/ArtifactFinderButton";
 import { ArtifactTrash, ArtifactVersions } from "../components/build/ArtifactVersions";
+import { LocalRefsPicker } from "../components/build/LocalRefsPicker";
 import { ApprovalDetails } from "../components/build/ApprovalDetails";
 import type { MarkdownFileLinks } from "../components/Markdown";
 import {
@@ -83,6 +84,8 @@ import {
   contextRefLabel,
   formatContextTokens,
   latestContextUsage,
+  mergeContextRef,
+  pruneRootContextRefs,
   slashCommandOf,
 } from "../utils/buildContext";
 import {
@@ -1504,18 +1507,19 @@ export default function BuildPage() {
     send.mutate({ text, mode, contextRefs });
   };
 
-  const addContextRef = (ref: BuildContextRef) => {
-    setContextRefs((current) => {
-      const key = contextRefKey(ref);
-      if (current.some((item) => contextRefKey(item) === key)) return current;
-      return [...current, ref];
-    });
+  const addContextRef = (ref: BuildContextRef, keepOpen = false) => {
+    setContextRefs((current) => mergeContextRef(current, ref));
+    if (keepOpen) return;
     setRefsModalOpen(false);
     setRefQuery("");
   };
 
   const removeContextRef = (index: number) => {
     setContextRefs((current) => current.filter((_, i) => i !== index));
+  };
+
+  const removeRootContextRefs = (rootId: string) => {
+    setContextRefs((current) => pruneRootContextRefs(current, rootId));
   };
 
   const candidateList = candidateRefs(refCandidates.data);
@@ -2721,6 +2725,13 @@ export default function BuildPage() {
           {contextRefs.length > 0 && (
             <ContextRefChips refs={contextRefs} onRemove={removeContextRef} />
           )}
+          <div className="border-t border-line-subtle pt-3">
+            <LocalRefsPicker
+              contextRefs={contextRefs}
+              onAdd={(ref) => addContextRef(ref, true)}
+              onRemoveRootRefs={removeRootContextRefs}
+            />
+          </div>
           <div className="max-h-[55vh] space-y-3 overflow-y-auto">
             {refCandidates.isLoading && (
               <p className="text-[11px] text-ink-subtle">{t("common.loading")}</p>

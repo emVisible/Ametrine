@@ -1,8 +1,16 @@
 import { useState } from "react";
 import type { PaTaskSpec } from "../../api/pa";
-import type { BuildCapabilities, BuildWorkspace } from "../../api/build";
+import type { BuildCapabilities, BuildContextRef, BuildWorkspace } from "../../api/build";
 import { useI18n } from "../../i18n/context";
 import { LayersIcon } from "../icons";
+import { Modal } from "../ui";
+import { LocalRefsPicker } from "../build/LocalRefsPicker";
+import {
+  contextRefKey,
+  contextRefLabel,
+  mergeContextRef,
+  pruneRootContextRefs,
+} from "../../utils/buildContext";
 import {
   networkSummary,
   taskNetworkDraft,
@@ -11,7 +19,11 @@ import {
   toTaskNetworkChoice,
   type TaskNetworkChoice,
 } from "../../utils/amy";
-import { PA_DELIVERY_PRESETS, paDeliveryPreset } from "../../utils/pa";
+import {
+  confirmedTaskSpec,
+  PA_DELIVERY_PRESETS,
+  paDeliveryPreset,
+} from "../../utils/pa";
 
 type TaskSpecProject = Pick<BuildWorkspace, "id" | "name" | "root_path"> & {
   capabilities?: BuildCapabilities;
@@ -46,7 +58,20 @@ export function TaskSpecCard({
   const selectedProject = projects.find((item) => item.id === projectId);
   const projectNetwork = selectedProject?.capabilities?.network ?? null;
   const networkOk = taskNetworkValid(networkChoice, networkHosts);
-  const contextRefs = spec.context_refs ?? [];
+  const [contextRefs, setContextRefs] = useState<BuildContextRef[]>(
+    () => spec.context_refs ?? [],
+  );
+  const [localRefsOpen, setLocalRefsOpen] = useState(false);
+
+  const addLocalRef = (ref: BuildContextRef) => {
+    setContextRefs((current) => mergeContextRef(current, ref));
+  };
+  const removeContextRef = (index: number) => {
+    setContextRefs((current) => current.filter((_, i) => i !== index));
+  };
+  const removeRootContextRefs = (rootId: string) => {
+    setContextRefs((current) => pruneRootContextRefs(current, rootId));
+  };
 
   const chooseNetwork = (next: TaskNetworkChoice) => {
     setNetworkChoice(next);
@@ -62,14 +87,9 @@ export function TaskSpecCard({
 
   const confirm = () => {
     const network = taskNetworkPayload(networkChoice, networkHosts);
-    const next: PaTaskSpec = {
-      ...spec,
-      project_ref: { ...spec.project_ref, project_id: projectId || undefined },
-      deliverable_preset: preset,
-    };
-    if (network) next.network = network;
-    else delete next.network;
-    onConfirm(next);
+    onConfirm(
+      confirmedTaskSpec(spec, contextRefs, projectId, preset, network),
+    );
   };
 
   return (
@@ -171,21 +191,38 @@ export function TaskSpecCard({
               )}
             </dd>
           </div>
-          {contextRefs.length > 0 && (
-            <div className="grid gap-1 sm:grid-cols-[4.25rem_minmax(0,1fr)] sm:gap-3">
-              <dt className="pt-0.5 text-[11px] text-ink-subtle">{t("amy.contextLabel")}</dt>
-              <dd className="flex flex-wrap gap-1.5">
-                {contextRefs.map((ref, index) => (
-                  <span
-                    key={`${ref.type}-${index}`}
-                    className="rounded-full border border-line-subtle bg-surface-sunken px-2 py-0.5 text-[10px] text-ink-muted"
-                  >
-                    @{ref.label || ref.title || ref.path || ref.name || ref.type}
-                  </span>
-                ))}
-              </dd>
-            </div>
-          )}
+          <div className="grid gap-1 sm:grid-cols-[4.25rem_minmax(0,1fr)] sm:gap-3">
+            <dt className="pt-0.5 text-[11px] text-ink-subtle">{t("amy.contextLabel")}</dt>
+            <dd className="min-w-0">
+              {contextRefs.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {contextRefs.map((ref, index) => (
+                    <span
+                      key={`${contextRefKey(ref)}-${index}`}
+                      className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface-sunken px-2 py-0.5 text-[10px] text-ink-muted"
+                    >
+                      @{contextRefLabel(ref)}
+                      <button
+                        type="button"
+                        aria-label={t("build.removeRef")}
+                        className="text-ink-subtle hover:text-danger"
+                        onClick={() => removeContextRef(index)}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <button
+                type="button"
+                className="a-btn a-btn-outline mt-1.5 !px-2 !py-0.5 text-[11px]"
+                onClick={() => setLocalRefsOpen(true)}
+              >
+                {t("amy.localRefsButton")}
+              </button>
+            </dd>
+          </div>
           <div className="grid gap-1 sm:grid-cols-[4.25rem_minmax(0,1fr)] sm:gap-3">
             <dt className="pt-2 text-[11px] text-ink-subtle">{t("amy.networkLabel")}</dt>
             <dd className="min-w-0">
@@ -264,6 +301,31 @@ export function TaskSpecCard({
           </button>
         </div>
       </div>
+      <Modal
+        open={localRefsOpen}
+        onClose={() => setLocalRefsOpen(false)}
+        title={t("build.localRefsTitle")}
+        description={t("build.localRefsPromise")}
+        width="max-w-2xl"
+        footer={
+          <div className="flex justify-end">
+            <button
+              type="button"
+              className="a-btn a-btn-primary !py-1 text-[11px]"
+              onClick={() => setLocalRefsOpen(false)}
+            >
+              {t("build.refsDone")}
+            </button>
+          </div>
+        }
+      >
+        <LocalRefsPicker
+          contextRefs={contextRefs}
+          onAdd={addLocalRef}
+          onRemoveRootRefs={removeRootContextRefs}
+          showHeading={false}
+        />
+      </Modal>
     </section>
   );
 }

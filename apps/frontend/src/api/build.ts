@@ -128,7 +128,16 @@ export interface BuildArtifactVersion {
 }
 
 export interface BuildContextRef {
-  type: "kb_database" | "kb_collection" | "kb_document" | "build_session" | "build_artifact" | "personal_quote" | string;
+  type:
+    | "kb_database"
+    | "kb_collection"
+    | "kb_document"
+    | "build_session"
+    | "build_artifact"
+    | "personal_quote"
+    | "local_file"
+    | "local_dir"
+    | string;
   label?: string;
   name?: string;
   database_name?: string;
@@ -136,6 +145,7 @@ export interface BuildContextRef {
   document_id?: string;
   artifact_id?: string;
   session_id?: string;
+  root_id?: string;
   path?: string;
   title?: string;
   source_hash?: string;
@@ -167,6 +177,36 @@ export interface BuildRefCandidates {
     session_id: string;
     label: string;
   }[];
+}
+
+export interface LocalReferenceRoot {
+  id: string;
+  name: string;
+  path: string;
+  created_at: string | null;
+  ref: BuildContextRef;
+}
+
+export interface LocalEntry {
+  name: string;
+  path: string;
+  kind: "dir" | "file";
+  size: number | null;
+  mtime: string | null;
+  supported: boolean;
+  ref: BuildContextRef;
+}
+
+export interface LocalEntries {
+  root_id: string;
+  path: string;
+  entries: LocalEntry[];
+  truncated: boolean;
+  current_ref: BuildContextRef;
+}
+
+export interface LocalRootsResponse {
+  roots: LocalReferenceRoot[];
 }
 
 export interface BuildTreeNode {
@@ -444,6 +484,23 @@ export const buildAPI = {
     if (q) search.set("q", q);
     const suffix = search.toString() ? `?${search.toString()}` : "";
     return apiClient<BuildRefCandidates>(`/build/refs/candidates${suffix}`);
+  },
+  localRoots: () => apiClient<LocalRootsResponse>("/build/local-roots"),
+  addLocalRoot: (path: string) =>
+    apiClient<LocalReferenceRoot>("/build/local-roots", {
+      method: "POST",
+      body: { path },
+    }),
+  removeLocalRoot: (rootId: string) =>
+    apiClient<{ ok: boolean; id: string }>(`/build/local-roots/${rootId}`, {
+      method: "DELETE",
+    }),
+  localEntries: (rootId: string, path = "", q = "") => {
+    const search = new URLSearchParams();
+    if (path) search.set("path", path);
+    if (q) search.set("q", q);
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return apiClient<LocalEntries>(`/build/local-roots/${rootId}/entries${suffix}`);
   },
   importArtifact: (
     sessionId: string,

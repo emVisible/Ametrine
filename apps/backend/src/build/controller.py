@@ -18,7 +18,7 @@ from src.user.auth.service import get_current_user, is_admin
 from src.user.quota import enforce_user_quota
 
 from . import (build_models, files, gateway, git_broker, jobs_bridge, kb_import,
-               live)
+               live, local_refs)
 from . import context as build_context_service
 from .dsh import EngineSupervisor, get_supervisor
 from .notify import interaction_timeout_seconds, local_notify_enabled
@@ -80,6 +80,10 @@ class KbImportIn(BaseModel):
     database_name: str = Field(..., max_length=200)
     collection_name: str = Field(..., max_length=200)
     confirm: bool = False
+
+
+class LocalRootIn(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1024)
 
 
 class ArtifactImportIn(BaseModel):
@@ -193,6 +197,47 @@ async def build_project_roots(
         "roots": [str(p) for p in lock.project_roots()],
         "assets": [str(p) for p in lock.asset_roots()],
     }
+
+
+@route_build.get("/local-roots", summary="[Build] 我授权的只读本地资料夹")
+async def build_local_roots(
+    user: User = Depends(get_current_user),
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    service = local_refs.LocalReferenceService(relation_db)
+    return {"roots": await service.list_roots(user)}
+
+
+@route_build.post("/local-roots", summary="[Build] 授权一个只读本地文件夹")
+async def build_local_root_add(
+    body: LocalRootIn,
+    user: User = Depends(get_current_user),
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    service = local_refs.LocalReferenceService(relation_db)
+    return await service.add_root(user, body.path)
+
+
+@route_build.delete("/local-roots/{root_id}", summary="[Build] 撤销本地资料夹授权")
+async def build_local_root_revoke(
+    root_id: str,
+    user: User = Depends(get_current_user),
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    service = local_refs.LocalReferenceService(relation_db)
+    return await service.revoke_root(user, root_id)
+
+
+@route_build.get("/local-roots/{root_id}/entries", summary="[Build] 按需列出授权文件夹一层条目")
+async def build_local_root_entries(
+    root_id: str,
+    path: str = Query("", max_length=1024),
+    q: str = Query("", max_length=100),
+    user: User = Depends(get_current_user),
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    service = local_refs.LocalReferenceService(relation_db)
+    return await service.list_entries(user, root_id, path=path, q=q)
 
 
 @route_build.get("/workspaces", summary="[Build] 我的构建项目")

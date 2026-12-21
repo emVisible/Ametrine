@@ -74,7 +74,13 @@ export function contextRefLabel(ref: BuildContextRef): string {
   if (ref.type === "build_artifact") return ref.path || ref.artifact_id || "产物";
   if (ref.type === "build_session") return `会话 ${ref.session_id || ""}`;
   if (ref.type === "personal_quote") return "个人原话";
+  if (ref.type === "local_file") return ref.path ? `本地文件 ${ref.path}` : "本地文件";
+  if (ref.type === "local_dir") return ref.path ? `本地文件夹 ${ref.path}` : "本地文件夹";
   return ref.type;
+}
+
+function localRefKey(ref: BuildContextRef): string {
+  return `${ref.type}:${ref.root_id || ""}:${ref.path || ""}`;
 }
 
 export function contextRefKey(ref: BuildContextRef): string {
@@ -88,7 +94,47 @@ export function contextRefKey(ref: BuildContextRef): string {
   }
   if (ref.type === "build_session") return `build_session:${ref.session_id || ""}`;
   if (ref.type === "personal_quote") return `personal_quote:${ref.session_id || ref.label || ""}`;
+  if (ref.type === "local_file" || ref.type === "local_dir") return localRefKey(ref);
   return `${ref.type}:${ref.label || ""}`;
+}
+
+export function mergeContextRef(
+  refs: BuildContextRef[],
+  next: BuildContextRef,
+): BuildContextRef[] {
+  const key = contextRefKey(next);
+  if (refs.some((item) => contextRefKey(item) === key)) return refs;
+  return [...refs, next];
+}
+
+export function pruneRootContextRefs(
+  refs: BuildContextRef[],
+  rootId: string,
+): BuildContextRef[] {
+  if (!rootId) return refs;
+  return refs.filter(
+    (ref) =>
+      !(
+        (ref.type === "local_file" || ref.type === "local_dir") &&
+        (ref.root_id || "") === rootId
+      ),
+  );
+}
+
+export interface LocalBreadcrumb {
+  label: string;
+  path: string;
+}
+
+/** 面包屑：根名 + 当前相对路径的逐级前缀。 */
+export function localBreadcrumbs(rootName: string, path: string): LocalBreadcrumb[] {
+  const crumbs: LocalBreadcrumb[] = [{ label: rootName, path: "" }];
+  let current = "";
+  for (const part of (path || "").split("/").filter(Boolean)) {
+    current = current ? `${current}/${part}` : part;
+    crumbs.push({ label: part, path: current });
+  }
+  return crumbs;
 }
 
 export function formatContextTokens(value: number): string {

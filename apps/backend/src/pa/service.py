@@ -2625,7 +2625,7 @@ class PaTaskService:
                 {
                     key: value
                     for key, value in (ref or {}).items()
-                    if key in ("type", "label", "source_hash", "resolved_at", "truncated", "document_id", "artifact_id", "session_id", "url", "name")
+                    if key in ("type", "label", "source_hash", "resolved_at", "truncated", "document_id", "artifact_id", "session_id", "url", "name", "root_id", "path")
                 }
                 for ref in (task.context_refs or [])
             ],

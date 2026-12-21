@@ -6,6 +6,7 @@ Build 默认不注入个人 brief/账本/全量 KB；只有用户显式选中的
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import ipaddress
 import os
@@ -14,6 +15,7 @@ from typing import Any
 from urllib.parse import urlparse
 from uuid import UUID
 
+import anyio
 from fastapi import HTTPException
 from sqlalchemy import or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,7 +32,7 @@ from src.models import (
 )
 from src.user.permissions.service import PermissionService, accessible_database_ids
 
-from . import files
+from . import files, local_refs
 
 ALLOWED_REF_TYPES = (
     "kb_database",
@@ -43,6 +45,8 @@ ALLOWED_REF_TYPES = (
     "attachment",
     "url",
     "personal_quote",
+    "local_file",
+    "local_dir",
 )
 MAX_REFS = 20
 DEFAULT_CONTEXT_BUDGET_CHARS = 16000
@@ -86,6 +90,8 @@ def _sanitize_ref(raw: Any) -> dict[str, Any]:
         "attachment": ("name", "text", "mime_type", "size"),
         "url": ("url", "title", "text"),
         "personal_quote": ("event_id",),
+        "local_file": ("root_id", "path"),
+        "local_dir": ("root_id", "path"),
     }
     for key in keys_by_type[kind]:
         value = raw.get(key)
@@ -111,6 +117,16 @@ def _sanitize_ref(raw: Any) -> dict[str, Any]:
         out["name"] = out.pop("database_name")
     if kind == "kb_collection" and "collection_name" not in out and "name" in out:
         out["collection_name"] = out.pop("name")
+    if kind in ("local_file", "local_dir"):
+        if not out.get("root_id"):
+            raise HTTPException(status_code=422, detail="本地资料夹引用缺少 root_id")
+        raw_path = raw.get("path")
+        if raw_path is not None and not isinstance(raw_path, str):
+            raise HTTPException(status_code=422, detail="本地资料夹引用 path 不合法")
+        clean_path = str(out.get("path") or "")
+        if kind == "local_file" and not clean_path:
+            raise HTTPException(status_code=422, detail="本地文件引用缺少 path")
+        out["path"] = clean_path
     return out
 
 
@@ -186,6 +202,10 @@ class ContextResolver:
             return self._resolve_url(ref)
         if kind == "personal_quote":
             return await self._resolve_personal_quote(user, ref)
+        if kind == "local_file":
+            return await self._resolve_local_file(user, ref)
+        if kind == "local_dir":
+            return await self._resolve_local_dir(user, ref)
         raise HTTPException(status_code=422, detail=f"不支持的引用类型：{kind}")
 
     async def _resolve_kb_database(self, user, ref: dict[str, Any]):
@@ -414,6 +434,38 @@ class ContextResolver:
             raise HTTPException(status_code=404, detail="个人原话不存在")
         text = str(row.get("text") or "")
         return f"个人原话 {event_id}", text, str(row.get("hash") or _hash_text(text))
+
+    async def _resolve_local_file(self, user, ref: dict[str, Any]):
+        root = await local_refs.LocalReferenceService(self.relation_db).active_root(
+            user, ref.get("root_id")
+        )
+        rel = str(ref.get("path") or "")
+        if not rel:
+            raise HTTPException(status_code=422, detail="本地文件引用缺少 path")
+        return await anyio.to_thread.run_sync(
+            functools.partial(
+                local_refs.file_context_payload,
+                root.path,
+                root.name,
+                str(root.id),
+                rel,
+            )
+        )
+
+    async def _resolve_local_dir(self, user, ref: dict[str, Any]):
+        root = await local_refs.LocalReferenceService(self.relation_db).active_root(
+            user, ref.get("root_id")
+        )
+        rel = str(ref.get("path") or "")
+        return await anyio.to_thread.run_sync(
+            functools.partial(
+                local_refs.dir_context_payload,
+                root.path,
+                root.name,
+                str(root.id),
+                rel,
+            )
+        )
 
 
 async def _read_artifact_text(workspace, relative: str) -> tuple[str, str, bool]:

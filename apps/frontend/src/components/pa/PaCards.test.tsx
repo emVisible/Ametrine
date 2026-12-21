@@ -4,6 +4,7 @@ import type { PaAttention, PaTask, PaTaskSpec } from "../../api/pa";
 import { I18nCtx } from "../../i18n/context";
 import { translate } from "../../i18n";
 import { TaskSpecCard } from "./TaskSpecCard";
+import { confirmedTaskSpec } from "../../utils/pa";
 import { PaHealthBanner } from "./PaHealthBanner";
 import { PaWorkbenchView } from "./PaWorkbenchView";
 import { ProactiveCandidateCard } from "./ProactiveCandidateCard";
@@ -409,6 +410,38 @@ describe("PA cards", () => {
     );
     expect(reportHtml).toContain("至少交付 1 个非空产物文件");
     expect(reportHtml).toMatch(/<option value="report" selected="">/);
+  });
+
+  it("TaskSpecCard shows local read-only refs, the picker entry and carries refs on confirm", () => {
+    const localRef = {
+      type: "local_file",
+      root_id: "r1",
+      path: "notes/plan.md",
+      label: "本地文件 notes/notes/plan.md",
+    };
+    const html = wrap(
+      <TaskSpecCard
+        spec={{ ...spec, context_refs: [...spec.context_refs, localRef] }}
+        projects={[{ id: "p1", name: "Ametrine", root_path: "/tmp/ametrine" }]}
+        onConfirm={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+    expect(html).toContain("@本地文件 notes/notes/plan.md");
+    expect(html).toContain("本地资料（只读）");
+    expect(html).toContain("移除引用");
+
+    const confirmed = confirmedTaskSpec(
+      { ...spec, context_refs: [] },
+      [localRef],
+      "p1",
+      "report",
+      undefined,
+    );
+    expect(confirmed.context_refs).toEqual([localRef]);
+    expect(confirmed.deliverable_preset).toBe("report");
+    expect(confirmed.project_ref.project_id).toBe("p1");
+    expect("network" in confirmed).toBe(false);
   });
 
   it("TaskCard shows delivery contract and preflight findings with explicit waive control", () => {

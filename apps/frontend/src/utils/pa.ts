@@ -1,4 +1,6 @@
 import type { MsgKey } from "../i18n";
+import type { BuildContextRef } from "../api/build";
+import type { PaTaskNetwork, PaTaskSpec } from "../api/pa";
 
 export const PA_STAGE_KEY: Record<string, MsgKey> = {
   queued: "amy.stageQueued",
@@ -62,6 +64,25 @@ export function paReportStateText(
   if (!state) return "";
   const key = paReportStateKey(state);
   return key ? t(key) : state;
+}
+
+/** 确认 TaskSpec 时写回的字段（纯函数，便于核对本地引用随任务提交）。 */
+export function confirmedTaskSpec(
+  spec: PaTaskSpec,
+  contextRefs: BuildContextRef[],
+  projectId: string,
+  preset: string,
+  network: PaTaskNetwork | null | undefined,
+): PaTaskSpec {
+  const next: PaTaskSpec = {
+    ...spec,
+    context_refs: contextRefs,
+    project_ref: { ...spec.project_ref, project_id: projectId || undefined },
+    deliverable_preset: preset,
+  };
+  if (network) next.network = network;
+  else delete next.network;
+  return next;
 }
 
 export function paStageTone(
