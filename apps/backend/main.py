@@ -65,6 +65,8 @@ from src.middleware.exceptions import (
     xinference_unavailable_handler,
 )
 from src.middleware.logger import config_logger, log_config
+from src.mobile import push as mobile_push
+from src.mobile.controller import route_mobile
 from src.personal.controller import route_personal
 from src.pa.controller import route_pa
 from src.pa.proactive import source_poll_loop
@@ -177,6 +179,8 @@ async def lifespan(app: FastAPI):
         refresher = asyncio.create_task(keep_bindings_fresh())
         usage_flusher = asyncio.create_task(inference_usage.flush_loop())
         pa_source_poller = asyncio.create_task(source_poll_loop())
+        # 未配置 VAPID / 间隔 <=0 时循环自行快速返回，不伪造送达。
+        mobile_pusher = asyncio.create_task(mobile_push.mobile_push_loop())
 
         async def warm_build_engine():
             # dsh profile 初始化会跑一次 pnpm；放到后台，别让 /health 等它。
@@ -193,6 +197,7 @@ async def lifespan(app: FastAPI):
             refresher.cancel()
             usage_flusher.cancel()
             pa_source_poller.cancel()
+            mobile_pusher.cancel()
             build_warmer.cancel()
             # 先收掉 dsh runtime 与控制桥，再关数据库/GPU 资源；它们是子进程，不能随 uvicorn 一起失控。
             try:
@@ -273,6 +278,7 @@ app.include_router(route_llm, prefix=route_prefix)
 app.include_router(route_conversation, prefix=route_prefix)
 app.include_router(route_personal, prefix=route_prefix)
 app.include_router(route_pa, prefix=route_prefix)
+app.include_router(route_mobile, prefix=route_prefix)
 app.include_router(route_user_permission, prefix="/api")
 app.include_router(route_system, prefix=route_prefix)
 # 推理管理面：整面只允许管理员（闸门挂在 router 的 dependencies 上，新加路由不会漏判）

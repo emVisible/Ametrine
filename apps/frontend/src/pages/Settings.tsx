@@ -11,15 +11,17 @@ import { useI18n } from "../i18n/context";
 import { LangSwitcher } from "../i18n/I18nProvider";
 import { intlLocale, type MsgKey } from "../i18n";
 import { Select, Tabs } from "../components/ui";
+import { MobileDevicesPanel } from "../components/mobile/MobileDevicesPanel";
 import { CheckIcon, InfoIcon, MoonIcon, SunIcon, WarningIcon } from "../components/icons";
 import type { User } from "../types/user";
 
-type Tab = "general" | "quota";
+type Tab = "general" | "quota" | "mobile";
 
 /** 存文案键而不是文案：切语言时不必重建这张表 */
 const TABS: { key: Tab; labelKey: MsgKey }[] = [
   { key: "general", labelKey: "settings.tabGeneral" },
   { key: "quota", labelKey: "settings.tabQuota" },
+  { key: "mobile", labelKey: "settings.tabMobile" },
 ];
 
 function FieldRow({
@@ -284,8 +286,10 @@ export default function SettingsPage() {
         </div>
       ) : activeTab === "general" ? (
         <PreferencesPanel key={user.id} user={user} />
-      ) : (
+      ) : activeTab === "quota" ? (
         <QuotaPanel key={user.id} user={user} />
+      ) : (
+        <MobileDevicesPanel key={user.id} />
       )}
     </div>
   );

@@ -138,7 +138,19 @@ def resolve_frontend_file(dist: Path, rel_path: str) -> Optional[Path]:
 def _cache_headers(rel_path: str) -> dict[str, str]:
     if rel_path.startswith("assets/"):
         return {"Cache-Control": "public, max-age=31536000, immutable"}
+    if rel_path == "mobile-sw.js":
+        # Service Worker 必须每次取最新（快速失效），并允许控制根作用域（无 fetch 拦截）。
+        return {
+            "Cache-Control": "no-cache, must-revalidate",
+            "Service-Worker-Allowed": "/",
+        }
     return {"Cache-Control": "no-cache, must-revalidate"}
+
+
+def _media_type_for(rel_path: str) -> str | None:
+    if rel_path.endswith(".webmanifest"):
+        return "application/manifest+json"
+    return None
 
 
 def serve_frontend(full_path: str):
@@ -163,6 +175,11 @@ def serve_frontend(full_path: str):
     if rel:
         found = resolve_frontend_file(dist, rel)
         if found is not None:
+            media_type = _media_type_for(rel)
+            if media_type:
+                return FileResponse(
+                    found, media_type=media_type, headers=_cache_headers(rel)
+                )
             return FileResponse(found, headers=_cache_headers(rel))
         if rel.startswith("assets/"):
             raise HTTPException(status_code=404, detail="Not Found")

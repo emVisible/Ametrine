@@ -31,6 +31,13 @@ class Settings(BaseSettings):
     cors_origins: str = Field(
         default="http://127.0.0.1:8000,http://localhost:8000", alias="CORS_ORIGINS"
     )
+    # 移动端 PWA：配对链接的公网/私网可达基址（可空；仅 https，或本地 http://localhost）。
+    # VAPID 三件套齐备且格式有效时 Web Push 才启用；留空 = 移动收件箱照常、推送明确禁用。
+    mobile_public_url: str = Field(default="", alias="MOBILE_PUBLIC_URL")
+    vapid_public_key: str = Field(default="", alias="VAPID_PUBLIC_KEY")
+    vapid_private_key: str = Field(default="", alias="VAPID_PRIVATE_KEY")
+    vapid_subject: str = Field(default="mailto:ametrine@localhost", alias="VAPID_SUBJECT")
+    mobile_push_seconds: float = Field(default=5.0, alias="AMETRINE_MOBILE_PUSH_SECONDS")
 
     xinference_addr: str = Field(..., alias="XINFERENCE_MAIN_ADDR")
     # xinference 2.x 匿名可用；3.x 服务端强制鉴权（见 docs/refactor 那篇依赖分析）。

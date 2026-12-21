@@ -14,6 +14,7 @@ import {
   loadForbidden,
   loadAmyPage,
   loadInferencePage,
+  loadMobileApp,
   loadProfile,
   loadQueuePage,
   loadPersonalHousePage,
@@ -30,6 +31,10 @@ import {
 export const router = createBrowserRouter([
   { path: "/login", element: <LoginPage /> },
   { path: "/register", element: <RegisterPage /> },
+  // 移动收件箱 PWA：独立于桌面 JWT 守卫/布局，凭配对设备令牌访问受限 /api/mobile/*。
+  { path: "/m", element: pageView(loadMobileApp) },
+  { path: "/m/pair", element: pageView(loadMobileApp) },
+  { path: "/m/tasks/:taskId", element: pageView(loadMobileApp) },
   {
     element: <ProtectedRoute />,
     children: [

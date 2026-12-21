@@ -24,6 +24,8 @@ export const loadPersonalArchivePage = () => import("./pages/PersonalArchive");
 export const loadTenantDetailPage = () => import("./pages/AdminTenantDetail");
 export const loadInferencePage = () => import("./pages/AdminInference");
 export const loadForbidden = () => import("./pages/Forbidden");
+// 移动收件箱是独立入口（/m*，不挂桌面布局/JWT 守卫），不加入下方桌面空闲预取列表。
+export const loadMobileApp = () => import("./mobile/MobileApp");
 
 export type PageLoader = () => Promise<{ default: ComponentType }>;
 

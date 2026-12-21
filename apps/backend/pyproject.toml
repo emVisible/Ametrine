@@ -65,6 +65,8 @@ dependencies = [
     # 服务端由 apps/inference 独立提供（见 scripts/setup_inference_env.sh 与 dev.sh）。
     "xinference-client>=3.5,<4",
     "greenlet>=3.5.1",
+    # 移动端 Web Push（VAPID + 载荷加密）；未配置或不可用时推送明确禁用，收件箱仍可用。
+    "pywebpush>=2.0",
 ]
 
 [[tool.uv.index]]

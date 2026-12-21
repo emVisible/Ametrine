@@ -1,0 +1,447 @@
+"""移动设备配对、设备管理与推送订阅服务。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
+from urllib.parse import quote, urlparse
+from uuid import UUID
+
+from fastapi import HTTPException
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.config import settings
+from src.middleware.logger import config_logger
+from src.models import (
+    MobileDevice,
+    MobilePushSubscription,
+    PluginAudit,
+    User,
+)
+
+from .auth import MOBILE_TOKEN_PREFIX, hash_mobile_token
+
+PAIR_TTL_SECONDS = 600
+PAIR_MAX_FAILURES = 10
+PAIR_FAIL_WINDOW_SECONDS = 900
+PAIR_CODE_LENGTH = 10
+PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+PAIR_INVALID_DETAIL = "配对码无效或已过期"
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def normalize_pairing_code(raw: Any) -> str:
+    text = str(raw or "").strip().upper().replace("-", "").replace(" ", "")
+    if len(text) != PAIR_CODE_LENGTH or any(ch not in PAIR_ALPHABET for ch in text):
+        raise ValueError("invalid pairing code format")
+    return text
+
+
+def format_pairing_code(code: str) -> str:
+    return f"{code[:5]}-{code[5:]}"
+
+
+def _pair_code_key(normalized: str) -> str:
+    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    return f"mobile:pair:code:{digest}"
+
+
+def _pair_fail_key(ip: str) -> str:
+    return f"mobile:pair:fail:{(ip or 'unknown')[:64]}"
+
+
+def _valid_public_base(raw: str) -> Optional[str]:
+    base = str(raw or "").strip().rstrip("/")
+    if not base:
+        return None
+    try:
+        parsed = urlparse(base)
+    except ValueError:
+        return None
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        return None
+    if parsed.scheme == "https":
+        if not parsed.hostname:
+            return None
+    elif parsed.scheme == "http":
+        if parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+            return None
+    else:
+        return None
+    return base
+
+
+def pairing_url(code: str) -> Optional[str]:
+    base = _valid_public_base(getattr(settings, "mobile_public_url", ""))
+    if base is None:
+        return None
+    return f"{base}/m/pair?code={quote(format_pairing_code(code), safe='-')}"
+
+
+def pair_url_configured() -> bool:
+    return _valid_public_base(getattr(settings, "mobile_public_url", "")) is not None
+
+
+def clean_device_name(raw: Any) -> str:
+    text = " ".join(str(raw or "").split())[:80].strip()
+    return text or "移动设备"
+
+
+def serialize_device(row: MobileDevice, push_subscriptions: int = 0) -> dict[str, Any]:
+    return {
+        "id": str(row.id),
+        "name": row.name,
+        "created_at": _iso(row.created_at),
+        "last_seen_at": _iso(row.last_seen_at),
+        "push_subscriptions": int(push_subscriptions or 0),
+    }
+
+
+def serialize_subscription(row: MobilePushSubscription) -> dict[str, Any]:
+    """只暴露订阅元数据，不回显 endpoint / p256dh / auth。"""
+    return {
+        "id": str(row.id),
+        "locale": row.locale,
+        "created_at": _iso(row.created_at),
+        "updated_at": _iso(row.updated_at),
+    }
+
+
+class MobileDeviceService:
+    def __init__(self, db: AsyncSession, redis_client: Any = None):
+        self.db = db
+        self.redis = redis_client
+
+    def _audit(
+        self,
+        user: Optional[User],
+        *,
+        action: str,
+        target: str,
+        detail: dict[str, Any],
+        status: str = "ok",
+    ) -> None:
+        self.db.add(
+            PluginAudit(
+                tenant_id=getattr(user, "tenant_id", None) if user else None,
+                user_id=user.id if user else None,
+                profile="mobile",
+                action=action,
+                target=target[:255],
+                status=status,
+                detail=detail,
+            )
+        )
+
+    async def _audit_pair_failed(self, reason: str) -> None:
+        try:
+            self._audit(
+                None,
+                action="pair_failed",
+                target="pair",
+                detail={"reason": reason},
+                status="failed",
+            )
+            await self.db.commit()
+        except Exception as exc:  # noqa: BLE001 失败审计不掩盖主错误
+            try:
+                await self.db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            config_logger.warning("mobile pair_failed audit failed: %s", type(exc).__name__)
+
+    def _check_rate(self, ip: str) -> None:
+        key = _pair_fail_key(ip)
+        try:
+            failures = int(self.redis.get(key) or 0)
+        except Exception as exc:  # noqa: BLE001
+            config_logger.warning("mobile pair rate read failed: %s", type(exc).__name__)
+            failures = 0
+        if failures >= PAIR_MAX_FAILURES:
+            raise HTTPException(status_code=429, detail="配对尝试次数过多，请稍后再试")
+
+    def _record_failure(self, ip: str) -> None:
+        key = _pair_fail_key(ip)
+        try:
+            count = self.redis.incr(key)
+            if count == 1:
+                self.redis.expire(key, PAIR_FAIL_WINDOW_SECONDS)
+        except Exception as exc:  # noqa: BLE001
+            config_logger.warning("mobile pair rate write failed: %s", type(exc).__name__)
+
+    async def create_pairing_code(self, user: User) -> dict[str, Any]:
+        code = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(PAIR_CODE_LENGTH))
+        value = json.dumps(
+            {"user_id": user.id, "tv": int(user.token_version or 0)},
+            separators=(",", ":"),
+        )
+        try:
+            self.redis.set(_pair_code_key(code), value, ex=PAIR_TTL_SECONDS)
+        except Exception as exc:  # noqa: BLE001
+            config_logger.warning("mobile pairing code store failed: %s", type(exc).__name__)
+            raise HTTPException(
+                status_code=503, detail="移动配对服务暂不可用（Redis），请稍后重试"
+            ) from exc
+        self._audit(
+            user,
+            action="pairing_code",
+            target=str(user.id),
+            detail={"expires_in": PAIR_TTL_SECONDS},
+        )
+        await self.db.commit()
+        expires_at = (_now() + timedelta(seconds=PAIR_TTL_SECONDS)).isoformat()
+        return {
+            "code": format_pairing_code(code),
+            "expires_in": PAIR_TTL_SECONDS,
+            "expires_at": expires_at,
+            "pair_url": pairing_url(code),
+        }
+
+    async def pair_device(
+        self, code: str, device_name: Optional[str], ip: str
+    ) -> dict[str, Any]:
+        self._check_rate(ip)
+        try:
+            normalized = normalize_pairing_code(code)
+        except ValueError:
+            self._record_failure(ip)
+            await self._audit_pair_failed("invalid_format")
+            raise HTTPException(status_code=400, detail=PAIR_INVALID_DETAIL) from None
+        key = _pair_code_key(normalized)
+        try:
+            raw = self.redis.getdel(key)
+        except Exception as exc:  # noqa: BLE001
+            config_logger.warning("mobile pairing code read failed: %s", type(exc).__name__)
+            raise HTTPException(
+                status_code=503, detail="移动配对服务暂不可用（Redis），请稍后重试"
+            ) from exc
+        if raw is None:
+            self._record_failure(ip)
+            await self._audit_pair_failed("invalid_or_expired")
+            raise HTTPException(status_code=400, detail=PAIR_INVALID_DETAIL)
+        try:
+            payload = json.loads(raw)
+            user_id = int(payload["user_id"])
+            token_version = int(payload["tv"])
+        except Exception:  # noqa: BLE001
+            self._record_failure(ip)
+            await self._audit_pair_failed("invalid_or_expired")
+            raise HTTPException(status_code=400, detail=PAIR_INVALID_DETAIL) from None
+        user = await self.db.get(User, user_id)
+        if (
+            user is None
+            or user.is_active is False
+            or int(user.token_version or 0) != token_version
+        ):
+            self._record_failure(ip)
+            await self._audit_pair_failed("account_invalid")
+            raise HTTPException(status_code=400, detail=PAIR_INVALID_DETAIL)
+
+        token = f"{MOBILE_TOKEN_PREFIX}{secrets.token_urlsafe(48)}"
+        device = MobileDevice(
+            user_id=user.id,
+            name=clean_device_name(device_name),
+            token_hash=hash_mobile_token(token),
+            token_version=int(user.token_version or 0),
+        )
+        self.db.add(device)
+        await self.db.flush()
+        self._audit(
+            user,
+            action="pair",
+            target=str(device.id),
+            detail={"name": device.name},
+        )
+        try:
+            self.redis.delete(_pair_fail_key(ip))
+        except Exception:  # noqa: BLE001
+            pass
+        await self.db.commit()
+        await self.db.refresh(device)
+        return {"token": token, "device": serialize_device(device)}
+
+    async def list_devices(self, user: User) -> list[dict[str, Any]]:
+        rows = list(
+            (
+                await self.db.execute(
+                    select(MobileDevice)
+                    .where(
+                        MobileDevice.user_id == user.id,
+                        MobileDevice.revoked_at.is_(None),
+                    )
+                    .order_by(MobileDevice.created_at.desc(), MobileDevice.id.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        counts: dict[UUID, int] = {}
+        if rows:
+            counts = {
+                device_id: int(count or 0)
+                for device_id, count in (
+                    await self.db.execute(
+                        select(
+                            MobilePushSubscription.device_id,
+                            func.count(),
+                        )
+                        .where(
+                            MobilePushSubscription.device_id.in_([row.id for row in rows]),
+                            MobilePushSubscription.disabled_at.is_(None),
+                        )
+                        .group_by(MobilePushSubscription.device_id)
+                    )
+                ).all()
+            }
+        return [serialize_device(row, counts.get(row.id, 0)) for row in rows]
+
+    async def _revoke_row(self, row: MobileDevice, actor: User) -> dict[str, Any]:
+        row.revoked_at = _now()
+        await self.db.execute(
+            delete(MobilePushSubscription).where(
+                MobilePushSubscription.device_id == row.id
+            )
+        )
+        self._audit(
+            actor,
+            action="revoke",
+            target=str(row.id),
+            detail={"name": row.name},
+        )
+        await self.db.commit()
+        return {"ok": True, "id": str(row.id)}
+
+    async def revoke_device(self, user: User, device_id: str) -> dict[str, Any]:
+        try:
+            uid = UUID(str(device_id))
+        except (ValueError, TypeError, AttributeError):
+            raise HTTPException(status_code=404, detail="移动设备不存在") from None
+        row = (
+            await self.db.execute(
+                select(MobileDevice).where(
+                    MobileDevice.id == uid,
+                    MobileDevice.user_id == user.id,
+                    MobileDevice.revoked_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            raise HTTPException(status_code=404, detail="移动设备不存在")
+        return await self._revoke_row(row, user)
+
+
+class MobilePushService:
+    def __init__(self, db: AsyncSession):
+        self.db = db
+
+    def _audit(
+        self,
+        user: User,
+        *,
+        action: str,
+        target: str,
+        detail: dict[str, Any],
+    ) -> None:
+        self.db.add(
+            PluginAudit(
+                tenant_id=getattr(user, "tenant_id", None),
+                user_id=user.id,
+                profile="mobile",
+                action=action,
+                target=target[:255],
+                status="ok",
+                detail=detail,
+            )
+        )
+
+    async def subscribe(
+        self, user: User, device: MobileDevice, body: Any
+    ) -> dict[str, Any]:
+        endpoint = str(getattr(body, "endpoint", "") or "").strip()
+        try:
+            parsed = urlparse(endpoint)
+        except ValueError:
+            parsed = None
+        if (
+            not endpoint
+            or len(endpoint) > 1024
+            or parsed is None
+            or parsed.scheme != "https"
+            or not parsed.hostname
+        ):
+            raise HTTPException(status_code=422, detail="推送订阅端点必须是 https URL")
+        p256dh = str(getattr(body, "p256dh", "") or "").strip()
+        auth = str(getattr(body, "auth", "") or "").strip()
+        if not p256dh or not auth or len(p256dh) > 255 or len(auth) > 255:
+            raise HTTPException(status_code=422, detail="推送订阅密钥不完整")
+        locale_raw = str(getattr(body, "locale", "") or "").strip().lower()
+        locale = "en" if locale_raw.startswith("en") else "zh-CN"
+        row = (
+            await self.db.execute(
+                select(MobilePushSubscription).where(
+                    MobilePushSubscription.device_id == device.id,
+                    MobilePushSubscription.endpoint == endpoint,
+                )
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            row = MobilePushSubscription(
+                device_id=device.id,
+                endpoint=endpoint,
+                p256dh=p256dh,
+                auth=auth,
+                locale=locale,
+            )
+            self.db.add(row)
+        else:
+            row.p256dh = p256dh
+            row.auth = auth
+            row.locale = locale
+            row.disabled_at = None
+            row.last_error = ""
+        await self.db.flush()
+        self._audit(
+            user,
+            action="push_subscribe",
+            target=str(device.id),
+            detail={"subscription_id": str(row.id), "locale": locale},
+        )
+        await self.db.commit()
+        await self.db.refresh(row)
+        return serialize_subscription(row)
+
+    async def unsubscribe(
+        self, user: User, device: MobileDevice, endpoint: str
+    ) -> dict[str, Any]:
+        target = str(endpoint or "").strip()
+        row = (
+            await self.db.execute(
+                select(MobilePushSubscription).where(
+                    MobilePushSubscription.device_id == device.id,
+                    MobilePushSubscription.endpoint == target,
+                )
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            raise HTTPException(status_code=404, detail="推送订阅不存在")
+        sid = str(row.id)
+        await self.db.delete(row)
+        self._audit(
+            user,
+            action="push_unsubscribe",
+            target=str(device.id),
+            detail={"subscription_id": sid},
+        )
+        await self.db.commit()
+        return {"ok": True, "id": sid}

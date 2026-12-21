@@ -39,6 +39,8 @@ def test_production_static_hosting_and_spa_fallback(tmp_path, monkeypatch):
     (dist / "assets").mkdir(parents=True)
     (dist / "index.html").write_text("<!doctype html><div id=\"root\"></div>", encoding="utf-8")
     (dist / "assets" / "app.js").write_text("console.log('ok')", encoding="utf-8")
+    (dist / "manifest.webmanifest").write_text('{"name":"Ametrine"}', encoding="utf-8")
+    (dist / "mobile-sw.js").write_text("self.addEventListener('push', () => {})", encoding="utf-8")
     secret = tmp_path / "secret.txt"
     secret.write_text("TOP-SECRET", encoding="utf-8")
     (dist / "leak.txt").symlink_to(secret)
@@ -70,6 +72,14 @@ def test_production_static_hosting_and_spa_fallback(tmp_path, monkeypatch):
     assert asset.status_code == 200
     assert "console.log" in asset.text
     assert "immutable" in asset.headers["cache-control"]
+
+    manifest = client.get("/manifest.webmanifest")
+    assert manifest.status_code == 200
+    assert manifest.headers["content-type"].startswith("application/manifest+json")
+    sw = client.get("/mobile-sw.js")
+    assert sw.status_code == 200
+    assert "no-cache" in sw.headers["cache-control"]
+    assert sw.headers.get("service-worker-allowed") == "/"
 
     # 深链接回退 index.html；缺失的 assets 不能回 HTML
     deep = client.get("/build/workbench")

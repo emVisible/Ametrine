@@ -1291,3 +1291,90 @@ class ProfileSnapshot(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     meta = Column(JSONB, nullable=False, default=dict,
                   server_default=text("'{}'::jsonb"))
+
+
+class MobileDevice(Base):
+    """移动端配对设备：桌面一次性配对码换取的不透明令牌，只存 SHA-256 哈希。"""
+
+    __tablename__ = "mobile_device"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name = Column(String(80), nullable=False, default="")
+    token_hash = Column(String(64), nullable=False, unique=True, index=True)
+    token_version = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    last_seen_at = Column(DateTime(timezone=True), nullable=True)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class MobilePushSubscription(Base):
+    """设备的 Web Push 订阅端点；注销/撤销设备时级联删除。"""
+
+    __tablename__ = "mobile_push_subscription"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    device_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("mobile_device.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    endpoint = Column(String(1024), nullable=False)
+    p256dh = Column(String(255), nullable=False)
+    auth = Column(String(255), nullable=False)
+    locale = Column(String(8), nullable=False, default="zh-CN")
+    disabled_at = Column(DateTime(timezone=True), nullable=True)
+    last_error = Column(String(200), nullable=False, default="")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "device_id", "endpoint", name="uq_mobile_push_device_endpoint"
+        ),
+    )
+
+
+class MobilePushDelivery(Base):
+    """通知 × 订阅的推送投递记录：唯一约束防重、attempts/退避/失败可见。"""
+
+    __tablename__ = "mobile_push_delivery"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    notification_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("pa_notification.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    device_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("mobile_device.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    subscription_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("mobile_push_subscription.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    status = Column(String(16), nullable=False, default="pending")
+    attempts = Column(Integer, nullable=False, default=0)
+    next_attempt_at = Column(DateTime(timezone=True), nullable=True)
+    last_error = Column(String(200), nullable=False, default="")
+    sent_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint(
+            "notification_id",
+            "subscription_id",
+            name="uq_mobile_push_delivery_notification_sub",
+        ),
+    )
