@@ -15,8 +15,10 @@ function useTaskControl(taskId: string) {
   const { t } = useI18n();
   const [error, setError] = useState<string | null>(null);
   const control = useMutation({
-    mutationFn: (action: "continue" | "retry" | "stop" | "done") =>
-      paAPI.controlTask(taskId, { action }),
+    mutationFn: (args: {
+      action: "continue" | "retry" | "stop" | "done";
+      meta?: Record<string, unknown>;
+    }) => paAPI.controlTask(taskId, { action: args.action, meta: args.meta }),
     onSuccess: () => {
       setError(null);
       queryClient.invalidateQueries({ queryKey: ["pa", "task", taskId] });
@@ -58,7 +60,7 @@ export function InlineTaskCard({
       <TaskCard
         task={task}
         busy={control.isPending}
-        onControl={(action) => control.mutate(action)}
+        onControl={(action, meta) => control.mutate({ action, meta })}
       />
       <button
         type="button"
@@ -221,7 +223,7 @@ export function TaskExecutionDrawer({
               <TaskCard
                 task={task}
                 busy={control.isPending}
-                onControl={(action) => control.mutate(action)}
+                onControl={(action, meta) => control.mutate({ action, meta })}
               />
               {task.pending_attention && (
                 <section>

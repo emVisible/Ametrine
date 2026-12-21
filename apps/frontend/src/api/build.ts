@@ -111,7 +111,20 @@ export interface BuildArtifact {
   size: number;
   sha256: string;
   kb_document_id?: string | null;
+  deleted_at?: string | null;
   created_at: string;
+}
+
+export interface BuildArtifactVersion {
+  id: string;
+  artifact_id: string;
+  path: string;
+  size: number;
+  sha256: string;
+  reason: string;
+  note: string;
+  created_by: number | null;
+  created_at: string | null;
 }
 
 export interface BuildContextRef {
@@ -227,6 +240,7 @@ export interface BuildDetail {
   has_more: boolean;
   interactions: BuildInteraction[];
   artifacts: BuildArtifact[];
+  trash: BuildArtifact[];
   runs: BuildRun[];
 }
 
@@ -496,6 +510,25 @@ export const buildAPI = {
     ),
   artifacts: (id: string) =>
     apiClient<BuildArtifact[]>(`/build/sessions/${id}/artifacts`),
+  artifactVersions: (sessionId: string, artifactId: string) =>
+    apiClient<{ artifact: BuildArtifact; versions: BuildArtifactVersion[] }>(
+      `/build/sessions/${sessionId}/artifacts/${artifactId}/versions`,
+    ),
+  restoreArtifact: (sessionId: string, artifactId: string, versionId: string | null) =>
+    apiClient<{
+      ok: boolean;
+      artifact: BuildArtifact;
+      restored_version: BuildArtifactVersion;
+      pre_restore_version_id: string | null;
+    }>(`/build/sessions/${sessionId}/artifacts/${artifactId}/restore`, {
+      method: "POST",
+      body: { version_id: versionId, confirm: true },
+    }),
+  purgeArtifact: (sessionId: string, artifactId: string) =>
+    apiClient<{ ok: boolean; artifact_id: string; deleted_versions: number }>(
+      `/build/sessions/${sessionId}/artifacts/${artifactId}?confirm=true`,
+      { method: "DELETE" },
+    ),
 };
 
 export const pluginAPI = {

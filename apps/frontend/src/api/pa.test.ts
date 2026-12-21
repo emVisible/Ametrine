@@ -90,7 +90,25 @@ describe("pa API", () => {
     });
   });
 
-  it("calls proactive source/trigger/policy endpoints", async () => {
+  it("sends control meta (preflight override) and creates tasks with delivery preset", async () => {
+    const calls = mockFetch({ ok: true, presets: [] });
+    await paAPI.createTask({ goal: "写报告", deliverable_preset: "report" });
+    await paAPI.controlTask("t1", {
+      action: "done",
+      meta: { preflight_override_reason: "用户确认先交付" },
+    });
+    expect(JSON.parse(String(calls[0]?.init?.body))).toMatchObject({
+      goal: "写报告",
+      deliverable_preset: "report",
+    });
+    expect(calls[1]?.url).toContain("/pa/tasks/t1/control");
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({
+      action: "done",
+      meta: { preflight_override_reason: "用户确认先交付" },
+    });
+  });
+
+  it("lists proactive sources/triggers/policy", async () => {
     const calls = mockFetch({ items: [], total: 0 });
     await paAPI.listSources();
     await paAPI.createSource({ kind: "file", title: "Inbox", config: { path: "/tmp/inbox" } });

@@ -88,6 +88,11 @@ class ArtifactImportIn(BaseModel):
     confirm: bool = False
 
 
+class ArtifactRestoreIn(BaseModel):
+    version_id: Optional[str] = Field(None, max_length=64)
+    confirm: bool = False
+
+
 class WorkspaceCreateIn(BaseModel):
     name: str = Field("", max_length=120)
     path: Optional[str] = Field(None, max_length=1024)
@@ -550,6 +555,55 @@ async def build_session_artifacts(
     service: BuildService = Depends(get_build_service),
 ):
     return await service.artifacts(user, session_id)
+
+
+@route_build.get(
+    "/sessions/{session_id}/artifacts/{artifact_id}/versions",
+    summary="[Build] 产物的历史版本快照列表",
+)
+async def build_artifact_versions(
+    session_id: str,
+    artifact_id: str,
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+):
+    return await service.artifact_versions(user, session_id, artifact_id)
+
+
+@route_build.post(
+    "/sessions/{session_id}/artifacts/{artifact_id}/restore",
+    summary="[Build] 恢复产物版本（先存当前快照，需 confirm）",
+)
+async def build_artifact_restore(
+    session_id: str,
+    artifact_id: str,
+    body: ArtifactRestoreIn,
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+):
+    return await service.restore_artifact(
+        user,
+        session_id,
+        artifact_id,
+        version_id=body.version_id,
+        confirm=body.confirm,
+    )
+
+
+@route_build.delete(
+    "/sessions/{session_id}/artifacts/{artifact_id}",
+    summary="[Build] 彻底删除回收站产物（需 confirm，清快照）",
+)
+async def build_artifact_purge(
+    session_id: str,
+    artifact_id: str,
+    confirm: bool = Query(default=False),
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+):
+    return await service.purge_artifact(
+        user, session_id, artifact_id, confirm=confirm
+    )
 
 
 @route_build.post(

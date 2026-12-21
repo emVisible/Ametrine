@@ -827,6 +827,7 @@ class Artifact(Base):
     size = Column(BigInteger, nullable=False, default=0)
     sha256 = Column(String(64), nullable=False, default="")
     kb_document_id = Column(UUID(as_uuid=True), nullable=True)
+    deleted_at = Column(DateTime(timezone=True), nullable=True, index=True)
     meta = Column(JSONB, nullable=False, default=dict,
                   server_default=text("'{}'::jsonb"))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -834,6 +835,36 @@ class Artifact(Base):
     __table_args__ = (
         UniqueConstraint("session_id", "path", name="uq_artifact_session_path"),
     )
+
+
+class ArtifactVersion(Base):
+    """产物不可变内容快照（改前/删前/恢复前）；正文存快照目录，库内只存索引。"""
+
+    __tablename__ = "artifact_version"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    artifact_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("artifact.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("build_workspace.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    path = Column(String(1024), nullable=False)
+    size = Column(BigInteger, nullable=False, default=0)
+    sha256 = Column(String(64), nullable=False, default="")
+    storage_key = Column(String(255), nullable=False, unique=True)
+    reason = Column(String(32), nullable=False, default="pre_edit")
+    note = Column(String(200), nullable=False, default="")
+    created_by = Column(
+        Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
 class PaTask(Base):

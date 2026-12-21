@@ -38,6 +38,7 @@ from src.models import (
 from src.user.auth.service import is_admin
 
 from . import worktree
+from .delivery import contract_prompt_lines, resolve_contract, run_preflight
 from .export import parse_export_records, redact, replay_summary
 from .dto import (
     AttentionRespondIn,
@@ -141,6 +142,11 @@ def _task_prompt(task: PaTask, extra_prompt: str = "") -> str:
     if task.acceptance:
         lines.append("验收标准：")
         lines.extend(f"- {item}" for item in task.acceptance)
+    contract = (task.meta or {}).get("deliverable_contract")
+    contract_lines = contract_prompt_lines(contract if isinstance(contract, dict) else None)
+    if contract_lines:
+        lines.append("")
+        lines.extend(contract_lines)
     lines.append(
         "完成后请通过 pa_task_report 提交结构化报告（state=ready/failed/blocked/waiting，"
         "附 summary/evidence）；需要用户决定时通过 pa_task_attention 创建注意力，"
@@ -507,6 +513,8 @@ class PaTaskService:
         actions = self.allowed_actions(stage, pending)
         if (task.meta or {}).get("prepare_failed"):
             actions = ["stop"]
+        contract = (task.meta or {}).get("deliverable_contract")
+        contract_out = dict(contract) if isinstance(contract, dict) else None
         out: dict[str, Any] = {
             "id": str(task.id),
             "title": task.title,
@@ -515,6 +523,10 @@ class PaTaskService:
             "origin": task.origin or {},
             "project_ref": task.project_ref or {},
             "context_refs": task.context_refs or [],
+            "deliverable_contract": contract_out,
+            "deliverable_preset": (
+                contract_out.get("preset") if contract_out is not None else None
+            ),
             "context_truncated": bool((task.meta or {}).get("context_truncated")),
             "capability_profile": task.capability_profile,
             "model_binding": task.model_binding,
@@ -550,6 +562,7 @@ class PaTaskService:
                     "prompt_revision",
                     "skill_roots",
                     "agents_files",
+                    "preflight_waived",
                 )
             },
         }
@@ -604,6 +617,14 @@ class PaTaskService:
                     "evidence": [serialize_evidence(row) for row in evidence],
                 }
             )
+            if (
+                contract_out is not None
+                and latest_report is not None
+                and latest_report.state == "ready"
+            ):
+                out["preflight"] = await run_preflight(
+                    self.db, task, latest_report, contract_out
+                )
         return out
 
     async def _append_event(
@@ -908,6 +929,7 @@ class PaTaskService:
         start: bool = True,
         supervisor: Any = None,
     ) -> PaTask:
+        delivery_contract = resolve_contract(spec.deliverable_preset)
         network = _normalize_task_network(spec.network)
         workspace = await self._resolve_workspace(user, spec.project_ref)
         context_refs: list[dict[str, Any]] = []
@@ -950,6 +972,7 @@ class PaTaskService:
                 "project_id": str(workspace.id),
                 "workspace_id": str(workspace.id),
                 "workspace_mode": project_ref["workspace_mode"],
+                "deliverable_contract": delivery_contract,
             },
         )
         self.db.add(task)
@@ -995,6 +1018,7 @@ class PaTaskService:
                 "model_binding": task.model_binding,
                 "network": network,
                 "approval_policy": task.approval_policy,
+                "deliverable_contract": delivery_contract,
                 "prompt_revision": active_prompt.version if active_prompt else None,
                 "skill_roots": task.meta.get("skill_roots") or [],
                 "agents_files": task.meta.get("agents_files") or [],
@@ -1492,7 +1516,10 @@ class PaTaskService:
         artifacts = (
             await self.db.execute(
                 select(Artifact)
-                .where(Artifact.session_id == sid)
+                .where(
+                    Artifact.session_id == sid,
+                    Artifact.deleted_at.is_(None),
+                )
                 .order_by(Artifact.created_at.desc())
                 .limit(50)
             )
@@ -1848,7 +1875,58 @@ class PaTaskService:
                 detail=f"当前阶段 {stage} 不允许动作 {body.action}（允许：{', '.join(allowed) or '无'}）",
             )
         if body.action == "done":
+            waiver: dict[str, Any] | None = None
+            contract = (task.meta or {}).get("deliverable_contract")
+            if (
+                isinstance(contract, dict)
+                and latest_report is not None
+                and latest_report.state == "ready"
+            ):
+                preflight = await run_preflight(
+                    self.db, task, latest_report, contract
+                )
+                if not preflight["ok"]:
+                    reason = str((body.meta or {}).get("preflight_override_reason") or "").strip()
+                    if not reason:
+                        messages = "；".join(
+                            str(item.get("message") or item.get("code"))
+                            for item in preflight["findings"][:5]
+                        )
+                        raise HTTPException(
+                            status_code=409,
+                            detail=(
+                                f"交付前检查未通过：{messages}。"
+                                "请修复后重试，或显式忽略并完成（需填写原因）。"
+                            ),
+                        )
+                    waiver = {
+                        "reason": reason[:500],
+                        "findings": preflight["findings"][:20],
+                        "contract": contract,
+                        "waived_at": _now().isoformat(),
+                        "waived_by": user.id,
+                    }
             task.meta = {**(task.meta or {}), "manually_done": True, "awaiting_new_report": False}
+            if waiver is not None:
+                task.meta = {**task.meta, "preflight_waived": waiver}
+                self.db.add(
+                    PluginAudit(
+                        tenant_id=user.tenant_id,
+                        user_id=user.id,
+                        profile="pa-delivery",
+                        action="preflight_waive",
+                        target=str(task.id)[:255],
+                        status="ok",
+                        detail={
+                            "preset": (waiver["contract"] or {}).get("preset"),
+                            "version": (waiver["contract"] or {}).get("version"),
+                            "reason": waiver["reason"],
+                            "findings": [
+                                item.get("code") for item in waiver["findings"]
+                            ],
+                        },
+                    )
+                )
             task.ended_at = _now()
             task.stage = "done"
             for item in pending:
@@ -1856,6 +1934,16 @@ class PaTaskService:
             await self._append_event(
                 task.id, "task/control", {"action": "done", "request_id": body.request_id}
             )
+            if waiver is not None:
+                await self._append_event(
+                    task.id,
+                    "task/preflight_waived",
+                    {
+                        "reason": waiver["reason"],
+                        "findings": waiver["findings"],
+                        "preset": (waiver["contract"] or {}).get("preset"),
+                    },
+                )
             await self.db.commit()
             await self._refresh_stage(task, reason="control:done")
             await self.db.refresh(task)

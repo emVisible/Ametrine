@@ -11,6 +11,7 @@ import {
   toTaskNetworkChoice,
   type TaskNetworkChoice,
 } from "../../utils/amy";
+import { PA_DELIVERY_PRESETS, paDeliveryPreset } from "../../utils/pa";
 
 type TaskSpecProject = Pick<BuildWorkspace, "id" | "name" | "root_path"> & {
   capabilities?: BuildCapabilities;
@@ -38,6 +39,10 @@ export function TaskSpecCard({
   const [networkHosts, setNetworkHosts] = useState(
     () => taskNetworkDraft(spec.network).hostsText,
   );
+  const [preset, setPreset] = useState(
+    () => spec.deliverable_preset || "standard",
+  );
+  const presetHintKey = paDeliveryPreset(preset).hintKey;
   const selectedProject = projects.find((item) => item.id === projectId);
   const projectNetwork = selectedProject?.capabilities?.network ?? null;
   const networkOk = taskNetworkValid(networkChoice, networkHosts);
@@ -60,6 +65,7 @@ export function TaskSpecCard({
     const next: PaTaskSpec = {
       ...spec,
       project_ref: { ...spec.project_ref, project_id: projectId || undefined },
+      deliverable_preset: preset,
     };
     if (network) next.network = network;
     else delete next.network;
@@ -115,6 +121,28 @@ export function TaskSpecCard({
               </dd>
             </div>
           )}
+          <div className="grid gap-1 sm:grid-cols-[4.25rem_minmax(0,1fr)] sm:gap-3">
+            <dt className="pt-2 text-[11px] text-ink-subtle">
+              {t("amy.deliveryLabel")}
+            </dt>
+            <dd className="min-w-0">
+              <select
+                aria-label={t("amy.deliveryLabel")}
+                className="a-input !py-1.5 text-[12px]"
+                value={preset}
+                onChange={(event) => setPreset(event.target.value)}
+              >
+                {PA_DELIVERY_PRESETS.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {t(item.labelKey)}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-[10px] leading-relaxed text-ink-subtle">
+                {t(presetHintKey)}
+              </p>
+            </dd>
+          </div>
           <div className="grid gap-1 sm:grid-cols-[4.25rem_minmax(0,1fr)] sm:gap-3">
             <dt className="pt-2 text-[11px] text-ink-subtle">{t("amy.projectLabel")}</dt>
             <dd className="min-w-0">

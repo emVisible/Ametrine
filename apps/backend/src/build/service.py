@@ -23,11 +23,13 @@ from src.activity import service as activity
 from src.attachments import attachment_metadata
 from src.client import async_session
 from src.inference import bindings
-from src.models import (Artifact, BuildEvent, BuildInput, BuildInteraction,
-                        BuildRun, BuildSession, BuildWorkspace, PluginAudit, User)
+from src.middleware.logger import config_logger
+from src.models import (Artifact, ArtifactVersion, BuildEvent, BuildInput,
+                        BuildInteraction, BuildRun, BuildSession, BuildWorkspace,
+                        PluginAudit, User)
 from src.user.auth.service import is_admin
 
-from . import build_models, capabilities, lock
+from . import artifact_versions, build_models, capabilities, files, lock
 from .notify import interaction_timeout_seconds  # noqa: F401
 
 SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".dsh", ".plugin-manager"}
@@ -775,14 +777,32 @@ class BuildService:
                 .limit(50)
             )
         ).scalars().all()
-        artifacts = (
-            await self.relation_db.execute(
-                select(Artifact)
-                .where(Artifact.session_id == row.id)
-                .order_by(Artifact.created_at.desc())
-                .limit(200)
-            )
-        ).scalars().all()
+        artifacts = list(
+            (
+                await self.relation_db.execute(
+                    select(Artifact)
+                    .where(
+                        Artifact.session_id == row.id,
+                        Artifact.deleted_at.is_(None),
+                    )
+                    .order_by(Artifact.created_at.desc())
+                    .limit(200)
+                )
+            ).scalars().all()
+        )
+        trash = list(
+            (
+                await self.relation_db.execute(
+                    select(Artifact)
+                    .where(
+                        Artifact.session_id == row.id,
+                        Artifact.deleted_at.is_not(None),
+                    )
+                    .order_by(Artifact.deleted_at.desc())
+                    .limit(100)
+                )
+            ).scalars().all()
+        )
         runs = (
             await self.relation_db.execute(
                 select(BuildRun)
@@ -797,6 +817,7 @@ class BuildService:
             "has_more": page["has_more"],
             "interactions": [serialize_interaction(row) for row in interactions],
             "artifacts": [serialize_artifact(row) for row in artifacts],
+            "trash": [serialize_artifact(row) for row in trash],
             "runs": [serialize_run(row) for row in runs],
         }
 
@@ -903,8 +924,23 @@ class BuildService:
     async def delete_session(self, user: User, session_id: str) -> None:
         row = await self.get_session(user, session_id)
         title = row.title
+        storage_keys: list[str] = []
+        if hasattr(self.relation_db, "execute"):
+            storage_keys = list(
+                (
+                    await self.relation_db.execute(
+                        select(ArtifactVersion.storage_key)
+                        .join(Artifact, Artifact.id == ArtifactVersion.artifact_id)
+                        .where(Artifact.session_id == row.id)
+                    )
+                ).scalars().all()
+            )
         await self.relation_db.delete(row)
         await self.relation_db.commit()
+        if storage_keys:
+            await anyio.to_thread.run_sync(
+                artifact_versions.remove_storage_keys, storage_keys
+            )
         # 工作区文件保留；只清掉 dsh 侧会话日志，避免残留不属于任何会话的数据。
         await anyio.to_thread.run_sync(
             lock.remove_session_logs, user.id, str(session_id)
@@ -1000,10 +1036,53 @@ class BuildService:
             self.relation_db.add(run)
             await self.relation_db.commit()
             await self.relation_db.refresh(run)
+            await self._stage_pre_run_artifacts(run)
             return run
         except Exception:
             await self.relation_db.rollback()
             raise
+
+    async def _stage_pre_run_artifacts(self, run: BuildRun) -> None:
+        """run 开始前把已登记产物暂存起来；失败只记日志，不阻断运行。"""
+        try:
+            session = await self.relation_db.get(BuildSession, run.session_id)
+            if session is None:
+                return
+            rows = list(
+                (
+                    await self.relation_db.execute(
+                        select(Artifact).where(
+                            Artifact.session_id == session.id,
+                            Artifact.deleted_at.is_(None),
+                        )
+                    )
+                ).scalars().all()
+            )
+            if not rows:
+                return
+            workspace = await self.relation_db.get(BuildWorkspace, session.workspace_id)
+            if workspace is None:
+                return
+            manifest = await anyio.to_thread.run_sync(
+                artifact_versions.stage_pre_run,
+                str(run.id),
+                workspace,
+                [(str(row.id), row.path) for row in rows],
+            )
+            if manifest:
+                run.meta = {**(run.meta or {}), "pre_artifacts": manifest}
+                await self.relation_db.commit()
+                await self.relation_db.refresh(run)
+        except Exception as exc:  # noqa: BLE001
+            try:
+                await self.relation_db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            config_logger.warning(
+                "stage artifacts before run failed run=%s: %s",
+                getattr(run, "id", ""),
+                exc,
+            )
 
     async def append_event(
         self,
@@ -1069,6 +1148,12 @@ class BuildService:
         run.finished_at = _now()
         run.error = error
         run.usage = usage or run.usage or {}
+        cleanup_run_id: str | None = None
+        if (run.meta or {}).get("pre_artifacts"):
+            run.meta = {
+                k: v for k, v in (run.meta or {}).items() if k != "pre_artifacts"
+            }
+            cleanup_run_id = str(run.id)
         session = await self.relation_db.get(BuildSession, run.session_id)
         if session is not None:
             session.status = "idle" if status in ("done", "cancelled") else "failed"
@@ -1092,6 +1177,10 @@ class BuildService:
             if error:
                 item.error = error
         await self.relation_db.commit()
+        if cleanup_run_id:
+            await anyio.to_thread.run_sync(
+                artifact_versions.cleanup_staging, cleanup_run_id
+            )
 
     # ── 审批与提问 ──────────────────────────────────────────────────────
 
@@ -1309,41 +1398,133 @@ class BuildService:
 
     # ── 产物 ────────────────────────────────────────────────────────────
 
-    async def sync_artifacts(self, session: BuildSession, user: User) -> list[dict]:
+    async def _promote_staged_version(
+        self,
+        staged: dict[str, Any],
+        row: Artifact,
+        *,
+        reason: str,
+        created_by: int,
+    ) -> None:
+        moved = await anyio.to_thread.run_sync(
+            artifact_versions.move_staged_blob,
+            str(staged.get("staged") or ""),
+            str(row.id),
+        )
+        if moved is None:
+            return
+        version_id, storage_key = moved
+        self.relation_db.add(
+            artifact_versions.build_version_row(
+                row,
+                staged,
+                version_id=version_id,
+                storage_key=storage_key,
+                reason=reason,
+                created_by=created_by,
+            )
+        )
+
+    async def sync_artifacts(
+        self,
+        session: BuildSession,
+        user: User,
+        *,
+        run_id: UUID | None = None,
+    ) -> list[dict]:
         workspace = await self.relation_db.get(BuildWorkspace, session.workspace_id)
         if workspace is None:
             return []
         found = await anyio.to_thread.run_sync(_scan_workspace, Path(workspace.path))
-        existing = {
-            row.path: row
-            for row in (
+        found_by_path = {item["path"]: item for item in found}
+        rows = list(
+            (
                 await self.relation_db.execute(
                     select(Artifact).where(Artifact.session_id == session.id)
                 )
             ).scalars().all()
+        )
+        existing = {row.path: row for row in rows}
+        run: BuildRun | None = None
+        if run_id is not None:
+            run = await self.relation_db.get(BuildRun, run_id)
+        else:
+            run = (
+                await self.relation_db.execute(
+                    select(BuildRun)
+                    .where(BuildRun.session_id == session.id)
+                    .order_by(BuildRun.started_at.desc(), BuildRun.id.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+        manifest = list(((run.meta or {}) if run is not None else {}).get("pre_artifacts") or [])
+        staged_by_artifact = {
+            str(item.get("artifact_id")): item
+            for item in manifest
+            if item.get("artifact_id") and item.get("staged")
         }
         created: list[dict] = []
-        for item in found:
-            row = existing.get(item["path"])
-            if row is None:
-                row = Artifact(
-                    session_id=session.id,
-                    workspace_id=session.workspace_id,
-                    tenant_id=session.tenant_id,
-                    user_id=session.user_id,
-                    path=item["path"],
-                    title=item["title"],
-                    kind=item["kind"],
-                    size=item["size"],
-                    sha256=item["sha256"],
+        now = _now()
+        for row in rows:
+            item = found_by_path.get(row.path)
+            staged = staged_by_artifact.get(str(row.id))
+            if item is not None:
+                changed = (
+                    item["sha256"] != row.sha256
+                    or item["size"] != row.size
+                    or row.deleted_at is not None
                 )
-                self.relation_db.add(row)
-                created.append(item)
+                if changed:
+                    if (
+                        staged is not None
+                        and staged.get("sha256")
+                        and staged.get("sha256") != item["sha256"]
+                    ):
+                        await self._promote_staged_version(
+                            staged, row, reason="pre_edit", created_by=user.id
+                        )
+                    row.title = item["title"]
+                    row.kind = item["kind"]
+                    row.size = item["size"]
+                    row.sha256 = item["sha256"]
+                    row.deleted_at = None
             else:
-                row.size = item["size"]
-                row.sha256 = item["sha256"]
-        if created or found:
-            await self.relation_db.commit()
+                if row.deleted_at is None:
+                    if staged is not None:
+                        await self._promote_staged_version(
+                            staged, row, reason="pre_delete", created_by=user.id
+                        )
+                    row.deleted_at = now
+        for item in found:
+            if item["path"] in existing:
+                continue
+            row = Artifact(
+                session_id=session.id,
+                workspace_id=session.workspace_id,
+                tenant_id=session.tenant_id,
+                user_id=session.user_id,
+                path=item["path"],
+                title=item["title"],
+                kind=item["kind"],
+                size=item["size"],
+                sha256=item["sha256"],
+            )
+            self.relation_db.add(row)
+            created.append(item)
+        run_cleanup_id: str | None = None
+        if run is not None:
+            run_cleanup_id = str(run.id)
+            if manifest:
+                run.meta = {
+                    k: v
+                    for k, v in (run.meta or {}).items()
+                    if k != "pre_artifacts"
+                }
+        await self.relation_db.commit()
+        if run_cleanup_id:
+            await anyio.to_thread.run_sync(
+                artifact_versions.cleanup_staging, run_cleanup_id
+            )
         for item in created:
             await activity.record(
                 user=user,
@@ -1360,11 +1541,208 @@ class BuildService:
         rows = (
             await self.relation_db.execute(
                 select(Artifact)
-                .where(Artifact.session_id == session.id)
+                .where(
+                    Artifact.session_id == session.id,
+                    Artifact.deleted_at.is_(None),
+                )
                 .order_by(Artifact.created_at.desc())
             )
         ).scalars().all()
         return [serialize_artifact(row) for row in rows]
+
+    async def _get_session_artifact(
+        self, session: BuildSession, user: User, artifact_id: str
+    ) -> Artifact:
+        try:
+            aid = UUID(str(artifact_id))
+        except ValueError:
+            raise HTTPException(status_code=404, detail="产物不存在")
+        artifact = await self.relation_db.get(Artifact, aid)
+        if (
+            artifact is None
+            or artifact.session_id != session.id
+            or artifact.user_id != user.id
+        ):
+            raise HTTPException(status_code=404, detail="产物不存在")
+        return artifact
+
+    async def artifact_versions(
+        self, user: User, session_id: str, artifact_id: str
+    ) -> dict[str, Any]:
+        session = await self.get_session(user, session_id)
+        artifact = await self._get_session_artifact(session, user, artifact_id)
+        rows = (
+            await self.relation_db.execute(
+                select(ArtifactVersion)
+                .where(ArtifactVersion.artifact_id == artifact.id)
+                .order_by(ArtifactVersion.created_at.desc(), ArtifactVersion.id.desc())
+            )
+        ).scalars().all()
+        return {
+            "artifact": serialize_artifact(artifact),
+            "versions": [artifact_versions.serialize_version(row) for row in rows],
+        }
+
+    async def restore_artifact(
+        self,
+        user: User,
+        session_id: str,
+        artifact_id: str,
+        *,
+        version_id: Optional[str] = None,
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        if confirm is not True:
+            raise HTTPException(status_code=422, detail="恢复版本需要 confirm=true")
+        session = await self.get_session(user, session_id)
+        artifact = await self._get_session_artifact(session, user, artifact_id)
+        if version_id:
+            try:
+                vid = UUID(str(version_id))
+            except ValueError:
+                raise HTTPException(status_code=404, detail="版本快照不存在")
+            version = await self.relation_db.get(ArtifactVersion, vid)
+            if version is None or version.artifact_id != artifact.id:
+                raise HTTPException(status_code=404, detail="版本快照不存在")
+        else:
+            version = (
+                await self.relation_db.execute(
+                    select(ArtifactVersion)
+                    .where(ArtifactVersion.artifact_id == artifact.id)
+                    .order_by(
+                        ArtifactVersion.created_at.desc(), ArtifactVersion.id.desc()
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if version is None:
+                raise HTTPException(status_code=409, detail="该产物还没有可恢复的版本快照")
+        workspace = await self.relation_db.get(BuildWorkspace, session.workspace_id)
+        if workspace is None:
+            raise HTTPException(status_code=404, detail="项目不存在")
+        data = await anyio.to_thread.run_sync(
+            artifact_versions.read_version_bytes, version
+        )
+        current_data: Optional[bytes] = None
+        try:
+            target = await anyio.to_thread.run_sync(
+                files.resolve_workspace_file, workspace, artifact.path
+            )
+            if target.stat().st_size <= artifact_versions.MAX_SNAPSHOT_BYTES:
+                current_data = await anyio.to_thread.run_sync(target.read_bytes)
+        except files.WorkspaceError as exc:
+            if exc.status_code != 404:
+                raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+        except OSError:
+            current_data = None
+        current_sha = (
+            hashlib.sha256(current_data).hexdigest()
+            if current_data is not None
+            else None
+        )
+        was_trashed = artifact.deleted_at is not None
+        pre_restore_version_id: Optional[str] = None
+        if current_data is not None and current_sha != version.sha256:
+            moved = await anyio.to_thread.run_sync(
+                artifact_versions.write_new_version_blob, str(artifact.id), current_data
+            )
+            pre_vid, storage_key = moved
+            pre_row = artifact_versions.build_version_row_from_bytes(
+                artifact,
+                current_data,
+                version_id=pre_vid,
+                storage_key=storage_key,
+                reason="pre_restore",
+                created_by=user.id,
+            )
+            self.relation_db.add(pre_row)
+            pre_restore_version_id = str(pre_row.id)
+        if current_sha != version.sha256:
+            await anyio.to_thread.run_sync(
+                files.restore_workspace_content, workspace, artifact.path, data
+            )
+        artifact.size = len(data)
+        artifact.sha256 = version.sha256
+        artifact.deleted_at = None
+        self.relation_db.add(
+            PluginAudit(
+                tenant_id=user.tenant_id,
+                user_id=user.id,
+                profile="build-artifact",
+                action="restore",
+                target=str(artifact.id)[:255],
+                status="ok",
+                detail={
+                    "session_id": str(session.id),
+                    "path": artifact.path,
+                    "version_id": str(version.id),
+                    "sha256": version.sha256,
+                    "pre_restore_version_id": pre_restore_version_id,
+                    "from_trash": was_trashed,
+                },
+            )
+        )
+        await self.relation_db.commit()
+        await self.relation_db.refresh(artifact)
+        return {
+            "ok": True,
+            "artifact": serialize_artifact(artifact),
+            "restored_version": artifact_versions.serialize_version(version),
+            "pre_restore_version_id": pre_restore_version_id,
+        }
+
+    async def purge_artifact(
+        self,
+        user: User,
+        session_id: str,
+        artifact_id: str,
+        *,
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        if confirm is not True:
+            raise HTTPException(status_code=422, detail="彻底删除需要 confirm=true")
+        session = await self.get_session(user, session_id)
+        artifact = await self._get_session_artifact(session, user, artifact_id)
+        if artifact.deleted_at is None:
+            raise HTTPException(
+                status_code=409,
+                detail="只能彻底删除回收站中的产物；使用中的产物不会直接删除",
+            )
+        keys = list(
+            (
+                await self.relation_db.execute(
+                    select(ArtifactVersion.storage_key).where(
+                        ArtifactVersion.artifact_id == artifact.id
+                    )
+                )
+            ).scalars().all()
+        )
+        aid = str(artifact.id)
+        path = artifact.path
+        sha = artifact.sha256
+        self.relation_db.add(
+            PluginAudit(
+                tenant_id=user.tenant_id,
+                user_id=user.id,
+                profile="build-artifact",
+                action="purge",
+                target=aid[:255],
+                status="ok",
+                detail={
+                    "session_id": str(session.id),
+                    "path": path,
+                    "sha256": sha,
+                    "versions": len(keys),
+                },
+            )
+        )
+        await self.relation_db.delete(artifact)
+        await self.relation_db.commit()
+        if keys:
+            await anyio.to_thread.run_sync(
+                artifact_versions.remove_storage_keys, keys
+            )
+        return {"ok": True, "artifact_id": aid, "deleted_versions": len(keys)}
 
     # ── 插件工坊说明 ────────────────────────────────────────────────────
 
@@ -1502,6 +1880,7 @@ def serialize_artifact(row: Artifact) -> dict:
         "size": row.size,
         "sha256": row.sha256,
         "kb_document_id": str(row.kb_document_id) if getattr(row, "kb_document_id", None) else None,
+        "deleted_at": _iso(getattr(row, "deleted_at", None)),
         "created_at": _iso(row.created_at),
     }
 

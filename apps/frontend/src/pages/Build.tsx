@@ -21,6 +21,7 @@ import {
 import { ErrorState, Loading, Modal, StatusBadge } from "../components/ui";
 import PluginStudio from "../components/build/PluginStudio";
 import { ArtifactFinderButton } from "../components/build/ArtifactFinderButton";
+import { ArtifactTrash, ArtifactVersions } from "../components/build/ArtifactVersions";
 import { ApprovalDetails } from "../components/build/ApprovalDetails";
 import type { MarkdownFileLinks } from "../components/Markdown";
 import {
@@ -643,6 +644,7 @@ export default function BuildPage() {
   const [importDb, setImportDb] = useState("");
   const [importCollection, setImportCollection] = useState("");
   const [importConfirm, setImportConfirm] = useState(false);
+  const [versionsArtifactId, setVersionsArtifactId] = useState<string | null>(null);
   const [sendMode, setSendMode] = useState<"queue" | "steer">("queue");
   const [notifyPermission, setNotifyPermission] = useState<
     NotificationPermission | "unsupported"
@@ -1140,6 +1142,14 @@ export default function BuildPage() {
     [interactions],
   );
   const artifacts = useMemo(() => detail.data?.artifacts ?? [], [detail.data]);
+  const trash = useMemo(() => detail.data?.trash ?? [], [detail.data]);
+  const refreshArtifacts = () => {
+    void detail.refetch();
+    if (filesOpen) {
+      void workspaceTree.refetch();
+      if (selectedFilePath) void fileContent.refetch();
+    }
+  };
   const fileLinks = useMemo<MarkdownFileLinks | undefined>(() => {
     const root = activeWorkspace?.root_path;
     if (!root) return undefined;
@@ -1918,6 +1928,20 @@ export default function BuildPage() {
                     </div>
                     <div className="flex shrink-0 items-start gap-1.5">
                       {activeSession && (
+                        <button
+                          type="button"
+                          className="a-btn a-btn-outline !py-0.5 text-[10px]"
+                          aria-expanded={versionsArtifactId === artifact.id}
+                          onClick={() =>
+                            setVersionsArtifactId((current) =>
+                              current === artifact.id ? null : artifact.id,
+                            )
+                          }
+                        >
+                          {t("build.versions")}
+                        </button>
+                      )}
+                      {activeSession && (
                         <ArtifactFinderButton
                           sessionId={activeSession.id}
                           artifact={artifact}
@@ -1938,9 +1962,23 @@ export default function BuildPage() {
                       </button>
                     </div>
                   </div>
+                  {activeSession && versionsArtifactId === artifact.id && (
+                    <ArtifactVersions
+                      sessionId={activeSession.id}
+                      artifact={artifact}
+                      onChanged={refreshArtifacts}
+                    />
+                  )}
                 </li>
               ))}
             </ul>
+          )}
+          {activeSession && (
+            <ArtifactTrash
+              sessionId={activeSession.id}
+              trash={trash}
+              onChanged={refreshArtifacts}
+            />
           )}
           <div>
             <h3 className="a-section-title mb-1.5">{t("build.runs")}</h3>

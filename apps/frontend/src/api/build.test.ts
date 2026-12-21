@@ -134,4 +134,26 @@ describe("build API session management params", () => {
     expect(calls[0]?.url).toContain("/build/sessions/s1/artifacts/a1/reveal");
     expect(calls[0]?.init?.method).toBe("POST");
   });
+
+  it("reads artifact versions, restores with confirm and purges via DELETE", async () => {
+    const calls = mockFetch({ ok: true });
+    await buildAPI.artifactVersions("s1", "a1");
+    await buildAPI.restoreArtifact("s1", "a1", "v1");
+    await buildAPI.restoreArtifact("s1", "a1", null);
+    await buildAPI.purgeArtifact("s1", "a1");
+    expect(calls[0]?.url).toContain("/build/sessions/s1/artifacts/a1/versions");
+    expect(calls[0]?.init?.method ?? "GET").toBe("GET");
+    expect(calls[1]?.url).toContain("/build/sessions/s1/artifacts/a1/restore");
+    expect(calls[1]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({
+      version_id: "v1",
+      confirm: true,
+    });
+    expect(JSON.parse(String(calls[2]?.init?.body))).toEqual({
+      version_id: null,
+      confirm: true,
+    });
+    expect(calls[3]?.url).toContain("/build/sessions/s1/artifacts/a1?confirm=true");
+    expect(calls[3]?.init?.method).toBe("DELETE");
+  });
 });

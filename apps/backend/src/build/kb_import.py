@@ -49,6 +49,8 @@ async def import_artifact_to_kb(
 ) -> dict:
     if confirm is not True:
         raise HTTPException(status_code=422, detail="导入知识库需要用户确认")
+    if getattr(artifact, "deleted_at", None) is not None:
+        raise HTTPException(status_code=404, detail="产物已移入回收站，请先恢复")
     database_name = (database_name or "").strip()
     collection_name = (collection_name or "").strip()
     if not database_name or not collection_name:

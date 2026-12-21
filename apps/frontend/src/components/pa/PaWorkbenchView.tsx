@@ -17,6 +17,7 @@ import {
 } from "../../utils/pa";
 import { AttentionCard } from "./AttentionCard";
 import { PaHealthBanner } from "./PaHealthBanner";
+import { PreflightFindings } from "./PreflightFindings";
 
 export function PaWorkbenchView({
   tasks,
@@ -34,7 +35,11 @@ export function PaWorkbenchView({
   events?: PaTaskEvent[];
   busy?: boolean;
   onSelect?: (id: string) => void;
-  onControl?: (id: string, action: "continue" | "retry" | "stop" | "done") => void;
+  onControl?: (
+    id: string,
+    action: "continue" | "retry" | "stop" | "done",
+    meta?: Record<string, unknown>,
+  ) => void;
   onRespond?: (id: string, body: PaAttentionRespond) => void;
 }) {
   const { t } = useI18n();
@@ -169,6 +174,19 @@ export function PaWorkbenchView({
               )}
             </div>
           )}
+
+          <PreflightFindings
+            preflight={selected.preflight}
+            busy={busy}
+            onWaive={
+              onControl && actions.includes("done")
+                ? () =>
+                    onControl(selected.id, "done", {
+                      preflight_override_reason: t("amy.preflightOverrideReason"),
+                    })
+                : undefined
+            }
+          />
 
           {pendingAttentions.length > 0 && (
             <div className="mt-3 space-y-2">

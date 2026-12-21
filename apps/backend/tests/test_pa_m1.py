@@ -213,6 +213,8 @@ def test_pa_task_create_context_control_report_and_auto_report(monkeypatch, tmp_
     # 个人账本里放一个标记，确认 Build 默认不会收到个人 brief/账本。
     async def run(factory):
         seed = await _seed(factory, tmp_path)
+        (tmp_path / "out").mkdir(exist_ok=True)
+        (tmp_path / "out" / "report.md").write_text("final report\n", encoding="utf-8")
         async with factory() as db:
             tenant = Tenant(name=f"pa-personal-{uuid.uuid4().hex[:6]}", mode="personal")
             db.add(tenant)

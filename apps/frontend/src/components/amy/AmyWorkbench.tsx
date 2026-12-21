@@ -48,10 +48,12 @@ export function AmyWorkbench() {
     mutationFn: ({
       id,
       action,
+      meta,
     }: {
       id: string;
       action: "continue" | "retry" | "stop" | "done";
-    }) => paAPI.controlTask(id, { action }),
+      meta?: Record<string, unknown>;
+    }) => paAPI.controlTask(id, { action, meta }),
     onSuccess: () => invalidate(),
     onError: (error: Error) =>
       toast(t("amy.taskFailed", { msg: error.message }), "error"),
@@ -83,7 +85,7 @@ export function AmyWorkbench() {
         events={timeline.data?.events ?? detail.data?.events ?? []}
         busy={control.isPending || respond.isPending}
         onSelect={(id) => setSelectedId(id)}
-        onControl={(id, action) => control.mutate({ id, action })}
+        onControl={(id, action, meta) => control.mutate({ id, action, meta })}
         onRespond={(id, body) => respond.mutate({ id, body })}
       />
     </div>

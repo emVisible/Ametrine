@@ -305,6 +305,9 @@ def test_project_routes_registered():
     assert "get" in paths["/api/build/refs/candidates"]
     assert "post" in paths["/api/build/sessions/{session_id}/artifacts/{artifact_id}/import-kb"]
     assert "post" in paths["/api/build/sessions/{session_id}/artifacts/{artifact_id}/reveal"]
+    assert "get" in paths["/api/build/sessions/{session_id}/artifacts/{artifact_id}/versions"]
+    assert "post" in paths["/api/build/sessions/{session_id}/artifacts/{artifact_id}/restore"]
+    assert "delete" in paths["/api/build/sessions/{session_id}/artifacts/{artifact_id}"]
     assert "post" in paths["/api/build/tools/kb_list"]
     assert "post" in paths["/api/build/tools/kb_search"]
     assert "post" in paths["/api/build/tools/kb_import"]
@@ -315,6 +318,7 @@ def test_project_routes_registered():
     assert "get" in paths["/api/pa/tasks/{task_id}"]
     assert "post" in paths["/api/pa/tasks/{task_id}/control"]
     assert "get" in paths["/api/pa/tasks/{task_id}/timeline"]
+    assert "get" in paths["/api/pa/deliverable-presets"]
     assert "post" in paths["/api/pa/amy/propose"]
     assert "post" in paths["/api/pa/amy/memory"]
     assert "get" in paths["/api/pa/attention"]
@@ -352,7 +356,8 @@ def test_m1_migrations_single_head_and_revises_previous_head():
         spec.loader.exec_module(module)
         revisions[module.revision] = module.down_revision
     heads = [rev for rev in revisions if rev not in set(revisions.values())]
-    assert heads == ["j6e7f8a9b0c1"]
+    assert heads == ["k7f8a9b0c1d2"]
+    assert revisions["k7f8a9b0c1d2"] == "j6e7f8a9b0c1"
     assert revisions["j6e7f8a9b0c1"] == "i5d6e7f8a9b0"
     assert revisions["i5d6e7f8a9b0"] == "h4c5d6e7f8a9"
     assert revisions["g3b4c5d6e7f8"] == "f2a3b4c5d6e7"

@@ -386,6 +386,8 @@ class ContextResolver:
         artifact = await self.relation_db.get(Artifact, uid)
         if artifact is None:
             raise HTTPException(status_code=404, detail="产物不存在")
+        if getattr(artifact, "deleted_at", None) is not None:
+            raise HTTPException(status_code=404, detail="产物已移入回收站，请先恢复")
         if artifact.user_id != user.id:
             raise HTTPException(status_code=403, detail="无权引用该产物")
         workspace = await self.relation_db.get(BuildWorkspace, artifact.workspace_id)
@@ -458,7 +460,10 @@ async def list_ref_candidates(
     if needle:
         doc_q = doc_q.where(Document.title.ilike(f"%{_escape_like(needle)}%", escape="\\"))
     documents = (await db.execute(doc_q.order_by(Document.created_at.desc()).limit(50))).all()
-    art_q = select(Artifact).where(Artifact.user_id == user.id)
+    art_q = select(Artifact).where(
+        Artifact.user_id == user.id,
+        Artifact.deleted_at.is_(None),
+    )
     if workspace_id:
         try:
             art_q = art_q.where(Artifact.workspace_id == UUID(str(workspace_id)))

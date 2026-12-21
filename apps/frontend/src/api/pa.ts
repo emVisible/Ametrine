@@ -42,6 +42,35 @@ export interface PaAttention {
   build_session_id?: string | null;
 }
 
+export interface PaDeliverableContract {
+  preset: string;
+  version: number;
+  min_artifacts: number;
+  required_evidence: string[];
+  scan_placeholders: boolean;
+}
+
+export interface PaPreflightFinding {
+  code: string;
+  message: string;
+  path?: string;
+  line?: number;
+  column?: number;
+  token?: string;
+  evidence_kind?: string;
+  expected?: number;
+  actual?: number;
+  expected_sha256?: string;
+  sha256?: string;
+}
+
+export interface PaPreflight {
+  ok: boolean;
+  contract: PaDeliverableContract;
+  findings: PaPreflightFinding[];
+  checked_at: string;
+}
+
 export interface PaTaskSpec {
   title?: string | null;
   goal: string;
@@ -55,6 +84,7 @@ export interface PaTaskSpec {
   budget: Record<string, unknown>;
   approval_policy: "standard" | "strict";
   proactive?: Record<string, unknown> | null;
+  deliverable_preset?: string | null;
 }
 
 export interface PaTask {
@@ -65,6 +95,9 @@ export interface PaTask {
   origin: Record<string, unknown>;
   project_ref: Record<string, unknown>;
   context_refs: BuildContextRef[];
+  deliverable_contract?: PaDeliverableContract | null;
+  deliverable_preset?: string | null;
+  preflight?: PaPreflight | null;
   context_truncated?: boolean;
   capability_profile: string;
   model_binding: string;
@@ -262,7 +295,12 @@ export const paAPI = {
     apiClient<PaTask>("/pa/tasks", { method: "POST", body: spec }),
   controlTask: (
     id: string,
-    body: { action: "continue" | "retry" | "stop" | "steer" | "done"; text?: string; request_id?: string },
+    body: {
+      action: "continue" | "retry" | "stop" | "steer" | "done";
+      text?: string;
+      request_id?: string;
+      meta?: Record<string, unknown>;
+    },
   ) =>
     apiClient<PaTask>(`/pa/tasks/${id}/control`, {
       method: "POST",

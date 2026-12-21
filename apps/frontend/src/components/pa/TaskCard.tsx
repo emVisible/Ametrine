@@ -1,8 +1,10 @@
 import type { PaTask } from "../../api/pa";
 import { useI18n } from "../../i18n/context";
+import { PreflightFindings } from "./PreflightFindings";
 import {
   PA_ACTION_KEY,
   PA_CONTROL_ACTIONS,
+  paDeliveryPresetLabel,
   paReportStateText,
   paStageDetailText,
   paStageKey,
@@ -16,10 +18,11 @@ export function TaskCard({
 }: {
   task: PaTask;
   busy?: boolean;
-  onControl?: (action: "continue" | "retry" | "stop" | "done") => void;
+  onControl?: (action: "continue" | "retry" | "stop" | "done", meta?: Record<string, unknown>) => void;
 }) {
   const { t } = useI18n();
   const report = task.latest_report;
+  const contract = task.deliverable_contract;
   const stageLabel = t(paStageKey(task.stage));
   const detailLabel = paStageDetailText(task.stage_detail, t);
   const reportStateLabel = paReportStateText(report?.state, t);
@@ -77,6 +80,30 @@ export function TaskCard({
           <p className="mt-0.5 text-[11px] text-ink-subtle">{t("amy.noReport")}</p>
         )}
       </div>
+
+      {contract && (
+        <p className="mt-2 text-[10px] text-ink-subtle">
+          <span className="rounded-full border border-line-subtle bg-surface-sunken px-2 py-0.5">
+            {t("amy.deliveryBadge", {
+              preset: paDeliveryPresetLabel(contract.preset, t),
+              version: contract.version,
+            })}
+          </span>
+        </p>
+      )}
+
+      <PreflightFindings
+        preflight={task.preflight}
+        busy={busy}
+        onWaive={
+          onControl && actions.includes("done")
+            ? () =>
+                onControl("done", {
+                  preflight_override_reason: t("amy.preflightOverrideReason"),
+                })
+            : undefined
+        }
+      />
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {task.build_session_id && (

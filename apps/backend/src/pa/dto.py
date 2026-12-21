@@ -46,6 +46,7 @@ class TaskSpecIn(BaseModel):
     budget: dict[str, Any] = Field(default_factory=dict)
     approval_policy: Literal["standard", "strict"] = "standard"
     proactive: Optional[dict[str, Any]] = None
+    deliverable_preset: Optional[str] = Field(None, max_length=32)
 
     @model_validator(mode="after")
     def _defaults(self):

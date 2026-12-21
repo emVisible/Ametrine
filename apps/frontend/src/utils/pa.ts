@@ -87,6 +87,42 @@ export function paAttentionKindKey(kind: string): MsgKey {
   return PA_ATTENTION_KIND_KEY[kind] ?? "amy.kindQuestion";
 }
 
+const STANDARD_DELIVERY_PRESET: { id: string; labelKey: MsgKey; hintKey: MsgKey } = {
+  id: "standard",
+  labelKey: "amy.deliveryPresetStandard",
+  hintKey: "amy.deliveryPresetStandardHint",
+};
+
+export const PA_DELIVERY_PRESETS: {
+  id: string;
+  labelKey: MsgKey;
+  hintKey: MsgKey;
+}[] = [
+  STANDARD_DELIVERY_PRESET,
+  {
+    id: "code_change",
+    labelKey: "amy.deliveryPresetCode",
+    hintKey: "amy.deliveryPresetCodeHint",
+  },
+  {
+    id: "report",
+    labelKey: "amy.deliveryPresetReport",
+    hintKey: "amy.deliveryPresetReportHint",
+  },
+];
+
+export function paDeliveryPreset(id?: string | null) {
+  return PA_DELIVERY_PRESETS.find((item) => item.id === id) ?? STANDARD_DELIVERY_PRESET;
+}
+
+export function paDeliveryPresetLabel(
+  id: string | undefined | null,
+  t: (key: MsgKey) => string,
+): string {
+  const found = PA_DELIVERY_PRESETS.find((item) => item.id === id);
+  return found ? t(found.labelKey) : id || t("amy.deliveryPresetStandard");
+}
+
 export const PA_ACTION_KEY: Record<string, MsgKey> = {
   continue: "amy.actionContinue",
   retry: "amy.actionRetry",

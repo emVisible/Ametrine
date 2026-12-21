@@ -14,6 +14,7 @@ from src.middleware.tags import ControllerTag
 from src.models import BuildRun, BuildSession, PaTask, User
 from src.user.auth.service import get_current_user
 
+from .delivery import list_presets
 from .dto import (
     AttentionRespondIn,
     AttentionToolIn,
@@ -39,6 +40,13 @@ route_pa = APIRouter(prefix="/pa", tags=[ControllerTag.agent])
 
 def get_pa_service(relation_db: AsyncSession = Depends(get_relation_db)) -> PaTaskService:
     return PaTaskService(relation_db)
+
+
+@route_pa.get("/deliverable-presets", summary="[PA] 交付契约预设（版本化只读）")
+async def pa_deliverable_presets(
+    _user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    return {"presets": list_presets()}
 
 
 @route_pa.post("/tasks", summary="[PA] Amy 创建并派发任务（TaskSpec）")

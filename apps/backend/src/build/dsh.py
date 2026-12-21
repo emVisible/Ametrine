@@ -1420,7 +1420,9 @@ class EngineSupervisor:
                 user = await db.get(User, entry.user_id)
                 created = []
                 if session is not None and user is not None:
-                    created = await BuildService(db).sync_artifacts(session, user)
+                    created = await BuildService(db).sync_artifacts(
+                        session, user, run_id=run_id
+                    )
                 await BuildService(db).finish_run(run_id, status="done")
             try:
                 if session is not None and getattr(session, "task_id", None):

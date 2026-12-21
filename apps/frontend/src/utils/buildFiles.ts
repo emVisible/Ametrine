@@ -1,6 +1,15 @@
 // src/utils/buildFiles.ts
 // 文件树与 Git 状态的前端纯展示逻辑。
 import type { BuildGitFile, BuildTreeNode } from "../api/build";
+import type { MsgKey } from "../i18n";
+
+/** 版本快照原因 → 文案键（未知原因不隐藏，显示通用「快照」）。 */
+export function artifactVersionReasonKey(reason: string): MsgKey {
+  if (reason === "pre_edit") return "build.versionReasonPreEdit";
+  if (reason === "pre_restore") return "build.versionReasonPreRestore";
+  if (reason === "pre_delete") return "build.versionReasonPreDelete";
+  return "build.versionReasonUnknown";
+}
 
 export interface FlatTreeNode {
   node: BuildTreeNode;

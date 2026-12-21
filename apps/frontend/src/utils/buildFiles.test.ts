@@ -1,6 +1,7 @@
 // src/utils/buildFiles.test.ts
 import { describe, expect, it } from "vitest";
 import {
+  artifactVersionReasonKey,
   flattenTree,
   formatBytes,
   gitFileLabel,
@@ -68,5 +69,12 @@ describe("build files utils", () => {
     expect(resolveWorkspaceFileLink(root, "/etc/passwd")).toBeNull();
     expect(resolveWorkspaceFileLink(root, "https://example.com/a.md")).toBeNull();
     expect(resolveWorkspaceFileLink(undefined, `${root}/article.md`)).toBeNull();
+  });
+
+  it("maps artifact version reasons without hiding unknown ones", () => {
+    expect(artifactVersionReasonKey("pre_edit")).toBe("build.versionReasonPreEdit");
+    expect(artifactVersionReasonKey("pre_restore")).toBe("build.versionReasonPreRestore");
+    expect(artifactVersionReasonKey("pre_delete")).toBe("build.versionReasonPreDelete");
+    expect(artifactVersionReasonKey("other")).toBe("build.versionReasonUnknown");
   });
 });

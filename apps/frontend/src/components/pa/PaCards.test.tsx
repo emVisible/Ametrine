@@ -383,6 +383,113 @@ describe("PA cards", () => {
     expect(html).not.toContain(">ready<");
   });
 
+  it("TaskSpecCard exposes versioned delivery presets and keeps the default standard", () => {
+    const html = wrap(
+      <TaskSpecCard
+        spec={spec}
+        projects={[{ id: "p1", name: "Ametrine", root_path: "/tmp/ametrine" }]}
+        onConfirm={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+    expect(html).toContain("交付契约");
+    expect(html).toContain('value="standard"');
+    expect(html).toContain("标准");
+    expect(html).toContain("代码改动");
+    expect(html).toContain("文档 / 报告");
+    expect(html).toContain("提交就绪报告即可");
+
+    const reportHtml = wrap(
+      <TaskSpecCard
+        spec={{ ...spec, deliverable_preset: "report" }}
+        projects={[{ id: "p1", name: "Ametrine", root_path: "/tmp/ametrine" }]}
+        onConfirm={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+    expect(reportHtml).toContain("至少交付 1 个非空产物文件");
+    expect(reportHtml).toMatch(/<option value="report" selected="">/);
+  });
+
+  it("TaskCard shows delivery contract and preflight findings with explicit waive control", () => {
+    const contract = {
+      preset: "report",
+      version: 1,
+      min_artifacts: 1,
+      required_evidence: [],
+      scan_placeholders: true,
+    };
+    const blocked: PaTask = {
+      ...task,
+      deliverable_contract: contract,
+      deliverable_preset: "report",
+      preflight: {
+        ok: false,
+        contract,
+        checked_at: "2026-12-21T00:00:00Z",
+        findings: [
+          {
+            code: "missing_artifacts",
+            message: "至少需要 1 个非空产物文件，当前 0 个",
+          },
+          {
+            code: "placeholder_todo",
+            path: "out.md",
+            line: 3,
+            token: "TODO",
+            message: "out.md:3 残留占位内容「TODO」",
+          },
+        ],
+      },
+    };
+    const html = wrap(<TaskCard task={blocked} onControl={() => {}} />);
+    expect(html).toContain("交付契约：文档 / 报告 v1");
+    expect(html).toContain("交付前检查未通过");
+    expect(html).toContain("至少需要 1 个非空产物文件");
+    expect(html).toContain("out.md:3 残留占位内容");
+    expect(html).toContain("忽略检查并完成");
+
+    const clean: PaTask = {
+      ...blocked,
+      preflight: { ...blocked.preflight!, ok: true, findings: [] },
+    };
+    const cleanHtml = wrap(<TaskCard task={clean} onControl={() => {}} />);
+    expect(cleanHtml).toContain("交付契约：文档 / 报告 v1");
+    expect(cleanHtml).not.toContain("交付前检查未通过");
+    expect(cleanHtml).not.toContain("忽略检查并完成");
+  });
+
+  it("TaskCard hides waive action when done is not an allowed action", () => {
+    const contract = {
+      preset: "code_change",
+      version: 1,
+      min_artifacts: 0,
+      required_evidence: ["test"],
+      scan_placeholders: false,
+    };
+    const html = wrap(
+      <TaskCard
+        task={{
+          ...task,
+          stage: "working",
+          allowed_actions: ["steer", "stop"],
+          deliverable_contract: contract,
+          deliverable_preset: "code_change",
+          preflight: {
+            ok: false,
+            contract,
+            checked_at: "2026-12-21T00:00:00Z",
+            findings: [{ code: "missing_evidence", message: "缺少 test 证据" }],
+          },
+        }}
+        onControl={() => {}}
+      />,
+    );
+    expect(html).toContain("交付契约：代码改动 v1");
+    expect(html).toContain("缺少 test 证据");
+    expect(html).not.toContain("忽略检查并完成");
+  });
+
   it("keeps unknown report states and stage details visible instead of mamybeling them", () => {
     const html = wrap(
       <TaskCard

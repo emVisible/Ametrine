@@ -296,6 +296,42 @@ def resolve_workspace_file(workspace, relative: str) -> Path:
     return target
 
 
+def restore_workspace_content(workspace, relative: str, data: bytes) -> dict[str, Any]:
+    """把版本快照字节安全写回工作区：拒绝符号链接/越界，同目录临时文件原子替换。"""
+    root = _root(workspace)
+    rel = (relative or "").strip()
+    if not rel:
+        raise WorkspaceError(422, "需要文件路径")
+    target = _check_no_symlink(root, rel)
+    if target.exists() and target.is_dir():
+        raise WorkspaceError(422, "目标路径是目录，不能写入产物内容")
+    tmp: Path | None = None
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.parent.resolve().is_relative_to(root):
+            raise WorkspaceError(422, "路径越过项目根")
+        tmp = target.with_name(f".{target.name}.restore-{os.getpid()}-{hashlib.sha256(data).hexdigest()[:8]}.tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, target)
+        tmp = None
+    except WorkspaceError:
+        raise
+    except OSError as exc:
+        raise WorkspaceError(500, f"写入工作区失败：{exc}") from exc
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return {
+        "ok": True,
+        "path": rel,
+        "size": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+
+
 def reveal_in_finder(workspace, relative: str) -> dict[str, Any]:
     """仅在 macOS 本机用 Finder 显示工作区文件；不执行文件本身。"""
     target = resolve_workspace_file(workspace, relative)
