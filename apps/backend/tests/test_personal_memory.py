@@ -49,15 +49,22 @@ def test_retract_and_expiry_are_not_memories():
     rows = [
         row(1, text="撤回这句", days=0),
         row(2, text="[retract] ev-000001", kind="retract", actor="amy",
-            provenance={"retract_of": "ev-000001"}),
+            provenance={"retract_of": "ev-000001", "reason": "不再适用"}),
         row(3, text="失效这句", days=0),
         row(4, text="[expiry] ev-000003", kind="expiry", actor="amy",
-            provenance={"expiry_of": "ev-000003"}),
+            provenance={"expiry_of": "ev-000003", "reason": "已过期"}),
     ]
     out = survey(rows, today=TODAY)
     assert out["counts"]["barred"] == 3
     assert out["counts"]["retired"] == 1
     assert all(item["event_id"] != "ev-000001" for item in out["items"])
+    closed = {item["event_id"]: item for item in out["closed"]}
+    assert closed["ev-000001"]["status"] == "retracted"
+    assert closed["ev-000001"]["reason"] == "不再适用"
+    assert closed["ev-000001"]["closed_at"] == "2026-11-22"
+    assert closed["ev-000003"]["status"] == "expired"
+    assert closed["ev-000003"]["reason"] == "已过期"
+    assert closed["ev-000003"]["closed_at"] == "2026-11-22"
 
 
 def test_labels_are_metadata_not_events():

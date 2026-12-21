@@ -25,3 +25,17 @@ def test_context_contains_only_held_rows_and_keeps_ids():
 def test_empty_memory_composes_nothing():
     out = compose([row(1, text="很久以前", days=30)], today=TODAY)
     assert out == {"prompt": "", "references": [], "event_ids": []}
+
+
+def test_context_excludes_retracted_and_expired_rows():
+    rows = [
+        row(1, text="撤回这句", days=0),
+        row(2, text="[retract] ev-000001", kind="retract", actor="amy",
+            provenance={"retract_of": "ev-000001"}),
+        row(3, text="失效这句", days=0),
+        row(4, text="[expiry] ev-000003", kind="expiry", actor="amy",
+            provenance={"expiry_of": "ev-000003"}),
+    ]
+    assert compose(rows, today=TODAY) == {
+        "prompt": "", "references": [], "event_ids": []
+    }

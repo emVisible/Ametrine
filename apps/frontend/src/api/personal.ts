@@ -14,12 +14,23 @@ export interface PersonalMemoryItem {
   excerpt: string;
 }
 
+export interface PersonalMemoryClosed {
+  event_id: string;
+  status: "retracted" | "expired";
+  actor: string;
+  date: string;
+  excerpt: string;
+  closed_at: string;
+  reason: string;
+}
+
 export interface PersonalMemory {
   today: string;
   counts: Record<string, number>;
   holding: number;
   meter: { unit: string; count: number };
   items: PersonalMemoryItem[];
+  closed: PersonalMemoryClosed[];
 }
 
 export interface PersonalPeriodDetail extends PersonalPeriod {

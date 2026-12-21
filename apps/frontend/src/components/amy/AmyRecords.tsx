@@ -2,12 +2,14 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiClient } from "../../api/client";
+import { amyAPI } from "../../api/amy";
 import { personalAPI } from "../../api/personal";
 import { useCurrentUser } from "../../hooks/useAuth";
 import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n/context";
 import type { User } from "../../types/user";
 import { ResponsePreferencesPanel } from "./ResponsePreferencesPanel";
+import { SoulPrinciplesPanel } from "./SoulPrinciplesPanel";
 import {
   EmptyState,
   ErrorState,
@@ -269,6 +271,11 @@ export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
     queryFn: () => apiClient<User>(`/user/${user?.id}`),
     enabled: tab === "system" && !!user?.id,
   });
+  const soul = useQuery({
+    queryKey: ["amy", "soul"],
+    queryFn: amyAPI.soul,
+    enabled: tab === "system",
+  });
   const saveSettings = useMutation({
     mutationFn: personalAPI.updateSettings,
     onSuccess: () => {
@@ -320,6 +327,9 @@ export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
     queryFn: personalAPI.decisions,
     enabled: tab === "lineage",
   });
+  const closedEntry = eventDetail.data
+    ? memory.data?.closed?.find((item) => item.event_id === eventDetail.data!.id)
+    : undefined;
 
   return (
     <>
@@ -551,6 +561,52 @@ export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
                   </ul>
                 ) : (
                   <EmptyState title={t("personal.empty")} />
+                )}
+              </Panel>
+
+              <Panel
+                title={t("personal.closedTitle")}
+                description={t("personal.closedDesc")}
+              >
+                {memory.data?.closed?.length ? (
+                  <ul className="divide-y divide-line-subtle">
+                    {memory.data.closed.map((item) => (
+                      <li key={item.event_id} className="px-4 py-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <EventIdButton
+                            id={item.event_id}
+                            onClick={() => openEvent(item.event_id)}
+                          />
+                          <StatusBadge
+                            tone={item.status === "retracted" ? "danger" : "neutral"}
+                            dot
+                          >
+                            {t(
+                              item.status === "retracted"
+                                ? "personal.closedRetracted"
+                                : "personal.closedExpired",
+                            )}
+                          </StatusBadge>
+                          <span className="text-[11px] text-ink-subtle">
+                            {item.actor} · {item.date}
+                          </span>
+                          {item.closed_at && (
+                            <span className="ml-auto text-[11px] text-ink-subtle tnum">
+                              {t("personal.closedAt", { date: item.closed_at })}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 text-[--text-sm] text-ink-muted">{item.excerpt}</p>
+                        {item.reason && (
+                          <p className="mt-1 text-[11px] text-ink-subtle">{item.reason}</p>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="px-4 py-3 text-[11px] text-ink-subtle">
+                    {t("personal.closedEmpty")}
+                  </p>
                 )}
               </Panel>
 
@@ -818,6 +874,18 @@ export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
               />
             ) : null}
           </Panel>
+          <Panel
+            title={t("personal.soulTitle")}
+            description={t("personal.soulDesc")}
+          >
+            {soul.isLoading ? (
+              <Loading />
+            ) : soul.isError ? (
+              <ErrorState error={soul.error} onRetry={() => soul.refetch()} />
+            ) : soul.data ? (
+              <SoulPrinciplesPanel data={soul.data} />
+            ) : null}
+          </Panel>
           <div className="grid gap-4 lg:grid-cols-2">
             <Panel title={t("personal.quota")} description={t("personal.quotaDesc")}>
               {user ? (
@@ -907,7 +975,8 @@ export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
         width="max-w-2xl"
         footer={
           eventDetail.data &&
-          ["ask", "answer", "reply", "note"].includes(eventDetail.data.kind) ? (
+          ["ask", "answer", "reply", "note"].includes(eventDetail.data.kind) &&
+          !closedEntry ? (
             action?.eventId === eventDetail.data.id ? (
               <div className="space-y-2">
                 <TextArea
@@ -978,6 +1047,28 @@ export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
               <span>{eventDetail.data.occurred_at.slice(0, 10)}</span>
               <span>{eventDetail.data.kind}</span>
             </div>
+            {closedEntry && (
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusBadge
+                  tone={closedEntry.status === "retracted" ? "danger" : "neutral"}
+                  dot
+                >
+                  {t(
+                    closedEntry.status === "retracted"
+                      ? "personal.closedRetracted"
+                      : "personal.closedExpired",
+                  )}
+                </StatusBadge>
+                {closedEntry.closed_at && (
+                  <span className="text-[11px] text-ink-subtle">
+                    {t("personal.closedAt", { date: closedEntry.closed_at })}
+                  </span>
+                )}
+                {closedEntry.reason && (
+                  <span className="text-[11px] text-ink-subtle">{closedEntry.reason}</span>
+                )}
+              </div>
+            )}
             <p className="whitespace-pre-wrap text-[--text-sm] text-ink">
               {eventDetail.data.text}
             </p>

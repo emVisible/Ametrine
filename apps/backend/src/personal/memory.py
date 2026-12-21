@@ -69,6 +69,37 @@ def corrections(rows: list[dict]) -> dict[str, str]:
     return out
 
 
+def closed_items(rows: list[dict], closed: dict[str, str]) -> list[dict]:
+    """被撤回/标记失效的原话（只作状态展示，不再进入记忆上下文）。"""
+    by_id = {str(row.get("id")): row for row in rows if row.get("id")}
+    traces: dict[str, dict] = {}
+    for row in rows:
+        kind = row.get("kind")
+        if kind not in ("retract", "expiry"):
+            continue
+        target = (row.get("provenance") or {}).get(f"{kind}_of")
+        if isinstance(target, str) and target:
+            traces[target] = row
+    out = []
+    for target, status in closed.items():
+        source = by_id.get(target)
+        if not source or source.get("kind") not in ("ask", "answer", "reply", "note"):
+            continue
+        trace = traces.get(target) or {}
+        prov = trace.get("provenance") or {}
+        out.append({
+            "event_id": target,
+            "status": status,
+            "actor": source.get("actor") or "",
+            "date": str(source.get("occurred_at") or "")[:10],
+            "excerpt": " ".join((source.get("text") or "").split())[:80],
+            "closed_at": str(trace.get("occurred_at") or "")[:10],
+            "reason": str(prov.get("reason") or ""),
+        })
+    out.sort(key=lambda item: (item["closed_at"], item["event_id"]), reverse=True)
+    return out[:20]
+
+
 def keeps(rows: list[dict]) -> dict[str, tuple[str, ...]]:
     found: dict[str, set[str]] = {}
     for row in rows:
@@ -169,4 +200,4 @@ def survey(payloads: list[dict], today: date | None = None) -> dict:
     return {"today": day.isoformat(), "counts": counts,
             "holding": len(holding),
             "meter": {"unit": "kept_utterance", "count": counts["stable"]},
-            "items": items}
+            "items": items, "closed": closed_items(rows, closed)}

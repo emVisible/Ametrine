@@ -18,6 +18,7 @@ from src.llm.service import LLMService, get_llm_service
 from src.inference import usage as inference_usage
 from src.amy.metrics import record_metric
 from src.amy.scope import resolve_scope
+from src.amy.soul import soul_view
 from src.amy.service import prepare_amy_turn, stream_amy_turn
 from src.llm.streaming import aiter_sync, inference_slot, public_stream_error
 from src.middleware.logger import config_logger
@@ -52,6 +53,11 @@ async def amy_scope(
     return await resolve_scope(
         current_user, history_service.relation_db, perm_service, mode="auto"
     )
+
+
+@route_chat.get("/amy/soul", summary="[Amy] 只读当前系统级 SOUL 版本与变更记录")
+async def amy_soul(_current_user=Depends(get_current_user)):
+    return soul_view()
 
 
 @route_chat.post("/amy/metrics", summary="[Amy] 记录 Turn 级本地交互指标（不含正文）")

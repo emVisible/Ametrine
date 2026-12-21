@@ -113,7 +113,19 @@ export const en: Messages = {
     houseLinkTitle: "House snapshot",
     houseLegacyNote: "A read-only snapshot of the old house; not part of the ledger or memory.",
     openHouse: "Open House snapshot",
-    systemHint: "Response preferences, quota, personal settings and audit records — the low-frequency maintenance corner.",
+    systemHint: "Response preferences, Amy's principles, quota, personal settings and audit records — the low-frequency maintenance corner.",
+    soulTitle: "Amy's principles",
+    soulDesc:
+      "System-level and read-only: SOUL defines who Amy is, her value order and judgment boundaries; response preferences cannot override it.",
+    soulReadOnly: "Read-only · system-level",
+    soulChangelog: "Version history",
+    closedTitle: "Withdrawn / expired",
+    closedDesc:
+      "These utterances no longer enter Amy's memory context. To replace an old memory, record the new utterance first, then withdraw the old one.",
+    closedEmpty: "No withdrawn or expired utterances.",
+    closedRetracted: "Withdrawn",
+    closedExpired: "Expired",
+    closedAt: "Closed {date}",
     responsePrefs: "Response preferences",
     responsePrefsDesc:
       "Only shapes Amy's expression and defaults — never principles, evidence or safety boundaries; a turn's explicit request can override it.",

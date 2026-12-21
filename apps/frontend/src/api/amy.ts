@@ -200,3 +200,14 @@ export async function streamAmyTurn(
   }
   if (!completed) onError(new Error(t("errors.emptyStream")));
 }
+
+export interface AmySoulView {
+  version: string;
+  sha256: string;
+  content: string;
+  changelog: string;
+}
+
+export const amyAPI = {
+  soul: () => apiClient<AmySoulView>("/chat/amy/soul"),
+};

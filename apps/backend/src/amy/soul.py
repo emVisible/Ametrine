@@ -12,6 +12,7 @@ from hashlib import sha256
 from pathlib import Path
 
 SOUL_PATH = Path(__file__).with_name("soul") / "amy.soul.md"
+SOUL_CHANGELOG_PATH = Path(__file__).with_name("soul") / "CHANGELOG.md"
 TASK_POLICY_VERSION = "amy-task-1"
 
 AMY_CITATION_POLICY = """## 引用规范
@@ -65,6 +66,25 @@ def load_soul() -> SoulDocument:
     version, content = _parse_soul(raw)
     digest = sha256(raw.encode("utf-8")).hexdigest()
     return SoulDocument(version=version, content=content, sha256=digest)
+
+
+def load_soul_changelog() -> str:
+    """SOUL 的版本变更记录（只读，随仓库版本化）。"""
+    try:
+        return SOUL_CHANGELOG_PATH.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise SoulError(f"Amy SOUL 变更记录不可读：{SOUL_CHANGELOG_PATH}") from exc
+
+
+def soul_view() -> dict[str, str]:
+    """给只读「Amy 的原则」接口/页面的当前 SOUL 快照。"""
+    soul = load_soul()
+    return {
+        "version": soul.version,
+        "sha256": soul.sha256,
+        "content": soul.content,
+        "changelog": load_soul_changelog(),
+    }
 
 
 def build_amy_system_prompt(

@@ -49,12 +49,23 @@ class PersonalMemoryItem(BaseModel):
     excerpt: str
 
 
+class PersonalMemoryClosed(BaseModel):
+    event_id: str
+    status: Literal["retracted", "expired"]
+    actor: str
+    date: str
+    excerpt: str
+    closed_at: str
+    reason: str = ""
+
+
 class PersonalMemoryOut(BaseModel):
     today: date
     counts: dict[str, int]
     holding: int
     meter: dict
     items: list[PersonalMemoryItem]
+    closed: list[PersonalMemoryClosed] = Field(default_factory=list)
 
 
 class PersonalPeriodOut(BaseModel):
