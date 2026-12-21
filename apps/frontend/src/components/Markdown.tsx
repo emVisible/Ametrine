@@ -89,6 +89,16 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   );
 }
 
+export interface MarkdownFileLinkTarget {
+  path: string;
+  isDirectory?: boolean;
+}
+
+export interface MarkdownFileLinks {
+  resolve: (href: string) => MarkdownFileLinkTarget | null;
+  open: (target: MarkdownFileLinkTarget) => void;
+}
+
 /** 绝对/相对 URL 都能解析出展示用的域名；解析不了就当没有域名（渲染处再兜 "?"）。 */
 function safeHost(raw: string): string {
   try {
@@ -98,7 +108,13 @@ function safeHost(raw: string): string {
   }
 }
 
-export default function Markdown({ content }: { content: string }) {
+export default function Markdown({
+  content,
+  fileLinks,
+}: {
+  content: string;
+  fileLinks?: MarkdownFileLinks;
+}) {
   const { t } = useI18n();
   return (
     <ReactMarkdown
@@ -141,6 +157,23 @@ export default function Markdown({ content }: { content: string }) {
           return <CodeBlock language={match?.[1] ?? ""} code={raw} />;
         },
         a({ children, href, ...props }) {
+          const fileTarget =
+            href && fileLinks ? fileLinks.resolve(href) : null;
+          if (fileTarget && fileLinks) {
+            return (
+              <a
+                href={href}
+                onClick={(event) => {
+                  event.preventDefault();
+                  fileLinks.open(fileTarget);
+                }}
+                className="text-accent-ink underline decoration-accent-border underline-offset-2 hover:decoration-accent"
+                {...props}
+              >
+                {children}
+              </a>
+            );
+          }
           return (
             <a
               href={href}

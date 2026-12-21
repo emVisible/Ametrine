@@ -8,6 +8,7 @@ import { useI18n } from "../../i18n/context";
 import { AttentionCard } from "../pa/AttentionCard";
 import { TaskCard } from "../pa/TaskCard";
 import { ErrorNotice } from "../chat";
+import { ArtifactFinderButton } from "../build/ArtifactFinderButton";
 
 function useTaskControl(taskId: string) {
   const queryClient = useQueryClient();
@@ -309,12 +310,20 @@ export function TaskExecutionDrawer({
                             key={artifact.id}
                             className="rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-2.5 py-2"
                           >
-                            <p className="truncate text-[11px] font-medium text-ink">
-                              {artifact.title || artifact.path}
-                            </p>
-                            <p className="mt-0.5 text-[10px] text-ink-subtle">
-                              {artifact.kind} · {artifact.path}
-                            </p>
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="truncate text-[11px] font-medium text-ink">
+                                  {artifact.title || artifact.path}
+                                </p>
+                                <p className="mt-0.5 truncate text-[10px] text-ink-subtle">
+                                  {artifact.kind} · {artifact.path}
+                                </p>
+                              </div>
+                              <ArtifactFinderButton
+                                sessionId={sessionId}
+                                artifact={artifact}
+                              />
+                            </div>
                             <ArtifactImportRow
                               sessionId={sessionId}
                               artifact={artifact}

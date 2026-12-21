@@ -304,6 +304,7 @@ def test_project_routes_registered():
     assert "post" in paths["/api/build/workspaces/{workspace_id}/git/commit"]
     assert "get" in paths["/api/build/refs/candidates"]
     assert "post" in paths["/api/build/sessions/{session_id}/artifacts/{artifact_id}/import-kb"]
+    assert "post" in paths["/api/build/sessions/{session_id}/artifacts/{artifact_id}/reveal"]
     assert "post" in paths["/api/build/tools/kb_list"]
     assert "post" in paths["/api/build/tools/kb_search"]
     assert "post" in paths["/api/build/tools/kb_import"]

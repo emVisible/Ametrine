@@ -127,4 +127,11 @@ describe("build API session management params", () => {
       confirm: true,
     });
   });
+
+  it("posts artifact reveal requests", async () => {
+    const calls = mockFetch({ ok: true, path: "article.md" });
+    await buildAPI.revealArtifact("s1", "a1");
+    expect(calls[0]?.url).toContain("/build/sessions/s1/artifacts/a1/reveal");
+    expect(calls[0]?.init?.method).toBe("POST");
+  });
 });

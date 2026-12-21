@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -292,6 +294,29 @@ def resolve_workspace_file(workspace, relative: str) -> Path:
     if not target.exists() or not target.is_file():
         raise WorkspaceError(404, "文件不存在")
     return target
+
+
+def reveal_in_finder(workspace, relative: str) -> dict[str, Any]:
+    """仅在 macOS 本机用 Finder 显示工作区文件；不执行文件本身。"""
+    target = resolve_workspace_file(workspace, relative)
+    if sys.platform != "darwin" or shutil.which("open") is None:
+        raise WorkspaceError(501, "仅 macOS 本机支持在 Finder 中显示")
+    try:
+        proc = subprocess.run(
+            ["open", "-R", str(target)],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise WorkspaceError(501, "本机没有 open 命令") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise WorkspaceError(504, "打开 Finder 超时") from exc
+    if proc.returncode != 0:
+        detail = (proc.stderr or "打开 Finder 失败").strip()[:200]
+        raise WorkspaceError(502, detail)
+    return {"ok": True, "path": relative}
 
 
 def read_text_for_context(workspace, relative: str, *, max_bytes: int = 12000) -> tuple[str, str, bool]:

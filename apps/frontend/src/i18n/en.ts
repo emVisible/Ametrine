@@ -353,6 +353,8 @@ export const en: Messages = {
     continuing: "Continuing…",
     events: "Events",
     artifacts: "Artifacts",
+    revealInFinder: "Reveal in Finder",
+    revealInFinderFailed: "Could not reveal in Finder: {msg}",
     runs: "Runs",
     jobs: "Background jobs",
     noJobs: "No background jobs",

@@ -552,6 +552,36 @@ async def build_session_artifacts(
     return await service.artifacts(user, session_id)
 
 
+@route_build.post(
+    "/sessions/{session_id}/artifacts/{artifact_id}/reveal",
+    summary="[Build] 在 Finder 中显示产物（macOS 本机）",
+)
+async def build_artifact_reveal(
+    session_id: str,
+    artifact_id: str,
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    session = await service.get_session(user, session_id)
+    try:
+        aid = UUID(str(artifact_id))
+    except ValueError:
+        raise HTTPException(
+            status_code=404, detail="产物不存在：artifact_id 必须是合法 UUID"
+        )
+    artifact = await relation_db.get(Artifact, aid)
+    if artifact is None or artifact.session_id != session.id or artifact.user_id != user.id:
+        raise HTTPException(status_code=404, detail="产物不存在")
+    workspace = await service.get_workspace(user, str(session.workspace_id))
+    try:
+        return await anyio.to_thread.run_sync(
+            files.reveal_in_finder, workspace, artifact.path
+        )
+    except files.WorkspaceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
 @route_build.get("/git-credentials", summary="[Build] 我的 Git 凭据列表（不含 token）")
 async def build_git_credentials(
     user: User = Depends(get_current_user),

@@ -445,6 +445,11 @@ export const buildAPI = {
       method: "POST",
       body,
     }),
+  revealArtifact: (sessionId: string, artifactId: string) =>
+    apiClient<{ ok: boolean; path: string }>(
+      `/build/sessions/${sessionId}/artifacts/${artifactId}/reveal`,
+      { method: "POST" },
+    ),
   workspaceTree: (workspaceId: string, path = "") => {
     const search = new URLSearchParams();
     if (path) search.set("path", path);

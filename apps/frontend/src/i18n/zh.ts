@@ -345,6 +345,8 @@ export const zh = {
     continuing: "继续中…",
     events: "过程",
     artifacts: "产物",
+    revealInFinder: "在 Finder 中显示",
+    revealInFinderFailed: "无法在 Finder 中显示：{msg}",
     runs: "运行",
     jobs: "后台任务",
     noJobs: "当前没有后台任务",

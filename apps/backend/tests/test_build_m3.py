@@ -17,6 +17,7 @@ from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from src.build import controller as build_controller
 from src.build import files, kb_import, lock
 from src.build.context import ContextResolver, kb_list, kb_search, list_ref_candidates
 from src.build.dsh import DshRuntime, EngineSupervisor, _assistant_payload
@@ -167,6 +168,98 @@ def test_files_tree_content_git_diff_commit_and_escape(tmp_path):
     with pytest.raises(files.WorkspaceError) as non_git:
         files.file_diff(_workspace_for(non_repo))
     assert non_git.value.status_code == 409
+
+
+def test_reveal_workspace_file_in_finder(monkeypatch, tmp_path):
+    root = tmp_path / "proj"
+    root.mkdir()
+    target = root / "note.md"
+    target.write_text("hello\n", encoding="utf-8")
+    outside = tmp_path / "secret.txt"
+    outside.write_text("secret\n", encoding="utf-8")
+    os.symlink(outside, root / "link.txt")
+    workspace = _workspace_for(root)
+    calls: list[tuple[list[str], dict]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+    monkeypatch.setattr(files.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        files.shutil, "which", lambda cmd: "/usr/bin/open" if cmd == "open" else None
+    )
+    monkeypatch.setattr(files.subprocess, "run", fake_run)
+    assert files.reveal_in_finder(workspace, "note.md") == {"ok": True, "path": "note.md"}
+    assert calls[0][0] == ["open", "-R", str(target)]
+    assert calls[0][1]["timeout"] == 5
+
+    monkeypatch.setattr(
+        files.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=1, stderr="Finder unavailable", stdout=""
+        ),
+    )
+    with pytest.raises(files.WorkspaceError) as failed:
+        files.reveal_in_finder(workspace, "note.md")
+    assert failed.value.status_code == 502
+    assert "Finder unavailable" in failed.value.detail
+
+    for bad in ("../secret.txt", "link.txt", "missing.md"):
+        with pytest.raises(files.WorkspaceError):
+            files.reveal_in_finder(workspace, bad)
+
+    monkeypatch.setattr(files.sys, "platform", "linux")
+    with pytest.raises(files.WorkspaceError) as unsupported:
+        files.reveal_in_finder(workspace, "note.md")
+    assert unsupported.value.status_code == 501
+
+
+def test_reveal_artifact_route_checks_owner_and_delegates(monkeypatch, tmp_path):
+    async def run(factory):
+        seed = await _seed_kb(factory, tmp_path)
+        async with factory() as db:
+            user = await db.get(User, seed.user.id)
+            other = await db.get(User, seed.other.id)
+            opened: list[tuple[str, str]] = []
+
+            def fake_reveal(workspace, relative):
+                opened.append((str(workspace.id), relative))
+                return {"ok": True, "path": relative}
+
+            monkeypatch.setattr(build_controller.files, "reveal_in_finder", fake_reveal)
+            result = await build_controller.build_artifact_reveal(
+                str(seed.session.id),
+                str(seed.artifact.id),
+                user=user,
+                service=BuildService(db),
+                relation_db=db,
+            )
+            assert result == {"ok": True, "path": "note.md"}
+            assert opened == [(str(seed.workspace.id), "note.md")]
+
+            with pytest.raises(HTTPException) as denied:
+                await build_controller.build_artifact_reveal(
+                    str(seed.session.id),
+                    str(seed.artifact.id),
+                    user=other,
+                    service=BuildService(db),
+                    relation_db=db,
+                )
+            assert denied.value.status_code == 404
+
+            with pytest.raises(HTTPException) as invalid:
+                await build_controller.build_artifact_reveal(
+                    str(seed.session.id),
+                    "not-a-uuid",
+                    user=user,
+                    service=BuildService(db),
+                    relation_db=db,
+                )
+            assert invalid.value.status_code == 404
+
+    _with_db(monkeypatch, run)
 
 
 def test_dsh_query_command_usage_and_supervisor_command(monkeypatch, tmp_path):

@@ -2,7 +2,7 @@
 // 对话页共用外壳：消息列表、单条消息、输入区。Amy 与构建会话共用同一栅格，
 // 此前两页的消息列宽 max-w-4xl 而输入框 max-w-3xl，视觉错位。
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import Markdown from "./Markdown";
+import Markdown, { type MarkdownFileLinks } from "./Markdown";
 import { useI18n } from "../i18n/context";
 import {
   CheckIcon,
@@ -41,6 +41,7 @@ export function MessageList({
   loadMoreLabel,
   loadingMoreLabel,
   onLoadMore,
+  fileLinks,
 }: {
   messages: ChatMessage[];
   empty: ReactNode;
@@ -52,6 +53,8 @@ export function MessageList({
   loadMoreLabel?: string;
   loadingMoreLabel?: string;
   onLoadMore?: () => void;
+  /** 把消息里的工作区文件链接接到页面内预览；不传则按普通外链处理 */
+  fileLinks?: MarkdownFileLinks;
 }) {
   const { t } = useI18n();
   const endRef = useRef<HTMLDivElement>(null);
@@ -99,7 +102,7 @@ export function MessageList({
         ) : (
           <div className="space-y-6">
             {messages.map((m, i) => (
-              <MessageRow key={i} message={m} animate={i >= baseline} />
+              <MessageRow key={i} message={m} animate={i >= baseline} fileLinks={fileLinks} />
             ))}
           </div>
         )}
@@ -113,9 +116,11 @@ export function MessageList({
 function MessageRow({
   message,
   animate = false,
+  fileLinks,
 }: {
   message: ChatMessage;
   animate?: boolean;
+  fileLinks?: MarkdownFileLinks;
 }) {
   const { t } = useI18n();
   const isUser = message.role === "user";
@@ -162,7 +167,7 @@ function MessageRow({
         </p>
       ) : (
         <div className="a-prose prose prose-sm max-w-none dark:prose-invert prose-headings:mt-4 prose-headings:mb-2 prose-p:my-2 prose-ul:my-2 prose-ol:my-2 prose-li:my-1">
-          <Markdown content={message.content} />
+          <Markdown content={message.content} fileLinks={fileLinks} />
           {message.streaming && (
             <span className="ml-0.5 inline-block h-[1.05em] w-[3px] translate-y-[2px] animate-pulse bg-accent align-middle" />
           )}

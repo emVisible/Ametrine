@@ -20,7 +20,9 @@ import {
 } from "../components/chat";
 import { ErrorState, Loading, Modal, StatusBadge } from "../components/ui";
 import PluginStudio from "../components/build/PluginStudio";
+import { ArtifactFinderButton } from "../components/build/ArtifactFinderButton";
 import { ApprovalDetails } from "../components/build/ApprovalDetails";
+import type { MarkdownFileLinks } from "../components/Markdown";
 import {
   approvalDetailsPayload,
   hasApprovalDetails,
@@ -82,7 +84,12 @@ import {
   latestContextUsage,
   slashCommandOf,
 } from "../utils/buildContext";
-import { flattenTree, formatBytes, gitStatusTone } from "../utils/buildFiles";
+import {
+  flattenTree,
+  formatBytes,
+  gitStatusTone,
+  resolveWorkspaceFileLink,
+} from "../utils/buildFiles";
 
 const EFFORT_LABEL_KEY: Record<string, MsgKey> = {
   minimal: "build.effortMinimal",
@@ -1133,6 +1140,17 @@ export default function BuildPage() {
     [interactions],
   );
   const artifacts = useMemo(() => detail.data?.artifacts ?? [], [detail.data]);
+  const fileLinks = useMemo<MarkdownFileLinks | undefined>(() => {
+    const root = activeWorkspace?.root_path;
+    if (!root) return undefined;
+    return {
+      resolve: (href) => resolveWorkspaceFileLink(root, href),
+      open: (target) => {
+        setSelectedFilePath(target.isDirectory ? null : target.path);
+        setFilesOpen(true);
+      },
+    };
+  }, [activeWorkspace?.root_path]);
   const runs = useMemo(() => detail.data?.runs ?? [], [detail.data]);
   const ready = status.data?.ready !== false;
   const busy = activeSession?.status === "running" || activeSession?.status === "waiting";
@@ -1582,6 +1600,7 @@ export default function BuildPage() {
         loadMoreLabel={t("build.loadOlder")}
         loadingMoreLabel={t("build.loadingOlder")}
         onLoadMore={() => void loadOlder()}
+        fileLinks={fileLinks}
       />
       <Composer
         value={input}
@@ -1897,19 +1916,27 @@ export default function BuildPage() {
                         ) : null}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      className="a-btn a-btn-outline !py-0.5 text-[10px]"
-                      disabled={!!artifact.kb_document_id}
-                      onClick={() => {
-                        setImportArtifact(artifact);
-                        setImportDb("");
-                        setImportCollection("");
-                        setImportConfirm(false);
-                      }}
-                    >
-                      {t("build.importKb")}
-                    </button>
+                    <div className="flex shrink-0 items-start gap-1.5">
+                      {activeSession && (
+                        <ArtifactFinderButton
+                          sessionId={activeSession.id}
+                          artifact={artifact}
+                        />
+                      )}
+                      <button
+                        type="button"
+                        className="a-btn a-btn-outline !py-0.5 text-[10px]"
+                        disabled={!!artifact.kb_document_id}
+                        onClick={() => {
+                          setImportArtifact(artifact);
+                          setImportDb("");
+                          setImportCollection("");
+                          setImportConfirm(false);
+                        }}
+                      >
+                        {t("build.importKb")}
+                      </button>
+                    </div>
                   </div>
                 </li>
               ))}

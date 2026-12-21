@@ -5,6 +5,7 @@ import {
   formatBytes,
   gitFileLabel,
   gitStatusTone,
+  resolveWorkspaceFileLink,
 } from "./buildFiles";
 
 describe("build files utils", () => {
@@ -37,5 +38,35 @@ describe("build files utils", () => {
     expect(formatBytes(undefined)).toBe("");
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(2048)).toBe("2.0 KB");
+  });
+
+  it("resolves conversation file links only inside the active workspace", () => {
+    const root = "/Users/thawn/.ametrine/build/workspaces/u1/default";
+    expect(resolveWorkspaceFileLink(root, `${root}/article.md`)).toEqual({
+      path: "article.md",
+      isDirectory: false,
+    });
+    expect(resolveWorkspaceFileLink(root, `${root}/%E7%AE%80%E6%98%93QA.md`)).toEqual({
+      path: "简易QA.md",
+      isDirectory: false,
+    });
+    expect(resolveWorkspaceFileLink(root, `${root}/code-practices/`)).toEqual({
+      path: "code-practices",
+      isDirectory: true,
+    });
+    expect(resolveWorkspaceFileLink(root, `file://${root}/docs/notes.md`)).toEqual({
+      path: "docs/notes.md",
+      isDirectory: false,
+    });
+    expect(resolveWorkspaceFileLink(root, "docs/notes.md")).toEqual({
+      path: "docs/notes.md",
+      isDirectory: false,
+    });
+    expect(resolveWorkspaceFileLink(root, "../outside.md")).toBeNull();
+    expect(resolveWorkspaceFileLink(root, `${root}/../outside.md`)).toBeNull();
+    expect(resolveWorkspaceFileLink(root, `${root}2/article.md`)).toBeNull();
+    expect(resolveWorkspaceFileLink(root, "/etc/passwd")).toBeNull();
+    expect(resolveWorkspaceFileLink(root, "https://example.com/a.md")).toBeNull();
+    expect(resolveWorkspaceFileLink(undefined, `${root}/article.md`)).toBeNull();
   });
 });
