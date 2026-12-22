@@ -129,8 +129,10 @@ def qr_svg_for(text: str) -> Optional[str]:
     if not text:
         return None
     try:
+        # omitsize=True 保留 viewBox、去掉固定 width/height：桌面容器用 CSS 缩放时
+        # 才不会因为缺 viewBox 而被裁剪（QR 右上/右下静区被切会直接扫不出来）。
         svg = segno.make(text, error="m").svg_inline(
-            scale=4, border=2, dark="#111111", light="#ffffff"
+            scale=4, border=2, dark="#111111", light="#ffffff", omitsize=True
         )
         return str(svg)
     except Exception as exc:  # noqa: BLE001

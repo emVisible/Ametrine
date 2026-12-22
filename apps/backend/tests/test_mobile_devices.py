@@ -178,6 +178,8 @@ def test_pairing_flow_token_hash_audit_and_single_use(monkeypatch):
                 == f"https://ametrine.example.ts.net/m/pair?code={created['code']}"
             )
             assert created["qr_svg"] and created["qr_svg"].lstrip().startswith("<svg")
+            assert 'viewBox="0 0 ' in created["qr_svg"]
+            assert " width=" not in created["qr_svg"][:160]
             assert len(redis.data) == 1
             redis_key, raw_value = next(iter(redis.data.items()))
             assert created["code"].replace("-", "") not in redis_key
