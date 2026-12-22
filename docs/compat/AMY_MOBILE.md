@@ -66,9 +66,10 @@ npx expo start       # 可选：本地预览；Expo Go 可看 UI/配对/收件�
 1. **App 标识符 / Expo 项目**：`app.json` 中的 `com.ametrine.amy` 是占位 bundle id / Android package；上架或注册推送前改成你拥有的标识（改了包名要同步 Firebase 应用）。若换 Expo 账号/项目，改 `app.json` 的 `extra.eas.projectId` 与 `owner`。
 2. **iOS**：需要 Apple Developer Program（$99/年）配置证书与 APNs Key；由 EAS 或 Xcode 管理签名。iOS 真机远程通知必须使用 development/release build，而不是 Expo Go；还需要在 EAS 上传 APNs Key。
 3. **Android FCM（真机推送必需）**：
-   - 在 Firebase 控制台创建/进入项目 → 添加 Android 应用（包名 `com.ametrine.amy`）→ 下载 `google-services.json` 放到 `apps/amy-mobile/google-services.json`（已在 `.gitignore` 排除，**不要提交**）。缺它时点「开启通知」授权后会明确提示缺少 Firebase 配置，而不会登记假 token。
-   - 在 EAS 上传 FCM V1 服务账号密钥，否则 Expo Push Service 无法把通知投递到 FCM：`npx --yes eas-cli@latest credentials --platform android` 选 Push Notifications (FCM V1)，或在 expo.dev → `@thawn32/amy` → Credentials 上传 Service Account JSON。
-4. **本地开发构建 / 真机安装**：放好 `google-services.json` 后先 `npx expo prebuild --platform android --no-install`（把 FCM 配置与相机权限同步进 android 工程；相机仅申请 CAMERA，不申请录音权限），再 `npx expo run:android --device` 选手机。如需 EAS 云构建，再创建 `eas.json` 并运行 `npx eas-cli@latest build --profile development`。
+   - 在 Firebase 控制台创建/进入项目 → 添加 Android 应用（包名 `com.ametrine.amy`）→ 下载 `google-services.json` 放到 `apps/amy-mobile/google-services.json`（已在 `.gitignore` 排除，**不要提交**）；`app.json` 的 `android.googleServicesFile` 已指向 `./google-services.json`，缺文件时 prebuild 会报错，缺 Firebase 配置时点「开启通知」授权后会明确提示，而不会登记假 token。
+   - 说明：`google-services.json` 不是要装到手机上的 App，只是让 Amy（内置 Firebase SDK）向 Google 注册并换取 FCM device token 的配置；后台送达由 Expo Push Service 经 FCM 推给设备。**手机不需要安装 Google Play 商店**，但需要设备上 Google Play services（GMS）可用；纯 HMS/无 GMS 的华为设备 FCM 不可用，需要改用华为 Push Kit（HMS），Expo Push 不覆盖 HMS。
+   - 在 EAS 上传 FCM V1 服务账号密钥，否则 Expo Push Service 无法把通知投递到 FCM：`npx --yes eas-cli@latest credentials --platform android` 选 Push Notifications (FCM V1) 上传 Firebase 服务账号私钥 JSON（Firebase 控制台 → 项目设置 → 服务账号 → 生成新私钥），或在 expo.dev → `@thawn32/amy` → Credentials 上传 Service Account JSON。
+4. **本地开发构建 / 真机安装**：放好 `google-services.json` 后先 `npx expo prebuild --platform android --no-install`（把 FCM 配置与相机权限同步进 android 工程；相机仅申请 CAMERA，不申请录音权限；`google-services.json` 会被复制到 `android/app/` 并启用 `com.google.gms.google-services` 插件），再 `npx expo run:android --device` 选手机。如需 EAS 云构建，需在 EAS 通过 `GOOGLE_SERVICES_JSON` 文件环境变量提供该文件（不要提交），再创建 `eas.json` 并运行 `npx eas-cli@latest build --profile development`。
 5. **开启通知**：在 Amy 配对进入收件箱后点「开启通知」，或在设置页点「开启通知」；首次会请求系统通知权限并获取 Expo push token，登记到 `POST /api/mobile/push/native-tokens`。若未配置 EAS Project ID 会明确显示未配置提示、不请求权限；若缺 Firebase 配置或网络失败会在横幅/设置页显示具体原因。
 
 ## 5. 推送行为与安全边界
