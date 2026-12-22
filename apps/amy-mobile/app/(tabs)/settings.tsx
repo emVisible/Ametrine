@@ -23,6 +23,8 @@ import {
   UserIcon,
 } from "../../src/components/icons";
 import { AppButton, Card } from "../../src/components/ui";
+import { ConnectionBadge } from "../../src/components/ConnectionBadge";
+import { connectionModeFor } from "../../src/helpers/connection";
 import { useLogoutDevice, useMeQuery } from "../../src/hooks/queries";
 import { useI18n, type Lang } from "../../src/i18n";
 import { usePushController, pushStateMessage } from "../../src/push/usePushController";
@@ -74,6 +76,7 @@ export default function SettingsScreen() {
   const push = usePushController();
   const logout = useLogoutDevice();
   const version = Constants.expoConfig?.version ?? "0.1.0";
+  const connection = connectionModeFor(session.baseUrl);
   const pushNote = pushStateMessage(push.state, t);
   const pushBlocked =
     push.state === "denied" ||
@@ -137,6 +140,31 @@ export default function SettingsScreen() {
             label={t("settings.device")}
             value={me.data?.device?.name ?? session.device?.name ?? "—"}
           />
+          <View style={styles.infoRow}>
+            <View
+              style={[styles.iconTile, { backgroundColor: colors.surfaceSunken }]}
+            >
+              <GlobeIcon size={16} color={colors.inkMuted} />
+            </View>
+            <View style={styles.infoText}>
+              <Text style={[styles.label, { color: colors.inkSubtle }]}>
+                {t("settings.connection")}
+              </Text>
+              <View style={{ marginTop: 2 }}>
+                <ConnectionBadge baseUrl={session.baseUrl} />
+              </View>
+              <Text
+                style={{
+                  color: colors.inkSubtle,
+                  fontSize: 11,
+                  lineHeight: 15,
+                  marginTop: 2,
+                }}
+              >
+                {t(connection.hintKey)}
+              </Text>
+            </View>
+          </View>
           <InfoRow
             icon={<ServerIcon size={16} color={colors.inkMuted} />}
             label={t("settings.server")}

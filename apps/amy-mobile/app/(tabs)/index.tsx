@@ -9,6 +9,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { AttentionCard } from "../../src/components/AttentionCard";
+import { ConnectionBadge } from "../../src/components/ConnectionBadge";
 import {
   BellIcon,
   CheckCircleIcon,
@@ -87,6 +88,9 @@ export default function InboxScreen() {
               ? t("inbox.greeting", { name: me.data.user.name })
               : t("inbox.subtitle")}
           </Text>
+          <View style={{ marginTop: spacing.sm }}>
+            <ConnectionBadge />
+          </View>
         </View>
 
         <PushBanner />
