@@ -1,8 +1,41 @@
-import { Ionicons } from "@expo/vector-icons";
 import { Redirect, Tabs } from "expo-router";
+import type { ComponentType } from "react";
+import { StyleSheet, View } from "react-native";
+import {
+  InboxIcon,
+  SettingsIcon,
+  TasksIcon,
+  type IconProps,
+} from "../../src/components/icons";
 import { useI18n } from "../../src/i18n";
 import { useSession } from "../../src/session/store";
-import { useThemeColors } from "../../src/theme";
+import { radii, useThemeColors } from "../../src/theme";
+
+function TabIcon({
+  focused,
+  color,
+  Icon,
+}: {
+  focused: boolean;
+  color: string;
+  Icon: ComponentType<IconProps>;
+}) {
+  const colors = useThemeColors();
+  return (
+    <View
+      style={[
+        styles.iconPill,
+        focused && { backgroundColor: colors.accentSoft },
+      ]}
+    >
+      <Icon
+        size={21}
+        color={color}
+        strokeWidth={focused ? 1.9 : 1.5}
+      />
+    </View>
+  );
+}
 
 export default function TabsLayout() {
   const { t } = useI18n();
@@ -17,6 +50,7 @@ export default function TabsLayout() {
         headerShown: false,
         tabBarActiveTintColor: colors.accent,
         tabBarInactiveTintColor: colors.inkSubtle,
+        tabBarLabelStyle: styles.label,
         tabBarStyle: {
           backgroundColor: colors.surface,
           borderTopColor: colors.line,
@@ -28,11 +62,11 @@ export default function TabsLayout() {
         name="index"
         options={{
           title: t("tabs.inbox"),
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons
-              name="mail-unread-outline"
-              color={typeof color === "string" ? color : colors.ink}
-              size={size}
+          tabBarIcon: ({ focused }) => (
+            <TabIcon
+              focused={focused}
+              color={focused ? colors.accent : colors.inkSubtle}
+              Icon={InboxIcon}
             />
           ),
         }}
@@ -41,11 +75,11 @@ export default function TabsLayout() {
         name="tasks"
         options={{
           title: t("tabs.tasks"),
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons
-              name="list-outline"
-              color={typeof color === "string" ? color : colors.ink}
-              size={size}
+          tabBarIcon: ({ focused }) => (
+            <TabIcon
+              focused={focused}
+              color={focused ? colors.accent : colors.inkSubtle}
+              Icon={TasksIcon}
             />
           ),
         }}
@@ -54,11 +88,11 @@ export default function TabsLayout() {
         name="settings"
         options={{
           title: t("tabs.settings"),
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons
-              name="settings-outline"
-              color={typeof color === "string" ? color : colors.ink}
-              size={size}
+          tabBarIcon: ({ focused }) => (
+            <TabIcon
+              focused={focused}
+              color={focused ? colors.accent : colors.inkSubtle}
+              Icon={SettingsIcon}
             />
           ),
         }}
@@ -66,3 +100,14 @@ export default function TabsLayout() {
     </Tabs>
   );
 }
+
+const styles = StyleSheet.create({
+  iconPill: {
+    width: 44,
+    height: 28,
+    borderRadius: radii.pill,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  label: { fontSize: 11, fontWeight: "600" },
+});

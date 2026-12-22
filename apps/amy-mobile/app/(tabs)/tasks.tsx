@@ -8,11 +8,17 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { RefreshIcon, TasksIcon } from "../../src/components/icons";
 import { TaskRow } from "../../src/components/TaskRow";
-import { EmptyText, ErrorBox, LoadingView } from "../../src/components/ui";
+import {
+  EmptyState,
+  ErrorBox,
+  IconButton,
+  SkeletonCard,
+} from "../../src/components/ui";
 import { useTasksQuery } from "../../src/hooks/queries";
 import { useI18n } from "../../src/i18n";
-import { spacing, useThemeColors } from "../../src/theme";
+import { radii, spacing, useThemeColors } from "../../src/theme";
 
 export default function TasksScreen() {
   const { t } = useI18n();
@@ -51,13 +57,34 @@ export default function TasksScreen() {
             {t("tasks.title")}
           </Text>
           {tasks.data ? (
-            <Text style={{ color: colors.inkSubtle, fontSize: 12 }}>
-              {tasks.data.total}
-            </Text>
+            <View
+              style={[
+                styles.countPill,
+                {
+                  backgroundColor: colors.surfaceSunken,
+                  borderColor: colors.line,
+                },
+              ]}
+            >
+              <Text style={{ color: colors.inkSubtle, fontSize: 11, fontWeight: "600" }}>
+                {tasks.data.total}
+              </Text>
+            </View>
           ) : null}
+          <View style={{ flex: 1 }} />
+          <IconButton
+            accessibilityLabel={t("refresh")}
+            icon={<RefreshIcon size={18} color={colors.inkMuted} />}
+            loading={refreshing}
+            onPress={() => void refresh()}
+          />
         </View>
         {tasks.isLoading && !tasks.data ? (
-          <LoadingView label={t("loading")} />
+          <View style={styles.list}>
+            <SkeletonCard lines={2} />
+            <SkeletonCard lines={2} />
+            <SkeletonCard lines={2} />
+          </View>
         ) : null}
         {tasks.isError && !tasks.data ? (
           <ErrorBox
@@ -69,7 +96,10 @@ export default function TasksScreen() {
           />
         ) : null}
         {tasks.data && items.length === 0 ? (
-          <EmptyText>{t("tasks.empty")}</EmptyText>
+          <EmptyState
+            icon={<TasksIcon size={22} color={colors.inkSubtle} />}
+            title={t("tasks.empty")}
+          />
         ) : (
           <View style={styles.list}>
             {items.map((task) => (
@@ -95,9 +125,15 @@ const styles = StyleSheet.create({
   },
   header: {
     flexDirection: "row",
-    alignItems: "baseline",
+    alignItems: "center",
     gap: spacing.sm,
   },
   title: { fontSize: 28, fontWeight: "700" },
+  countPill: {
+    borderRadius: radii.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
   list: { gap: spacing.sm },
 });

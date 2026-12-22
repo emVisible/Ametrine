@@ -4,6 +4,7 @@ import {
   Alert,
   KeyboardAvoidingView,
   Platform,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -13,14 +14,29 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { AttentionCard } from "../../src/components/AttentionCard";
 import {
+  BellIcon,
+  CheckIcon,
+  ClockIcon,
+  FileIcon,
+  PlayIcon,
+  RefreshIcon,
+  SendIcon,
+  ShieldIcon,
+  SparkIcon,
+  StopIcon,
+  WarningIcon,
+} from "../../src/components/icons";
+import {
   AppButton,
   Badge,
   Card,
   ErrorBox,
-  LoadingView,
+  SectionHeader,
+  SkeletonCard,
 } from "../../src/components/ui";
 import { AmyApiError } from "../../src/api/client";
 import {
+  formatLocalTime,
   isControlAction,
   reportStateKey,
   stageKey,
@@ -56,6 +72,23 @@ function controlLabel(
   }
 }
 
+function controlIcon(action: string, color: string, size = 16) {
+  switch (action) {
+    case "continue":
+      return <PlayIcon size={size} color={color} />;
+    case "retry":
+      return <RefreshIcon size={size} color={color} />;
+    case "stop":
+      return <StopIcon size={size} color={color} />;
+    case "done":
+      return <CheckIcon size={size} color={color} />;
+    case "steer":
+      return <SendIcon size={size} color={color} />;
+    default:
+      return undefined;
+  }
+}
+
 export default function TaskDetailScreen() {
   const { t } = useI18n();
   const colors = useThemeColors();
@@ -67,16 +100,29 @@ export default function TaskDetailScreen() {
   const respond = useRespondAttention();
   const [steerText, setSteerText] = useState("");
   const [waiverReason, setWaiverReason] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
 
   if (!token) return <Redirect href="/pair" />;
 
   const detail = task.data;
   const notFound =
     task.error instanceof AmyApiError && task.error.status === 404;
+  const pendingAction = control.isPending
+    ? control.variables?.body.action
+    : undefined;
 
-  const runControl = (body: MobileControlBody) => {
+  const refresh = async () => {
+    setRefreshing(true);
+    try {
+      await task.refetch();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const runControl = (body: MobileControlBody, onSuccess?: () => void) => {
     if (!taskId) return;
-    control.mutate({ taskId, body });
+    control.mutate({ taskId, body }, onSuccess ? { onSuccess } : {});
   };
 
   const askStop = () => {
@@ -97,16 +143,19 @@ export default function TaskDetailScreen() {
   const submitSteer = () => {
     const text = steerText.trim();
     if (!text || control.isPending) return;
-    runControl({ action: "steer", text });
+    runControl({ action: "steer", text }, () => setSteerText(""));
   };
 
   const submitWaiver = () => {
     const reason = waiverReason.trim();
     if (!reason || control.isPending) return;
-    runControl({
-      action: "done",
-      meta: { preflight_override_reason: reason },
-    });
+    runControl(
+      {
+        action: "done",
+        meta: { preflight_override_reason: reason },
+      },
+      () => setWaiverReason(""),
+    );
   };
 
   if (task.isLoading && !detail) {
@@ -115,7 +164,11 @@ export default function TaskDetailScreen() {
         style={[styles.safe, { backgroundColor: colors.canvas }]}
         edges={["bottom"]}
       >
-        <LoadingView label={t("loading")} />
+        <View style={styles.content}>
+          <SkeletonCard lines={3} />
+          <SkeletonCard lines={2} />
+          <SkeletonCard lines={2} />
+        </View>
       </SafeAreaView>
     );
   }
@@ -161,7 +214,16 @@ export default function TaskDetailScreen() {
         style={{ flex: 1 }}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
-        <ScrollView contentContainerStyle={styles.content}>
+        <ScrollView
+          contentContainerStyle={styles.content}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => void refresh()}
+              tintColor={colors.accent}
+            />
+          }
+        >
           <Card>
             <View style={styles.titleRow}>
               <Text style={[styles.title, { color: colors.ink }]}>
@@ -192,12 +254,24 @@ export default function TaskDetailScreen() {
                   {t("task.acceptance")}
                 </Text>
                 {detail.acceptance.map((item, index) => (
-                  <Text
-                    key={index}
-                    style={{ color: colors.inkMuted, fontSize: 12, lineHeight: 18 }}
-                  >
-                    · {item}
-                  </Text>
+                  <View key={index} style={styles.bulletRow}>
+                    <View
+                      style={[
+                        styles.bulletDot,
+                        { backgroundColor: colors.inkSubtle },
+                      ]}
+                    />
+                    <Text
+                      style={{
+                        flex: 1,
+                        color: colors.inkMuted,
+                        fontSize: 12,
+                        lineHeight: 18,
+                      }}
+                    >
+                      {item}
+                    </Text>
+                  </View>
                 ))}
               </>
             ) : null}
@@ -213,9 +287,12 @@ export default function TaskDetailScreen() {
 
           {pendingAttentions.length > 0 ? (
             <View style={{ gap: spacing.sm }}>
-              <Text style={[styles.sectionTitle, { color: colors.ink }]}>
-                {t("inbox.pendingTitle")}
-              </Text>
+              <SectionHeader
+                icon={<BellIcon size={15} color={colors.accent} />}
+                title={t("inbox.pendingTitle")}
+                count={pendingAttentions.length}
+                style={{ marginTop: 0 }}
+              />
               {respond.isError ? (
                 <Text style={{ color: colors.danger, fontSize: 12 }}>
                   {t("inbox.actionFailed", {
@@ -238,6 +315,7 @@ export default function TaskDetailScreen() {
 
           <Card>
             <View style={styles.titleRow}>
+              <FileIcon size={16} color={colors.accentInk} />
               <Text style={[styles.cardTitle, { color: colors.ink }]}>
                 {t("task.reportTitle")}
               </Text>
@@ -270,22 +348,34 @@ export default function TaskDetailScreen() {
                 borderColor: colors.warning,
               }}
             >
-              <Text
-                style={{
-                  color: colors.warning,
-                  fontSize: 13,
-                  fontWeight: "700",
-                }}
-              >
-                {t("task.preflightFailedTitle")}
-              </Text>
-              {detail.preflight.findings.map((item, index) => (
+              <View style={styles.titleRow}>
+                <WarningIcon size={16} color={colors.warning} />
                 <Text
-                  key={`${item.code}-${index}`}
-                  style={{ color: colors.inkMuted, fontSize: 12, lineHeight: 18 }}
+                  style={{
+                    color: colors.warning,
+                    fontSize: 13,
+                    fontWeight: "700",
+                  }}
                 >
-                  · {item.message}
+                  {t("task.preflightFailedTitle")}
                 </Text>
+              </View>
+              {detail.preflight.findings.map((item, index) => (
+                <View key={`${item.code}-${index}`} style={styles.bulletRow}>
+                  <View
+                    style={[styles.bulletDot, { backgroundColor: colors.warning }]}
+                  />
+                  <Text
+                    style={{
+                      flex: 1,
+                      color: colors.inkMuted,
+                      fontSize: 12,
+                      lineHeight: 18,
+                    }}
+                  >
+                    {item.message}
+                  </Text>
+                </View>
               ))}
               {actions.includes("done") ? (
                 <View style={{ gap: spacing.sm, marginTop: spacing.xs }}>
@@ -295,6 +385,7 @@ export default function TaskDetailScreen() {
                     placeholder={t("task.waiverPlaceholder")}
                     placeholderTextColor={colors.inkSubtle}
                     aria-label={t("task.waiverPlaceholder")}
+                    maxLength={500}
                     style={[
                       styles.input,
                       {
@@ -311,7 +402,9 @@ export default function TaskDetailScreen() {
                         ? t("settings.working")
                         : t("task.waiveAndDone")
                     }
+                    icon={<ShieldIcon size={15} color={colors.ink} />}
                     variant="outline"
+                    loading={pendingAction === "done"}
                     onPress={submitWaiver}
                     disabled={control.isPending || !waiverReason.trim()}
                   />
@@ -322,9 +415,12 @@ export default function TaskDetailScreen() {
 
           {actions.length > 0 ? (
             <Card>
-              <Text style={[styles.cardTitle, { color: colors.ink }]}>
-                {t("task.actionsTitle")}
-              </Text>
+              <View style={styles.titleRow}>
+                <SparkIcon size={16} color={colors.accentInk} />
+                <Text style={[styles.cardTitle, { color: colors.ink }]}>
+                  {t("task.actionsTitle")}
+                </Text>
+              </View>
               {control.isError ? (
                 <Text style={{ color: colors.danger, fontSize: 12 }}>
                   {t("task.actionFailed", {
@@ -336,21 +432,23 @@ export default function TaskDetailScreen() {
                 {actions.map((action) => {
                   if (action === "steer") return null;
                   if (action === "done" && preflightFailed) return null;
+                  const isStop = action === "stop";
                   return (
                     <AppButton
                       key={action}
                       label={controlLabel(action, t)}
-                      variant={action === "stop" ? "outline" : "primary"}
+                      icon={controlIcon(
+                        action,
+                        isStop ? colors.danger : colors.white,
+                      )}
+                      variant={isStop ? "danger" : "primary"}
+                      loading={pendingAction === action}
                       disabled={control.isPending}
                       onPress={() => {
-                        if (action === "stop") askStop();
+                        if (isStop) askStop();
                         else runControl({ action });
                       }}
-                      style={
-                        action === "stop"
-                          ? { flexGrow: 1 }
-                          : { flexGrow: 1 }
-                      }
+                      style={{ flexGrow: 1, minWidth: 112 }}
                     />
                   );
                 })}
@@ -363,6 +461,7 @@ export default function TaskDetailScreen() {
                     placeholder={t("task.steerPlaceholder")}
                     placeholderTextColor={colors.inkSubtle}
                     aria-label={t("task.steerPlaceholder")}
+                    maxLength={2000}
                     style={[
                       styles.input,
                       {
@@ -376,7 +475,9 @@ export default function TaskDetailScreen() {
                   />
                   <AppButton
                     label={t("task.sendSteer")}
+                    icon={<SendIcon size={14} color={colors.ink} />}
                     variant="outline"
+                    loading={pendingAction === "steer"}
                     onPress={submitSteer}
                     disabled={control.isPending || !steerText.trim()}
                   />
@@ -387,48 +488,76 @@ export default function TaskDetailScreen() {
 
           {detail.evidence.length > 0 ? (
             <View style={{ gap: spacing.sm }}>
-              <Text style={[styles.sectionTitle, { color: colors.ink }]}>
-                {t("task.evidenceTitle")}
-              </Text>
-              {detail.evidence.map((item, index) => (
-                <Card key={item.id || index}>
-                  <View style={styles.titleRow}>
-                    <Badge label={item.kind || "note"} />
-                  </View>
-                  {item.summary ? (
-                    <Text
-                      style={{
-                        color: colors.inkMuted,
-                        fontSize: 12,
-                        lineHeight: 18,
-                      }}
-                    >
-                      {item.summary}
-                    </Text>
-                  ) : null}
-                </Card>
-              ))}
+              <SectionHeader
+                icon={<ShieldIcon size={15} color={colors.accent} />}
+                title={t("task.evidenceTitle")}
+                count={detail.evidence.length}
+                style={{ marginTop: 0 }}
+              />
+              {detail.evidence.map((item, index) => {
+                const created = formatLocalTime(item.created_at);
+                return (
+                  <Card key={item.id || index}>
+                    <View style={styles.titleRow}>
+                      <Badge label={item.kind || "note"} />
+                      {created ? (
+                        <Text style={{ color: colors.inkSubtle, fontSize: 10 }}>
+                          {created}
+                        </Text>
+                      ) : null}
+                    </View>
+                    {item.summary ? (
+                      <Text
+                        style={{
+                          color: colors.inkMuted,
+                          fontSize: 12,
+                          lineHeight: 18,
+                        }}
+                      >
+                        {item.summary}
+                      </Text>
+                    ) : null}
+                  </Card>
+                );
+              })}
             </View>
           ) : null}
 
           {detail.events.length > 0 ? (
             <Card>
-              <Text style={[styles.cardTitle, { color: colors.ink }]}>
-                {t("task.eventsTitle")}
-              </Text>
+              <View style={styles.titleRow}>
+                <ClockIcon size={16} color={colors.accentInk} />
+                <Text style={[styles.cardTitle, { color: colors.ink }]}>
+                  {t("task.eventsTitle")}
+                </Text>
+              </View>
               {detail.events
                 .slice()
                 .reverse()
-                .map((event, index) => (
-                  <View key={`${event.seq ?? index}-${event.type ?? ""}`} style={styles.eventRow}>
-                    <Text
-                      numberOfLines={1}
-                      style={{ color: colors.inkMuted, fontSize: 11, flex: 1 }}
+                .map((event, index) => {
+                  const created = formatLocalTime(event.created_at);
+                  return (
+                    <View
+                      key={`${event.seq ?? index}-${event.type ?? ""}`}
+                      style={styles.eventRow}
                     >
-                      {event.type}
-                    </Text>
-                  </View>
-                ))}
+                      <View
+                        style={[styles.bulletDot, { backgroundColor: colors.inkSubtle }]}
+                      />
+                      <Text
+                        numberOfLines={1}
+                        style={{ color: colors.inkMuted, fontSize: 11, flex: 1 }}
+                      >
+                        {event.type}
+                      </Text>
+                      {created ? (
+                        <Text style={{ color: colors.inkSubtle, fontSize: 10 }}>
+                          {created}
+                        </Text>
+                      ) : null}
+                    </View>
+                  );
+                })}
             </Card>
           ) : null}
         </ScrollView>
@@ -451,12 +580,23 @@ const styles = StyleSheet.create({
   },
   title: { flex: 1, fontSize: 18, fontWeight: "700" },
   cardTitle: { flex: 1, fontSize: 14, fontWeight: "700" },
-  sectionTitle: { fontSize: 15, fontWeight: "700" },
   sectionLabel: {
     fontSize: 11,
     fontWeight: "600",
     textTransform: "uppercase",
     letterSpacing: 0.4,
+  },
+  bulletRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: spacing.sm,
+    paddingTop: 3,
+  },
+  bulletDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 3,
+    marginTop: 6,
   },
   input: {
     minHeight: 44,
@@ -478,6 +618,7 @@ const styles = StyleSheet.create({
   eventRow: {
     flexDirection: "row",
     alignItems: "center",
+    gap: spacing.sm,
     paddingVertical: 4,
   },
 });

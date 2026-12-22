@@ -9,9 +9,21 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { AttentionCard } from "../../src/components/AttentionCard";
+import {
+  BellIcon,
+  CheckCircleIcon,
+  RefreshIcon,
+  TasksIcon,
+} from "../../src/components/icons";
 import { PushBanner } from "../../src/components/PushBanner";
 import { TaskRow } from "../../src/components/TaskRow";
-import { EmptyText, ErrorBox, LoadingView } from "../../src/components/ui";
+import {
+  EmptyState,
+  ErrorBox,
+  IconButton,
+  SectionHeader,
+  SkeletonCard,
+} from "../../src/components/ui";
 import {
   useInboxQuery,
   useMeQuery,
@@ -58,9 +70,17 @@ export default function InboxScreen() {
         }
       >
         <View style={styles.header}>
-          <Text style={[styles.title, { color: colors.ink }]}>
-            {t("inbox.title")}
-          </Text>
+          <View style={styles.headerRow}>
+            <Text style={[styles.title, { color: colors.ink }]}>
+              {t("inbox.title")}
+            </Text>
+            <IconButton
+              accessibilityLabel={t("refresh")}
+              icon={<RefreshIcon size={18} color={colors.inkMuted} />}
+              loading={refreshing}
+              onPress={() => void refresh()}
+            />
+          </View>
           <Text style={[styles.subtitle, { color: colors.inkSubtle }]}>
             {me.data?.user?.name
               ? t("inbox.greeting", { name: me.data.user.name })
@@ -71,7 +91,10 @@ export default function InboxScreen() {
         <PushBanner />
 
         {inbox.isLoading && !data ? (
-          <LoadingView label={t("loading")} />
+          <View style={styles.list}>
+            <SkeletonCard lines={2} />
+            <SkeletonCard lines={2} />
+          </View>
         ) : null}
         {inbox.isError && !data ? (
           <ErrorBox
@@ -85,14 +108,11 @@ export default function InboxScreen() {
 
         {data ? (
           <>
-            <View style={styles.sectionHeader}>
-              <Text style={[styles.sectionTitle, { color: colors.ink }]}>
-                {t("inbox.pendingTitle")}
-              </Text>
-              <Text style={[styles.count, { color: colors.inkSubtle }]}>
-                {data.attentions.length}
-              </Text>
-            </View>
+            <SectionHeader
+              icon={<BellIcon size={15} color={colors.accent} />}
+              title={t("inbox.pendingTitle")}
+              count={data.attentions.length}
+            />
             {respond.isError ? (
               <Text style={{ color: colors.danger, fontSize: 12 }}>
                 {t("inbox.actionFailed", {
@@ -101,7 +121,10 @@ export default function InboxScreen() {
               </Text>
             ) : null}
             {data.attentions.length === 0 ? (
-              <EmptyText>{t("inbox.pendingEmpty")}</EmptyText>
+              <EmptyState
+                icon={<CheckCircleIcon size={22} color={colors.success} />}
+                title={t("inbox.pendingEmpty")}
+              />
             ) : (
               <View style={styles.list}>
                 {data.attentions.map((attention) => (
@@ -118,16 +141,16 @@ export default function InboxScreen() {
               </View>
             )}
 
-            <View style={styles.sectionHeader}>
-              <Text style={[styles.sectionTitle, { color: colors.ink }]}>
-                {t("inbox.tasksTitle")}
-              </Text>
-              <Text style={[styles.count, { color: colors.inkSubtle }]}>
-                {data.tasks.length}
-              </Text>
-            </View>
+            <SectionHeader
+              icon={<TasksIcon size={15} color={colors.accent} />}
+              title={t("inbox.tasksTitle")}
+              count={data.tasks.length}
+            />
             {data.tasks.length === 0 ? (
-              <EmptyText>{t("inbox.tasksEmpty")}</EmptyText>
+              <EmptyState
+                icon={<TasksIcon size={22} color={colors.inkSubtle} />}
+                title={t("inbox.tasksEmpty")}
+              />
             ) : (
               <View style={styles.list}>
                 {data.tasks.map((task) => (
@@ -157,15 +180,12 @@ const styles = StyleSheet.create({
     gap: spacing.md,
   },
   header: { gap: 4 },
+  headerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
   title: { fontSize: 28, fontWeight: "700" },
   subtitle: { fontSize: 13 },
-  sectionHeader: {
-    flexDirection: "row",
-    alignItems: "baseline",
-    gap: spacing.sm,
-    marginTop: spacing.xs,
-  },
-  sectionTitle: { fontSize: 16, fontWeight: "700" },
-  count: { fontSize: 12 },
   list: { gap: spacing.sm },
 });

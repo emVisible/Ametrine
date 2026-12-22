@@ -1,8 +1,14 @@
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { MobileTaskSummary } from "../api/contracts";
-import { reportStateKey, stageKey, stageTone } from "../helpers/pairing";
+import {
+  formatLocalTime,
+  reportStateKey,
+  stageKey,
+  stageTone,
+} from "../helpers/pairing";
 import { useI18n } from "../i18n";
 import { spacing, useThemeColors } from "../theme";
+import { ChevronRightIcon } from "./icons";
 import { Badge, Card } from "./ui";
 
 export function TaskRow({
@@ -17,6 +23,8 @@ export function TaskRow({
   const { t } = useI18n();
   const colors = useThemeColors();
   const reportKey = reportStateKey(task.latest_report?.state);
+  const updated = formatLocalTime(task.updated_at);
+
   return (
     <Pressable onPress={onPress} accessibilityRole="button">
       <Card
@@ -41,6 +49,7 @@ export function TaskRow({
                 : stageTone(task.stage)
             }
           />
+          <ChevronRightIcon size={16} color={colors.inkSubtle} />
         </View>
         {task.latest_report?.summary ? (
           <Text
@@ -50,18 +59,35 @@ export function TaskRow({
             {task.latest_report.summary}
           </Text>
         ) : null}
-        <View style={styles.metaRow}>
-          {reportKey ? (
-            <Text style={{ color: colors.inkSubtle, fontSize: 11 }}>
-              {t(reportKey)}
-            </Text>
-          ) : null}
-          {task.pending_attention ? (
-            <Text style={{ color: colors.warning, fontSize: 11 }}>
-              {t("inbox.needsYou")}
-            </Text>
-          ) : null}
-        </View>
+        {reportKey || task.pending_attention || updated ? (
+          <View style={styles.metaRow}>
+            {reportKey ? (
+              <Text style={{ color: colors.inkSubtle, fontSize: 11 }}>
+                {t(reportKey)}
+              </Text>
+            ) : null}
+            {task.pending_attention ? (
+              <View style={styles.needsYou}>
+                <View
+                  style={[styles.dot, { backgroundColor: colors.warning }]}
+                />
+                <Text style={{ color: colors.warning, fontSize: 11 }}>
+                  {t("inbox.needsYou")}
+                </Text>
+              </View>
+            ) : null}
+            {updated ? (
+              <Text
+                style={[
+                  styles.time,
+                  { color: colors.inkSubtle },
+                ]}
+              >
+                {updated}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
       </Card>
     </Pressable>
   );
@@ -78,6 +104,10 @@ const styles = StyleSheet.create({
   metaRow: {
     flexDirection: "row",
     flexWrap: "wrap",
+    alignItems: "center",
     gap: spacing.sm,
   },
+  needsYou: { flexDirection: "row", alignItems: "center", gap: 4 },
+  dot: { width: 6, height: 6, borderRadius: 3 },
+  time: { fontSize: 10, marginLeft: "auto" },
 });

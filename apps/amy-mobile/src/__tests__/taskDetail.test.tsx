@@ -127,10 +127,13 @@ describe("Amy TaskDetailScreen", () => {
       " 先交付 ",
     );
     await fireEvent.press(getByText("忽略检查并完成"));
-    expect(mutate).toHaveBeenCalledWith({
-      taskId: "t1",
-      body: { action: "done", meta: { preflight_override_reason: "先交付" } },
-    });
+    expect(mutate).toHaveBeenCalledWith(
+      {
+        taskId: "t1",
+        body: { action: "done", meta: { preflight_override_reason: "先交付" } },
+      },
+      expect.any(Object),
+    );
   });
 
   it("confirms stop via native Alert before submitting", async () => {
@@ -148,10 +151,10 @@ describe("Amy TaskDetailScreen", () => {
       expect.any(String),
       expect.any(Array),
     );
-    expect(mutate).toHaveBeenCalledWith({
-      taskId: "t1",
-      body: { action: "stop" },
-    });
+    expect(mutate).toHaveBeenCalledWith(
+      { taskId: "t1", body: { action: "stop" } },
+      expect.any(Object),
+    );
   });
 
   it("submits steering text", async () => {
@@ -159,9 +162,29 @@ describe("Amy TaskDetailScreen", () => {
     const { getByPlaceholderText, getByText } = await renderScreen();
     await fireEvent.changeText(getByPlaceholderText("输入补充指示…"), "继续做");
     await fireEvent.press(getByText("发送指示"));
-    expect(mutate).toHaveBeenCalledWith({
-      taskId: "t1",
-      body: { action: "steer", text: "继续做" },
+    expect(mutate).toHaveBeenCalledWith(
+      { taskId: "t1", body: { action: "steer", text: "继续做" } },
+      expect.any(Object),
+    );
+  });
+
+  it("clears steering input after a successful steer", async () => {
+    setupMocks();
+    const mutate = jest.fn(
+      (_vars: unknown, options?: { onSuccess?: () => void }) => {
+        options?.onSuccess?.();
+      },
+    );
+    mockUseControlTask.mockReturnValue({
+      mutate,
+      isPending: false,
+      isError: false,
+      error: null,
     });
+    const { getByPlaceholderText, getByText } = await renderScreen();
+    await fireEvent.changeText(getByPlaceholderText("输入补充指示…"), "继续做");
+    await fireEvent.press(getByText("发送指示"));
+    expect(mutate).toHaveBeenCalled();
+    expect(getByPlaceholderText("输入补充指示…").props.value).toBe("");
   });
 });

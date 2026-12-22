@@ -15,6 +15,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { friendlyPairError, pairDevice } from "../src/api/client";
+import { KeyIcon, ScanIcon } from "../src/components/icons";
 import {
   AppButton,
   Card,
@@ -182,6 +183,7 @@ export default function PairScreen() {
             <View style={styles.scanRow}>
               <AppButton
                 label={busy ? t("pair.pairing") : t("pair.scanButton")}
+                icon={<ScanIcon size={18} color={colors.white} />}
                 onPress={() => void openScanner()}
                 loading={busy}
                 disabled={busy}
@@ -209,6 +211,7 @@ export default function PairScreen() {
                 style={styles.manualToggle}
                 accessibilityRole="button"
               >
+                <KeyIcon size={13} color={colors.accentInk} />
                 <Text style={{ color: colors.accentInk, fontSize: 12 }}>
                   {t("pair.manualToggle")}
                 </Text>
@@ -286,10 +289,20 @@ export default function PairScreen() {
               </Text>
               <AppButton
                 label={t("pair.scanPermissionButton")}
+                icon={<ScanIcon size={16} color={colors.white} />}
                 onPress={() => void requestPermission()}
               />
             </View>
           )}
+
+          {permission?.granted ? (
+            <View pointerEvents="none" style={styles.viewfinder}>
+              <View style={[styles.corner, styles.cornerTL]} />
+              <View style={[styles.corner, styles.cornerTR]} />
+              <View style={[styles.corner, styles.cornerBL]} />
+              <View style={[styles.corner, styles.cornerBR]} />
+            </View>
+          ) : null}
 
           <SafeAreaView style={styles.scanOverlay} edges={["top", "bottom"]}>
             <Text style={styles.scanTitle}>{t("pair.scanTitle")}</Text>
@@ -346,6 +359,9 @@ const styles = StyleSheet.create({
   scanRow: { flexDirection: "row", marginTop: spacing.xs },
   manualToggle: {
     alignSelf: "center",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
     paddingVertical: 10,
     paddingHorizontal: 12,
   },
@@ -383,6 +399,49 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(0,0,0,0.65)",
     padding: 8,
     borderRadius: radii.sm,
+  },
+  viewfinder: {
+    position: "absolute",
+    top: "50%",
+    left: "50%",
+    width: 230,
+    height: 230,
+    marginTop: -115,
+    marginLeft: -115,
+  },
+  corner: {
+    position: "absolute",
+    width: 34,
+    height: 34,
+    borderColor: "#fff",
+  },
+  cornerTL: {
+    top: 0,
+    left: 0,
+    borderTopWidth: 3,
+    borderLeftWidth: 3,
+    borderTopLeftRadius: 14,
+  },
+  cornerTR: {
+    top: 0,
+    right: 0,
+    borderTopWidth: 3,
+    borderRightWidth: 3,
+    borderTopRightRadius: 14,
+  },
+  cornerBL: {
+    bottom: 0,
+    left: 0,
+    borderBottomWidth: 3,
+    borderLeftWidth: 3,
+    borderBottomLeftRadius: 14,
+  },
+  cornerBR: {
+    bottom: 0,
+    right: 0,
+    borderBottomWidth: 3,
+    borderRightWidth: 3,
+    borderBottomRightRadius: 14,
   },
   scanActions: { flexDirection: "row", justifyContent: "center", gap: 12 },
   scanButton: {

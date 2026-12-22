@@ -1,18 +1,70 @@
 import Constants from "expo-constants";
+import type { ReactNode } from "react";
 import {
   Alert,
+  Image,
+  Linking,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  BellIcon,
+  BellOffIcon,
+  CheckIcon,
+  GlobeIcon,
+  InfoIcon,
+  LogoutIcon,
+  ServerIcon,
+  SettingsIcon,
+  SmartphoneIcon,
+  UserIcon,
+} from "../../src/components/icons";
 import { AppButton, Card } from "../../src/components/ui";
 import { useLogoutDevice, useMeQuery } from "../../src/hooks/queries";
 import { useI18n, type Lang } from "../../src/i18n";
 import { usePushController, pushStateMessage } from "../../src/push/usePushController";
 import { useSession } from "../../src/session/store";
-import { spacing, useThemeColors } from "../../src/theme";
+import { radii, spacing, useThemeColors } from "../../src/theme";
+
+function CardTitle({ icon, title }: { icon: ReactNode; title: string }) {
+  const colors = useThemeColors();
+  return (
+    <View style={styles.cardTitleRow}>
+      {icon}
+      <Text style={[styles.cardTitle, { color: colors.ink }]}>{title}</Text>
+    </View>
+  );
+}
+
+function InfoRow({
+  icon,
+  label,
+  value,
+}: {
+  icon: ReactNode;
+  label: string;
+  value: string;
+}) {
+  const colors = useThemeColors();
+  return (
+    <View style={styles.infoRow}>
+      <View
+        style={[styles.iconTile, { backgroundColor: colors.surfaceSunken }]}
+      >
+        {icon}
+      </View>
+      <View style={styles.infoText}>
+        <Text style={[styles.label, { color: colors.inkSubtle }]}>{label}</Text>
+        <Text numberOfLines={2} style={[styles.value, { color: colors.ink }]}>
+          {value}
+        </Text>
+      </View>
+    </View>
+  );
+}
 
 export default function SettingsScreen() {
   const { t, lang, setLang } = useI18n();
@@ -23,6 +75,10 @@ export default function SettingsScreen() {
   const logout = useLogoutDevice();
   const version = Constants.expoConfig?.version ?? "0.1.0";
   const pushNote = pushStateMessage(push.state, t);
+  const pushBlocked =
+    push.state === "denied" ||
+    push.state === "missing_project" ||
+    push.state === "unsupported";
 
   const askLogout = () => {
     Alert.alert(
@@ -67,42 +123,32 @@ export default function SettingsScreen() {
         </Text>
 
         <Card>
-          <Text style={[styles.cardTitle, { color: colors.ink }]}>
-            {t("settings.deviceTitle")}
-          </Text>
-          <View style={styles.row}>
-            <Text style={[styles.label, { color: colors.inkSubtle }]}>
-              {t("settings.user")}
-            </Text>
-            <Text style={[styles.value, { color: colors.ink }]}>
-              {me.data?.user?.name ?? "—"}
-            </Text>
-          </View>
-          <View style={styles.row}>
-            <Text style={[styles.label, { color: colors.inkSubtle }]}>
-              {t("settings.device")}
-            </Text>
-            <Text style={[styles.value, { color: colors.ink }]}>
-              {me.data?.device?.name ?? session.device?.name ?? "—"}
-            </Text>
-          </View>
-          <View style={styles.row}>
-            <Text style={[styles.label, { color: colors.inkSubtle }]}>
-              {t("settings.server")}
-            </Text>
-            <Text
-              numberOfLines={2}
-              style={[styles.value, { color: colors.ink }]}
-            >
-              {session.baseUrl ?? "—"}
-            </Text>
-          </View>
+          <CardTitle
+            icon={<SmartphoneIcon size={16} color={colors.accentInk} />}
+            title={t("settings.deviceTitle")}
+          />
+          <InfoRow
+            icon={<UserIcon size={16} color={colors.inkMuted} />}
+            label={t("settings.user")}
+            value={me.data?.user?.name ?? "—"}
+          />
+          <InfoRow
+            icon={<SmartphoneIcon size={16} color={colors.inkMuted} />}
+            label={t("settings.device")}
+            value={me.data?.device?.name ?? session.device?.name ?? "—"}
+          />
+          <InfoRow
+            icon={<ServerIcon size={16} color={colors.inkMuted} />}
+            label={t("settings.server")}
+            value={session.baseUrl ?? "—"}
+          />
         </Card>
 
         <Card>
-          <Text style={[styles.cardTitle, { color: colors.ink }]}>
-            {t("settings.notificationsTitle")}
-          </Text>
+          <CardTitle
+            icon={<BellIcon size={16} color={colors.accentInk} />}
+            title={t("settings.notificationsTitle")}
+          />
           <Text style={{ color: colors.inkMuted, fontSize: 13 }}>
             {push.state === "on"
               ? t("settings.notificationsOn")
@@ -117,6 +163,7 @@ export default function SettingsScreen() {
                   ? t("settings.working")
                   : t("settings.disableNotifications")
               }
+              icon={<BellOffIcon size={15} color={colors.ink} />}
               variant="outline"
               onPress={askDisablePush}
               loading={push.busy}
@@ -128,15 +175,20 @@ export default function SettingsScreen() {
                   ? t("settings.working")
                   : t("settings.enableNotifications")
               }
+              icon={<BellIcon size={15} color={colors.white} />}
               onPress={() => void enablePush()}
               loading={push.busy}
-              disabled={
-                push.state === "denied" ||
-                push.state === "missing_project" ||
-                push.state === "unsupported"
-              }
+              disabled={pushBlocked}
             />
           )}
+          {push.state === "denied" ? (
+            <AppButton
+              label={t("settings.openSystemSettings")}
+              icon={<SettingsIcon size={15} color={colors.ink} />}
+              variant="outline"
+              onPress={() => void Linking.openSettings().catch(() => {})}
+            />
+          ) : null}
           {push.message ? (
             <Text style={{ color: colors.danger, fontSize: 12 }}>
               {push.message}
@@ -145,14 +197,20 @@ export default function SettingsScreen() {
         </Card>
 
         <Card>
-          <Text style={[styles.cardTitle, { color: colors.ink }]}>
-            {t("settings.language")}
-          </Text>
+          <CardTitle
+            icon={<GlobeIcon size={16} color={colors.accentInk} />}
+            title={t("settings.language")}
+          />
           <View style={styles.langRow}>
             {(["zh", "en"] as Lang[]).map((item) => (
               <AppButton
                 key={item}
                 label={item === "zh" ? "中文" : "English"}
+                icon={
+                  lang === item ? (
+                    <CheckIcon size={15} color={colors.white} />
+                  ) : undefined
+                }
                 variant={lang === item ? "primary" : "outline"}
                 onPress={() => setLang(item)}
                 style={{ flex: 1 }}
@@ -162,12 +220,22 @@ export default function SettingsScreen() {
         </Card>
 
         <Card>
-          <Text style={[styles.cardTitle, { color: colors.ink }]}>
-            {t("settings.about")}
-          </Text>
-          <Text style={{ color: colors.inkSubtle, fontSize: 12 }}>
-            {t("settings.version", { version })}
-          </Text>
+          <View style={styles.aboutRow}>
+            <Image
+              source={require("../../assets/images/icon.png")}
+              style={styles.aboutIcon}
+              accessibilityLabel="Amy"
+            />
+            <View style={styles.infoText}>
+              <CardTitle
+                icon={<InfoIcon size={16} color={colors.accentInk} />}
+                title={t("settings.about")}
+              />
+              <Text style={{ color: colors.inkSubtle, fontSize: 12 }}>
+                {t("settings.version", { version })}
+              </Text>
+            </View>
+          </View>
         </Card>
 
         {logout.isError ? (
@@ -181,7 +249,8 @@ export default function SettingsScreen() {
           label={
             logout.isPending ? t("settings.working") : t("settings.logout")
           }
-          variant="outline"
+          icon={<LogoutIcon size={16} color={colors.danger} />}
+          variant="danger"
           onPress={askLogout}
           loading={logout.isPending}
         />
@@ -198,9 +267,32 @@ const styles = StyleSheet.create({
     gap: spacing.md,
   },
   title: { fontSize: 28, fontWeight: "700" },
+  cardTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
   cardTitle: { fontSize: 15, fontWeight: "700" },
-  row: { gap: 2 },
+  infoRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+  },
+  iconTile: {
+    width: 34,
+    height: 34,
+    borderRadius: radii.sm,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  infoText: { flex: 1, gap: 1 },
   label: { fontSize: 11 },
   value: { fontSize: 13 },
   langRow: { flexDirection: "row", gap: spacing.sm },
+  aboutRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.md,
+  },
+  aboutIcon: { width: 44, height: 44, borderRadius: radii.md },
 });
