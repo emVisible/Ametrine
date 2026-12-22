@@ -36,4 +36,23 @@ describe("Markdown file links", () => {
     expect(html).toContain('target="_blank"');
     expect(html).toContain('rel="noopener noreferrer"');
   });
+
+  it("blocks images by default but lets a file preview opt into local images", () => {
+    const content = "![chart](./chart.png)";
+    const blocked = renderMarkdown(content);
+    expect(blocked).toContain("ui.blockedImage");
+
+    const local = renderToStaticMarkup(
+      <I18nCtx.Provider
+        value={{ lang: "zh-CN", setLang: () => {}, t: (key: MsgKey) => String(key) }}
+      >
+        <Markdown
+          content={content}
+          renderImage={(src) => (src === "./chart.png" ? <em>local:{src}</em> : null)}
+        />
+      </I18nCtx.Provider>,
+    );
+    expect(local).toContain("<em>local:./chart.png</em>");
+    expect(local).not.toContain("ui.blockedImage");
+  });
 });

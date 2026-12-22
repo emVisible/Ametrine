@@ -216,6 +216,94 @@ def test_reveal_workspace_file_in_finder(monkeypatch, tmp_path):
     assert unsupported.value.status_code == 501
 
 
+def test_files_tree_skips_env_dirs_and_system_files(tmp_path):
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "report.md").write_text("ok\n", encoding="utf-8")
+    (root / ".venv-celery").mkdir()
+    (root / ".venv-celery" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    (root / ".venv_old").mkdir()
+    (root / ".DS_Store").write_bytes(b"\x00\x00")
+    (root / "raw").mkdir()
+    (root / "raw" / "events.json").write_text("[]\n", encoding="utf-8")
+
+    tree = files.read_tree(_workspace_for(root))
+    top = {child["path"] for child in tree["children"]}
+    assert top == {"report.md", "raw"}
+    raw = next(child for child in tree["children"] if child["path"] == "raw")
+    assert [child["path"] for child in raw["children"]] == ["raw/events.json"]
+
+
+def test_read_raw_serves_previewable_bytes_and_rejects_others(tmp_path):
+    root = tmp_path / "proj"
+    root.mkdir()
+    png = root / "chart.png"
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+    png.write_bytes(png_bytes)
+    pdf = root / "report.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n")
+    (root / "data.bin").write_bytes(b"\x00\x01")
+    outside = tmp_path / "secret.png"
+    outside.write_bytes(b"secret")
+    os.symlink(outside, root / "link.png")
+    workspace = _workspace_for(root)
+
+    payload = files.read_raw(workspace, "chart.png")
+    assert payload["media_type"] == "image/png"
+    assert payload["content"] == png_bytes
+    assert payload["size"] == len(png_bytes)
+    assert files.read_raw(workspace, "report.pdf")["media_type"] == "application/pdf"
+
+    for bad, code in (
+        ("data.bin", 415),
+        ("link.png", 422),
+        ("../secret.png", 422),
+        ("missing.png", 404),
+    ):
+        with pytest.raises(files.WorkspaceError) as exc:
+            files.read_raw(workspace, bad)
+        assert exc.value.status_code == code
+
+    # 超过上限时拒绝，不把大文件整块读进内存响应
+    original_limit = files.MAX_RAW_BYTES
+    files.MAX_RAW_BYTES = 4
+    try:
+        with pytest.raises(files.WorkspaceError) as too_big:
+            files.read_raw(workspace, "chart.png")
+        assert too_big.value.status_code == 413
+    finally:
+        files.MAX_RAW_BYTES = original_limit
+
+
+def test_reveal_workspace_directory_and_root_in_finder(monkeypatch, tmp_path):
+    root = tmp_path / "proj"
+    (root / "reports").mkdir(parents=True)
+    (root / "note.md").write_text("hello\n", encoding="utf-8")
+    workspace = _workspace_for(root)
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+    monkeypatch.setattr(files.sys, "platform", "darwin")
+    monkeypatch.setattr(files.shutil, "which", lambda cmd: "/usr/bin/open" if cmd == "open" else None)
+    monkeypatch.setattr(files.subprocess, "run", fake_run)
+
+    assert files.reveal_in_finder(workspace) == {"ok": True, "path": ""}
+    assert files.reveal_in_finder(workspace, "reports") == {"ok": True, "path": "reports"}
+    assert files.reveal_in_finder(workspace, "note.md") == {"ok": True, "path": "note.md"}
+    assert calls == [
+        ["open", str(root)],
+        ["open", str(root / "reports")],
+        ["open", "-R", str(root / "note.md")],
+    ]
+    assert calls[0][0] == "open"
+
+    with pytest.raises(files.WorkspaceError):
+        files.reveal_in_finder(workspace, "missing-dir")
+
+
 def test_reveal_artifact_route_checks_owner_and_delegates(monkeypatch, tmp_path):
     async def run(factory):
         seed = await _seed_kb(factory, tmp_path)

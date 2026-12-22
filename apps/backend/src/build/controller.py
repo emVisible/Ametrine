@@ -3,7 +3,7 @@ from uuid import UUID
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -828,6 +828,49 @@ async def build_workspace_file_content(
     workspace = await service.get_workspace(user, workspace_id)
     try:
         return await anyio.to_thread.run_sync(files.read_content, workspace, path)
+    except files.WorkspaceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
+@route_build.get(
+    "/workspaces/{workspace_id}/files/raw",
+    summary="[Build] 项目文件原始字节（仅图片/PDF 预览）",
+)
+async def build_workspace_file_raw(
+    workspace_id: str,
+    path: str = Query(..., max_length=1024),
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+):
+    workspace = await service.get_workspace(user, workspace_id)
+    try:
+        payload = await anyio.to_thread.run_sync(files.read_raw, workspace, path)
+    except files.WorkspaceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    return Response(
+        content=payload["content"],
+        media_type=payload["media_type"],
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": "inline",
+        },
+    )
+
+
+@route_build.post(
+    "/workspaces/{workspace_id}/files/reveal",
+    summary="[Build] 在 Finder 中显示项目文件或打开目录（macOS 本机）",
+)
+async def build_workspace_file_reveal(
+    workspace_id: str,
+    path: str = Query("", max_length=1024),
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+):
+    workspace = await service.get_workspace(user, workspace_id)
+    try:
+        return await anyio.to_thread.run_sync(files.reveal_in_finder, workspace, path)
     except files.WorkspaceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 

@@ -1,6 +1,6 @@
 // src/components/Markdown.tsx
 import { Suspense, createElement, lazy, useState } from "react";
-import type { ComponentType, CSSProperties } from "react";
+import type { ComponentType, CSSProperties, ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { SyntaxHighlighterProps } from "react-syntax-highlighter";
@@ -111,9 +111,12 @@ function safeHost(raw: string): string {
 export default function Markdown({
   content,
   fileLinks,
+  renderImage,
 }: {
   content: string;
   fileLinks?: MarkdownFileLinks;
+  /** 为本地文件预览覆盖图片渲染（如工作区内图片）；返回 null 则回退到「图片已拦截」提示。 */
+  renderImage?: (src: string, alt: string) => ReactNode | null;
 }) {
   const { t } = useI18n();
   return (
@@ -131,6 +134,8 @@ export default function Markdown({
          */
         img({ src, alt }) {
           const raw = typeof src === "string" ? src : "";
+          const custom = renderImage ? renderImage(raw, alt ?? "") : null;
+          if (custom) return <>{custom}</>;
           const host = raw ? safeHost(raw) : "";
           return (
             <span

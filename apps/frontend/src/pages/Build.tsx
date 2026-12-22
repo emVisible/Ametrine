@@ -21,6 +21,7 @@ import {
 import { ErrorState, Loading, Modal, StatusBadge } from "../components/ui";
 import PluginStudio from "../components/build/PluginStudio";
 import { ArtifactFinderButton } from "../components/build/ArtifactFinderButton";
+import { WorkspaceFilesModal } from "../components/build/WorkspaceFilesModal";
 import { ArtifactTrash, ArtifactVersions } from "../components/build/ArtifactVersions";
 import { LocalRefsPicker } from "../components/build/LocalRefsPicker";
 import { ApprovalDetails } from "../components/build/ApprovalDetails";
@@ -96,7 +97,6 @@ import {
   slashCommandOf,
 } from "../utils/buildContext";
 import {
-  flattenTree,
   formatBytes,
   gitStatusTone,
   resolveWorkspaceFileLink,
@@ -656,16 +656,6 @@ export default function BuildPage() {
     queryFn: () => buildAPI.refCandidates(activeWorkspaceId ?? undefined, refQuery),
     enabled: refsModalOpen || importArtifact !== null,
   });
-  const workspaceTree = useQuery({
-    queryKey: ["build", "tree", activeWorkspaceId],
-    queryFn: () => buildAPI.workspaceTree(activeWorkspaceId!),
-    enabled: filesOpen && !!activeWorkspaceId,
-  });
-  const fileContent = useQuery({
-    queryKey: ["build", "file", activeWorkspaceId, selectedFilePath],
-    queryFn: () => buildAPI.workspaceFile(activeWorkspaceId!, selectedFilePath!),
-    enabled: filesOpen && !!activeWorkspaceId && !!selectedFilePath,
-  });
   const gitStatus = useQuery({
     queryKey: ["build", "git-status", activeWorkspaceId],
     queryFn: () => buildAPI.workspaceGitStatus(activeWorkspaceId!),
@@ -1093,9 +1083,16 @@ export default function BuildPage() {
   const trash = useMemo(() => detail.data?.trash ?? [], [detail.data]);
   const refreshArtifacts = () => {
     void detail.refetch();
-    if (filesOpen) {
-      void workspaceTree.refetch();
-      if (selectedFilePath) void fileContent.refetch();
+    if (filesOpen && activeWorkspaceId) {
+      void queryClient.invalidateQueries({
+        queryKey: ["build", "tree", activeWorkspaceId],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["build", "file", activeWorkspaceId],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["build", "file-raw", activeWorkspaceId],
+      });
     }
   };
   const fileLinks = useMemo<MarkdownFileLinks | undefined>(() => {
@@ -2497,89 +2494,16 @@ export default function BuildPage() {
         </div>
       </Modal>
 
-      <Modal
-        open={filesOpen}
-        onClose={() => setFilesOpen(false)}
-        title={t("build.files")}
-        description={activeWorkspace?.root_path}
-        width="max-w-4xl"
-      >
-        {!activeWorkspaceId ? (
-          <p className="text-[11px] text-ink-subtle">{t("build.selectFileHint")}</p>
-        ) : (
-          <div className="grid gap-3 md:grid-cols-[16rem_1fr]">
-            <div className="max-h-[60vh] overflow-y-auto rounded-[--radius-md] border border-line-subtle">
-              {workspaceTree.isLoading && (
-                <p className="p-3 text-[11px] text-ink-subtle">{t("common.loading")}</p>
-              )}
-              {workspaceTree.isError && (
-                <div className="p-2">
-                  <ErrorNotice message={(workspaceTree.error as Error).message} />
-                </div>
-              )}
-              {workspaceTree.data &&
-                flattenTree(workspaceTree.data.children).map(({ node, depth }) =>
-                  node.kind === "dir" ? (
-                    <div
-                      key={node.path}
-                      className="truncate px-2 py-1 font-mono text-[11px] font-medium text-ink-muted"
-                      style={{ paddingLeft: `${8 + depth * 12}px` }}
-                    >
-                      {node.name}/
-                    </div>
-                  ) : (
-                    <button
-                      key={node.path}
-                      type="button"
-                      className={`flex w-full items-center gap-2 truncate px-2 py-1 text-left font-mono text-[11px] hover:bg-surface-sunken ${
-                        selectedFilePath === node.path
-                          ? "bg-surface-sunken text-ink"
-                          : "text-ink-muted"
-                      }`}
-                      style={{ paddingLeft: `${8 + depth * 12}px` }}
-                      onClick={() => setSelectedFilePath(node.path)}
-                    >
-                      <span className="min-w-0 flex-1 truncate">{node.name}</span>
-                      <span className="shrink-0 text-[10px] text-ink-subtle">
-                        {formatBytes(node.size)}
-                      </span>
-                    </button>
-                  ),
-                )}
-              {workspaceTree.data &&
-                flattenTree(workspaceTree.data.children).length === 0 && (
-                  <p className="p-3 text-[11px] text-ink-subtle">{t("build.noChanges")}</p>
-                )}
-            </div>
-            <div className="min-h-[16rem] max-h-[60vh] overflow-auto rounded-[--radius-md] border border-line-subtle bg-surface-sunken p-3">
-              {!selectedFilePath && (
-                <p className="text-[11px] text-ink-subtle">{t("build.selectFileHint")}</p>
-              )}
-              {selectedFilePath && fileContent.isLoading && (
-                <p className="text-[11px] text-ink-subtle">{t("common.loading")}</p>
-              )}
-              {selectedFilePath && fileContent.isError && (
-                <ErrorNotice message={(fileContent.error as Error).message} />
-              )}
-              {selectedFilePath && fileContent.data?.binary && (
-                <p className="text-[11px] text-ink-subtle">{t("build.binaryFile")}</p>
-              )}
-              {selectedFilePath && fileContent.data && !fileContent.data.binary && (
-                <>
-                  {fileContent.data.truncated && (
-                    <p className="mb-2 text-[10px] text-ink-subtle">
-                      {t("build.truncatedFile")}
-                    </p>
-                  )}
-                  <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-ink">
-                    {fileContent.data.content}
-                  </pre>
-                </>
-              )}
-            </div>
-          </div>
-        )}
-      </Modal>
+      {filesOpen && (
+        <WorkspaceFilesModal
+          open
+          onClose={() => setFilesOpen(false)}
+          workspaceId={activeWorkspaceId}
+          workspaceRoot={activeWorkspace?.root_path}
+          selectedPath={selectedFilePath}
+          onSelectPath={setSelectedFilePath}
+        />
+      )}
 
       <Modal
         open={gitOpen}

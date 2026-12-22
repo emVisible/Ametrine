@@ -13,8 +13,23 @@ from typing import Any
 MAX_TREE_DEPTH = 4
 MAX_TREE_NODES = 500
 MAX_CONTENT_BYTES = 512 * 1024
+MAX_RAW_BYTES = 25 * 1024 * 1024
 MAX_DIFF_BYTES = 256 * 1024
 SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".dsh", ".plugin-manager", ".next", "dist", "build"}
+SKIP_DIR_PREFIXES = (".venv-", ".venv_")
+SKIP_FILES = {".DS_Store", "Thumbs.db"}
+PREVIEW_MIME_BY_SUFFIX = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".ico": "image/x-icon",
+    ".avif": "image/avif",
+    ".svg": "image/svg+xml",
+    ".pdf": "application/pdf",
+}
 
 
 class WorkspaceError(Exception):
@@ -72,7 +87,13 @@ def read_tree(workspace, relative: str = "") -> dict[str, Any]:
         for entry in entries:
             if count >= MAX_TREE_NODES:
                 break
-            if entry.is_symlink() or entry.name in SKIP_DIRS:
+            if entry.is_symlink():
+                continue
+            if entry.is_dir() and (
+                entry.name in SKIP_DIRS or entry.name.startswith(SKIP_DIR_PREFIXES)
+            ):
+                continue
+            if entry.is_file() and entry.name in SKIP_FILES:
                 continue
             rel = str(entry.relative_to(root))
             if entry.is_dir():
@@ -126,6 +147,25 @@ def read_content(workspace, relative: str) -> dict[str, Any]:
     except UnicodeDecodeError:
         return {"path": relative, "size": size, "binary": True, "truncated": truncated, "content": None}
     return {"path": relative, "size": size, "binary": False, "truncated": truncated, "content": text}
+
+
+def read_raw(workspace, relative: str) -> dict[str, Any]:
+    """读取可直接内联预览的二进制文件（图片/PDF）原始字节，拒绝其他类型与过大文件。"""
+    target = resolve_workspace_file(workspace, relative)
+    mime = PREVIEW_MIME_BY_SUFFIX.get(target.suffix.lower())
+    if mime is None:
+        raise WorkspaceError(415, "该文件类型不支持直接预览")
+    try:
+        size = target.stat().st_size
+    except OSError as exc:
+        raise WorkspaceError(422, f"无法读取文件：{exc}") from exc
+    if size > MAX_RAW_BYTES:
+        raise WorkspaceError(413, "文件过大，无法在页面中预览")
+    try:
+        content = target.read_bytes()
+    except OSError as exc:
+        raise WorkspaceError(422, f"无法读取文件：{exc}") from exc
+    return {"content": content, "media_type": mime, "size": size}
 
 
 def _git(root: Path, args: list[str], *, timeout: float = 20.0) -> tuple[int, str, str]:
@@ -332,14 +372,23 @@ def restore_workspace_content(workspace, relative: str, data: bytes) -> dict[str
     }
 
 
-def reveal_in_finder(workspace, relative: str) -> dict[str, Any]:
-    """仅在 macOS 本机用 Finder 显示工作区文件；不执行文件本身。"""
-    target = resolve_workspace_file(workspace, relative)
+def reveal_in_finder(workspace, relative: str = "") -> dict[str, Any]:
+    """仅在 macOS 本机用 Finder 显示工作区文件或打开目录；不执行文件本身。"""
+    root = _root(workspace)
+    rel = (relative or "").strip()
+    if rel:
+        target = _check_no_symlink(root, rel)
+        if not target.exists():
+            raise WorkspaceError(404, "文件或目录不存在")
+    else:
+        target = root
     if sys.platform != "darwin" or shutil.which("open") is None:
         raise WorkspaceError(501, "仅 macOS 本机支持在 Finder 中显示")
+    # 文件：打开所在目录并选中；目录：直接用 Finder 打开该目录。
+    command = ["open", str(target)] if target.is_dir() else ["open", "-R", str(target)]
     try:
         proc = subprocess.run(
-            ["open", "-R", str(target)],
+            command,
             capture_output=True,
             text=True,
             timeout=5,
@@ -352,7 +401,7 @@ def reveal_in_finder(workspace, relative: str) -> dict[str, Any]:
     if proc.returncode != 0:
         detail = (proc.stderr or "打开 Finder 失败").strip()[:200]
         raise WorkspaceError(502, detail)
-    return {"ok": True, "path": relative}
+    return {"ok": True, "path": rel}
 
 
 def read_text_for_context(workspace, relative: str, *, max_bytes: int = 12000) -> tuple[str, str, bool]:

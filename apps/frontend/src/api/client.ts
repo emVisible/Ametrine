@@ -23,6 +23,23 @@ export class UnauthorizedError extends Error {
   }
 }
 
+async function readErrorMessage(response: Response): Promise<string> {
+  // 只读一次 body：先按文本取，再尝试解析出后端两种错误形状
+  // （自建端点的 {code,message,data} 与 FastAPI 校验器的 {detail}）
+  const raw = await response.text().catch(() => '')
+  let message = raw
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as { message?: unknown; detail?: unknown }
+      const text = [parsed.message, parsed.detail].find((v) => typeof v === 'string')
+      if (text) message = text
+    } catch {
+      /* 不是 JSON，原样透出 */
+    }
+  }
+  return message || t('errors.fallback', { status: response.status })
+}
+
 export async function apiClient<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
   const { method = 'GET', body, headers = {} } = options
 
@@ -51,22 +68,25 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
   }
 
   if (!response.ok) {
-    // 只读一次 body：先按文本取，再尝试解析出后端两种错误形状
-    // （自建端点的 {code,message,data} 与 FastAPI 校验器的 {detail}）
-    const raw = await response.text().catch(() => '')
-    let message = raw
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw) as { message?: unknown; detail?: unknown }
-        const text = [parsed.message, parsed.detail].find((v) => typeof v === 'string')
-        if (text) message = text
-      } catch {
-        /* 不是 JSON，原样透出 */
-      }
-    }
-    throw new Error(message || t('errors.fallback', { status: response.status }))
+    throw new Error(await readErrorMessage(response))
   }
 
   const result: ApiResponse<T> = await response.json()
   return result.data
+}
+
+/** 取二进制响应（图片/PDF 预览），错误处理与 apiClient 一致；不包 JSON 信封。 */
+export async function apiClientBlob(endpoint: string): Promise<Blob> {
+  const token = useAuthStore.getState().token
+  const response = await fetch(`${API_BASE}${endpoint}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
+  if (response.status === 401) {
+    useAuthStore.getState().logout()
+    throw new UnauthorizedError()
+  }
+  if (!response.ok) {
+    throw new Error(await readErrorMessage(response))
+  }
+  return response.blob()
 }

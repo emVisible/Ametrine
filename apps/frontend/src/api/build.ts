@@ -1,4 +1,4 @@
-import { apiClient } from "./client";
+import { apiClient, apiClientBlob } from "./client";
 import type { AttachmentPayload } from "./chat";
 
 export interface BuildCapabilities {
@@ -531,6 +531,19 @@ export const buildAPI = {
     apiClient<BuildFileContent>(
       `/build/workspaces/${workspaceId}/files/content?path=${encodeURIComponent(path)}`,
     ),
+  workspaceFileRaw: (workspaceId: string, path: string) =>
+    apiClientBlob(
+      `/build/workspaces/${workspaceId}/files/raw?path=${encodeURIComponent(path)}`,
+    ),
+  revealWorkspaceFile: (workspaceId: string, path = "") => {
+    const search = new URLSearchParams();
+    if (path) search.set("path", path);
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return apiClient<{ ok: boolean; path: string }>(
+      `/build/workspaces/${workspaceId}/files/reveal${suffix}`,
+      { method: "POST" },
+    );
+  },
   workspaceGitStatus: (workspaceId: string) =>
     apiClient<BuildGitStatus>(`/build/workspaces/${workspaceId}/git/status`),
   workspaceGitDiff: (workspaceId: string, path?: string, base = "HEAD") => {
