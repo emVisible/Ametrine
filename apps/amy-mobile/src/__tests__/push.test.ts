@@ -6,6 +6,7 @@ import {
   enablePushNotifications,
   getEasProjectId,
   getPushPermission,
+  pushSetupErrorMessage,
   routeFromNotificationResponse,
   syncPushRegistration,
 } from "../push";
@@ -76,8 +77,10 @@ describe("Amy push registration", () => {
       expoToken: "ExponentPushToken[amy-device]",
     });
     expect(Notifications.requestPermissionsAsync).toHaveBeenCalled();
+    expect(Notifications.getDevicePushTokenAsync).toHaveBeenCalled();
     expect(Notifications.getExpoPushTokenAsync).toHaveBeenCalledWith({
       projectId: "proj-123",
+      devicePushToken: { type: "android", data: "fcm-device-token" },
     });
     const call = calls.find((c) => c.url.endsWith("/api/mobile/push/native-tokens"));
     expect(call).toBeTruthy();
@@ -153,6 +156,18 @@ describe("Amy push registration", () => {
       expect(result.message).toContain("google-services.json");
     }
     expect(calls).toEqual([]);
+  });
+
+  it("explains FCM/GMS timeouts and Expo push timeouts in the user's language", () => {
+    expect(pushSetupErrorMessage(new Error("AMY_FCM_TIMEOUT"), "zh")).toContain(
+      "Google Play 服务",
+    );
+    expect(pushSetupErrorMessage(new Error("AMY_FCM_TIMEOUT"), "en")).toContain(
+      "HMS Push",
+    );
+    expect(pushSetupErrorMessage(new Error("AMY_EXPO_TIMEOUT"), "zh")).toContain(
+      "exp.host",
+    );
   });
 
   it("unregisters the stored token and clears local push cache", async () => {

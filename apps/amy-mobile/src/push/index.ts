@@ -62,16 +62,47 @@ export async function getPushPermission(): Promise<
   return "undetermined";
 }
 
-/** 将原生推送初始化错误翻成可执行提示（尤其是 Android 缺 google-services.json）。 */
+function withTimeout<T>(promise: Promise<T>, ms: number, marker: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(marker)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
+/** 将原生推送初始化错误翻成可执行提示（缺 Firebase、GMS 超时、Expo 服务不可达）。 */
 export function pushSetupErrorMessage(
   error: unknown,
   lang: "zh" | "en",
 ): string {
   const raw = error instanceof Error && error.message ? error.message : "";
+  if (raw === "AMY_FCM_TIMEOUT") {
+    return lang === "en"
+      ? "Timed out getting the FCM device token: Google Play services didn't respond or Google services are unreachable. Allow Google Play services to run in the background (use a VPN if needed); Huawei devices without usable GMS need HMS Push instead of FCM."
+      : "获取 FCM 设备令牌超时：手机上的 Google Play 服务没有响应，或暂时连不上 Google 服务。请允许 Google Play 服务后台运行/确认网络代理；若设备没有可用的 GMS（如纯华为环境），FCM 推送不可用，需要改用华为推送（HMS）。";
+  }
   if (/Firebase|google-services/i.test(raw)) {
     return lang === "en"
       ? "Firebase isn't configured for Android yet: add google-services.json to apps/amy-mobile/ (see docs/compat/AMY_MOBILE.md §4), rebuild the app, then enable notifications again."
       : "Android 端尚未配置 Firebase：请将 google-services.json 放到 apps/amy-mobile/（见 docs/compat/AMY_MOBILE.md §4）并重新安装应用后再开启通知。";
+  }
+  if (raw === "AMY_CHANNEL_TIMEOUT") {
+    return lang === "en"
+      ? "Timed out setting up the Android notification channel. Please try again."
+      : "初始化 Android 通知渠道超时，请重试。";
+  }
+  if (raw === "AMY_EXPO_TIMEOUT") {
+    return lang === "en"
+      ? "Timed out reaching Expo Push services (exp.host). Check this phone's network or proxy and try again."
+      : "连接 Expo 推送服务（exp.host）超时：请检查手机网络或代理后重试。";
   }
   return raw || (lang === "en" ? "Unknown error" : "未知错误");
 }
@@ -88,7 +119,11 @@ export async function enablePushNotifications(args: {
   const projectId = getEasProjectId();
   if (!projectId) return { status: "missing_project" };
   try {
-    await setupAndroidChannel(args.channelName);
+    await withTimeout(
+      setupAndroidChannel(args.channelName),
+      6000,
+      "AMY_CHANNEL_TIMEOUT",
+    );
     const permission = await getPushPermission();
     if (permission === "denied") return { status: "denied" };
     let granted = permission === "granted";
@@ -97,7 +132,17 @@ export async function enablePushNotifications(args: {
       granted = requested.granted || requested.status === "granted";
     }
     if (!granted) return { status: "denied" };
-    const pushToken = await Notifications.getExpoPushTokenAsync({ projectId });
+    // 先单独限时取 FCM 设备令牌：无 GMS 的华为机/Google 服务不通时会一直挂起，不能无限转圈。
+    const devicePushToken = await withTimeout(
+      Notifications.getDevicePushTokenAsync(),
+      8000,
+      "AMY_FCM_TIMEOUT",
+    );
+    const pushToken = await withTimeout(
+      Notifications.getExpoPushTokenAsync({ projectId, devicePushToken }),
+      12000,
+      "AMY_EXPO_TIMEOUT",
+    );
     const expoToken = pushToken.data;
     const platform = Platform.OS === "ios" ? "ios" : "android";
     await createAmyApi(args.baseUrl, args.token).subscribeNativePush({

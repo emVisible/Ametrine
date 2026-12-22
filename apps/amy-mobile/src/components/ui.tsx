@@ -151,16 +151,16 @@ export function AppButton({
         style,
       ]}
     >
-      {loading ? (
-        <ActivityIndicator color={palette.fg} size="small" />
-      ) : (
-        <View style={styles.buttonInner}>
-          {icon}
-          <Text style={[styles.buttonText, { color: palette.fg }]}>
-            {label}
-          </Text>
-        </View>
-      )}
+      <View style={styles.buttonInner}>
+        {loading ? (
+          <ActivityIndicator color={palette.fg} size="small" />
+        ) : (
+          icon
+        )}
+        <Text style={[styles.buttonText, { color: palette.fg }]}>
+          {label}
+        </Text>
+      </View>
     </Pressable>
   );
 }
