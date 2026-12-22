@@ -11,6 +11,7 @@ import {
   loadAccessPage,
   loadBuildPage,
   loadDashboard,
+  loadDashboardWorkbench,
   loadForbidden,
   loadAmyPage,
   loadInferencePage,
@@ -43,6 +44,7 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: <HomeRedirect /> },
           { path: "/dashboard", element: pageView(loadDashboard) },
+          { path: "/dashboard/workbench", element: pageView(loadDashboardWorkbench) },
           { path: "/isla", element: <AmyPathRedirect /> },
           { path: "/isla/*", element: <AmyPathRedirect /> },
           { path: "/amy", element: pageView(loadAmyPage) },
@@ -57,7 +59,7 @@ export const router = createBrowserRouter([
           { path: "/rag/*", element: <Navigate to="/amy" replace /> },
           // 构建页复用同一个 loader：/build、会话子路径与插件工坊是同一份分片。
           { path: "/build", element: pageView(loadBuildPage) },
-          { path: "/build/workbench", element: <Navigate to="/amy?tab=workbench" replace /> },
+          { path: "/build/workbench", element: <Navigate to="/dashboard/workbench" replace /> },
           { path: "/build/plugins", element: pageView(loadBuildPage) },
           { path: "/build/:sessionId", element: pageView(loadBuildPage) },
           // 知识库控制台的三级下钻由 URL 承载，刷新与分享都能回到同一位置。

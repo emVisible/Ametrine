@@ -464,7 +464,7 @@ function TaskProposalCard({
     return (
       <div className="mt-2 rounded-[--radius-lg] border border-accent-border bg-accent-soft px-3 py-2 text-[11px] text-accent-ink">
         {t("amy.taskDispatched")}
-        <Link to="/amy?tab=workbench" className="ml-2 underline">
+        <Link to="/dashboard/workbench" className="ml-2 underline">
           {t("amy.thread.taskOpenWorkbench")}
         </Link>
       </div>

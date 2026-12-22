@@ -162,7 +162,7 @@ export function AmyWorkspace({ active = true }: { active?: boolean }) {
               <h2 className="a-section-title">{t("amy.viewTasks")}</h2>
               <span className="text-[11px] font-medium text-ink-subtle tnum">{activeTasks.length}</span>
               <Link
-                to="/amy?tab=workbench"
+                to="/dashboard/workbench"
                 className="ml-auto text-[10px] text-ink-subtle hover:text-accent-ink hover:underline"
               >
                 {t("amy.workbenchLink")}
@@ -180,7 +180,7 @@ export function AmyWorkspace({ active = true }: { active?: boolean }) {
                 {activeTasks.map((task) => (
                   <li key={task.id}>
                     <Link
-                      to="/amy?tab=workbench"
+                      to="/dashboard/workbench"
                       className="flex items-start gap-2.5 px-3 py-2 text-left transition-colors hover:bg-surface-sunken"
                     >
                       <span

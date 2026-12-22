@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  isLegacyAmyWorkbenchTab,
   networkSummary,
   parseAmyTab,
   splitAmyTasks,
@@ -25,12 +26,16 @@ describe("Amy layout utils", () => {
     expect(parseAmyTab("memory")).toBe("memory");
     expect(parseAmyTab("timeline")).toBe("timeline");
     expect(parseAmyTab("lineage")).toBe("lineage");
-    expect(parseAmyTab("workbench")).toBe("workbench");
     expect(parseAmyTab("system")).toBe("system");
     expect(parseAmyTab("workflow")).toBe("workflow");
     expect(parseAmyTab("today")).toBe("memory");
     expect(parseAmyTab(null)).toBe("workflow");
     expect(parseAmyTab("unknown")).toBe("workflow");
+    // 工作台已迁往概览：旧 ?tab=workbench 不再作为 Amy 视图，由专门的重定向函数识别。
+    expect(parseAmyTab("workbench")).toBe("workflow");
+    expect(isLegacyAmyWorkbenchTab("workbench")).toBe(true);
+    expect(isLegacyAmyWorkbenchTab("memory")).toBe(false);
+    expect(isLegacyAmyWorkbenchTab(null)).toBe(false);
   });
 
   it("builds task network drafts, payloads and validation", () => {

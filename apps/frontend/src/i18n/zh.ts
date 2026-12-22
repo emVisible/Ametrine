@@ -32,6 +32,7 @@ export const zh = {
     archive: "档案",
     forbidden: "无权访问",
     queue: "回答质量",
+    workbench: "工作台",
     inference: "模型推理",
     personalAdmin: "个人租户",
   },
@@ -1377,6 +1378,7 @@ export const zh = {
     },
   },
   dash: {
+    tabsAria: "概览板块导航",
     welcome: "欢迎回来，{name}",
     startRetrieval: "打开 Amy",
     notEnabled: "未启用",
@@ -1541,7 +1543,6 @@ export const zh = {
     tabMemory: "记忆",
     tabTimeline: "时间线",
     tabLineage: "脉络",
-    tabWorkbench: "工作台",
     tabSystem: "系统",
     tabsAria: "Amy 视图",
     placeholder: "描述要做的任务，例如：修复页面里的 X 问题并补测试…",

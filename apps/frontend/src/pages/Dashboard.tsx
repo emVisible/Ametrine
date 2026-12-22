@@ -14,9 +14,11 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { useCurrentUser } from "../hooks/useAuth";
 import { useSystemOverview } from "../hooks/queries";
+import { isPersonalTenant } from "../utils/home";
 import { useI18n } from "../i18n/context";
 import { intlLocale } from "../i18n";
 import OnboardingTour from "../components/OnboardingTour";
+import { OverviewTabs } from "../components/OverviewTabs";
 import {
   BarSeries,
   BipartiteGraph,
@@ -236,6 +238,7 @@ export default function Dashboard() {
     return items;
   }, [ov, t]);
 
+  const isPersonal = isPersonalTenant(user);
   const blocked = readiness.filter((r) => !r.ok);
 
   return (
@@ -243,6 +246,7 @@ export default function Dashboard() {
       {tourOpen && (
         <OnboardingTour onHide={hideOnboarding} onFinish={finishOnboarding} />
       )}
+      {isPersonal && <OverviewTabs active="overview" />}
 
       <header className="mb-5 flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">

@@ -7,7 +7,6 @@ export type AmyTab =
   | "memory"
   | "timeline"
   | "lineage"
-  | "workbench"
   | "system";
 export type AmyRecordTab = "memory" | "timeline" | "lineage" | "system";
 
@@ -16,7 +15,6 @@ export const AMY_PRIMARY_TABS: readonly AmyTab[] = [
   "memory",
   "timeline",
   "lineage",
-  "workbench",
 ] as const;
 
 export const AMY_TABS: readonly AmyTab[] = [
@@ -27,6 +25,11 @@ export const AMY_TABS: readonly AmyTab[] = [
 export function parseAmyTab(value: string | null | undefined): AmyTab {
   if (value === "today") return "memory";
   return AMY_TABS.includes(value as AmyTab) ? (value as AmyTab) : "workflow";
+}
+
+/** 迁移前的 `/amy?tab=workbench` 深链，统一转到概览工作台。 */
+export function isLegacyAmyWorkbenchTab(value: string | null | undefined): boolean {
+  return value === "workbench";
 }
 
 const ENDED_STAGES = new Set(["done", "cancelled"]);

@@ -68,7 +68,6 @@ export function AmyWorkbench() {
 
   return (
     <div className="space-y-4">
-      <p className="text-[11px] text-ink-subtle">{t("amy.workbenchDesc")}</p>
       {tasks.isError && (
         <ErrorNotice
           message={(tasks.error as Error).message}

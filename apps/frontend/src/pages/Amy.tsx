@@ -1,8 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useSearchParams } from "react-router";
+import { Navigate, useSearchParams } from "react-router";
 import { personalAPI } from "../api/personal";
 import { AmyRecords } from "../components/amy/AmyRecords";
-import { AmyWorkbench } from "../components/amy/AmyWorkbench";
 import { AmyWorkspace } from "../components/amy/AmyWorkspace";
 import { EmptyState, PageHeader, Tabs } from "../components/ui";
 import { SparkIcon } from "../components/icons";
@@ -12,6 +11,7 @@ import { useI18n } from "../i18n/context";
 import type { MsgKey } from "../i18n";
 import {
   AMY_PRIMARY_TABS,
+  isLegacyAmyWorkbenchTab,
   parseAmyTab,
   type AmyTab,
 } from "../utils/amy";
@@ -21,7 +21,6 @@ const TAB_LABEL_KEY: Record<AmyTab, MsgKey> = {
   memory: "amy.tabMemory",
   timeline: "amy.tabTimeline",
   lineage: "amy.tabLineage",
-  workbench: "amy.tabWorkbench",
   system: "amy.tabSystem",
 };
 
@@ -47,6 +46,9 @@ export default function AmyPage() {
     onError: (error: Error) =>
       toast(t("personal.bootstrapFailed", { msg: error.message }), "error"),
   });
+
+  const legacyWorkbench = isLegacyAmyWorkbenchTab(params.get("tab"));
+  if (legacyWorkbench) return <Navigate to="/dashboard/workbench" replace />;
 
   const personal = user?.tenant_mode === "personal";
   if (!personal) {
@@ -104,11 +106,7 @@ export default function AmyPage() {
       >
         <AmyWorkspace active={tab === "workflow"} />
       </div>
-      {tab === "workbench" ? (
-        <div className="min-h-0 flex-1 overflow-y-auto pt-4">
-          <AmyWorkbench />
-        </div>
-      ) : tab !== "workflow" ? (
+      {tab !== "workflow" ? (
         <div className="min-h-0 flex-1 overflow-y-auto pt-4">
           <AmyRecords tab={tab} />
         </div>

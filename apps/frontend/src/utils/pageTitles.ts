@@ -11,6 +11,8 @@ function under(path: string, prefix: string) {
 }
 
 const TITLES: { match: (path: string) => boolean; key: MsgKey }[] = [
+  // 工作台是概览板块的二级路由；排在 /dashboard 之前，标签页才会显示「工作台」而不是「概览」。
+  { match: (p) => under(p, "/dashboard/workbench"), key: "page.workbench" },
   { match: (p) => under(p, "/dashboard"), key: "page.dashboard" },
   { match: (p) => under(p, "/amy/house"), key: "page.house" },
   { match: (p) => under(p, "/amy/day"), key: "page.day" },

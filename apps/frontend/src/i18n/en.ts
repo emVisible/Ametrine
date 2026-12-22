@@ -35,6 +35,7 @@ export const en: Messages = {
     archive: "Archive",
     forbidden: "Access denied",
     queue: "Answer quality",
+    workbench: "Workbench",
     inference: "Inference",
     personalAdmin: "Personal tenants",
   },
@@ -1418,6 +1419,7 @@ export const en: Messages = {
     },
   },
   dash: {
+    tabsAria: "Overview section navigation",
     welcome: "Welcome back, {name}",
     startRetrieval: "Open Amy",
     notEnabled: "Not enabled",
@@ -1591,7 +1593,6 @@ export const en: Messages = {
     tabMemory: "Memory",
     tabTimeline: "Timeline",
     tabLineage: "Lineage",
-    tabWorkbench: "Workbench",
     tabSystem: "System",
     tabsAria: "Amy views",
     placeholder: "Describe the task, e.g. fix the build page issue X and add tests…",

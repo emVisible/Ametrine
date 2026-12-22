@@ -50,7 +50,8 @@ interface NavEntry {
 }
 
 const NAV: NavEntry[] = [
-  { to: "/dashboard", labelKey: "page.dashboard", Icon: GaugeIcon, exact: true },
+  // 概览同时承载 /dashboard/workbench，不能 end，否则工作台子视图下侧栏高亮会消失。
+  { to: "/dashboard", labelKey: "page.dashboard", Icon: GaugeIcon },
   { to: "/admin/vector", labelKey: "page.vector", Icon: LibraryIcon },
   // 回答质量队列已并入知识库板块：/admin/vector/quality 是它的二级路由，
   // 所以顶级菜单只保留「知识库」一项，NavLink 前缀匹配会让它在两条路由上保持高亮。
