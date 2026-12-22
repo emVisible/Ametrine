@@ -22,12 +22,16 @@ const COLUMN = "mx-auto w-full max-w-[60rem] px-4 md:px-6";
 const STUDIO_COLUMN = "mx-auto w-full max-w-[88rem] px-4 md:px-6";
 
 export interface ChatMessage {
+  /** 稳定 key（构建页按事件 seq 生成）；缺省时退回索引。 */
+  id?: string;
   role: "user" | "assistant";
   content: string;
   streaming?: boolean;
   footer?: ReactNode;
   /** 自定义正文：构建页的工具调用/产物用同一套消息栅格，而不是另造一套聊天布局。 */
   body?: ReactNode;
+  /** 无消息头（如合并后的执行过程块），直接渲染正文。 */
+  bare?: boolean;
   /** 覆盖消息头部标签（如“工具调用”）；默认仍是你 / Ametrine。 */
   label?: string;
 }
@@ -102,7 +106,12 @@ export function MessageList({
         ) : (
           <div className="space-y-6">
             {messages.map((m, i) => (
-              <MessageRow key={i} message={m} animate={i >= baseline} fileLinks={fileLinks} />
+              <MessageRow
+                key={m.id ?? i}
+                message={m}
+                animate={i >= baseline}
+                fileLinks={fileLinks}
+              />
             ))}
           </div>
         )}
@@ -138,26 +147,28 @@ function MessageRow({
 
   return (
     <article className={animate ? "anim-rise" : undefined}>
-      <header className="mb-1.5 flex items-center gap-2">
-        <span className="a-section-title">
-          {message.label ?? (isUser ? t("common.you") : t("chat.ametrine"))}
-        </span>
-        {!isUser && !message.streaming && message.content && message.body === undefined && (
-          <button
-            type="button"
-            onClick={copy}
-            aria-label={t("common.copyAnswer")}
-            title={t("common.copyAnswer")}
-            className="a-btn a-btn-ghost ml-auto !px-1.5 !py-1"
-          >
-            {copied ? (
-              <CheckIcon className="h-3.5 w-3.5 text-success" />
-            ) : (
-              <CopyIcon className="h-3.5 w-3.5" />
-            )}
-          </button>
-        )}
-      </header>
+      {!message.bare && (
+        <header className="mb-1.5 flex items-center gap-2">
+          <span className="a-section-title">
+            {message.label ?? (isUser ? t("common.you") : t("chat.ametrine"))}
+          </span>
+          {!isUser && !message.streaming && message.content && message.body === undefined && (
+            <button
+              type="button"
+              onClick={copy}
+              aria-label={t("common.copyAnswer")}
+              title={t("common.copyAnswer")}
+              className="a-btn a-btn-ghost ml-auto !px-1.5 !py-1"
+            >
+              {copied ? (
+                <CheckIcon className="h-3.5 w-3.5 text-success" />
+              ) : (
+                <CopyIcon className="h-3.5 w-3.5" />
+              )}
+            </button>
+          )}
+        </header>
+      )}
 
       {message.body !== undefined ? (
         message.body

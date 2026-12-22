@@ -24,6 +24,12 @@ import { ArtifactFinderButton } from "../components/build/ArtifactFinderButton";
 import { ArtifactTrash, ArtifactVersions } from "../components/build/ArtifactVersions";
 import { LocalRefsPicker } from "../components/build/LocalRefsPicker";
 import { ApprovalDetails } from "../components/build/ApprovalDetails";
+import {
+  ProcessGroup,
+  ReasoningBlock,
+  ToolCallBody,
+  ToolResultBody,
+} from "../components/build/ProcessGroup";
 import type { MarkdownFileLinks } from "../components/Markdown";
 import {
   approvalDetailsPayload,
@@ -70,6 +76,7 @@ import {
   selectedBuildModel,
 } from "../utils/buildModels";
 import { mergeEvents, newestSeq, oldestSeq } from "../utils/buildEvents";
+import { eventText, isProcessEvent } from "../utils/buildTranscript";
 import {
   isBackgroundJobRunning,
   summarizeBackgroundJobs,
@@ -127,25 +134,6 @@ function statusTone(status: string): "neutral" | "accent" | "warning" | "danger"
     default:
       return "neutral";
   }
-}
-
-function eventText(event: BuildEvent): string {
-  const data = event.data || {};
-  if (typeof data.text === "string") return data.text;
-  const message = data.message;
-  if (message && typeof message === "object") {
-    const content = (message as Record<string, unknown>).content;
-    if (Array.isArray(content)) {
-      return content
-        .map((block) =>
-          block && typeof block === "object" && typeof (block as Record<string, unknown>).text === "string"
-            ? String((block as Record<string, unknown>).text)
-            : "",
-        )
-        .join("");
-    }
-  }
-  return "";
 }
 
 function contextRefsOf(event: BuildEvent): BuildContextRef[] {
@@ -391,55 +379,11 @@ function errorOf(event: BuildEvent): string | null {
   return null;
 }
 
-function ToolCallBody({ event }: { event: BuildEvent }) {
-  return (
-    <details className="rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-3 py-2 text-[11px]">
-      <summary className="cursor-pointer text-ink-muted">
-        {String(event.data.name ?? "tool")}
-      </summary>
-      <pre className="mt-1.5 overflow-x-auto whitespace-pre-wrap break-all font-mono text-[10px] text-ink-subtle">
-        {String(event.data.arguments ?? "")}
-      </pre>
-    </details>
-  );
-}
-
-function ToolResultBody({ event }: { event: BuildEvent }) {
-  const text = eventText(event);
-  return (
-    <details className="rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-3 py-2 text-[11px]">
-      <summary className="cursor-pointer text-ink-muted">{text.slice(0, 120) || "…"}</summary>
-      <pre className="mt-1.5 max-h-72 overflow-auto whitespace-pre-wrap break-all font-mono text-[10px] text-ink-subtle">
-        {text.slice(0, 12000)}
-      </pre>
-    </details>
-  );
-}
-
 function ErrorBody({ message }: { message: string }) {
   return (
     <div className="rounded-[--radius-md] border border-danger-border bg-danger-soft px-3 py-2 text-[--text-sm] text-danger">
       {message}
     </div>
-  );
-}
-
-function ReasoningBlock({ text, live = false }: { text: string; live?: boolean }) {
-  const { t } = useI18n();
-  // 用 React state 控制 <details>，而不是每次轮询重建一个默认折叠的原生节点；
-  // live 的思考块默认展开，用户手动收起后不会被下一次增量重新拉开。
-  const [open, setOpen] = useState(live);
-  return (
-    <details
-      open={open}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-      className="mt-2 rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-3 py-2 text-[11px] text-ink-muted"
-    >
-      <summary className="cursor-pointer">{t("build.reasoning")}</summary>
-      <pre className="mt-1.5 whitespace-pre-wrap break-words font-sans text-[11px] text-ink-subtle">
-        {text}
-      </pre>
-    </details>
   );
 }
 
@@ -649,6 +593,7 @@ export default function BuildPage() {
   const [importConfirm, setImportConfirm] = useState(false);
   const [versionsArtifactId, setVersionsArtifactId] = useState<string | null>(null);
   const [sendMode, setSendMode] = useState<"queue" | "steer">("queue");
+  const [viewMode, setViewMode] = useState<"dialogue" | "process">("dialogue");
   const [notifyPermission, setNotifyPermission] = useState<
     NotificationPermission | "unsupported"
   >(() => browserNotificationPermission());
@@ -1230,8 +1175,41 @@ export default function BuildPage() {
 
   const transcript = useMemo<ChatMessage[]>(() => {
     const messages: ChatMessage[] = [];
+    const dialogue = viewMode === "dialogue";
+    let processEvents: BuildEvent[] = [];
+    let groupAnchor = "start";
+
+    const flushProcess = (opts?: { running?: boolean; liveReasoning?: string }) => {
+      if (!processEvents.length && !opts?.running && !opts?.liveReasoning) return;
+      messages.push({
+        // 以前一条人类可见消息为锚：实时过程从「空组」变成第一批工具事件时不换 key、不丢展开状态
+        id: `process-${groupAnchor}-${messages.length}`,
+        role: "assistant",
+        content: "",
+        bare: true,
+        body: (
+          <ProcessGroup
+            events={processEvents}
+            running={!!opts?.running}
+            liveReasoning={opts?.liveReasoning}
+          />
+        ),
+      });
+      processEvents = [];
+    };
+
+    const anchor = (event: BuildEvent) => {
+      groupAnchor = String(event.seq ?? messages.length);
+    };
+
     for (const event of events) {
+      if (dialogue && isProcessEvent(event)) {
+        processEvents.push(event);
+        continue;
+      }
       if (event.type === "ametrine/prompt") {
+        if (dialogue) flushProcess();
+        anchor(event);
         const meta = Array.isArray(event.data.attachments)
           ? (event.data.attachments as { name: string; size?: number | null; truncated?: boolean }[])
           : [];
@@ -1276,27 +1254,37 @@ export default function BuildPage() {
             </div>
           ) : undefined;
         messages.push({
+          id: `prompt-${event.seq}`,
           role: "user",
           content: eventText(event),
           footer,
         });
       } else if (event.type === "ametrine/command") {
+        if (dialogue) flushProcess();
+        anchor(event);
         messages.push({
+          id: `command-${event.seq}`,
           role: "user",
           content: eventText(event),
           label: t("build.commandLabel"),
         });
       } else if (event.type === "assistant/message") {
+        // 空文本的 assistant/message 是每步开头的占位事件：不能让它把连续工具过程切断；
+        // 只有真的产出正文时才作为人的视图节点并把前面的执行过程收成一组。
         const text = eventText(event);
         if (!text.trim()) continue;
+        if (dialogue) flushProcess();
+        anchor(event);
         const reasoning = typeof event.data.reasoning === "string" ? event.data.reasoning : "";
         messages.push({
+          id: `assistant-${event.seq}`,
           role: "assistant",
           content: text,
           footer: reasoning ? <ReasoningBlock text={reasoning} /> : undefined,
         });
       } else if (event.type === "tool/call") {
         messages.push({
+          id: `tool-call-${event.seq}`,
           role: "assistant",
           content: "",
           label: `${t("build.toolCall")} · ${String(event.data.name ?? "tool")}`,
@@ -1305,6 +1293,7 @@ export default function BuildPage() {
       } else if (event.type === "tool/result") {
         if (!eventText(event).trim()) continue;
         messages.push({
+          id: `tool-result-${event.seq}`,
           role: "assistant",
           content: "",
           label: t("build.toolResult"),
@@ -1313,7 +1302,10 @@ export default function BuildPage() {
       } else if (event.type === "turn/end") {
         const reason = event.data?.reason as Record<string, unknown> | undefined;
         if (reason?.kind === "max-tokens") {
+          if (dialogue) flushProcess();
+          anchor(event);
           messages.push({
+            id: `max-tokens-${event.seq}`,
             role: "assistant",
             content: "",
             label: t("build.failed"),
@@ -1323,7 +1315,10 @@ export default function BuildPage() {
         }
         const error = errorOf(event);
         if (error) {
+          if (dialogue) flushProcess();
+          anchor(event);
           messages.push({
+            id: `error-${event.seq}`,
             role: "assistant",
             content: "",
             label: t("build.failed"),
@@ -1333,7 +1328,10 @@ export default function BuildPage() {
       } else {
         const error = errorOf(event);
         if (error) {
+          if (dialogue) flushProcess();
+          anchor(event);
           messages.push({
+            id: `error-${event.seq}`,
             role: "assistant",
             content: "",
             label:
@@ -1348,15 +1346,24 @@ export default function BuildPage() {
     const liveText = live.data?.text ?? "";
     const liveReasoning = live.data?.reasoning ?? "";
     if (liveText) {
+      if (dialogue) flushProcess();
+      groupAnchor = "live";
       messages.push({
+        id: "live-assistant",
         role: "assistant",
         content: liveText,
         streaming: true,
         footer: liveReasoning ? <ReasoningBlock text={liveReasoning} live /> : undefined,
       });
+    } else if (dialogue) {
+      // 对话视图：运行中的思考/工具过程也收进一条可展开的过程卡，避免刷屏。
+      if (processEvents.length > 0 || liveReasoning || busy) {
+        flushProcess({ running: busy, liveReasoning: liveReasoning || undefined });
+      }
     } else if (liveReasoning) {
       // 还没有正文时不要显示一个只有光标的空 Ametrine 气泡；直接展示思考块。
       messages.push({
+        id: "live-reasoning",
         role: "assistant",
         content: "",
         label: t("build.thinking"),
@@ -1364,7 +1371,7 @@ export default function BuildPage() {
       });
     }
     return messages;
-  }, [events, live.data, t, lastPromptEvent, lastPromptText, lastPromptRefs, busy, send]);
+  }, [events, live.data, t, lastPromptEvent, lastPromptText, lastPromptRefs, busy, send, viewMode]);
 
   if (isPlugins) {
     return <PluginStudio />;
@@ -1569,6 +1576,33 @@ export default function BuildPage() {
           </>
         )}
         <div className="ms-auto flex min-w-0 items-center gap-1.5">
+          {activeSession && (
+            <div
+              role="tablist"
+              aria-label={t("build.viewMode")}
+              className="inline-flex h-7 shrink-0 items-center rounded-full border border-line-subtle bg-surface p-0.5 text-[11px]"
+            >
+              {(["dialogue", "process"] as const).map((mode) => {
+                const active = viewMode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={`h-6 rounded-full px-2.5 font-medium transition-ui ${
+                      active
+                        ? "bg-accent text-ink-inverse"
+                        : "text-ink-subtle hover:text-ink"
+                    }`}
+                    onClick={() => setViewMode(mode)}
+                  >
+                    {mode === "dialogue" ? t("build.viewDialogue") : t("build.viewProcess")}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {buildDegraded && (
             <details className="relative">
               <summary
