@@ -116,7 +116,7 @@ export async function disablePushNotifications(args: {
   return { status: "disabled" };
 }
 
-/** 已授权时在打开 App 时刷新一次 token 登记（处理 token 轮换/上次失败），不弹权限。 */
+/** 已在本地启用过推送时才刷新 token 登记；用户主动关闭/退出后即使系统权限仍开着也不会自动重开。 */
 export async function syncPushRegistration(args: {
   baseUrl: string;
   token: string;
@@ -126,6 +126,7 @@ export async function syncPushRegistration(args: {
   if (Platform.OS === "web") return;
   const projectId = getEasProjectId();
   if (!projectId) return;
+  if (!(await hasRegisteredPushToken())) return;
   try {
     if ((await getPushPermission()) !== "granted") return;
     const pushToken = await Notifications.getExpoPushTokenAsync({ projectId });

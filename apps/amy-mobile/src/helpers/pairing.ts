@@ -208,10 +208,10 @@ export function resolveNotificationRoute(
       ? data.attention_id
       : null;
   if (attentionId) {
-    return `/(tabs)?attention=${encodeURIComponent(attentionId)}`;
+    return `/?attention=${encodeURIComponent(attentionId)}`;
   }
   const taskId =
     typeof data?.task_id === "string" && data.task_id ? data.task_id : null;
   if (taskId) return `/task/${encodeURIComponent(taskId)}`;
-  return "/(tabs)";
+  return "/";
 }

@@ -54,7 +54,7 @@ export default function PairScreen() {
   const [scanError, setScanError] = useState<string | null>(null);
   const [permission, requestPermission] = useCameraPermissions();
 
-  if (token) return <Redirect href="/(tabs)" />;
+  if (token) return <Redirect href="/" />;
 
   const submit = async () => {
     setError(null);
@@ -88,12 +88,18 @@ export default function PairScreen() {
         token: result.token,
         device: result.device,
       });
-      router.replace("/(tabs)");
+      router.replace("/");
     } catch (err) {
       setError(t("pair.error", { msg: friendlyPairError(err) }));
     } finally {
       setBusy(false);
     }
+  };
+
+  const closeScanner = () => {
+    setScanning(false);
+    setScanError(null);
+    setScanned(false);
   };
 
   const openScanner = async () => {
@@ -228,7 +234,7 @@ export default function PairScreen() {
         visible={scanning}
         animationType="slide"
         presentationStyle="fullScreen"
-        onRequestClose={() => setScanning(false)}
+        onRequestClose={closeScanner}
       >
         <View style={styles.scanContainer}>
           {permission?.granted ? (
@@ -272,10 +278,7 @@ export default function PairScreen() {
                   </Text>
                 </Pressable>
               ) : null}
-              <Pressable
-                onPress={() => setScanning(false)}
-                style={styles.scanButton}
-              >
+              <Pressable onPress={closeScanner} style={styles.scanButton}>
                 <Text style={styles.scanButtonText}>{t("close")}</Text>
               </Pressable>
             </View>

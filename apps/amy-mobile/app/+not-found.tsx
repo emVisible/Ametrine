@@ -12,7 +12,7 @@ export default function NotFoundScreen() {
         {t("notFound.title")}
       </Text>
       <Link
-        href="/(tabs)"
+        href="/"
         style={{ color: colors.accent, fontSize: 14, marginTop: 12 }}
       >
         {t("notFound.action")}

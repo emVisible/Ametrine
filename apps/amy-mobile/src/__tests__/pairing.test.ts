@@ -118,12 +118,12 @@ describe("pairing helpers", () => {
 
   it("maps notification payloads to app routes", () => {
     expect(resolveNotificationRoute({ attention_id: "a1", task_id: "t1" })).toBe(
-      "/(tabs)?attention=a1",
+      "/?attention=a1",
     );
     expect(resolveNotificationRoute({ attention_id: null, task_id: "t/1" })).toBe(
       "/task/t%2F1",
     );
-    expect(resolveNotificationRoute({})).toBe("/(tabs)");
-    expect(resolveNotificationRoute(null)).toBe("/(tabs)");
+    expect(resolveNotificationRoute({})).toBe("/");
+    expect(resolveNotificationRoute(null)).toBe("/");
   });
 });

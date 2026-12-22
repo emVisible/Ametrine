@@ -67,5 +67,7 @@ npx expo start       # 可选：本地预览；Expo Go 可看 UI/配对/收件�
 - 后端 `src/mobile/push.py` 的 worker 同时向 Web Push 订阅（PWA）和 `mobile_push_token`（Amy）投递**同一个通用最小载荷**：通用标题 + `notification_id/attention_id/task_id/kind/tag/url`；不含任务标题、正文、摘要或个人内容。
 - Amy 通知点击/冷启动会路由到对应注意力（收件箱高亮）或任务详情；仅用户点击「开启通知」才申请权限。
 - 退出设备（Amy 设置页或桌面撤销）会撤销设备令牌并级联清理推送 token/投递；401 立即清会话回到配对页。
+- 在 Amy 设置页关闭通知会注销服务端 token 并清掉本地登记；即使系统通知权限仍开着，下次启动也不会自动重新开启，需要你再次点「开启通知」。收件箱横幅与设置页共享同一份通知状态，不会出现两处开关不一致。
+- 路由：未配对时 `/` 会被引导到 `/pair`；通知点击携带注意力 id 时进入收件箱并高亮对应卡片，仅携带任务 id 时进入任务详情。
 - 已知限制：Mac 休眠/离线时无法连接或接收新通知；无离线队列；无自建 Relay/E2EE（如需要另立 Shape）；Expo 推送只处理 ticket 级错误（`DeviceNotRegistered` 停用 token），不做 receipt 二次查询；通知不撤回已送达项；iOS 后台/锁屏到达依赖 APNs 与系统策略。
 - 本仓库没有调用过真实 Expo Push / APNs / FCM 网络端点；真机推送到达需在真机验收。

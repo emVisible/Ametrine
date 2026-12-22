@@ -6,6 +6,7 @@ import {
   enablePushNotifications,
   getEasProjectId,
   routeFromNotificationResponse,
+  syncPushRegistration,
 } from "../push";
 
 const originalFetch = globalThis.fetch;
@@ -127,6 +128,38 @@ describe("Amy push registration", () => {
     expect(await AsyncStorage.getItem(PUSH_TOKEN_KEY)).toBeNull();
   });
 
+  it("does not auto re-register after user disabled or never enabled push", async () => {
+    process.env.EXPO_PUBLIC_EAS_PROJECT_ID = "proj-123";
+    (Notifications.getPermissionsAsync as jest.Mock).mockResolvedValue({
+      granted: true,
+      status: "granted",
+    });
+    const calls = mockFetch({ id: "tok-1" });
+    await syncPushRegistration({
+      baseUrl: "https://ametrine.example.com",
+      token: "amtm_x",
+      lang: "zh",
+      channelName: "Amy",
+    });
+    expect(calls).toEqual([]);
+    expect(Notifications.getExpoPushTokenAsync).not.toHaveBeenCalled();
+
+    await AsyncStorage.setItem(PUSH_TOKEN_KEY, "ExponentPushToken[old]");
+    (Notifications.getExpoPushTokenAsync as jest.Mock).mockResolvedValueOnce({
+      data: "ExponentPushToken[new]",
+    });
+    await syncPushRegistration({
+      baseUrl: "https://ametrine.example.com",
+      token: "amtm_x",
+      lang: "zh",
+      channelName: "Amy",
+    });
+    expect(calls.length).toBe(1);
+    expect(JSON.parse(String(calls[0]?.init?.body)).token).toBe(
+      "ExponentPushToken[new]",
+    );
+  });
+
   it("maps notification response to app route", () => {
     const response = {
       notification: {
@@ -138,7 +171,7 @@ describe("Amy push registration", () => {
         },
       },
     } as unknown as Notifications.NotificationResponse;
-    expect(routeFromNotificationResponse(response)).toBe("/(tabs)?attention=a1");
+    expect(routeFromNotificationResponse(response)).toBe("/?attention=a1");
     expect(routeFromNotificationResponse(null)).toBeNull();
   });
 });
