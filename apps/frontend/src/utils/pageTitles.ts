@@ -22,10 +22,11 @@ const TITLES: { match: (path: string) => boolean; key: MsgKey }[] = [
   { match: (p) => under(p, "/personal/archive"), key: "page.archive" },
   { match: (p) => under(p, "/personal"), key: "page.personal" },
   { match: (p) => under(p, "/build"), key: "page.build" },
+  // 回答质量队列已并入知识库板块的二级路由；必须排在 /admin/vector 之前才不会被认成知识库页。
+  { match: (p) => under(p, "/admin/vector/quality"), key: "page.queue" },
   { match: (p) => under(p, "/admin/vector"), key: "page.vector" },
   { match: (p) => under(p, "/admin/access"), key: "page.access" },
-  // 这两条之前漏了 /admin/queue：标签页标题会退回只剩站名，
-  // 多标签浏览时分不清哪个窗口是队列。补上，和新页一起过测试。
+  // 旧的 /admin/queue 只做重定向，保留标题映射兼容旧书签。
   { match: (p) => under(p, "/admin/queue"), key: "page.queue" },
   { match: (p) => under(p, "/admin/personal"), key: "page.personalAdmin" },
   { match: (p) => under(p, "/admin/inference"), key: "page.inference" },

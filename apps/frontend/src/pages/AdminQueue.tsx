@@ -12,7 +12,6 @@ import {
   ThumbsUpIcon,
 } from "../components/icons";
 import {
-  Breadcrumbs,
   DataTable,
   EmptyState,
   PageHeader,
@@ -21,6 +20,7 @@ import {
   Tabs,
   type Column,
 } from "../components/ui";
+import { KnowledgeTabs } from "../components/KnowledgeTabs";
 import {
   useDatabases,
   useSetMessageFeedback,
@@ -56,7 +56,7 @@ export default function AdminQueue() {
 
   return (
     <div className="mx-auto flex w-full max-w-[68rem] flex-col gap-4 px-4 py-6 md:px-8">
-      <Breadcrumbs items={[{ label: t("page.queue") }]} />
+      <KnowledgeTabs active="queue" className="" />
       <PageHeader
         title={t("queue.title")}
         description={t("queue.desc")}

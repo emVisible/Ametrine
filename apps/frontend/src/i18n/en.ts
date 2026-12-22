@@ -1158,6 +1158,7 @@ export const en: Messages = {
         "Can't reach the inference server ({endpoint}). Every reading on this page is empty while it's down.",
     },
     vector: {
+      sectionTabsAria: "Knowledge section navigation",
       pageDesc:
         "Each knowledge base is its own vector-store namespace; collections split the search scope inside it",
       newDb: "New knowledge base",

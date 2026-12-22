@@ -69,8 +69,10 @@ export const router = createBrowserRouter([
             element: <ProtectedRoute requiredRoles={["admin"]} />,
             children: [
               { path: "/admin/access", element: pageView(loadAccessPage) },
-              // 回答质量队列：管理员在这里看到「哪些回答不值得信」并跳去修库。
-              { path: "/admin/queue", element: pageView(loadQueuePage) },
+              // 回答质量队列：并入知识库板块的二级页，仍由管理员守卫把关；
+              // 旧收藏/外链 /admin/queue 永久跳到新地址。
+              { path: "/admin/vector/quality", element: pageView(loadQueuePage) },
+              { path: "/admin/queue", element: <Navigate to="/admin/vector/quality" replace /> },
               { path: "/admin/personal", element: <Navigate to="/admin/access?tab=personal" replace /> },
               // 模型推理：用哪个模型答题不再靠改 .env + 重启，也不再有「点了没反应」的加载。
               { path: "/admin/inference", element: pageView(loadInferencePage) },

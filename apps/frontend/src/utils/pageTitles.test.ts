@@ -17,6 +17,7 @@ describe("pageTitleForPath", () => {
     ["/personal/archive", "page.archive"],
     ["/admin/vector", "page.vector"],
     ["/admin/vector/6/12", "page.vector"],
+    ["/admin/vector/quality", "page.queue"],
     ["/admin/access", "page.access"],
     ["/admin/queue", "page.queue"],
     ["/admin/inference", "page.inference"],

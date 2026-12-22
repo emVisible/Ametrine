@@ -4,7 +4,7 @@
 // 历史：最早是三个平铺 tab 各自重复「选库→选集合→列卡片」且上传后整页 reload；
 // 上一版改成三级整页下钻，但「集合」独占一页只会让两个集合名占满屏幕，
 // 也没法在两个知识库之间对着比较 —— 现在收进折叠带。
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useI18n } from "../i18n/context";
 import { intlLocale, type MsgKey } from "../i18n";
@@ -52,6 +52,7 @@ import type {
   KbDatabase,
   KbDocument,
 } from "../types/knowledge";
+import { KnowledgeTabs } from "../components/KnowledgeTabs";
 import {
   BookIcon,
   ChevronRightIcon,
@@ -1245,11 +1246,7 @@ function ConsoleSkeleton({ depth }: { depth: 0 | 2 }) {
     cell: () => null,
   }));
   return (
-    <div
-      className="mx-auto w-full max-w-[68rem] px-4 py-6 md:px-8"
-      aria-busy="true"
-      aria-label={t("admin.vector.loadingKb")}
-    >
+    <div aria-busy="true" aria-label={t("admin.vector.loadingKb")}>
       {depth === 2 && <span className="skeleton mb-3 block h-3 w-28" />}
       <div className="mb-5 space-y-2">
         <span className="skeleton block h-6 w-44" />
@@ -1268,6 +1265,7 @@ function ConsoleSkeleton({ depth }: { depth: 0 | 2 }) {
 
 export default function AdminVectorPage() {
   const { t } = useI18n();
+  const isAdmin = useIsAdmin();
   const { dbId, colId } = useParams<{ dbId?: string; colId?: string }>();
   const {
     databases,
@@ -1277,29 +1275,35 @@ export default function AdminVectorPage() {
     error,
   } = useKnowledgeIndex();
 
-  if (isLoading) return <ConsoleSkeleton depth={colId ? 2 : 0} />;
+  // 二级导航在加载/失败时也要在场：否则知识库接口挂了，管理员连回答质量队列都进不去。
+  const shell = (children: ReactNode) => (
+    <div className="mx-auto w-full max-w-[68rem] px-4 py-6 md:px-8">
+      {isAdmin && <KnowledgeTabs active="vector" />}
+      {children}
+    </div>
+  );
+
+  if (isLoading) return shell(<ConsoleSkeleton depth={colId ? 2 : 0} />);
 
   if (error)
-    return (
-      <div className="mx-auto w-full max-w-[68rem] px-4 py-6 md:px-8">
-        <Panel>
-          <EmptyState
-            icon={LibraryIcon}
-            title={t("admin.vector.loadFailed")}
-            description={
-              error instanceof Error ? error.message : t("admin.vector.backendDown")
-            }
-          />
-        </Panel>
-      </div>
+    return shell(
+      <Panel>
+        <EmptyState
+          icon={LibraryIcon}
+          title={t("admin.vector.loadFailed")}
+          description={
+            error instanceof Error ? error.message : t("admin.vector.backendDown")
+          }
+        />
+      </Panel>,
     );
 
   const view = resolveDrilldown(databases, collectionsByDb, dbId, colId);
   const missing =
     view.level === "database-missing" || view.level === "collection-missing";
 
-  return (
-    <div className="mx-auto w-full max-w-[68rem] px-4 py-6 md:px-8">
+  return shell(
+    <>
       {/* databases 与 collections 渲染同一个列表，区别只是哪一行展开着：
           集合不再是独立的一页。URL 仍然是 /admin/vector/:dbId，
           所以深链、刷新、后退的行为都没有变。 */}
@@ -1352,6 +1356,6 @@ export default function AdminVectorPage() {
           />
         </Panel>
       )}
-    </div>
+    </>,
   );
 }

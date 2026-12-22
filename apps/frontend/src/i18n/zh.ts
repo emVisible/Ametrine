@@ -1131,6 +1131,7 @@ export const zh = {
       unreachable: "连不上推理服务器（{endpoint}）。它没起来时，本页所有读数都会是空的。",
     },
     vector: {
+      sectionTabsAria: "知识库板块导航",
       pageDesc:
         "每个知识库对应一个独立的向量库命名空间，集合在其内部分隔检索范围",
       newDb: "新建知识库",
