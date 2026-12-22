@@ -50,6 +50,7 @@ export interface MobileDevicesResponse {
   devices: MobileDeviceInfo[];
   push: MobilePushConfig;
   pair_url_configured: boolean;
+  pair_base_url?: string;
 }
 
 export interface MobilePairResult {
@@ -304,8 +305,11 @@ export const mobileAPI = {
 
 /** 桌面设置页的 JWT 管理方法（不用于手机 PWA）。 */
 export const mobileAdminAPI = {
-  pairingCode: () =>
-    apiClient<MobilePairingCode>("/mobile/pairing-codes", { method: "POST" }),
+  pairingCode: (baseUrl?: string) =>
+    apiClient<MobilePairingCode>("/mobile/pairing-codes", {
+      method: "POST",
+      body: baseUrl && baseUrl.trim() ? { base_url: baseUrl.trim() } : undefined,
+    }),
   devices: () => apiClient<MobileDevicesResponse>("/mobile/devices"),
   revokeDevice: (deviceId: string) =>
     apiClient<{ ok: boolean; id: string }>(

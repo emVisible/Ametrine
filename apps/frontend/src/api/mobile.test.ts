@@ -123,11 +123,14 @@ describe("mobileAPI", () => {
 
   it("admin management uses desktop JWT through apiClient", async () => {
     useAuthStore.setState({ token: "desktop-jwt" });
-    const calls = mockFetch({ code: "ABCDE-FGHJK", expires_in: 600 });
-    await mobileAdminAPI.pairingCode();
+    const calls = mockFetch({ code: "ABCDE-FGHJK", expires_in: 600, qr_svg: "<svg/>" });
+    await mobileAdminAPI.pairingCode("http://localhost:3000");
     const headers = calls[0]?.init?.headers as Record<string, string>;
     expect(calls[0]?.url).toBe("/api/mobile/pairing-codes");
     expect(calls[0]?.init?.method).toBe("POST");
+    expect(calls[0]?.init?.body).toBe(
+      JSON.stringify({ base_url: "http://localhost:3000" }),
+    );
     expect(headers.Authorization).toBe("Bearer desktop-jwt");
 
     const calls2 = mockFetch({ devices: [], push: {}, pair_url_configured: false });

@@ -1,4 +1,5 @@
 import { CameraView, useCameraPermissions } from "expo-camera";
+import Constants from "expo-constants";
 import { Redirect, useLocalSearchParams, useRouter } from "expo-router";
 import { useState } from "react";
 import {
@@ -30,6 +31,8 @@ import { useSession } from "../src/session/store";
 import { radii, spacing, useThemeColors } from "../src/theme";
 
 function defaultDeviceName(): string {
+  const name = Constants.deviceName;
+  if (typeof name === "string" && name.trim()) return name.trim().slice(0, 80);
   if (Platform.OS === "ios") return "iPhone";
   if (Platform.OS === "android") return "Android";
   return "Device";
@@ -46,6 +49,9 @@ export default function PairScreen() {
   const [code, setCode] = useState(
     typeof params.code === "string" ? params.code : "",
   );
+  const [manualOpen, setManualOpen] = useState(
+    () => typeof params.code === "string" && !!params.code,
+  );
   const [deviceName, setDeviceName] = useState(defaultDeviceName());
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -56,24 +62,27 @@ export default function PairScreen() {
 
   if (token) return <Redirect href="/" />;
 
-  const submit = async () => {
+  const pairWith = async (rawBase: string, rawCode: string, name: string) => {
     setError(null);
-    const normalized = normalizeBaseUrl(baseUrl);
+    const normalized = normalizeBaseUrl(rawBase);
     if (!normalized.ok) {
       setError(
         normalized.reason === "empty"
           ? t("pair.needBaseUrl")
           : t("pair.invalidUrl"),
       );
+      setManualOpen(true);
       return;
     }
-    const trimmedCode = code.trim();
+    const trimmedCode = rawCode.trim();
     if (!trimmedCode) {
       setError(t("pair.needCode"));
+      setManualOpen(true);
       return;
     }
     if (!isValidPairingCode(trimmedCode)) {
       setError(t("pair.invalidCode"));
+      setManualOpen(true);
       return;
     }
     setBusy(true);
@@ -81,7 +90,7 @@ export default function PairScreen() {
       const result = await pairDevice(
         normalized.value,
         trimmedCode,
-        deviceName.trim() || defaultDeviceName(),
+        name.trim() || defaultDeviceName(),
       );
       await useSession.getState().setPairing({
         baseUrl: normalized.value,
@@ -91,10 +100,13 @@ export default function PairScreen() {
       router.replace("/");
     } catch (err) {
       setError(t("pair.error", { msg: friendlyPairError(err) }));
+      setManualOpen(true);
     } finally {
       setBusy(false);
     }
   };
+
+  const submit = () => void pairWith(baseUrl, code, deviceName);
 
   const closeScanner = () => {
     setScanning(false);
@@ -132,6 +144,8 @@ export default function PairScreen() {
     setScanError(null);
     setScanning(false);
     setError(null);
+    // 扫到配对链接就直接完成配对，不再让用户手动点一次
+    void pairWith(parsed.baseUrl, parsed.code, deviceName);
   };
 
   return (
@@ -167,8 +181,10 @@ export default function PairScreen() {
             </Text>
             <View style={styles.scanRow}>
               <AppButton
-                label={t("pair.scanButton")}
+                label={busy ? t("pair.pairing") : t("pair.scanButton")}
                 onPress={() => void openScanner()}
+                loading={busy}
+                disabled={busy}
                 style={{ flex: 1 }}
               />
             </View>
@@ -181,51 +197,67 @@ export default function PairScreen() {
               </Text>
             ) : null}
 
-            <View style={[styles.divider, { backgroundColor: colors.line }]} />
-
-            <TextField
-              label={t("pair.serverLabel")}
-              value={baseUrl}
-              onChangeText={setBaseUrl}
-              placeholder={t("pair.serverPlaceholder")}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              inputMode="url"
-            />
-            <TextField
-              label={t("pair.codeLabel")}
-              value={code}
-              onChangeText={setCode}
-              placeholder={t("pair.codePlaceholder")}
-              autoCapitalize="characters"
-              autoCorrect={false}
-              autoComplete="one-time-code"
-              style={{ marginTop: spacing.sm }}
-            />
-            <TextField
-              label={t("pair.deviceNameLabel")}
-              value={deviceName}
-              onChangeText={setDeviceName}
-              placeholder={defaultDeviceName()}
-              maxLength={80}
-              style={{ marginTop: spacing.sm }}
-            />
-            <Text style={[styles.hint, { color: colors.inkSubtle }]}>
-              {t("pair.expiredHint")}
-            </Text>
             {error ? (
-              <View style={{ marginTop: spacing.sm }}>
+              <View style={{ marginTop: spacing.xs }}>
                 <ErrorBox message={error} />
               </View>
             ) : null}
-            <AppButton
-              label={busy ? t("pair.pairing") : t("pair.pairButton")}
-              onPress={() => void submit()}
-              loading={busy}
-              disabled={busy}
-              style={{ marginTop: spacing.md }}
-            />
+
+            {!manualOpen ? (
+              <Pressable
+                onPress={() => setManualOpen(true)}
+                style={styles.manualToggle}
+                accessibilityRole="button"
+              >
+                <Text style={{ color: colors.accentInk, fontSize: 12 }}>
+                  {t("pair.manualToggle")}
+                </Text>
+              </Pressable>
+            ) : (
+              <>
+                <View
+                  style={[styles.divider, { backgroundColor: colors.line }]}
+                />
+                <TextField
+                  label={t("pair.serverLabel")}
+                  value={baseUrl}
+                  onChangeText={setBaseUrl}
+                  placeholder={t("pair.serverPlaceholder")}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType="url"
+                  inputMode="url"
+                />
+                <TextField
+                  label={t("pair.codeLabel")}
+                  value={code}
+                  onChangeText={setCode}
+                  placeholder={t("pair.codePlaceholder")}
+                  autoCapitalize="characters"
+                  autoCorrect={false}
+                  autoComplete="one-time-code"
+                  style={{ marginTop: spacing.sm }}
+                />
+                <TextField
+                  label={t("pair.deviceNameLabel")}
+                  value={deviceName}
+                  onChangeText={setDeviceName}
+                  placeholder={defaultDeviceName()}
+                  maxLength={80}
+                  style={{ marginTop: spacing.sm }}
+                />
+                <Text style={[styles.hint, { color: colors.inkSubtle }]}>
+                  {t("pair.expiredHint")}
+                </Text>
+                <AppButton
+                  label={busy ? t("pair.pairing") : t("pair.pairButton")}
+                  onPress={submit}
+                  loading={busy}
+                  disabled={busy}
+                  style={{ marginTop: spacing.md }}
+                />
+              </>
+            )}
           </Card>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -312,6 +344,11 @@ const styles = StyleSheet.create({
   card: { gap: spacing.xs, padding: spacing.lg },
   subtitle: { fontSize: 12, lineHeight: 18 },
   scanRow: { flexDirection: "row", marginTop: spacing.xs },
+  manualToggle: {
+    alignSelf: "center",
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+  },
   hint: { fontSize: 11, lineHeight: 16 },
   divider: { height: StyleSheet.hairlineWidth, marginVertical: spacing.sm },
   scanContainer: { flex: 1, backgroundColor: "#000" },

@@ -49,14 +49,17 @@ export function MobileDevicesPanel() {
   const [pairing, setPairing] = useState<MobilePairingCode | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [copyNote, setCopyNote] = useState<string | null>(null);
+  const [baseUrlInput, setBaseUrlInput] = useState<string | null>(null);
 
   const devicesQuery = useQuery({
     queryKey: ["mobile", "devices"],
     queryFn: () => mobileAdminAPI.devices(),
     refetchInterval: 5000,
   });
+  const effectiveBaseUrl =
+    baseUrlInput ?? devicesQuery.data?.pair_base_url ?? "http://localhost:3000";
   const codeMutation = useMutation({
-    mutationFn: () => mobileAdminAPI.pairingCode(),
+    mutationFn: (baseUrl: string) => mobileAdminAPI.pairingCode(baseUrl),
     onSuccess: (data) => {
       setPairing(data);
       setNowMs(Date.now());
@@ -113,25 +116,46 @@ export function MobileDevicesPanel() {
             {t("mobile.settingsPairDesc")}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            className="a-btn a-btn-primary min-h-[44px]"
-            disabled={codeMutation.isPending}
-            onClick={() => codeMutation.mutate()}
-          >
-            <KeyIcon className="h-3.5 w-3.5" aria-hidden />
-            {codeMutation.isPending
-              ? t("mobile.generating")
-              : pairing
-                ? t("mobile.regenerateCode")
-                : t("mobile.generateCode")}
-          </button>
-          {!pairing && (
-            <span className="text-[11px] text-ink-subtle">
-              {t("mobile.settingsCodeHint")}
+        <div className="space-y-2">
+          <label className="block">
+            <span className="mb-1 block text-[11px] font-medium text-ink-muted">
+              {t("mobile.pairBaseLabel")}
             </span>
-          )}
+            <input
+              className="a-input min-h-[44px] w-full font-mono text-[12px]"
+              aria-label={t("mobile.pairBaseLabel")}
+              placeholder="http://localhost:3000"
+              value={effectiveBaseUrl}
+              onChange={(event) => {
+                setBaseUrlInput(event.target.value);
+                setPairing(null);
+                setCopyNote(null);
+              }}
+            />
+            <span className="mt-1 block text-[10px] leading-relaxed text-ink-subtle">
+              {t("mobile.pairBaseHint")}
+            </span>
+          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="a-btn a-btn-primary min-h-[44px]"
+              disabled={codeMutation.isPending}
+              onClick={() => codeMutation.mutate(effectiveBaseUrl)}
+            >
+              <KeyIcon className="h-3.5 w-3.5" aria-hidden />
+              {codeMutation.isPending
+                ? t("mobile.generating")
+                : pairing
+                  ? t("mobile.regenerateCode")
+                  : t("mobile.generateCode")}
+            </button>
+            {!pairing && (
+              <span className="text-[11px] text-ink-subtle">
+                {t("mobile.settingsCodeHint")}
+              </span>
+            )}
+          </div>
         </div>
         {codeMutation.isError && (
           <p role="alert" className="text-[11px] leading-relaxed text-danger">

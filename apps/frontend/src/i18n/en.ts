@@ -1889,6 +1889,9 @@ export const en: Messages = {
     generating: "Generating…",
     generateFailed: "Generation failed: {msg}",
     settingsCodeHint: "Generate a pairing code valid for 10 minutes.",
+    pairBaseLabel: "Phone-accessible address (QR / link)",
+    pairBaseHint:
+      "USB debugging defaults to http://localhost:3000 (run adb reverse tcp:3000 tcp:3000); otherwise enter an HTTPS address the phone can reach.",
     settingsCodeOneTime:
       "The code is valid for 10 minutes and single-use; mobile access is limited to the inbox and task controls.",
     codeCountdown: "Expires in {time}",

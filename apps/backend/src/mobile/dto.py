@@ -12,6 +12,10 @@ class PairIn(BaseModel):
     device_name: Optional[str] = Field(None, max_length=80)
 
 
+class PairingCodeIn(BaseModel):
+    base_url: Optional[str] = Field(None, max_length=1024)
+
+
 class PushSubscriptionIn(BaseModel):
     endpoint: str = Field(..., min_length=1, max_length=1024)
     p256dh: str = Field(..., min_length=1, max_length=255)

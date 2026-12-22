@@ -240,6 +240,46 @@ def test_native_token_crud_audit_reassign_and_revoke_cascade():
     _with_db(run)
 
 
+def test_pairing_code_base_url_override_and_default(monkeypatch):
+    async def run(factory):
+        seed = await _seed_user_devices(factory)
+        async with factory() as db:
+            user = await db.get(User, seed.user.id)
+            svc = MobileDeviceService(db, _MiniRedis())
+            monkeypatch.setattr(settings, "mobile_public_url", "")
+            assert mobile_service.default_pairing_base_url() == "http://localhost:3000"
+            out = await svc.create_pairing_code(user, base_url="http://localhost:3000")
+            assert (
+                out["pair_url"]
+                == f"http://localhost:3000/m/pair?code={out['code']}"
+            )
+            assert out["qr_svg"] and out["qr_svg"].lstrip().startswith("<svg")
+
+            out2 = await svc.create_pairing_code(
+                user, base_url="https://amy.example.ts.net/"
+            )
+            assert (
+                out2["pair_url"]
+                == f"https://amy.example.ts.net/m/pair?code={out2['code']}"
+            )
+            out3 = await svc.create_pairing_code(
+                user, base_url="http://192.168.1.20:3000"
+            )
+            assert out3["pair_url"].startswith("http://192.168.1.20:3000/m/pair?code=")
+            with pytest.raises(HTTPException) as bad:
+                await svc.create_pairing_code(user, base_url="http://example.com")
+            assert bad.value.status_code == 422
+            monkeypatch.setattr(
+                settings, "mobile_public_url", "https://configured.example"
+            )
+            assert (
+                mobile_service.default_pairing_base_url()
+                == "https://configured.example"
+            )
+
+    _with_db(run)
+
+
 def test_pairing_code_returns_qr_only_with_public_url(monkeypatch):
     async def run(factory):
         seed = await _seed_user_devices(factory)

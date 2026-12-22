@@ -64,6 +64,21 @@ def _pair_fail_key(ip: str) -> str:
     return f"mobile:pair:fail:{(ip or 'unknown')[:64]}"
 
 
+def _is_dev_http_host(hostname: str) -> bool:
+    host = (hostname or "").lower().strip("[]")
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return True
+    if host.startswith("10.") or host.startswith("192.168."):
+        return True
+    parts = host.split(".")
+    return (
+        len(parts) == 4
+        and parts[0] == "172"
+        and parts[1].isdigit()
+        and 16 <= int(parts[1]) <= 31
+    )
+
+
 def _valid_public_base(raw: str) -> Optional[str]:
     base = str(raw or "").strip().rstrip("/")
     if not base:
@@ -78,18 +93,31 @@ def _valid_public_base(raw: str) -> Optional[str]:
         if not parsed.hostname:
             return None
     elif parsed.scheme == "http":
-        if parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+        if not _is_dev_http_host(parsed.hostname or ""):
             return None
     else:
         return None
     return base
 
 
-def pairing_url(code: str) -> Optional[str]:
-    base = _valid_public_base(getattr(settings, "mobile_public_url", ""))
+def pairing_url(code: str, base_url: Optional[str] = None) -> Optional[str]:
+    raw = (
+        base_url
+        if base_url is not None
+        else getattr(settings, "mobile_public_url", "")
+    )
+    base = _valid_public_base(raw)
     if base is None:
         return None
     return f"{base}/m/pair?code={quote(format_pairing_code(code), safe='-')}"
+
+
+def default_pairing_base_url() -> str:
+    """桌面设置页预填地址：配置了 MOBILE_PUBLIC_URL 用它，否则给 USB adb reverse 可用的本机地址。"""
+    return (
+        _valid_public_base(getattr(settings, "mobile_public_url", ""))
+        or "http://localhost:3000"
+    )
 
 
 def pair_url_configured() -> bool:
@@ -212,7 +240,17 @@ class MobileDeviceService:
         except Exception as exc:  # noqa: BLE001
             config_logger.warning("mobile pair rate write failed: %s", type(exc).__name__)
 
-    async def create_pairing_code(self, user: User) -> dict[str, Any]:
+    async def create_pairing_code(
+        self, user: User, base_url: Optional[str] = None
+    ) -> dict[str, Any]:
+        resolved_base: Optional[str] = None
+        if base_url is not None:
+            resolved_base = _valid_public_base(base_url)
+            if resolved_base is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="配对地址必须是 HTTPS（本机开发可用 http://localhost 或私有网段地址）",
+                )
         code = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(PAIR_CODE_LENGTH))
         value = json.dumps(
             {"user_id": user.id, "tv": int(user.token_version or 0)},
@@ -233,7 +271,7 @@ class MobileDeviceService:
         )
         await self.db.commit()
         expires_at = (_now() + timedelta(seconds=PAIR_TTL_SECONDS)).isoformat()
-        url = pairing_url(code)
+        url = pairing_url(code, resolved_base)
         return {
             "code": format_pairing_code(code),
             "expires_in": PAIR_TTL_SECONDS,

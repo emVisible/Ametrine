@@ -21,12 +21,14 @@ from .dto import (
     NativePushTokenDeleteIn,
     NativePushTokenIn,
     PairIn,
+    PairingCodeIn,
     PushSubscriptionIn,
     PushUnsubscribeIn,
 )
 from .service import (
     MobileDeviceService,
     MobilePushService,
+    default_pairing_base_url,
     pair_url_configured,
     serialize_device,
 )
@@ -42,11 +44,14 @@ def _client_ip(request: Request) -> str:
 
 @route_mobile.post("/pairing-codes", summary="[Mobile] 生成一次性移动配对码")
 async def mobile_create_pairing_code(
+    body: Optional[PairingCodeIn] = None,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_relation_db),
     redis_client: Redis = Depends(get_redis),
 ) -> dict[str, Any]:
-    return await MobileDeviceService(db, redis_client).create_pairing_code(user)
+    return await MobileDeviceService(db, redis_client).create_pairing_code(
+        user, base_url=body.base_url if body is not None else None
+    )
 
 
 @route_mobile.get("/devices", summary="[Mobile] 我的移动设备列表")
@@ -60,6 +65,7 @@ async def mobile_list_devices(
         "devices": devices,
         "push": push.public_push_config(),
         "pair_url_configured": pair_url_configured(),
+        "pair_base_url": default_pairing_base_url(),
     }
 
 

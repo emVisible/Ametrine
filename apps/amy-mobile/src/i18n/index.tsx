@@ -34,6 +34,7 @@ const zh = {
   "pair.scanPermissionBody": "请允许 Amy 使用相机来扫描 Ametrine 的配对二维码。",
   "pair.scanPermissionButton": "允许使用相机",
   "pair.scanAgain": "重新扫描",
+  "pair.manualToggle": "无法扫码？手动输入地址和配对码",
   "pair.invalidQr": "这不是有效的 Ametrine 配对二维码",
   "pair.invalidUrl": "地址需要是 HTTPS（本机开发可用 localhost / 私有网段）",
   "pair.needBaseUrl": "请先填写 Ametrine 地址",
@@ -177,6 +178,7 @@ const en: Record<MsgKey, string> = {
     "Allow Amy to use the camera to scan Ametrine's pairing QR code.",
   "pair.scanPermissionButton": "Allow camera",
   "pair.scanAgain": "Scan again",
+  "pair.manualToggle": "Can't scan? Enter address and code manually",
   "pair.invalidQr": "This is not a valid Ametrine pairing QR code",
   "pair.invalidUrl":
     "URL must be HTTPS (localhost / private networks allowed for local dev)",

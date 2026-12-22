@@ -1837,6 +1837,9 @@ export const zh = {
     generating: "生成中…",
     generateFailed: "生成失败：{msg}",
     settingsCodeHint: "点按钮生成 10 分钟有效的配对码。",
+    pairBaseLabel: "手机访问地址（二维码/链接）",
+    pairBaseHint:
+      "USB 调试默认用 http://localhost:3000（需执行 adb reverse tcp:3000 tcp:3000）；其他情况填手机可达的 HTTPS 地址。",
     settingsCodeOneTime:
       "配对码 10 分钟内有效，只能使用一次；配对只看收件箱与任务控制。",
     codeCountdown: "{time} 后过期",

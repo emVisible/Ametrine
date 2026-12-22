@@ -234,9 +234,12 @@ describe("mobile components", () => {
         native_push: { provider: "expo", enabled: true },
       },
       pair_url_configured: false,
+      pair_base_url: "http://localhost:3000",
     });
     const html = wrap(<MobileDevicesPanel />, { client });
     expect(html).toContain("配对新的移动设备");
+    expect(html).toContain("手机访问地址（二维码/链接）");
+    expect(html).toContain("http://localhost:3000");
     expect(html).toContain("生成配对码");
     expect(html).toContain("Pixel 9");
     expect(html).toContain("1 个推送订阅");
