@@ -15,7 +15,7 @@ import { InboxPage } from "./InboxPage";
 import { TaskDetailPage } from "./TaskDetailPage";
 import { PushToggle } from "./PushToggle";
 import { useMobileAuthStore } from "../stores/useMobileAuthStore";
-import { MobileDevicesPanel } from "../components/mobile/MobileDevicesPanel";
+import { MobileDevicesPanel, PairingQr } from "../components/mobile/MobileDevicesPanel";
 
 const i18nValue = {
   lang: "zh-CN" as const,
@@ -224,9 +224,15 @@ describe("mobile components", () => {
           created_at: "2026-12-21T09:00:00Z",
           last_seen_at: "2026-12-21T09:30:00Z",
           push_subscriptions: 1,
+          push_tokens: 2,
         },
       ],
-      push: { push_enabled: false, vapid_public_key: null, reason: "not_configured" },
+      push: {
+        push_enabled: false,
+        vapid_public_key: null,
+        reason: "not_configured",
+        native_push: { provider: "expo", enabled: true },
+      },
       pair_url_configured: false,
     });
     const html = wrap(<MobileDevicesPanel />, { client });
@@ -234,8 +240,19 @@ describe("mobile components", () => {
     expect(html).toContain("生成配对码");
     expect(html).toContain("Pixel 9");
     expect(html).toContain("1 个推送订阅");
+    expect(html).toContain("2 个 Amy 推送");
     expect(html).toContain("撤销");
     expect(html).toContain("未配置 Web Push");
+    expect(html).toContain("Amy 原生推送（Expo）已就绪");
     expect(html).toContain("已配对设备");
+  });
+
+  it("renders backend-generated pairing QR only when svg is provided", () => {
+    const html = renderToStaticMarkup(
+      <PairingQr svg={'<svg viewBox="0 0 10 10"><path d="M0 0h1v1H0z"/></svg>'} />,
+    );
+    expect(html).toContain('data-testid="mobile-pairing-qr"');
+    expect(html).toContain("<svg");
+    expect(renderToStaticMarkup(<PairingQr svg={null} />)).toBe("");
   });
 });

@@ -1,0 +1,169 @@
+// 与 Ametrine 后端 apps/backend/src/mobile/views.py 投影契约保持一致。
+// 字段变化时必须同步 apps/frontend/src/api/mobile.ts 与后端测试。
+
+export interface MobileDeviceInfo {
+  id: string;
+  name: string;
+  created_at?: string | null;
+  last_seen_at?: string | null;
+  push_subscriptions?: number;
+  push_tokens?: number;
+}
+
+export interface MobilePairResult {
+  token: string;
+  device: MobileDeviceInfo;
+}
+
+export interface MobileUser {
+  id: number;
+  name: string;
+}
+
+export interface MobileMe {
+  user: MobileUser;
+  device: MobileDeviceInfo;
+}
+
+export interface MobileAttention {
+  id: string;
+  task_id: string;
+  kind: string;
+  human_action: string;
+  options: unknown[];
+  status: string;
+  created_at?: string | null;
+  expires_at?: string | null;
+  task_title?: string | null;
+  task_stage?: string | null;
+  build_session_id?: string | null;
+}
+
+export interface MobileReportSummary {
+  id?: string | null;
+  state: string;
+  summary: string;
+  next_action?: string | null;
+  attention_id?: string | null;
+  created_at?: string | null;
+}
+
+export interface MobileTaskSummary {
+  id: string;
+  title: string;
+  stage: string;
+  stage_detail?: string;
+  allowed_actions: string[];
+  deliverable_preset?: string | null;
+  latest_report: MobileReportSummary | null;
+  pending_attention: MobileAttention | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  ended_at?: string | null;
+}
+
+export interface MobilePreflightFinding {
+  code: string;
+  message: string;
+  path?: string;
+  line?: number;
+  column?: number;
+  token?: string;
+  evidence_kind?: string;
+  expected?: number;
+  actual?: number;
+}
+
+export interface MobileDeliverableContract {
+  preset?: string;
+  version?: number;
+  min_artifacts?: number;
+  required_evidence?: string[];
+  scan_placeholders?: boolean;
+}
+
+export interface MobilePreflight {
+  ok: boolean;
+  contract?: MobileDeliverableContract | null;
+  findings: MobilePreflightFinding[];
+  checked_at?: string | null;
+}
+
+export interface MobileEvidence {
+  id?: string | null;
+  kind?: string | null;
+  summary?: string | null;
+  hash?: string | null;
+  created_at?: string | null;
+}
+
+export interface MobileEvent {
+  seq?: number;
+  type?: string | null;
+  created_at?: string | null;
+}
+
+export interface MobileTaskDetail extends MobileTaskSummary {
+  goal: string;
+  acceptance: string[];
+  deliverable_contract?: MobileDeliverableContract | null;
+  attentions: MobileAttention[];
+  events: MobileEvent[];
+  evidence: MobileEvidence[];
+  preflight: MobilePreflight | null;
+}
+
+export interface MobileInbox {
+  attentions: MobileAttention[];
+  tasks: MobileTaskSummary[];
+  generated_at: string;
+}
+
+export interface MobileTaskList {
+  items: MobileTaskSummary[];
+  total: number;
+  has_more: boolean;
+  limit: number;
+  offset: number;
+}
+
+export interface MobileControlBody {
+  action: "continue" | "retry" | "stop" | "steer" | "done";
+  text?: string;
+  request_id?: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface MobileAttentionRespondBody {
+  response?: Record<string, unknown>;
+  answers?: unknown[];
+  answer?: string;
+  option?: string;
+  outcome?: string;
+}
+
+export interface MobilePushConfig {
+  push_enabled: boolean;
+  vapid_public_key: string | null;
+  reason: string;
+  native_push?: {
+    provider: string;
+    enabled: boolean;
+  };
+}
+
+export interface NativePushTokenBody {
+  provider: "expo";
+  token: string;
+  platform: "ios" | "android";
+  locale: string;
+}
+
+export interface NativePushTokenInfo {
+  id: string;
+  provider: string;
+  platform: string;
+  locale: string;
+  created_at?: string | null;
+  updated_at?: string | null;
+}

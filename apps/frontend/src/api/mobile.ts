@@ -25,6 +25,7 @@ export interface MobileDeviceInfo {
   created_at?: string | null;
   last_seen_at?: string | null;
   push_subscriptions?: number;
+  push_tokens?: number;
 }
 
 export interface MobilePairingCode {
@@ -32,12 +33,17 @@ export interface MobilePairingCode {
   expires_in: number;
   expires_at: string;
   pair_url: string | null;
+  qr_svg?: string | null;
 }
 
 export interface MobilePushConfig {
   push_enabled: boolean;
   vapid_public_key: string | null;
   reason: string;
+  native_push?: {
+    provider: string;
+    enabled: boolean;
+  };
 }
 
 export interface MobileDevicesResponse {

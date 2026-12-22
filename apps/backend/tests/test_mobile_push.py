@@ -152,6 +152,7 @@ def test_vapid_config_and_public_projection(monkeypatch):
         "push_enabled": False,
         "vapid_public_key": None,
         "reason": "not_configured",
+        "native_push": {"provider": "expo", "enabled": True},
     }
 
     cfg = _vapid()
@@ -269,7 +270,8 @@ def test_push_worker_disabled_loop_returns(monkeypatch):
     monkeypatch.setattr(settings, "vapid_public_key", "")
     monkeypatch.setattr(settings, "vapid_private_key", "")
     monkeypatch.setattr(settings, "vapid_subject", "")
-    monkeypatch.setattr(settings, "mobile_push_seconds", 0.01)
+    # 原生推送独立于 VAPID：间隔 <=0 时循环退出；未配置 VAPID 时 Web 目标被跳过而不是拖垮 native。
+    monkeypatch.setattr(settings, "mobile_push_seconds", 0.0)
     asyncio.run(asyncio.wait_for(push_module.mobile_push_loop(), 1.0))
 
 

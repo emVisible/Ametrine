@@ -3,6 +3,7 @@ from uuid import uuid4
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Column,
     DateTime,
     Float,
@@ -1340,8 +1341,38 @@ class MobilePushSubscription(Base):
     )
 
 
+class MobilePushToken(Base):
+    """Amy (Expo) 等原生客户端的推送 token；按 (provider, token) 唯一，撤销设备级联删除。"""
+
+    __tablename__ = "mobile_push_token"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    device_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("mobile_device.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    provider = Column(String(16), nullable=False, default="expo")
+    token = Column(String(255), nullable=False)
+    platform = Column(String(16), nullable=False, default="")
+    locale = Column(String(8), nullable=False, default="zh-CN")
+    disabled_at = Column(DateTime(timezone=True), nullable=True)
+    last_error = Column(String(200), nullable=False, default="")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "provider", "token", name="uq_mobile_push_token_provider_token"
+        ),
+    )
+
+
 class MobilePushDelivery(Base):
-    """通知 × 订阅的推送投递记录：唯一约束防重、attempts/退避/失败可见。"""
+    """通知 × 推送目标（Web Push 订阅或原生 token）的投递记录：唯一约束防重、attempts/退避/失败可见。"""
 
     __tablename__ = "mobile_push_delivery"
 
@@ -1361,7 +1392,13 @@ class MobilePushDelivery(Base):
     subscription_id = Column(
         UUID(as_uuid=True),
         ForeignKey("mobile_push_subscription.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
+        index=True,
+    )
+    token_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("mobile_push_token.id", ondelete="CASCADE"),
+        nullable=True,
         index=True,
     )
     status = Column(String(16), nullable=False, default="pending")
@@ -1376,5 +1413,16 @@ class MobilePushDelivery(Base):
             "notification_id",
             "subscription_id",
             name="uq_mobile_push_delivery_notification_sub",
+        ),
+        Index(
+            "uq_mobile_push_delivery_notification_token",
+            "notification_id",
+            "token_id",
+            unique=True,
+            postgresql_where=text("token_id IS NOT NULL"),
+        ),
+        CheckConstraint(
+            "(subscription_id IS NOT NULL) <> (token_id IS NOT NULL)",
+            name="ck_mobile_push_delivery_one_target",
         ),
     )

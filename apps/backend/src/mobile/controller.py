@@ -17,7 +17,13 @@ from src.user.auth.service import get_current_user
 
 from . import push, views
 from .auth import MobileContext, get_mobile_context
-from .dto import PairIn, PushSubscriptionIn, PushUnsubscribeIn
+from .dto import (
+    NativePushTokenDeleteIn,
+    NativePushTokenIn,
+    PairIn,
+    PushSubscriptionIn,
+    PushUnsubscribeIn,
+)
 from .service import (
     MobileDeviceService,
     MobilePushService,
@@ -176,6 +182,32 @@ async def mobile_push_unsubscribe(
 ) -> dict[str, Any]:
     return await MobilePushService(db).unsubscribe(
         ctx.user, ctx.device, body.endpoint
+    )
+
+
+@route_mobile.post(
+    "/push/native-tokens",
+    summary="[Mobile] 登记当前设备的原生推送 token（Amy/Expo）",
+)
+async def mobile_push_native_register(
+    body: NativePushTokenIn,
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await MobilePushService(db).subscribe_native(ctx.user, ctx.device, body)
+
+
+@route_mobile.delete(
+    "/push/native-tokens",
+    summary="[Mobile] 注销当前设备的原生推送 token",
+)
+async def mobile_push_native_unregister(
+    body: NativePushTokenDeleteIn,
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await MobilePushService(db).unsubscribe_native(
+        ctx.user, ctx.device, body.token
     )
 
 

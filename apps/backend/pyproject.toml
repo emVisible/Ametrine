@@ -67,6 +67,8 @@ dependencies = [
     "greenlet>=3.5.1",
     # 移动端 Web Push（VAPID + 载荷加密）；未配置或不可用时推送明确禁用，收件箱仍可用。
     "pywebpush>=2.0",
+    # 桌面设置页配对二维码 SVG（Amy/Expo 扫码直接拿基址与配对码）。
+    "segno>=1.6",
 ]
 
 [[tool.uv.index]]

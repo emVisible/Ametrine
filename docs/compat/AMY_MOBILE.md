@@ -1,0 +1,71 @@
+# Amy（Expo）移动端接入与构建
+
+Amy 是 Ametrine 的独立移动端 **收件箱 App**（Expo / React Native），代码在 `apps/amy-mobile/`。它复用 Ametrine 现有移动端契约（`/api/mobile/*`、设备配对/令牌、收件箱/任务/注意力投影），不新建账号或业务后端；范围只到「待你处理与任务控制」，不做终端/文件/diff/知识库/对话/管理台。
+
+> **账号与远端构建由主人完成**：仓库不包含 Expo 账号、EAS 项目、`eas.json`、签名证书、`google-services.json` 或任何远端推送调用。需要登录/上云/构建真机包的步骤全部列在下面，由你在本机执行；本仓库只做本地代码与静态/单测验证。
+
+## 1. 先准备：手机可达的 HTTPS 入口
+
+Amy 不依赖 Tailscale，也不需要把手机拉进私有网络；它只认你在配对时填写的 **Ametrine HTTPS 基址**。当前 Mac 上 Ametrine 后端只监听 `127.0.0.1:3000`，你需要提供一个从手机可达的 HTTPS 反向代理/隧道指向它（例如自己的 VPS 反代、Cloudflare Tunnel 或其他 HTTPS 隧道；只需暴露 `/api/mobile/*` 或整个后端，保持 Ametrine 本机端口不直接暴露公网）。
+
+- 入口必须使用 **有效 HTTPS 证书**；Amy 只接受 HTTPS（本机调试例外允许 `localhost`/私有网段的 HTTP）。
+- 在 `apps/backend/.env` 设置：
+
+```env
+# 手机可达的 Ametrine HTTPS 基址（不要带尾部斜杠）；用于生成配对链接和桌面设置页二维码
+MOBILE_PUBLIC_URL="https://<你的 HTTPS 入口>"
+```
+
+- 重启后端后 `GET /api/mobile/devices` 会返回 `pair_url_configured: true`。
+- 可选（Web Push 仍给浏览器 PWA 用，不影响 Amy 原生推送）：
+
+```env
+# Expo Push API；默认官方端点，测试/代理可改
+EXPO_PUSH_URL="https://exp.host/--/api/v2/push/send"
+# 仅当 Expo 项目启用了 Push Security（Enhanced Push Security）时填写
+EXPO_ACCESS_TOKEN=""
+```
+
+后端迁移 head 为 `n0c1d2e3f4a5`（`cd apps/backend && .venv/bin/alembic upgrade head`）。
+
+## 2. 配对 Amy 与 Ametrine
+
+1. 桌面浏览器登录 Ametrine → **设置 → 移动设备 → 生成配对码**。
+2. 配置了 `MOBILE_PUBLIC_URL` 时，页面显示二维码（内容为 `https://<base>/m/pair?code=XXXXX-XXXXX`，10 分钟内有效、单次使用）；否则只显示配对码和手动输入提示。
+3. Amy 打开后有两种配对方式：
+   - **扫描桌面二维码**：自动填入基址 + 配对码；允许相机权限后扫描即可。
+   - **手动**：填写 Ametrine 地址、配对码 `XXXXX-XXXXX`、设备名（如 `Amy iPhone`）。
+4. 配对成功后设备令牌只保存在系统安全存储（iOS Keychain / Android Keystore），桌面「设置 → 移动设备」可看到设备与推送通道数量并随时撤销。
+
+## 3. 本机开发与验证（不需要账号）
+
+```bash
+cd apps/amy-mobile
+npm install
+npm run typecheck    # tsc --noEmit
+npm run lint         # eslint .
+npm test             # jest-expo：helpers/client/store/push/AttentionCard
+CI=1 npx expo export --platform ios --platform android --output-dir dist   # 校验 Metro/Hermes 打包
+npx expo start       # 可选：本地预览；Expo Go 可看 UI/配对/收件箱，但远程推送需要开发构建
+```
+
+本地调试真机连局域网后端时，配对页允许填 `http://<Mac 私有网段 IP>:<port>`；正式使用请配置 HTTPS 入口。
+
+## 4. 需要你完成的 Expo / 账号 / 真机步骤
+
+以下步骤涉及你的 Expo 账号、EAS 与 Apple/Google 凭据，仓库不代为执行：
+
+1. **Expo 项目与 EAS**：登录 Expo 账号并初始化项目，拿到 EAS Project ID（例如 `npx eas-cli login`、`npx eas-cli init`，或在 `app.json` 的 `extra.eas.projectId` / `EXPO_PUBLIC_EAS_PROJECT_ID` 填写）。仓库未包含 `eas.json` 与 Project ID。
+2. **App 标识符**：`app.json` 中的 `com.ametrine.amy` 是占位 bundle id / Android package；上架或注册推送前改成你拥有的标识。
+3. **iOS**：需要 Apple Developer Program（$99/年）配置证书与 APNs Key；由 EAS 或 Xcode 管理签名。iOS 真机远程通知必须使用 development/release build，而不是 Expo Go。
+4. **Android**：在 Firebase 创建 Android 应用（包名与 `com.ametrine.amy` 一致），把 `google-services.json` 放到 `apps/amy-mobile/google-services.json`（已在 `.gitignore` 排除，**不要提交**）。
+5. **开发构建/真机安装**：按 Expo 官方流程创建 `eas.json` 并运行 `npx eas-cli build --profile development`（或本机 `npx expo run:ios` / `run:android`），把 development build 装到手机。正式分发给 TestFlight/Play 时再配 production profile。
+6. **开启通知**：在 Amy 配对进入收件箱后点「开启通知」，或在设置页点「启用通知」；首次会请求系统通知权限并获取 Expo push token，登记到 `POST /api/mobile/push/native-tokens`。若未配置 EAS Project ID，界面会明确显示「尚未配置 EAS Project ID」，不会请求权限或伪造登记。
+
+## 5. 推送行为与安全边界
+
+- 后端 `src/mobile/push.py` 的 worker 同时向 Web Push 订阅（PWA）和 `mobile_push_token`（Amy）投递**同一个通用最小载荷**：通用标题 + `notification_id/attention_id/task_id/kind/tag/url`；不含任务标题、正文、摘要或个人内容。
+- Amy 通知点击/冷启动会路由到对应注意力（收件箱高亮）或任务详情；仅用户点击「开启通知」才申请权限。
+- 退出设备（Amy 设置页或桌面撤销）会撤销设备令牌并级联清理推送 token/投递；401 立即清会话回到配对页。
+- 已知限制：Mac 休眠/离线时无法连接或接收新通知；无离线队列；无自建 Relay/E2EE（如需要另立 Shape）；Expo 推送只处理 ticket 级错误（`DeviceNotRegistered` 停用 token），不做 receipt 二次查询；通知不撤回已送达项；iOS 后台/锁屏到达依赖 APNs 与系统策略。
+- 本仓库没有调用过真实 Expo Push / APNs / FCM 网络端点；真机推送到达需在真机验收。

@@ -141,6 +141,7 @@ def test_pairing_code_helpers(monkeypatch):
 
     monkeypatch.setattr(settings, "mobile_public_url", "")
     assert pairing_url("ABCDEFGHJK") is None
+    assert mobile_service.qr_svg_for("") is None
     monkeypatch.setattr(settings, "mobile_public_url", "https://ametrine.tailnet.ts.net/")
     assert (
         pairing_url("ABCDEFGHJK")
@@ -176,6 +177,7 @@ def test_pairing_flow_token_hash_audit_and_single_use(monkeypatch):
                 created["pair_url"]
                 == f"https://ametrine.example.ts.net/m/pair?code={created['code']}"
             )
+            assert created["qr_svg"] and created["qr_svg"].lstrip().startswith("<svg")
             assert len(redis.data) == 1
             redis_key, raw_value = next(iter(redis.data.items()))
             assert created["code"].replace("-", "") not in redis_key
@@ -286,8 +288,9 @@ def test_device_list_revoke_auth_lifecycle_and_scope_isolation():
 
             devices = await svc.list_devices(user)
             assert [d["name"] for d in devices] == ["Phone A"]
-            assert "token" not in json.dumps(devices)
-            assert "hash" not in json.dumps(devices)
+            serialized_devices = json.dumps(devices)
+            assert "token_hash" not in serialized_devices
+            assert token1 not in serialized_devices and token2 not in serialized_devices
 
         ctx = await _auth(factory, token1)
         assert ctx.user.id == user.id and str(ctx.device.id) == device1_id

@@ -14,11 +14,14 @@ from fastapi import HTTPException
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import segno
+
 from src.config import settings
 from src.middleware.logger import config_logger
 from src.models import (
     MobileDevice,
     MobilePushSubscription,
+    MobilePushToken,
     PluginAudit,
     User,
 )
@@ -93,18 +96,35 @@ def pair_url_configured() -> bool:
     return _valid_public_base(getattr(settings, "mobile_public_url", "")) is not None
 
 
+def qr_svg_for(text: str) -> Optional[str]:
+    """把配对链接渲染为内联 SVG（仅供本机桌面设置页展示；失败返回 None）。"""
+    if not text:
+        return None
+    try:
+        svg = segno.make(text, error="m").svg_inline(
+            scale=4, border=2, dark="#111111", light="#ffffff"
+        )
+        return str(svg)
+    except Exception as exc:  # noqa: BLE001
+        config_logger.warning("pairing qr render failed: %s", type(exc).__name__)
+        return None
+
+
 def clean_device_name(raw: Any) -> str:
     text = " ".join(str(raw or "").split())[:80].strip()
     return text or "移动设备"
 
 
-def serialize_device(row: MobileDevice, push_subscriptions: int = 0) -> dict[str, Any]:
+def serialize_device(
+    row: MobileDevice, push_subscriptions: int = 0, push_tokens: int = 0
+) -> dict[str, Any]:
     return {
         "id": str(row.id),
         "name": row.name,
         "created_at": _iso(row.created_at),
         "last_seen_at": _iso(row.last_seen_at),
         "push_subscriptions": int(push_subscriptions or 0),
+        "push_tokens": int(push_tokens or 0),
     }
 
 
@@ -112,6 +132,18 @@ def serialize_subscription(row: MobilePushSubscription) -> dict[str, Any]:
     """只暴露订阅元数据，不回显 endpoint / p256dh / auth。"""
     return {
         "id": str(row.id),
+        "locale": row.locale,
+        "created_at": _iso(row.created_at),
+        "updated_at": _iso(row.updated_at),
+    }
+
+
+def serialize_native_token(row: MobilePushToken) -> dict[str, Any]:
+    """只暴露原生推送 token 元数据，不回显 token 原文。"""
+    return {
+        "id": str(row.id),
+        "provider": row.provider,
+        "platform": row.platform,
         "locale": row.locale,
         "created_at": _iso(row.created_at),
         "updated_at": _iso(row.updated_at),
@@ -201,11 +233,13 @@ class MobileDeviceService:
         )
         await self.db.commit()
         expires_at = (_now() + timedelta(seconds=PAIR_TTL_SECONDS)).isoformat()
+        url = pairing_url(code)
         return {
             "code": format_pairing_code(code),
             "expires_in": PAIR_TTL_SECONDS,
             "expires_at": expires_at,
-            "pair_url": pairing_url(code),
+            "pair_url": url,
+            "qr_svg": qr_svg_for(url) if url else None,
         }
 
     async def pair_device(
@@ -287,7 +321,9 @@ class MobileDeviceService:
             .all()
         )
         counts: dict[UUID, int] = {}
+        token_counts: dict[UUID, int] = {}
         if rows:
+            ids = [row.id for row in rows]
             counts = {
                 device_id: int(count or 0)
                 for device_id, count in (
@@ -297,14 +333,35 @@ class MobileDeviceService:
                             func.count(),
                         )
                         .where(
-                            MobilePushSubscription.device_id.in_([row.id for row in rows]),
+                            MobilePushSubscription.device_id.in_(ids),
                             MobilePushSubscription.disabled_at.is_(None),
                         )
                         .group_by(MobilePushSubscription.device_id)
                     )
                 ).all()
             }
-        return [serialize_device(row, counts.get(row.id, 0)) for row in rows]
+            token_counts = {
+                device_id: int(count or 0)
+                for device_id, count in (
+                    await self.db.execute(
+                        select(
+                            MobilePushToken.device_id,
+                            func.count(),
+                        )
+                        .where(
+                            MobilePushToken.device_id.in_(ids),
+                            MobilePushToken.disabled_at.is_(None),
+                        )
+                        .group_by(MobilePushToken.device_id)
+                    )
+                ).all()
+            }
+        return [
+            serialize_device(
+                row, counts.get(row.id, 0), token_counts.get(row.id, 0)
+            )
+            for row in rows
+        ]
 
     async def _revoke_row(self, row: MobileDevice, actor: User) -> dict[str, Any]:
         row.revoked_at = _now()
@@ -312,6 +369,9 @@ class MobileDeviceService:
             delete(MobilePushSubscription).where(
                 MobilePushSubscription.device_id == row.id
             )
+        )
+        await self.db.execute(
+            delete(MobilePushToken).where(MobilePushToken.device_id == row.id)
         )
         self._audit(
             actor,
@@ -445,3 +505,78 @@ class MobilePushService:
         )
         await self.db.commit()
         return {"ok": True, "id": sid}
+
+    async def subscribe_native(
+        self, user: User, device: MobileDevice, body: Any
+    ) -> dict[str, Any]:
+        provider = str(getattr(body, "provider", "expo") or "expo").strip().lower()
+        token = str(getattr(body, "token", "") or "").strip()
+        platform = str(getattr(body, "platform", "") or "").strip().lower()
+        if provider != "expo" or platform not in ("ios", "android") or not token:
+            raise HTTPException(status_code=422, detail="原生推送 token 参数不合法")
+        locale_raw = str(getattr(body, "locale", "") or "").strip().lower()
+        locale = "en" if locale_raw.startswith("en") else "zh-CN"
+        row = (
+            await self.db.execute(
+                select(MobilePushToken).where(
+                    MobilePushToken.provider == provider,
+                    MobilePushToken.token == token,
+                )
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            row = MobilePushToken(
+                device_id=device.id,
+                provider=provider,
+                token=token,
+                platform=platform,
+                locale=locale,
+            )
+            self.db.add(row)
+        else:
+            row.device_id = device.id
+            row.platform = platform
+            row.locale = locale
+            row.disabled_at = None
+            row.last_error = ""
+        await self.db.flush()
+        self._audit(
+            user,
+            action="push_token_register",
+            target=str(device.id),
+            detail={
+                "token_id": str(row.id),
+                "provider": provider,
+                "platform": platform,
+                "locale": locale,
+            },
+        )
+        await self.db.commit()
+        await self.db.refresh(row)
+        return serialize_native_token(row)
+
+    async def unsubscribe_native(
+        self, user: User, device: MobileDevice, token: str
+    ) -> dict[str, Any]:
+        target = str(token or "").strip()
+        row = (
+            await self.db.execute(
+                select(MobilePushToken).where(
+                    MobilePushToken.device_id == device.id,
+                    MobilePushToken.provider == "expo",
+                    MobilePushToken.token == target,
+                )
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            raise HTTPException(status_code=404, detail="原生推送 token 不存在")
+        tid = str(row.id)
+        await self.db.delete(row)
+        self._audit(
+            user,
+            action="push_token_unregister",
+            target=str(device.id),
+            detail={"token_id": tid, "provider": "expo"},
+        )
+        await self.db.commit()
+        return {"ok": True, "id": tid}

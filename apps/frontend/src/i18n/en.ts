@@ -1904,11 +1904,15 @@ export const en: Messages = {
       "Web Push (VAPID) is not configured; the phone only polls and cannot enable notifications.",
     settingsPushReady:
       "Web Push is configured; notifications can be enabled from the mobile inbox.",
+    settingsNativePushReady:
+      "Amy native push (Expo) is ready: the Amy app can register notifications after pairing.",
+    scanWithAmy: "Scan with the Amy app to pair",
     devicesEmpty: "No paired devices yet.",
     devicesFailed: "Failed to load devices: {msg}",
     deviceMeta: "Paired {created} · last seen {seen}",
     neverSeen: "never",
     devicePushCount: "{n} push subscription(s)",
+    deviceNativePushCount: "{n} Amy push token(s)",
     revokeDevice: "Revoke",
     revokeTitle: "Revoke “{name}”?",
     revokeMessage:

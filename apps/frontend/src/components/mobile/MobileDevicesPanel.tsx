@@ -30,6 +30,18 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+export function PairingQr({ svg }: { svg?: string | null }) {
+  if (!svg) return null;
+  return (
+    <div
+      className="h-[164px] w-[164px] shrink-0 overflow-hidden rounded-[--radius-md] border border-line-subtle bg-white p-2 [&_svg]:h-full [&_svg]:w-full"
+      data-testid="mobile-pairing-qr"
+      // SVG 仅由本机后端用 segno 根据 pair_url 生成，不接受客户端/用户输入
+      dangerouslySetInnerHTML={{ __html: svg }}
+    />
+  );
+}
+
 export function MobileDevicesPanel() {
   const { t } = useI18n();
   const confirm = useConfirm();
@@ -138,27 +150,37 @@ export function MobileDevicesPanel() {
                 {t("mobile.codeExpired")}
               </p>
             ) : (
-              <>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-[--text-xl] font-semibold tracking-[0.18em] text-ink">
-                    {pairing.code}
-                  </span>
-                  <button
-                    type="button"
-                    className="a-btn a-btn-outline min-h-[44px] !px-2.5 text-[11px]"
-                    onClick={() => void handleCopy(pairing.code, "code")}
-                  >
-                    <CopyIcon className="h-3.5 w-3.5" aria-hidden />
-                    {t("mobile.copyCode")}
-                  </button>
-                  <span className="text-[11px] text-ink-subtle tnum">
-                    {t("mobile.codeCountdown", { time: countdown })}
-                  </span>
+              <div className="flex flex-wrap items-start gap-3">
+                {pairing.qr_svg && (
+                  <div className="space-y-1">
+                    <PairingQr svg={pairing.qr_svg} />
+                    <p className="text-center text-[10px] text-ink-subtle">
+                      {t("mobile.scanWithAmy")}
+                    </p>
+                  </div>
+                )}
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-[--text-xl] font-semibold tracking-[0.18em] text-ink">
+                      {pairing.code}
+                    </span>
+                    <button
+                      type="button"
+                      className="a-btn a-btn-outline min-h-[44px] !px-2.5 text-[11px]"
+                      onClick={() => void handleCopy(pairing.code, "code")}
+                    >
+                      <CopyIcon className="h-3.5 w-3.5" aria-hidden />
+                      {t("mobile.copyCode")}
+                    </button>
+                    <span className="text-[11px] text-ink-subtle tnum">
+                      {t("mobile.codeCountdown", { time: countdown })}
+                    </span>
+                  </div>
+                  <p className="text-[10px] leading-relaxed text-ink-subtle">
+                    {t("mobile.settingsCodeOneTime")}
+                  </p>
                 </div>
-                <p className="text-[10px] leading-relaxed text-ink-subtle">
-                  {t("mobile.settingsCodeOneTime")}
-                </p>
-              </>
+              </div>
             )}
             {pairing.pair_url ? (
               <div className="flex flex-wrap items-center gap-2 border-t border-line-subtle pt-2">
@@ -213,6 +235,14 @@ export function MobileDevicesPanel() {
             {t("mobile.settingsPushReady")}
           </p>
         )}
+        {push?.native_push?.enabled && (
+          <p
+            className="text-[10px] leading-relaxed text-ink-subtle"
+            data-testid="native-push-ready"
+          >
+            {t("mobile.settingsNativePushReady")}
+          </p>
+        )}
         {devicesQuery.isLoading && devices.length === 0 && (
           <p className="text-[11px] text-ink-subtle">{t("common.loading")}</p>
         )}
@@ -256,6 +286,11 @@ export function MobileDevicesPanel() {
                     {device.push_subscriptions
                       ? ` · ${t("mobile.devicePushCount", {
                           n: device.push_subscriptions,
+                        })}`
+                      : ""}
+                    {device.push_tokens
+                      ? ` · ${t("mobile.deviceNativePushCount", {
+                          n: device.push_tokens,
                         })}`
                       : ""}
                   </p>

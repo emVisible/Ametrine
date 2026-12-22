@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     vapid_private_key: str = Field(default="", alias="VAPID_PRIVATE_KEY")
     vapid_subject: str = Field(default="mailto:ametrine@localhost", alias="VAPID_SUBJECT")
     mobile_push_seconds: float = Field(default=5.0, alias="AMETRINE_MOBILE_PUSH_SECONDS")
+    # Amy (Expo) 原生推送：Expo Push API；访问令牌可选（项目启用 Push Security 时需要）。
+    expo_access_token: str = Field(default="", alias="EXPO_ACCESS_TOKEN")
+    expo_push_url: str = Field(
+        default="https://exp.host/--/api/v2/push/send", alias="EXPO_PUSH_URL"
+    )
 
     xinference_addr: str = Field(..., alias="XINFERENCE_MAIN_ADDR")
     # xinference 2.x 匿名可用；3.x 服务端强制鉴权（见 docs/refactor 那篇依赖分析）。
