@@ -48,6 +48,14 @@ export function PaWorkbenchView({
   const actions = (selected?.allowed_actions ?? []).filter((action) =>
     PA_CONTROL_ACTIONS.has(action),
   ) as ("continue" | "retry" | "stop" | "done")[];
+  // 交付前检查有发现时，通用「完成」会被后端 409 拦下；完成入口收口到检查清单里的显式忽略按钮。
+  const preflightBlocked =
+    !!selected?.preflight &&
+    !selected.preflight.ok &&
+    (selected.preflight.findings?.length ?? 0) > 0;
+  const visibleActions = actions.filter(
+    (action) => !(action === "done" && preflightBlocked),
+  );
   const pendingAttentions: PaAttention[] = (selected?.attentions ?? []).filter(
     (item) => item.status === "pending",
   );
@@ -144,9 +152,22 @@ export function PaWorkbenchView({
             )}
           </div>
 
+          <PreflightFindings
+            preflight={selected.preflight}
+            busy={busy}
+            onWaive={
+              onControl && actions.includes("done")
+                ? () =>
+                    onControl(selected.id, "done", {
+                      preflight_override_reason: t("amy.preflightOverrideReason"),
+                    })
+                : undefined
+            }
+          />
+
           <div className="mt-3 flex flex-wrap gap-2">
             {onControl &&
-              actions.map((action) => (
+              visibleActions.map((action) => (
                 <button
                   key={action}
                   type="button"
@@ -174,19 +195,6 @@ export function PaWorkbenchView({
               )}
             </div>
           )}
-
-          <PreflightFindings
-            preflight={selected.preflight}
-            busy={busy}
-            onWaive={
-              onControl && actions.includes("done")
-                ? () =>
-                    onControl(selected.id, "done", {
-                      preflight_override_reason: t("amy.preflightOverrideReason"),
-                    })
-                : undefined
-            }
-          />
 
           {pendingAttentions.length > 0 && (
             <div className="mt-3 space-y-2">

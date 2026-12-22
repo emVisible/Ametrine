@@ -29,6 +29,13 @@ export function TaskCard({
   const actions = (task.allowed_actions ?? []).filter((action) =>
     PA_CONTROL_ACTIONS.has(action),
   ) as ("continue" | "retry" | "stop" | "done")[];
+  const preflightBlocked =
+    !!task.preflight &&
+    !task.preflight.ok &&
+    (task.preflight.findings?.length ?? 0) > 0;
+  const visibleActions = actions.filter(
+    (action) => !(action === "done" && preflightBlocked),
+  );
 
   return (
     <article className="a-card p-3.5" data-testid="pa-task-card">
@@ -116,7 +123,7 @@ export function TaskCard({
         )}
         <span className="flex-1" />
         {onControl &&
-          actions.map((action) => (
+          visibleActions.map((action) => (
             <button
               key={action}
               type="button"

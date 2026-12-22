@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from src.build import service as build_service_module
 from src.config import postgre_addr
 from src.models import (
+    Artifact,
     Base,
     BuildWorkspace,
     PaEvidence,
@@ -338,6 +339,75 @@ def test_task_contract_prompt_and_preflight_checks(monkeypatch, tmp_path):
             )
             detail = await service.get_task(user, str(code_task.id))
             assert detail["preflight"]["ok"] is True
+
+    _with_db(monkeypatch, run)
+
+
+def test_preflight_checks_only_report_declared_artifacts(monkeypatch, tmp_path):
+    """工作区里已有 venv 空文件/临时网页等会话产物时，不应当成交付物阻断完成。"""
+
+    async def run(factory):
+        seed = await _seed(factory, tmp_path)
+        async with factory() as db:
+            user = await db.get(User, seed.user.id)
+            service = PaTaskService(db)
+            task = await service._create_task(
+                user,
+                TaskSpecIn(
+                    title="Report with noisy workspace",
+                    goal="deliver report",
+                    project_ref={"project_id": str(seed.workspace.id)},
+                    deliverable_preset="report",
+                ),
+                start=False,
+            )
+            row = await db.get(PaTask, task.id)
+            assert row.build_session_id is not None
+            noise = {
+                ".venv-celery/__init__.py": "",
+                "temp/page.html": "<html>{{template}}</html>",
+            }
+            for rel, body in noise.items():
+                path = tmp_path / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body, encoding="utf-8")
+                raw = path.read_bytes()
+                db.add(
+                    Artifact(
+                        session_id=row.build_session_id,
+                        workspace_id=seed.workspace.id,
+                        tenant_id=user.tenant_id,
+                        user_id=user.id,
+                        path=rel,
+                        title=path.name,
+                        kind="code",
+                        size=len(raw),
+                        sha256=hashlib.sha256(raw).hexdigest(),
+                    )
+                )
+            report_dir = tmp_path / "reports"
+            report_dir.mkdir(parents=True, exist_ok=True)
+            final = report_dir / "out.md"
+            final.write_text("# 报告\n\n正文完整。\n", encoding="utf-8")
+            sha = hashlib.sha256(final.read_bytes()).hexdigest()
+            await db.commit()
+            await service.submit_report(
+                task,
+                TaskReportIn(
+                    state="ready",
+                    summary="done",
+                    evidence={"artifacts": [{"path": "reports/out.md", "sha256": sha}]},
+                ),
+                source="worker",
+            )
+            detail = await service.get_task(user, str(task.id))
+            assert detail["preflight"]["ok"] is True
+            assert detail["preflight"]["findings"] == []
+
+            done = await service.control_task(
+                user, str(task.id), TaskControlIn(action="done")
+            )
+            assert done["stage"] == "done"
 
     _with_db(monkeypatch, run)
 

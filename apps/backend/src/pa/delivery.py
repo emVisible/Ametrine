@@ -25,7 +25,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.build import files
 from src.models import (
-    Artifact,
     BuildSession,
     BuildWorkspace,
     PaEvidence,
@@ -234,28 +233,10 @@ async def run_preflight(
     workspace = (
         await db.get(BuildWorkspace, session.workspace_id) if session is not None else None
     )
-    active_artifacts: list[Artifact] = []
-    if session is not None:
-        active_artifacts = list(
-            (
-                await db.execute(
-                    select(Artifact)
-                    .where(
-                        Artifact.session_id == session.id,
-                        Artifact.deleted_at.is_(None),
-                    )
-                    .order_by(Artifact.path.asc())
-                )
-            ).scalars().all()
-        )
 
+    # 只核验报告/证据显式声明的产物：Build 的 artifact 表按会话登记的是整个工作区
+    # 快照（含 .venv、temp 抓取页、历史任务文件等），把它们全当交付物会误报空文件和占位符。
     candidates: dict[str, dict[str, Any]] = {}
-    for row in active_artifacts:
-        candidates[row.path] = {
-            "path": row.path,
-            "sha256": row.sha256 or "",
-            "expected_size": row.size,
-        }
     raw_artifacts = report_evidence.get("artifacts")
     if isinstance(raw_artifacts, list):
         for item in raw_artifacts:

@@ -296,6 +296,45 @@ describe("PA cards", () => {
     expect(html).toContain("拒绝");
   });
 
+  it("PaWorkbenchView routes blocked completion through explicit preflight waiver", () => {
+    const contract = {
+      preset: "report",
+      version: 1,
+      min_artifacts: 1,
+      required_evidence: [],
+      scan_placeholders: true,
+    };
+    const blocked: PaTask = {
+      ...task,
+      deliverable_contract: contract,
+      deliverable_preset: "report",
+      preflight: {
+        ok: false,
+        contract,
+        checked_at: "2026-12-22T00:00:00Z",
+        findings: [
+          {
+            code: "artifact_empty",
+            path: "out.md",
+            message: "out.md: 产物是空文件（0 字节）",
+          },
+        ],
+      },
+    };
+    const html = wrap(
+      <PaWorkbenchView
+        tasks={[blocked]}
+        selected={blocked}
+        onControl={() => {}}
+      />,
+    );
+    expect(html).toContain("交付前检查未通过");
+    expect(html).toContain("out.md: 产物是空文件");
+    expect(html).toContain("忽略检查并完成");
+    expect(html).toContain(">继续</button>");
+    expect(html).not.toContain(">完成</button>");
+  });
+
   it("ProactiveCandidateCard shows source/why/suggested spec and dispatch/ignore/observe", () => {
     const html = wrap(
       <ProactiveCandidateCard
@@ -481,6 +520,7 @@ describe("PA cards", () => {
     expect(html).toContain("至少需要 1 个非空产物文件");
     expect(html).toContain("out.md:3 残留占位内容");
     expect(html).toContain("忽略检查并完成");
+    expect(html).not.toContain(">完成</button>");
 
     const clean: PaTask = {
       ...blocked,
@@ -490,6 +530,7 @@ describe("PA cards", () => {
     expect(cleanHtml).toContain("交付契约：文档 / 报告 v1");
     expect(cleanHtml).not.toContain("交付前检查未通过");
     expect(cleanHtml).not.toContain("忽略检查并完成");
+    expect(cleanHtml).toContain(">完成</button>");
   });
 
   it("TaskCard hides waive action when done is not an allowed action", () => {
