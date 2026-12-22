@@ -62,6 +62,20 @@ export async function getPushPermission(): Promise<
   return "undetermined";
 }
 
+/** 将原生推送初始化错误翻成可执行提示（尤其是 Android 缺 google-services.json）。 */
+export function pushSetupErrorMessage(
+  error: unknown,
+  lang: "zh" | "en",
+): string {
+  const raw = error instanceof Error && error.message ? error.message : "";
+  if (/Firebase|google-services/i.test(raw)) {
+    return lang === "en"
+      ? "Firebase isn't configured for Android yet: add google-services.json to apps/amy-mobile/ (see docs/compat/AMY_MOBILE.md §4), rebuild the app, then enable notifications again."
+      : "Android 端尚未配置 Firebase：请将 google-services.json 放到 apps/amy-mobile/（见 docs/compat/AMY_MOBILE.md §4）并重新安装应用后再开启通知。";
+  }
+  return raw || (lang === "en" ? "Unknown error" : "未知错误");
+}
+
 /** 仅由用户主动点击「开启通知」触发：请求权限、取 Expo token 并登记到 Ametrine。 */
 export async function enablePushNotifications(args: {
   baseUrl: string;
@@ -100,7 +114,7 @@ export async function enablePushNotifications(args: {
     }
     return {
       status: "error",
-      message: error instanceof Error ? error.message : "未知错误",
+      message: pushSetupErrorMessage(error, args.lang),
     };
   }
 }

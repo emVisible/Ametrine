@@ -130,6 +130,31 @@ describe("Amy push registration", () => {
     expect(calls).toEqual([]);
   });
 
+  it("explains missing Android Firebase config when fetching the Expo token fails", async () => {
+    process.env.EXPO_PUBLIC_EAS_PROJECT_ID = "proj-123";
+    (Notifications.getPermissionsAsync as jest.Mock).mockResolvedValueOnce({
+      granted: true,
+      status: "granted",
+    });
+    (Notifications.getExpoPushTokenAsync as jest.Mock).mockRejectedValueOnce(
+      new Error(
+        "Default FirebaseApp is not initialized in this process com.ametrine.amy.",
+      ),
+    );
+    const calls = mockFetch({});
+    const result = await enablePushNotifications({
+      baseUrl: "https://ametrine.example.com",
+      token: "amtm_x",
+      lang: "zh",
+      channelName: "Amy",
+    });
+    expect(result.status).toBe("error");
+    if (result.status === "error") {
+      expect(result.message).toContain("google-services.json");
+    }
+    expect(calls).toEqual([]);
+  });
+
   it("unregisters the stored token and clears local push cache", async () => {
     await AsyncStorage.setItem(PUSH_TOKEN_KEY, "ExponentPushToken[amy-device]");
     const calls = mockFetch({ ok: true, id: "tok-1" });

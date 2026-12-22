@@ -55,17 +55,21 @@ npx expo start       # 可选：本地预览；Expo Go 可看 UI/配对/收件�
 ```
 
 本地调试真机连局域网后端时，配对页允许填 `http://<Mac 私有网段 IP>:<port>`；正式使用请配置 HTTPS 入口。
+手动执行 `cd android && ./gradlew assembleDebug` 时注意：若 Expo CLI 的 Metro 因 8081/8082 被占用跑在别的端口（如 8083），必须带 `-PreactNativeDevServerPort=<端口>`，否则构建出的 APK 会去连 `localhost:8081` 而卡在启动页；正常用 `npx expo run:android --device` 会由 CLI 自动传入该参数。
 
 ## 4. 需要你完成的 Expo / 账号 / 真机步骤
 
-以下步骤涉及你的 Expo 账号、EAS 与 Apple/Google 凭据，仓库不代为执行：
+当前状态：Expo 项目已创建并链接到 `@thawn32/amy`（`app.json` 的 `extra.eas.projectId = dd834918-613a-44d5-9f08-60c495c8598c`、`owner = thawn32`，由 `eas init --id ...` 写入）；本地重新构建的 APK 已把该 `app.config` 嵌入并安装到手机验证（原有配对数据保留）。本地构建时 expo-constants 的 Gradle 任务每次都会从 app.json 重新生成 `app.config` 打进 APK，**以后改完 app.json/projectId 仍需重新本地构建安装一次**才能生效。`expo-camera` 已关闭麦克风/录音权限（只保留 CAMERA），下次 prebuild 后生效。
 
-1. **Expo 项目与 EAS**：登录 Expo 账号并初始化项目，拿到 EAS Project ID（例如 `npx eas-cli login`、`npx eas-cli init`，或在 `app.json` 的 `extra.eas.projectId` / `EXPO_PUBLIC_EAS_PROJECT_ID` 填写）。仓库未包含 `eas.json` 与 Project ID。
-2. **App 标识符**：`app.json` 中的 `com.ametrine.amy` 是占位 bundle id / Android package；上架或注册推送前改成你拥有的标识。
-3. **iOS**：需要 Apple Developer Program（$99/年）配置证书与 APNs Key；由 EAS 或 Xcode 管理签名。iOS 真机远程通知必须使用 development/release build，而不是 Expo Go。
-4. **Android**：在 Firebase 创建 Android 应用（包名与 `com.ametrine.amy` 一致），把 `google-services.json` 放到 `apps/amy-mobile/google-services.json`（已在 `.gitignore` 排除，**不要提交**）。
-5. **开发构建/真机安装**：按 Expo 官方流程创建 `eas.json` 并运行 `npx eas-cli build --profile development`（或本机 `npx expo run:ios` / `run:android`），把 development build 装到手机。正式分发给 TestFlight/Play 时再配 production profile。
-6. **开启通知**：在 Amy 配对进入收件箱后点「开启通知」，或在设置页点「启用通知」；首次会请求系统通知权限并获取 Expo push token，登记到 `POST /api/mobile/push/native-tokens`。若未配置 EAS Project ID，界面会明确显示「尚未配置 EAS Project ID」，不会请求权限或伪造登记。
+仍需你完成：
+
+1. **App 标识符 / Expo 项目**：`app.json` 中的 `com.ametrine.amy` 是占位 bundle id / Android package；上架或注册推送前改成你拥有的标识（改了包名要同步 Firebase 应用）。若换 Expo 账号/项目，改 `app.json` 的 `extra.eas.projectId` 与 `owner`。
+2. **iOS**：需要 Apple Developer Program（$99/年）配置证书与 APNs Key；由 EAS 或 Xcode 管理签名。iOS 真机远程通知必须使用 development/release build，而不是 Expo Go；还需要在 EAS 上传 APNs Key。
+3. **Android FCM（真机推送必需）**：
+   - 在 Firebase 控制台创建/进入项目 → 添加 Android 应用（包名 `com.ametrine.amy`）→ 下载 `google-services.json` 放到 `apps/amy-mobile/google-services.json`（已在 `.gitignore` 排除，**不要提交**）。缺它时点「开启通知」授权后会明确提示缺少 Firebase 配置，而不会登记假 token。
+   - 在 EAS 上传 FCM V1 服务账号密钥，否则 Expo Push Service 无法把通知投递到 FCM：`npx --yes eas-cli@latest credentials --platform android` 选 Push Notifications (FCM V1)，或在 expo.dev → `@thawn32/amy` → Credentials 上传 Service Account JSON。
+4. **本地开发构建 / 真机安装**：放好 `google-services.json` 后先 `npx expo prebuild --platform android --no-install`（把 FCM 配置与相机权限同步进 android 工程；相机仅申请 CAMERA，不申请录音权限），再 `npx expo run:android --device` 选手机。如需 EAS 云构建，再创建 `eas.json` 并运行 `npx eas-cli@latest build --profile development`。
+5. **开启通知**：在 Amy 配对进入收件箱后点「开启通知」，或在设置页点「开启通知」；首次会请求系统通知权限并获取 Expo push token，登记到 `POST /api/mobile/push/native-tokens`。若未配置 EAS Project ID 会明确显示未配置提示、不请求权限；若缺 Firebase 配置或网络失败会在横幅/设置页显示具体原因。
 
 ## 5. 推送行为与安全边界
 

@@ -52,12 +52,20 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Amy 需要使用相机扫描桌面端 Ametrine 的配对二维码。"
+          "cameraPermission": "Amy 需要使用相机扫描桌面端 Ametrine 的配对二维码。",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
         }
       ]
     ],
     "experiments": {
       "typedRoutes": false
-    }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "dd834918-613a-44d5-9f08-60c495c8598c"
+      }
+    },
+    "owner": "thawn32"
   }
 }
