@@ -8,6 +8,7 @@ import {
   latestContextUsage,
   mergeContextRef,
   pruneRootContextRefs,
+  removeContextRef,
   slashCommandOf,
 } from "./buildContext";
 
@@ -110,5 +111,26 @@ describe("build context utils", () => {
       "kb_document:d1",
     ]);
     expect(pruneRootContextRefs(mixed, "")).toBe(mixed);
+  });
+
+  it("keys personal quotes by event id, labels excerpts and removes them by key", () => {
+    const memory = {
+      type: "personal_quote",
+      event_id: "ev-000007",
+      label: "回答先给结论再解释",
+    };
+    expect(contextRefKey(memory)).toBe("personal_quote:ev-000007");
+    expect(contextRefKey({ ...memory, label: "另一个摘要" })).toBe("personal_quote:ev-000007");
+    expect(contextRefLabel(memory)).toBe("回答先给结论再解释");
+    expect(contextRefLabel({ type: "personal_quote", event_id: "ev-000008" })).toBe(
+      "个人原话 ev-000008",
+    );
+    expect(contextRefLabel({ type: "personal_quote" })).toBe("个人原话");
+    expect(
+      removeContextRef(
+        [memory, { type: "kb_document", document_id: "d1", title: "guide.md" }],
+        { ...memory, label: "changed label" },
+      ).map(contextRefKey),
+    ).toEqual(["kb_document:d1"]);
   });
 });

@@ -10,6 +10,7 @@ import {
   contextRefLabel,
   mergeContextRef,
   pruneRootContextRefs,
+  removeContextRef,
 } from "../../utils/buildContext";
 import {
   networkSummary,
@@ -62,12 +63,17 @@ export function TaskSpecCard({
     () => spec.context_refs ?? [],
   );
   const [localRefsOpen, setLocalRefsOpen] = useState(false);
+  const memoryRefs = contextRefs.filter((ref) => ref.type === "personal_quote");
+  const otherRefs = contextRefs.filter((ref) => ref.type !== "personal_quote");
 
   const addLocalRef = (ref: BuildContextRef) => {
     setContextRefs((current) => mergeContextRef(current, ref));
   };
-  const removeContextRef = (index: number) => {
+  const removeContextRefAt = (index: number) => {
     setContextRefs((current) => current.filter((_, i) => i !== index));
+  };
+  const removeMemoryRef = (ref: BuildContextRef) => {
+    setContextRefs((current) => removeContextRef(current, ref));
   };
   const removeRootContextRefs = (rootId: string) => {
     setContextRefs((current) => pruneRootContextRefs(current, rootId));
@@ -191,12 +197,51 @@ export function TaskSpecCard({
               )}
             </dd>
           </div>
+          {memoryRefs.length > 0 && (
+            <div className="grid gap-1 sm:grid-cols-[4.25rem_minmax(0,1fr)] sm:gap-3">
+              <dt className="pt-0.5 text-[11px] text-ink-subtle">
+                {t("amy.memoryCarryLabel")}
+              </dt>
+              <dd className="min-w-0">
+                <ul className="space-y-1.5">
+                  {memoryRefs.map((ref) => (
+                    <li
+                      key={contextRefKey(ref)}
+                      className="flex items-start gap-2 rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-2.5 py-1.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[12px] leading-relaxed text-ink">
+                          {contextRefLabel(ref)}
+                        </p>
+                        {ref.event_id && (
+                          <p className="mt-0.5 font-mono text-[10px] text-ink-subtle">
+                            {ref.event_id}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={t("build.removeRef")}
+                        className="shrink-0 text-ink-subtle hover:text-danger"
+                        onClick={() => removeMemoryRef(ref)}
+                      >
+                        ×
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-1 text-[10px] leading-relaxed text-ink-subtle">
+                  {t("amy.memoryCarryHint")}
+                </p>
+              </dd>
+            </div>
+          )}
           <div className="grid gap-1 sm:grid-cols-[4.25rem_minmax(0,1fr)] sm:gap-3">
             <dt className="pt-0.5 text-[11px] text-ink-subtle">{t("amy.contextLabel")}</dt>
             <dd className="min-w-0">
-              {contextRefs.length > 0 && (
+              {otherRefs.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
-                  {contextRefs.map((ref, index) => (
+                  {otherRefs.map((ref, index) => (
                     <span
                       key={`${contextRefKey(ref)}-${index}`}
                       className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface-sunken px-2 py-0.5 text-[10px] text-ink-muted"
@@ -206,7 +251,7 @@ export function TaskSpecCard({
                         type="button"
                         aria-label={t("build.removeRef")}
                         className="text-ink-subtle hover:text-danger"
-                        onClick={() => removeContextRef(index)}
+                        onClick={() => removeContextRefAt(contextRefs.indexOf(ref))}
                       >
                         ×
                       </button>

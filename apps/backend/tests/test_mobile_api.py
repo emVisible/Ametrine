@@ -24,6 +24,7 @@ from src.mobile.controller import (
     mobile_dispatch_options,
     mobile_inbox,
     mobile_me,
+    mobile_memory_recall,
     mobile_respond_attention,
     mobile_task_control,
     mobile_task_create,
@@ -42,9 +43,11 @@ from src.models import (
     PaTask,
     PluginAudit,
     Role,
+    Tenant,
     User,
 )
 from src.pa.dto import (
+    AmyMemoryIn,
     AttentionRespondIn,
     AttentionToolIn,
     TaskControlIn,
@@ -478,6 +481,7 @@ class _DispatchSupervisor:
                 "prompt": prompt,
                 "mode": mode,
                 "context_refs": kwargs.get("context_refs"),
+                "context_text": kwargs.get("context_text", ""),
             }
         )
         return {"run_id": str(uuid.uuid4()), "session_id": session_id}
@@ -658,6 +662,107 @@ def test_mobile_task_create_defaults_audit_and_idempotency(monkeypatch, tmp_path
         async with factory() as db:
             second_row = await db.get(PaTask, uuid.UUID(second["id"]))
             assert second_row.approval_policy == "standard"
+
+    _with_db(monkeypatch, run)
+
+
+def test_mobile_memory_recall_and_task_create_with_memory_refs(monkeypatch, tmp_path):
+    for bad in (
+        ["not-an-event"],
+        ["ev-00001"],
+        ["ev-000001; drop"],
+        ["ev-000001", "ev-000002", "ev-000003", "ev-000004", "ev-000005", "ev-000006", "ev-000007"],
+    ):
+        with pytest.raises(ValidationError):
+            MobileTaskCreateIn(
+                goal="x", request_id="req-mem-bad-1", memory_event_ids=bad
+            )
+    assert MobileTaskCreateIn(
+        goal="x",
+        request_id="req-mem-dedupe",
+        memory_event_ids=["ev-000001", " ev-000001 "],
+    ).memory_event_ids == ["ev-000001"]
+
+    async def run(factory):
+        seed = await _seed(factory, tmp_path)
+        async with factory() as db:
+            user = await db.get(User, seed.user.id)
+            tenant = Tenant(name=f"mobile-mem-{uuid.uuid4().hex[:6]}", mode="personal")
+            db.add(tenant)
+            await db.flush()
+            user.tenant_id = tenant.id
+            await db.commit()
+            await db.refresh(user)
+            written = await PaTaskService(db).amy_memory_write(
+                user,
+                AmyMemoryIn(text="记住我喜欢 pytest", why="user said keep", confirm=True),
+            )
+            event_id = written["event"]["id"]
+
+        ctx = await _ctx(factory, seed.user.id, seed.device.id)
+        supervisor = _DispatchSupervisor()
+        async with factory() as db:
+            recalled = await mobile_memory_recall(
+                q="按我喜欢的方式跑 pytest", limit=5, ctx=ctx, db=db
+            )
+            assert recalled["count"] == 1
+            assert recalled["items"][0]["event_id"] == event_id
+            assert recalled["items"][0]["phase"] == "stable"
+            assert "text" not in recalled["items"][0]
+
+            created = await mobile_task_create(
+                body=MobileTaskCreateIn(
+                    goal="按我喜欢的方式跑 pytest",
+                    request_id="req-mobile-mem-1",
+                    memory_event_ids=[event_id],
+                ),
+                ctx=ctx,
+                db=db,
+                supervisor=supervisor,
+            )
+            assert created["stage"] == "working"
+            assert "memory_snapshot" not in created
+            task_id = created["id"]
+
+            # 不存在的 event id 在解析引用时拒绝，不留下第二条任务或审计。
+            with pytest.raises(HTTPException) as missing:
+                await mobile_task_create(
+                    body=MobileTaskCreateIn(
+                        goal="按不存在的记忆做",
+                        request_id="req-mobile-mem-2",
+                        memory_event_ids=["ev-999999"],
+                    ),
+                    ctx=ctx,
+                    db=db,
+                    supervisor=_DispatchSupervisor(),
+                )
+            assert missing.value.status_code == 404
+
+        assert "记住我喜欢 pytest" in supervisor.started[0]["context_text"]
+        async with factory() as db:
+            tasks = (
+                await db.execute(
+                    select(PaTask).where(PaTask.user_id == seed.user.id)
+                )
+            ).scalars().all()
+            assert [str(row.id) for row in tasks] == [task_id]
+            row = tasks[0]
+            assert [ref["event_id"] for ref in row.context_refs] == [event_id]
+            assert row.context_refs[0]["type"] == "personal_quote"
+            snapshot = row.meta["memory_snapshot"]
+            assert snapshot[0]["event_id"] == event_id
+            assert "pytest" in snapshot[0]["excerpt"]
+            audits = (
+                await db.execute(
+                    select(PluginAudit).where(
+                        PluginAudit.profile == "mobile-dispatch",
+                        PluginAudit.action == "task_dispatch",
+                    )
+                )
+            ).scalars().all()
+            assert len(audits) == 1
+            assert audits[0].detail["memory_refs"] == 1
+            assert "pytest" not in json.dumps(audits[0].detail, ensure_ascii=False)
 
     _with_db(monkeypatch, run)
 

@@ -1,6 +1,6 @@
 import type { MsgKey } from "../i18n";
 import type { BuildContextRef } from "../api/build";
-import type { PaTaskNetwork, PaTaskSpec } from "../api/pa";
+import type { MemoryRecallItem, PaTaskNetwork, PaTaskSpec } from "../api/pa";
 
 export const PA_STAGE_KEY: Record<string, MsgKey> = {
   queued: "amy.stageQueued",
@@ -78,9 +78,25 @@ export interface TaskCreateDraft {
   projectId: string;
   preset: string;
   approvalPolicy: "standard" | "strict";
+  contextRefs?: BuildContextRef[];
 }
 
-/** 工作台新建任务表单 → POST /api/pa/tasks 的纯映射；不携带网络/引用等危险自定义。 */
+/** 勾选的召回记忆 → personal_quote 引用；只携带用户没取消的条目。 */
+export function memoryRecallRefs(
+  items: MemoryRecallItem[],
+  excluded: Iterable<string> = [],
+): BuildContextRef[] {
+  const skipped = new Set(excluded);
+  return items
+    .filter((item) => !skipped.has(item.event_id))
+    .map((item) => ({
+      type: "personal_quote",
+      event_id: item.event_id,
+      label: item.excerpt,
+    }));
+}
+
+/** 工作台新建任务表单 → POST /api/pa/tasks 的纯映射；不携带网络等危险自定义。 */
 export function buildTaskCreateSpec(draft: TaskCreateDraft): PaTaskSpec | null {
   const goal = draft.goal.trim();
   if (!goal) return null;
@@ -96,7 +112,7 @@ export function buildTaskCreateSpec(draft: TaskCreateDraft): PaTaskSpec | null {
     project_ref: draft.projectId.trim()
       ? { project_id: draft.projectId.trim() }
       : {},
-    context_refs: [],
+    context_refs: draft.contextRefs ?? [],
     capability_profile: "full",
     model_binding: "build",
     budget: {},
@@ -122,6 +138,52 @@ export function confirmedTaskSpec(
   if (network) next.network = network;
   else delete next.network;
   return next;
+}
+
+export interface PaMemorySnapshotItem {
+  event_id: string;
+  excerpt: string;
+  hash?: string;
+  kind?: string;
+  date?: string;
+  actor?: string;
+}
+
+/** 任务详情里的「依据的记忆」：优先读创建时固化的 memory_snapshot，旧任务回退到 personal_quote 引用。 */
+export function memorySnapshotItems(task: {
+  meta?: Record<string, unknown>;
+  context_refs?: BuildContextRef[];
+}): PaMemorySnapshotItem[] {
+  const out: PaMemorySnapshotItem[] = [];
+  const raw = task.meta?.memory_snapshot;
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const row = item as Record<string, unknown>;
+      const eventId = typeof row.event_id === "string" ? row.event_id : "";
+      if (!eventId) continue;
+      out.push({
+        event_id: eventId,
+        excerpt: typeof row.excerpt === "string" ? row.excerpt : "",
+        hash: typeof row.hash === "string" ? row.hash : undefined,
+        kind: typeof row.kind === "string" ? row.kind : undefined,
+        date: typeof row.date === "string" ? row.date : undefined,
+        actor: typeof row.actor === "string" ? row.actor : undefined,
+      });
+    }
+  }
+  if (out.length > 0) return out;
+  for (const ref of task.context_refs ?? []) {
+    if (ref?.type !== "personal_quote") continue;
+    const eventId = ref.event_id || "";
+    if (!eventId) continue;
+    out.push({
+      event_id: eventId,
+      excerpt:
+        ref.label && !ref.label.startsWith("个人原话") ? ref.label : "",
+    });
+  }
+  return out;
 }
 
 export function paStageTone(

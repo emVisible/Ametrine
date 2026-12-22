@@ -13,6 +13,7 @@ export interface DispatchDraft {
   projectId: string;
   preset: string;
   approvalPolicy: DispatchApprovalPolicy;
+  memoryEventIds?: string[];
 }
 
 export function presetLabelKey(preset: string): MsgKey | null {
@@ -92,5 +93,13 @@ export function buildDispatchBody(
     .map((line) => line.trim())
     .filter(Boolean);
   if (acceptance.length) body.acceptance = acceptance;
+  const memoryIds = Array.from(
+    new Set(
+      (draft.memoryEventIds ?? [])
+        .map((item) => item.trim())
+        .filter((item) => /^ev-\d{6}$/.test(item)),
+    ),
+  ).slice(0, 6);
+  if (memoryIds.length) body.memory_event_ids = memoryIds;
   return body;
 }

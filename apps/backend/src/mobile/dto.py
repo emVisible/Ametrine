@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -28,6 +29,21 @@ class MobileTaskCreateIn(BaseModel):
     acceptance: list[str] = Field(default_factory=list, max_length=20)
     deliverable_preset: Optional[str] = Field(None, max_length=32)
     approval_policy: Literal["standard", "strict"] = "standard"
+    memory_event_ids: list[str] = Field(default_factory=list, max_length=6)
+
+    @field_validator("memory_event_ids")
+    @classmethod
+    def _memory_event_ids_valid(cls, value: list[str]) -> list[str]:
+        out: list[str] = []
+        seen: set[str] = set()
+        for raw in value:
+            event_id = (raw or "").strip()
+            if not re.fullmatch(r"ev-\d{6}", event_id):
+                raise ValueError("memory_event_ids 只接受 ev-XXXXXX")
+            if event_id not in seen:
+                seen.add(event_id)
+                out.append(event_id)
+        return out
 
     @field_validator("goal")
     @classmethod

@@ -4,6 +4,7 @@ import type {
   MobileDispatchBody,
   MobileDispatchOptions,
   MobileInbox,
+  MobileMemoryRecall,
   MobileMe,
   MobilePushConfig,
   MobileTaskDetail,
@@ -122,6 +123,10 @@ export function createAmyApi(baseUrl: string, token: string) {
       authed<MobileTaskList>(`/api/mobile/tasks?limit=${limit}&offset=${offset}`),
     dispatchOptions: () =>
       authed<MobileDispatchOptions>("/api/mobile/dispatch-options"),
+    memoryRecall: (query: string, limit = 5) =>
+      authed<MobileMemoryRecall>(
+        `/api/mobile/memory/recall?q=${encodeURIComponent(query)}&limit=${limit}`,
+      ),
     dispatchTask: (body: MobileDispatchBody) =>
       authed<MobileTaskDetail>("/api/mobile/tasks", {
         method: "POST",

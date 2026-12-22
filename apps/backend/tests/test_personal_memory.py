@@ -76,3 +76,33 @@ def test_labels_are_metadata_not_events():
     out = survey(rows, today=TODAY)
     assert out["counts"]["barred"] == 1
     assert out["counts"]["labile"] == 0
+
+
+def test_confirmed_note_is_stable_and_plain_note_keeps_fading():
+    confirmed = row(
+        1, text="记住我喜欢 pytest", kind="note", actor="amy", source="amy",
+        days=30, provenance={"amy_confirmed": True, "why": "user said keep"},
+    )
+    plain = row(2, text="普通笔记", kind="note", actor="amy", source="amy", days=0)
+    out = survey([confirmed, plain], today=TODAY)
+    by_id = {item["event_id"]: item for item in out["items"]}
+    assert by_id["ev-000001"]["phase"] == "stable"
+    assert "kept" in by_id["ev-000001"]["reasons"]
+    assert by_id["ev-000002"]["phase"] == "labile"
+    assert out["counts"]["stable"] == 1
+    assert out["counts"]["labile"] == 1
+    assert out["meter"]["count"] == 1
+
+    retracted = row(
+        3, text="[retract] ev-000001", kind="retract", actor="amy",
+        provenance={"retract_of": "ev-000001", "reason": "不再适用"},
+    )
+    closed = survey([confirmed, plain, retracted], today=TODAY)
+    assert "ev-000001" not in {item["event_id"] for item in closed["items"]}
+    assert closed["closed"][0]["event_id"] == "ev-000001"
+
+
+def test_empty_ledger_replay_is_empty_not_broken():
+    from src.personal.replay import collect
+
+    assert collect([])["verdict"] == "empty"

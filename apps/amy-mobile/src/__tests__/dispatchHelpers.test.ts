@@ -129,4 +129,32 @@ describe("mobile dispatch helpers", () => {
       approval_policy: "standard",
     });
   });
+
+  it("adds only valid deduped memory_event_ids and never generic context_refs", () => {
+    const body = buildDispatchBody(
+      draft({
+        memoryEventIds: [" ev-000007 ", "ev-000007", "bad", "ev-000008"],
+      }),
+      "req-memory-1234",
+    );
+    expect(body?.memory_event_ids).toEqual(["ev-000007", "ev-000008"]);
+    expect(body).not.toHaveProperty("context_refs");
+
+    const none = buildDispatchBody(
+      draft({ memoryEventIds: ["bad", ""] }),
+      "req-memory-1234",
+    );
+    expect(none).not.toHaveProperty("memory_event_ids");
+
+    const capped = buildDispatchBody(
+      draft({
+        memoryEventIds: Array.from(
+          { length: 8 },
+          (_, index) => `ev-${String(index + 1).padStart(6, "0")}`,
+        ),
+      }),
+      "req-memory-1234",
+    );
+    expect(capped?.memory_event_ids).toHaveLength(6);
+  });
 });

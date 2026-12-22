@@ -73,7 +73,9 @@ export function contextRefLabel(ref: BuildContextRef): string {
   if (ref.type === "kb_document") return ref.title || ref.document_id || "文档";
   if (ref.type === "build_artifact") return ref.path || ref.artifact_id || "产物";
   if (ref.type === "build_session") return `会话 ${ref.session_id || ""}`;
-  if (ref.type === "personal_quote") return "个人原话";
+  if (ref.type === "personal_quote") {
+    return ref.label || (ref.event_id ? `个人原话 ${ref.event_id}` : "个人原话");
+  }
   if (ref.type === "local_file") return ref.path ? `本地文件 ${ref.path}` : "本地文件";
   if (ref.type === "local_dir") return ref.path ? `本地文件夹 ${ref.path}` : "本地文件夹";
   return ref.type;
@@ -93,7 +95,9 @@ export function contextRefKey(ref: BuildContextRef): string {
     return `build_artifact:${ref.artifact_id || ref.path || ""}`;
   }
   if (ref.type === "build_session") return `build_session:${ref.session_id || ""}`;
-  if (ref.type === "personal_quote") return `personal_quote:${ref.session_id || ref.label || ""}`;
+  if (ref.type === "personal_quote") {
+    return `personal_quote:${ref.event_id || ref.label || ""}`;
+  }
   if (ref.type === "local_file" || ref.type === "local_dir") return localRefKey(ref);
   return `${ref.type}:${ref.label || ""}`;
 }
@@ -105,6 +109,14 @@ export function mergeContextRef(
   const key = contextRefKey(next);
   if (refs.some((item) => contextRefKey(item) === key)) return refs;
   return [...refs, next];
+}
+
+export function removeContextRef(
+  refs: BuildContextRef[],
+  target: BuildContextRef,
+): BuildContextRef[] {
+  const key = contextRefKey(target);
+  return refs.filter((item) => contextRefKey(item) !== key);
 }
 
 export function pruneRootContextRefs(

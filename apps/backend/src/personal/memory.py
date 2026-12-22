@@ -38,6 +38,19 @@ def speech(row: dict) -> bool:
     return True
 
 
+def memory_eligible(row: dict) -> bool:
+    """The memory gate may hold speech and user-confirmed notes.
+
+    Notes are memory statements (e.g. Amy's confirmed "remember this"), not
+    human utterances: day/now/ontology still read speech only.
+    """
+    if not row or row.get("source") in ENGINEERING:
+        return False
+    if row.get("kind") == "note":
+        return True
+    return speech(row)
+
+
 def work(row: dict, sitting: dict[str, str] | None = None) -> bool:
     if not row:
         return False
@@ -112,11 +125,17 @@ def keeps(rows: list[dict]) -> dict[str, tuple[str, ...]]:
             for source in prov.get("sources") or []:
                 if isinstance(source, str) and source:
                     found.setdefault(source, set()).add("diary")
+        elif row.get("kind") == "note" and prov.get("amy_confirmed") is True:
+            # Amy's confirmed memory gate statements are kept deliberately,
+            # unlike plain notes (which stay labile and fade like speech).
+            event_id = row.get("id")
+            if isinstance(event_id, str) and event_id:
+                found.setdefault(event_id, set()).add("kept")
     from . import decisions
     for lead in decisions.extract(rows, corrections(rows)):
         if lead["status"] == "active":
             found.setdefault(lead["event_id"], set()).add("decision")
-    order = ("decision", "pref", "diary")
+    order = ("decision", "pref", "diary", "kept")
     return {key: tuple(kind for kind in order if kind in value)
             for key, value in found.items()}
 
@@ -143,9 +162,9 @@ def project(row: dict, today: date, sitting: dict[str, str],
     if correction == "retracted":
         return {"event_id": event_id, "phase": "barred", "strength": 0.0,
                 "holds": False, "reasons": ["retracted"], "age": age}
-    if not speech(row):
+    if not memory_eligible(row):
         return {"event_id": event_id, "phase": "barred", "strength": 0.0,
-                "holds": False, "reasons": ["not-speech"], "age": age}
+                "holds": False, "reasons": ["not-memory"], "age": age}
     reasons = list(kept.get(event_id) or ())
     if work(row, sitting) and not any(k in reasons for k in ("pref", "diary", "kept")):
         return {"event_id": event_id, "phase": "barred", "strength": 0.0,

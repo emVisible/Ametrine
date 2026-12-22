@@ -564,6 +564,7 @@ class PaTaskService:
                     "skill_roots",
                     "agents_files",
                     "preflight_waived",
+                    "memory_snapshot",
                 )
             },
         }
@@ -943,6 +944,31 @@ class PaTaskService:
             context_refs = resolved["refs"]
             context_text = resolved["text"]
             context_truncated = bool(resolved.get("truncated"))
+        memory_snapshot: list[dict[str, Any]] = []
+        personal_refs = [
+            ref for ref in context_refs
+            if ref.get("type") == "personal_quote"
+        ]
+        if personal_refs:
+            from src.personal.service import PersonalService  # noqa: PLC0415
+
+            personal = PersonalService(self.db)
+            personal_tenant = await personal.tenant_id(user)
+            for ref in personal_refs:
+                row = await personal.by_id(
+                    personal_tenant, str(ref.get("event_id") or "")
+                )
+                if row is None:
+                    continue
+                text = " ".join(str(row.get("text") or "").split())
+                memory_snapshot.append({
+                    "event_id": row.get("id"),
+                    "excerpt": text[:160],
+                    "hash": ref.get("source_hash") or row.get("hash"),
+                    "kind": row.get("kind") or "",
+                    "actor": row.get("actor") or "",
+                    "date": str(row.get("occurred_at") or "")[:10],
+                })
         project_ref = {
             **dict(spec.project_ref or {}),
             "project_id": str(workspace.id),
@@ -974,6 +1000,10 @@ class PaTaskService:
                 "workspace_id": str(workspace.id),
                 "workspace_mode": project_ref["workspace_mode"],
                 "deliverable_contract": delivery_contract,
+                **(
+                    {"memory_snapshot": memory_snapshot}
+                    if memory_snapshot else {}
+                ),
             },
         )
         self.db.add(task)
@@ -2971,12 +3001,24 @@ class PaTaskService:
         if not title:
             first = next((line.strip() for line in message.splitlines() if line.strip()), "任务")
             title = " ".join(first.lstrip("#>*-+ ").split())[:60]
+        from src.personal.service import PersonalService  # noqa: PLC0415
+
+        recalled = await PersonalService(self.db).recall(user, message, limit=4)
+        context_refs = [
+            {
+                "type": "personal_quote",
+                "event_id": item["event_id"],
+                "label": (item.get("excerpt") or item["event_id"])[:120],
+            }
+            for item in recalled.get("items") or []
+        ]
         spec = TaskSpecIn(
             title=title,
             goal=message,
             acceptance=list(DEFAULT_TASK_ACCEPTANCE),
             origin={"source": "amy", "message_excerpt": message[:200]},
             project_ref={"project_id": str(workspace.id), "workspace_mode": "existing"},
+            context_refs=context_refs,
         )
         from src.build.service import BuildService  # noqa: PLC0415
 

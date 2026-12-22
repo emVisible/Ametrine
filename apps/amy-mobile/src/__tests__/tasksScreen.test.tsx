@@ -4,6 +4,7 @@ import { I18nProvider } from "../i18n";
 import {
   useDispatchOptionsQuery,
   useDispatchTask,
+  useMemoryRecallQuery,
   useTasksQuery,
 } from "../hooks/queries";
 
@@ -19,11 +20,13 @@ jest.mock("../hooks/queries", () => ({
   useTasksQuery: jest.fn(),
   useDispatchOptionsQuery: jest.fn(),
   useDispatchTask: jest.fn(),
+  useMemoryRecallQuery: jest.fn(),
 }));
 
 const mockTasks = useTasksQuery as jest.Mock;
 const mockOptions = useDispatchOptionsQuery as jest.Mock;
 const mockDispatch = useDispatchTask as jest.Mock;
+const mockMemoryRecall = useMemoryRecallQuery as jest.Mock;
 
 beforeEach(() => {
   mockPush.mockReset();
@@ -63,6 +66,12 @@ beforeEach(() => {
   mockDispatch.mockReturnValue({
     mutate: mockMutate,
     isPending: false,
+    isError: false,
+    error: null,
+  });
+  mockMemoryRecall.mockReturnValue({
+    data: undefined,
+    isFetching: false,
     isError: false,
     error: null,
   });

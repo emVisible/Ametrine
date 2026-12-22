@@ -140,6 +140,17 @@ export function useDispatchOptionsQuery() {
   });
 }
 
+export function useMemoryRecallQuery(query: string) {
+  const api = useAmyApi();
+  return useQuery({
+    queryKey: ["amy", "memory-recall", query],
+    queryFn: () => guard(api!.memoryRecall(query, 5)),
+    enabled: !!api && query.trim().length >= 4,
+    retry: false,
+    staleTime: 30_000,
+  });
+}
+
 export function useDispatchTask() {
   const api = useAmyApi();
   const queryClient = useQueryClient();

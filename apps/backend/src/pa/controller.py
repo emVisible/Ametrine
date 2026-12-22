@@ -233,6 +233,21 @@ async def pa_amy_memory(
     return await service.amy_memory_write(user, body)
 
 
+@route_pa.get("/memory/recall", summary="[PA] 按目标召回可引用的个人记忆")
+async def pa_memory_recall(
+    q: str = Query("", max_length=2000),
+    limit: int = Query(6, ge=1, le=8),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    from src.personal.context import public_items  # noqa: PLC0415
+    from src.personal.service import PersonalService  # noqa: PLC0415
+
+    pack = await PersonalService(db).recall(user, q, limit=limit)
+    items = public_items(pack, limit=limit)
+    return {"items": items, "count": len(items)}
+
+
 @route_pa.get("/effects", summary="[PA] 持久 effect/outbox 列表")
 async def pa_list_effects(
     status: Optional[str] = Query(None, max_length=16),

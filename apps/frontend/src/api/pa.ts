@@ -144,6 +144,20 @@ export interface PaTaskEvidence {
   created_at: string;
 }
 
+export interface MemoryRecallItem {
+  event_id: string;
+  excerpt: string;
+  kind?: string;
+  phase?: string;
+  reasons?: string[];
+  date?: string;
+}
+
+export interface MemoryRecallResult {
+  items: MemoryRecallItem[];
+  count: number;
+}
+
 export interface PaTaskList {
   items: PaTask[];
   total: number;
@@ -291,6 +305,10 @@ export const paAPI = {
     return apiClient<PaTaskList>(`/pa/tasks${suffix}`);
   },
   getTask: (id: string) => apiClient<PaTask>(`/pa/tasks/${id}`),
+  recallMemory: (q: string, limit = 5) => {
+    const search = new URLSearchParams({ q, limit: String(limit) });
+    return apiClient<MemoryRecallResult>(`/pa/memory/recall?${search.toString()}`);
+  },
   createTask: (spec: Partial<PaTaskSpec> & { goal: string }) =>
     apiClient<PaTask>("/pa/tasks", { method: "POST", body: spec }),
   controlTask: (

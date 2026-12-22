@@ -137,6 +137,16 @@ async def mobile_dispatch_options(
     return await dispatch.get_dispatch_options(db, ctx.user)
 
 
+@route_mobile.get("/memory/recall", summary="[Mobile] 按目标召回可引用的个人记忆")
+async def mobile_memory_recall(
+    q: str = Query("", max_length=2000),
+    limit: int = Query(5, ge=1, le=8),
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await dispatch.memory_recall(db, ctx, q, limit=limit)
+
+
 @route_mobile.get("/tasks", summary="[Mobile] 任务列表（投影字段）")
 async def mobile_tasks(
     stage: Optional[str] = Query(None, max_length=32),

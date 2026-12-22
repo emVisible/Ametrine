@@ -8,9 +8,11 @@ import {
   TextInput,
 } from "../ui";
 import { useI18n } from "../../i18n/context";
+import type { MemoryRecallItem } from "../../api/pa";
 import {
   PA_DELIVERY_PRESETS,
   buildTaskCreateSpec,
+  memoryRecallRefs,
   paDeliveryPreset,
   paDeliveryPresetLabel,
   type TaskCreateDraft,
@@ -22,25 +24,37 @@ export interface TaskCreateProject {
   updated_at?: string;
 }
 
-function TaskCreateForm({
-  projects,
-  projectsLoading,
-  projectsError,
-  busy,
-  createError,
-  onClose,
-  onSubmit,
-}: {
+export interface TaskCreateFormProps {
   projects: TaskCreateProject[];
   projectsLoading?: boolean;
   projectsError?: string | null;
   busy?: boolean;
   createError?: string | null;
+  memoryItems?: MemoryRecallItem[];
+  memoryLoading?: boolean;
+  memoryError?: string | null;
+  initialGoal?: string;
+  onGoalChange?: (goal: string) => void;
   onClose: () => void;
   onSubmit: (spec: NonNullable<ReturnType<typeof buildTaskCreateSpec>>) => void;
-}) {
+}
+
+export function TaskCreateForm({
+  projects,
+  projectsLoading,
+  projectsError,
+  busy,
+  createError,
+  memoryItems = [],
+  memoryLoading = false,
+  memoryError = null,
+  initialGoal = "",
+  onGoalChange,
+  onClose,
+  onSubmit,
+}: TaskCreateFormProps) {
   const { t } = useI18n();
-  const [goal, setGoal] = useState("");
+  const [goal, setGoal] = useState(initialGoal);
   const [title, setTitle] = useState("");
   const [acceptanceText, setAcceptanceText] = useState(() =>
     t("workbench.acceptanceDefault"),
@@ -49,6 +63,10 @@ function TaskCreateForm({
   const [preset, setPreset] = useState("standard");
   const [approvalPolicy, setApprovalPolicy] = useState<"standard" | "strict">(
     "standard",
+  );
+  // 新召回结果默认全选；这里只记用户取消掉的条目，目标一变就清空。
+  const [excludedMemoryIds, setExcludedMemoryIds] = useState<Set<string>>(
+    () => new Set(),
   );
 
   // 与后端默认工作区顺序一致：最近更新优先（旧项目缺 updated_at 时排后面）。
@@ -70,6 +88,15 @@ function TaskCreateForm({
     ),
   });
 
+  const toggleMemory = (eventId: string) => {
+    setExcludedMemoryIds((current) => {
+      const next = new Set(current);
+      if (next.has(eventId)) next.delete(eventId);
+      else next.add(eventId);
+      return next;
+    });
+  };
+
   const submit = () => {
     const draft: TaskCreateDraft = {
       goal,
@@ -78,10 +105,13 @@ function TaskCreateForm({
       projectId: activeProjectId,
       preset,
       approvalPolicy,
+      contextRefs: memoryRecallRefs(memoryItems, excludedMemoryIds),
     };
     const spec = buildTaskCreateSpec(draft);
     if (spec) onSubmit(spec);
   };
+
+  const showMemoryBlock = goal.trim().length >= 4;
 
   return (
     <div className="space-y-3.5">
@@ -89,7 +119,12 @@ function TaskCreateForm({
         <TextArea
           label={t("workbench.goalLabel")}
           value={goal}
-          onChange={(event) => setGoal(event.target.value)}
+          onChange={(event) => {
+            const next = event.target.value;
+            setExcludedMemoryIds(new Set());
+            setGoal(next);
+            onGoalChange?.(next);
+          }}
           placeholder={t("workbench.goalPlaceholder")}
           rows={4}
           disabled={busy}
@@ -101,6 +136,60 @@ function TaskCreateForm({
           </p>
         )}
       </div>
+
+      {showMemoryBlock && (
+        <div
+          className="rounded-[--radius-md] border border-line-subtle bg-surface-sunken/70 px-3 py-2"
+          data-testid="task-memory-preview"
+        >
+          <p className="text-[11px] font-medium text-ink-muted">
+            {t("workbench.memoryLabel")}
+          </p>
+          {memoryLoading && memoryItems.length === 0 ? (
+            <p className="mt-1 text-[10px] text-ink-subtle">
+              {t("workbench.memoryLoading")}
+            </p>
+          ) : memoryError && memoryItems.length === 0 ? (
+            <p className="mt-1 text-[10px] text-warning">
+              {t("workbench.memoryFailed", { msg: memoryError })}
+            </p>
+          ) : memoryItems.length === 0 ? (
+            <p className="mt-1 text-[10px] text-ink-subtle">
+              {t("workbench.memoryEmpty")}
+            </p>
+          ) : (
+            <>
+              <ul className="mt-1.5 space-y-1">
+                {memoryItems.map((item) => {
+                  const checked = !excludedMemoryIds.has(item.event_id);
+                  return (
+                    <li key={item.event_id}>
+                      <label className="flex cursor-pointer items-start gap-2 text-[11px] leading-relaxed text-ink">
+                        <input
+                          type="checkbox"
+                          className="mt-0.5"
+                          checked={checked}
+                          disabled={busy}
+                          onChange={() => toggleMemory(item.event_id)}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span>{item.excerpt}</span>
+                          <span className="ml-1.5 font-mono text-[10px] text-ink-subtle">
+                            {item.event_id}
+                          </span>
+                        </span>
+                      </label>
+                    </li>
+                  );
+                })}
+              </ul>
+              <p className="mt-1 text-[10px] text-ink-subtle">
+                {t("workbench.memoryHint")}
+              </p>
+            </>
+          )}
+        </div>
+      )}
 
       <div className="grid gap-3.5 sm:grid-cols-2">
         <TextInput
@@ -214,6 +303,10 @@ export function TaskCreateDialog({
   projectsError = null,
   busy = false,
   createError = null,
+  memoryItems = [],
+  memoryLoading = false,
+  memoryError = null,
+  onGoalChange,
   onClose,
   onSubmit,
 }: {
@@ -223,6 +316,10 @@ export function TaskCreateDialog({
   projectsError?: string | null;
   busy?: boolean;
   createError?: string | null;
+  memoryItems?: MemoryRecallItem[];
+  memoryLoading?: boolean;
+  memoryError?: string | null;
+  onGoalChange?: (goal: string) => void;
   onClose: () => void;
   onSubmit: (spec: NonNullable<ReturnType<typeof buildTaskCreateSpec>>) => void;
 }) {
@@ -245,6 +342,10 @@ export function TaskCreateDialog({
           projectsError={projectsError}
           busy={busy}
           createError={createError}
+          memoryItems={memoryItems}
+          memoryLoading={memoryLoading}
+          memoryError={memoryError}
+          onGoalChange={onGoalChange}
           onClose={onClose}
           onSubmit={onSubmit}
         />

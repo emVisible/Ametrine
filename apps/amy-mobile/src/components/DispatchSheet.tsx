@@ -1,5 +1,5 @@
 import { randomUUID } from "expo-crypto";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   KeyboardAvoidingView,
   Modal,
@@ -21,7 +21,11 @@ import {
   type DispatchApprovalPolicy,
   type DispatchDraft,
 } from "../helpers/dispatch";
-import { useDispatchOptionsQuery, useDispatchTask } from "../hooks/queries";
+import {
+  useDispatchOptionsQuery,
+  useDispatchTask,
+  useMemoryRecallQuery,
+} from "../hooks/queries";
 import { useI18n } from "../i18n";
 import { radii, spacing, useThemeColors } from "../theme";
 import { ChevronDownIcon, ChevronRightIcon, CloseIcon } from "./icons";
@@ -89,10 +93,40 @@ export function DispatchSheet({
   const [approvalPolicy, setApprovalPolicy] =
     useState<DispatchApprovalPolicy>("standard");
   const [advanced, setAdvanced] = useState(false);
+  const [debouncedGoal, setDebouncedGoal] = useState("");
+  const [excludedMemoryIds, setExcludedMemoryIds] = useState<Set<string>>(
+    () => new Set(),
+  );
   // 失败重试复用同一 request_id；用户改动字段后清空，下一次提交重新生成。
   const requestIdRef = useRef<string | null>(null);
   const markDirty = () => {
     requestIdRef.current = null;
+  };
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedGoal(goal.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [goal]);
+  const goalTrimmed = goal.trim();
+  const memorySynced =
+    goalTrimmed.length >= 4 && debouncedGoal === goalTrimmed;
+  const memoryQuery = useMemoryRecallQuery(debouncedGoal);
+  const memoryItems = memorySynced ? memoryQuery.data?.items ?? [] : [];
+  const memoryLoading =
+    goalTrimmed.length >= 4 &&
+    (!memorySynced || memoryQuery.isFetching);
+  const memoryError = memorySynced && memoryQuery.isError;
+  const selectedMemoryIds = memoryItems
+    .filter((item) => !excludedMemoryIds.has(item.event_id))
+    .map((item) => item.event_id);
+  const toggleMemory = (eventId: string) => {
+    markDirty();
+    setExcludedMemoryIds((current) => {
+      const next = new Set(current);
+      if (next.has(eventId)) next.delete(eventId);
+      else next.add(eventId);
+      return next;
+    });
   };
 
   const workspaces = options?.workspaces ?? [];
@@ -121,6 +155,7 @@ export function DispatchSheet({
       projectId: activeProjectId,
       preset: activePreset,
       approvalPolicy,
+      memoryEventIds: selectedMemoryIds,
     };
     const requestId = requestIdRef.current ?? randomUUID();
     requestIdRef.current = requestId;
@@ -188,6 +223,7 @@ export function DispatchSheet({
                 onChangeText={(value) => {
                   markDirty();
                   setGoal(value);
+                  setExcludedMemoryIds(new Set());
                 }}
                 placeholder={t("dispatch.goalPlaceholder")}
                 multiline
@@ -195,6 +231,91 @@ export function DispatchSheet({
                 inputStyle={styles.multiline}
                 editable={!pending}
               />
+
+              {goalTrimmed.length >= 4 ? (
+                <View
+                  testID="dispatch-memory"
+                  style={[
+                    styles.memoryBox,
+                    { borderColor: colors.line, backgroundColor: colors.surfaceSunken },
+                  ]}
+                >
+                  <Text style={[styles.fieldLabel, { color: colors.inkMuted, marginTop: 0 }]}>
+                    {t("dispatch.memoryLabel")}
+                  </Text>
+                  {memoryLoading && memoryItems.length === 0 ? (
+                    <Text style={[styles.memoryNote, { color: colors.inkSubtle }]}>
+                      {t("dispatch.memoryLoading")}
+                    </Text>
+                  ) : memoryError && memoryItems.length === 0 ? (
+                    <Text style={[styles.memoryNote, { color: colors.inkSubtle }]}>
+                      {t("dispatch.memoryFailed")}
+                    </Text>
+                  ) : memoryItems.length === 0 ? (
+                    <Text style={[styles.memoryNote, { color: colors.inkSubtle }]}>
+                      {t("dispatch.memoryEmpty")}
+                    </Text>
+                  ) : (
+                    <>
+                      {memoryItems.map((item) => {
+                        const checked = !excludedMemoryIds.has(item.event_id);
+                        return (
+                          <Pressable
+                            key={item.event_id}
+                            accessibilityRole="checkbox"
+                            accessibilityLabel={item.excerpt}
+                            accessibilityState={{ checked }}
+                            onPress={() => toggleMemory(item.event_id)}
+                            style={styles.memoryRow}
+                          >
+                            <View
+                              style={[
+                                styles.checkbox,
+                                {
+                                  borderColor: checked ? colors.accent : colors.line,
+                                  backgroundColor: checked
+                                    ? colors.accent
+                                    : "transparent",
+                                },
+                              ]}
+                            >
+                              {checked ? (
+                                <Text
+                                  style={{
+                                    color: colors.surface,
+                                    fontSize: 10,
+                                    fontWeight: "700",
+                                    lineHeight: 12,
+                                  }}
+                                >
+                                  ✓
+                                </Text>
+                              ) : null}
+                            </View>
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                              <Text
+                                style={{
+                                  color: colors.ink,
+                                  fontSize: 12,
+                                  lineHeight: 17,
+                                }}
+                              >
+                                {item.excerpt}
+                              </Text>
+                              <Text style={{ color: colors.inkSubtle, fontSize: 10 }}>
+                                {item.event_id}
+                              </Text>
+                            </View>
+                          </Pressable>
+                        );
+                      })}
+                      <Text style={[styles.memoryNote, { color: colors.inkSubtle }]}>
+                        {t("dispatch.memoryHint")}
+                      </Text>
+                    </>
+                  )}
+                </View>
+              ) : null}
 
               <Text style={[styles.fieldLabel, { color: colors.inkMuted }]}>
                 {t("dispatch.projectLabel")}
@@ -463,6 +584,32 @@ const styles = StyleSheet.create({
     borderRadius: radii.sm,
     paddingHorizontal: spacing.sm,
     paddingVertical: 8,
+  },
+  memoryBox: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 8,
+    gap: 6,
+  },
+  memoryRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+    paddingVertical: 2,
+  },
+  memoryNote: {
+    fontSize: 10,
+    lineHeight: 15,
+  },
+  checkbox: {
+    width: 16,
+    height: 16,
+    borderRadius: 4,
+    borderWidth: 1.5,
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: 1,
   },
   advancedToggle: {
     flexDirection: "row",

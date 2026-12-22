@@ -1,8 +1,16 @@
-import { cleanup, fireEvent, render } from "@testing-library/react-native";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react-native";
 import * as ExpoCrypto from "expo-crypto";
-import type { MobileDispatchOptions, MobileTaskDetail } from "../api/contracts";
+import type {
+  MobileDispatchOptions,
+  MobileMemoryRecall,
+  MobileTaskDetail,
+} from "../api/contracts";
 import { DispatchSheet } from "../components/DispatchSheet";
-import { useDispatchOptionsQuery, useDispatchTask } from "../hooks/queries";
+import {
+  useDispatchOptionsQuery,
+  useDispatchTask,
+  useMemoryRecallQuery,
+} from "../hooks/queries";
 import { I18nProvider } from "../i18n";
 
 jest.mock("expo-crypto", () => ({
@@ -11,10 +19,12 @@ jest.mock("expo-crypto", () => ({
 jest.mock("../hooks/queries", () => ({
   useDispatchOptionsQuery: jest.fn(),
   useDispatchTask: jest.fn(),
+  useMemoryRecallQuery: jest.fn(),
 }));
 
 const mockOptionsQuery = useDispatchOptionsQuery as jest.Mock;
 const mockDispatchTask = useDispatchTask as jest.Mock;
+const mockMemoryQuery = useMemoryRecallQuery as jest.Mock;
 const randomUUID = ExpoCrypto.randomUUID as jest.Mock;
 
 const options: MobileDispatchOptions = {
@@ -77,6 +87,12 @@ let taskState: {
   isError: boolean;
   error: Error | null;
 };
+let memoryState: {
+  data: MobileMemoryRecall | undefined;
+  isFetching: boolean;
+  isError: boolean;
+  error: Error | null;
+};
 
 beforeEach(() => {
   randomUUID.mockReset();
@@ -94,8 +110,15 @@ beforeEach(() => {
     isError: false,
     error: null,
   };
+  memoryState = {
+    data: undefined,
+    isFetching: false,
+    isError: false,
+    error: null,
+  };
   mockOptionsQuery.mockImplementation(() => optionsState);
   mockDispatchTask.mockImplementation(() => taskState);
+  mockMemoryQuery.mockImplementation(() => memoryState);
 });
 
 afterEach(async () => {
@@ -235,6 +258,60 @@ describe("Amy DispatchSheet", () => {
     await fireEvent.press(utils.getByLabelText("派发任务"));
     expect(taskState.mutate).toHaveBeenCalledTimes(3);
     expect(taskState.mutate.mock.calls[2][0].request_id).toBe("req-second-0002");
+  });
+
+  it("previews recalled memories, lets the user deselect one and sends only selected ids", async () => {
+    memoryState.data = {
+      items: [
+        { event_id: "ev-000007", excerpt: "回答先给结论再解释" },
+        { event_id: "ev-000008", excerpt: "不要用 pnpm" },
+      ],
+      count: 2,
+    };
+    const { getByPlaceholderText, getByLabelText, getByText } =
+      await renderSheet();
+    await fireEvent.changeText(
+      getByPlaceholderText(GOAL_PLACEHOLDER),
+      "按我的习惯整理这份报告",
+    );
+    await waitFor(() => expect(getByText("不要用 pnpm")).toBeTruthy());
+    expect(getByText("将带入的记忆")).toBeTruthy();
+    expect(getByLabelText("回答先给结论再解释").props.accessibilityState).toMatchObject({
+      checked: true,
+    });
+    expect(getByLabelText("不要用 pnpm").props.accessibilityState).toMatchObject({
+      checked: true,
+    });
+
+    await fireEvent.press(getByLabelText("不要用 pnpm"));
+    await waitFor(() =>
+      expect(getByLabelText("不要用 pnpm").props.accessibilityState).toMatchObject({
+        checked: false,
+      }),
+    );
+    await fireEvent.press(getByLabelText("派发任务"));
+
+    const [body] = taskState.mutate.mock.calls[0];
+    expect(body.goal).toBe("按我的习惯整理这份报告");
+    expect(body.memory_event_ids).toEqual(["ev-000007"]);
+    expect(body).not.toHaveProperty("context_refs");
+    expect(body).not.toHaveProperty("network");
+  });
+
+  it("keeps dispatch working when memory recall fails", async () => {
+    memoryState.isError = true;
+    memoryState.error = new Error("后端不可达");
+    const { getByPlaceholderText, getByLabelText, getByText } =
+      await renderSheet();
+    await fireEvent.changeText(
+      getByPlaceholderText(GOAL_PLACEHOLDER),
+      "按我的习惯整理这份报告",
+    );
+    await waitFor(() => expect(getByText("记忆召回失败，仍可派发")).toBeTruthy());
+    await fireEvent.press(getByLabelText("派发任务"));
+    const [body] = taskState.mutate.mock.calls[0];
+    expect(body.goal).toBe("按我的习惯整理这份报告");
+    expect(body).not.toHaveProperty("memory_event_ids");
   });
 
   it("disables submission while pending", async () => {

@@ -143,6 +143,7 @@ export interface BuildContextRef {
   database_name?: string;
   collection_name?: string;
   document_id?: string;
+  event_id?: string;
   artifact_id?: string;
   session_id?: string;
   root_id?: string;

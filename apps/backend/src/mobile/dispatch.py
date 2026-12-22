@@ -18,6 +18,8 @@ from src.models import BuildWorkspace, MobileDevice, PaTask, PluginAudit, User
 from src.pa.delivery import list_presets
 from src.pa.dto import TaskSpecIn
 from src.pa.service import DEFAULT_TASK_ACCEPTANCE, PaTaskService
+from src.personal.context import public_items
+from src.personal.service import PersonalService
 
 from . import views
 from .auth import MobileContext
@@ -49,6 +51,22 @@ async def _dispatch_workspaces(
         )
     ).scalars().all()
     return [row for row in rows if not (row.meta or {}).get("worktree_of")]
+
+
+async def memory_recall(
+    db: AsyncSession, ctx: MobileContext, query: str, *, limit: int = 5
+) -> dict[str, Any]:
+    """Goal-scoped memory preview for Quick Dispatch (preview fields only)."""
+    pack = await PersonalService(db).recall(ctx.user, query, limit=limit)
+    items = public_items(pack, limit=limit)
+    return {"items": items, "count": len(items)}
+
+
+def _memory_refs(event_ids: list[str]) -> list[dict[str, Any]]:
+    return [
+        {"type": "personal_quote", "event_id": event_id}
+        for event_id in event_ids
+    ]
 
 
 async def get_dispatch_options(db: AsyncSession, user: User) -> dict[str, Any]:
@@ -174,6 +192,7 @@ async def create_mobile_task(
             "request_id": request_id,
         },
         project_ref=project_ref,
+        context_refs=_memory_refs(body.memory_event_ids),
         deliverable_preset=body.deliverable_preset,
         approval_policy=body.approval_policy,
     )
@@ -200,6 +219,7 @@ async def create_mobile_task(
                 or body.approval_policy,
                 "goal_chars": len(spec.goal),
                 "request_id": request_id,
+                "memory_refs": len(body.memory_event_ids),
             },
         )
     )

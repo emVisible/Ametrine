@@ -3,6 +3,8 @@ import {
   DEFAULT_TASK_ACCEPTANCE,
   buildTaskCreateSpec,
   groupTasksByBoard,
+  memoryRecallRefs,
+  memorySnapshotItems,
   paAttentionKindKey,
   paReportStateKey,
   paReportStateText,
@@ -93,6 +95,77 @@ describe("PA presentation utils", () => {
       approval_policy: "strict",
       deliverable_preset: "report",
     });
+  });
+
+  it("carries only selected recalled memories into the workbench spec", () => {
+    const items = [
+      { event_id: "ev-000007", excerpt: "回答先给结论再解释" },
+      { event_id: "ev-000008", excerpt: "不要用 pnpm" },
+    ];
+    expect(memoryRecallRefs(items)).toEqual([
+      { type: "personal_quote", event_id: "ev-000007", label: "回答先给结论再解释" },
+      { type: "personal_quote", event_id: "ev-000008", label: "不要用 pnpm" },
+    ]);
+    const selected = memoryRecallRefs(items, ["ev-000008"]);
+    expect(selected.map((ref) => ref.event_id)).toEqual(["ev-000007"]);
+    const spec = buildTaskCreateSpec({
+      goal: "按我的偏好整理报告",
+      title: "",
+      acceptanceText: "",
+      projectId: "p1",
+      preset: "report",
+      approvalPolicy: "standard",
+      contextRefs: selected,
+    });
+    expect(spec?.context_refs).toEqual(selected);
+    expect("network" in (spec ?? {})).toBe(false);
+  });
+
+  it("reads memory snapshots first and falls back to personal_quote refs", () => {
+    expect(
+      memorySnapshotItems({
+        meta: {
+          memory_snapshot: [
+            {
+              event_id: "ev-000007",
+              excerpt: "回答先给结论",
+              hash: "h1",
+              kind: "note",
+              date: "2026-12-22",
+              actor: "owner",
+            },
+            { event_id: "", excerpt: "skip" },
+            "not-an-object",
+          ],
+        },
+        context_refs: [
+          { type: "personal_quote", event_id: "ev-000009", label: "fallback" },
+        ],
+      }),
+    ).toEqual([
+      {
+        event_id: "ev-000007",
+        excerpt: "回答先给结论",
+        hash: "h1",
+        kind: "note",
+        date: "2026-12-22",
+        actor: "owner",
+      },
+    ]);
+    expect(
+      memorySnapshotItems({
+        meta: {},
+        context_refs: [
+          { type: "personal_quote", event_id: "ev-000009", label: "先列事实" },
+          { type: "personal_quote", event_id: "ev-000010", label: "个人原话 ev-000010" },
+          { type: "kb_document", document_id: "d1", label: "guide.md" },
+        ],
+      }),
+    ).toEqual([
+      { event_id: "ev-000009", excerpt: "先列事实" },
+      { event_id: "ev-000010", excerpt: "" },
+    ]);
+    expect(memorySnapshotItems({ meta: {}, context_refs: [] })).toEqual([]);
   });
 
   it("maps raw report/stage details to readable labels and keeps unknown values raw", () => {

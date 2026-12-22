@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { buildAPI } from "../../api/build";
 import { paAPI, type PaAttentionRespond, type PaTaskSpec } from "../../api/pa";
@@ -16,6 +16,8 @@ export function AmyWorkbench() {
   const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [createGoal, setCreateGoal] = useState("");
+  const [debouncedCreateGoal, setDebouncedCreateGoal] = useState("");
 
   const tasks = useQuery({
     // limit 进 key：与工作流的 50 条分开缓存，避免同 key 不同参数互相覆盖
@@ -76,10 +78,41 @@ export function AmyWorkbench() {
     enabled: createOpen,
     staleTime: 30_000,
   });
+  useEffect(() => {
+    if (!createOpen) return;
+    const timer = window.setTimeout(
+      () => setDebouncedCreateGoal(createGoal.trim()),
+      300,
+    );
+    return () => window.clearTimeout(timer);
+  }, [createGoal, createOpen]);
+  const createGoalTrimmed = createGoal.trim();
+  const memoryReady =
+    createOpen &&
+    createGoalTrimmed.length >= 4 &&
+    debouncedCreateGoal === createGoalTrimmed;
+  const memoryRecall = useQuery({
+    queryKey: ["pa", "memory-recall", debouncedCreateGoal],
+    queryFn: () => paAPI.recallMemory(debouncedCreateGoal, 5),
+    enabled: createOpen && debouncedCreateGoal.length >= 4,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const createMemoryItems = memoryReady ? memoryRecall.data?.items ?? [] : [];
+  const createMemoryLoading =
+    createOpen &&
+    createGoalTrimmed.length >= 4 &&
+    (!memoryReady || memoryRecall.isFetching);
+  const createMemoryError =
+    memoryReady && memoryRecall.isError
+      ? (memoryRecall.error as Error).message
+      : null;
   const createTask = useMutation({
     mutationFn: (spec: PaTaskSpec) => paAPI.createTask(spec),
     onSuccess: (task) => {
       setCreateOpen(false);
+      setCreateGoal("");
+      setDebouncedCreateGoal("");
       setSelectedId(task.id);
       invalidate();
     },
@@ -87,6 +120,8 @@ export function AmyWorkbench() {
 
   const openCreate = () => {
     createTask.reset();
+    setCreateGoal("");
+    setDebouncedCreateGoal("");
     setCreateOpen(true);
   };
 
@@ -136,8 +171,16 @@ export function AmyWorkbench() {
         createError={
           createTask.error ? (createTask.error as Error).message : null
         }
+        memoryItems={createMemoryItems}
+        memoryLoading={createMemoryLoading}
+        memoryError={createMemoryError}
+        onGoalChange={setCreateGoal}
         onClose={() => {
-          if (!createTask.isPending) setCreateOpen(false);
+          if (!createTask.isPending) {
+            setCreateOpen(false);
+            setCreateGoal("");
+            setDebouncedCreateGoal("");
+          }
         }}
         onSubmit={(spec) => createTask.mutate(spec)}
       />

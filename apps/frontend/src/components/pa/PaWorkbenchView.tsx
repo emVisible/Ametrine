@@ -12,6 +12,7 @@ import {
   PA_CONTROL_ACTIONS,
   PA_BOARD_COLUMNS,
   groupTasksByBoard,
+  memorySnapshotItems,
   paStageDetailText,
   paStageKey,
 } from "../../utils/pa";
@@ -64,6 +65,7 @@ export function PaWorkbenchView({
   }
   const timeline = events.length > 0 ? events : selected?.events ?? [];
   const evidence = selected?.evidence ?? [];
+  const memoryItems = selected ? memorySnapshotItems(selected) : [];
   const stageDetailLabel = paStageDetailText(selected?.stage_detail, t);
 
   return (
@@ -151,6 +153,35 @@ export function PaWorkbenchView({
               </a>
             )}
           </div>
+
+          {memoryItems.length > 0 && (
+            <div
+              className="mt-3 rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-2.5 py-2"
+              data-testid="pa-memory-basis"
+            >
+              <div className="text-[10px] text-ink-subtle">
+                {t("amy.memoryBasisLabel")}
+              </div>
+              <ul className="mt-1 space-y-1">
+                {memoryItems.map((item) => (
+                  <li
+                    key={item.event_id}
+                    className="text-[11px] leading-relaxed text-ink-muted"
+                  >
+                    <span className="font-mono text-[10px] text-ink-subtle">
+                      {item.event_id}
+                    </span>
+                    {item.date && (
+                      <span className="ml-1.5 text-[10px] text-ink-subtle">
+                        {item.date}
+                      </span>
+                    )}
+                    {item.excerpt ? <span> · {item.excerpt}</span> : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           <PreflightFindings
             preflight={selected.preflight}

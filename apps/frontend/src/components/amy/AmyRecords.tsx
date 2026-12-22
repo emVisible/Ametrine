@@ -933,10 +933,21 @@ export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
           <Panel title={t("personal.auditTitle")} description={t("personal.tracesDesc")}>
             {audit.data && (
               <div className="border-b border-line-subtle px-4 py-2">
-                <StatusBadge tone={audit.data.verdict === "replay_ok" ? "success" : "danger"} dot>
+                <StatusBadge
+                  tone={
+                    audit.data.verdict === "replay_ok"
+                      ? "success"
+                      : audit.data.verdict === "empty"
+                        ? "neutral"
+                        : "danger"
+                  }
+                  dot
+                >
                   {audit.data.verdict === "replay_ok"
                     ? t("personal.auditOk", { n: audit.data.total })
-                    : t("personal.auditBroken")}
+                    : audit.data.verdict === "empty"
+                      ? t("personal.auditEmpty")
+                      : t("personal.auditBroken")}
                 </StatusBadge>
               </div>
             )}

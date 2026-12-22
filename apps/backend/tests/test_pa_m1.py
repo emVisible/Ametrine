@@ -48,7 +48,7 @@ from src.models import (
     UserDatabasePermission,
 )
 from src.pa import bridge as pa_bridge
-from src.pa.controller import _agent_task
+from src.pa.controller import _agent_task, pa_memory_recall
 from src.pa.dto import AttentionRespondIn, ContextReadIn, EvidenceIn, AmyMemoryIn, AmyProposeIn, TaskControlIn, TaskReportIn, TaskSpecIn
 from src.pa.service import PaTaskService
 
@@ -692,6 +692,7 @@ def test_pa_amy_memory_gate_and_agent_tool_auth(monkeypatch, tmp_path):
             assert proposed["spec"]["title"] == "修复登录问题"
             assert proposed["spec"]["goal"].startswith("修复登录问题")
             assert proposed["project"]["id"] == str(seed.workspace.id)
+            assert proposed["spec"]["context_refs"] == []
 
             sup = FakeSupervisor()
             task = await service._create_task(
@@ -727,6 +728,54 @@ def test_pa_amy_memory_gate_and_agent_tool_auth(monkeypatch, tmp_path):
                 )
             ).scalars().all()
             assert len(audits) == 1 and audits[0].action == "memory_write"
+
+            # 确认写入的 note 必须被记忆门当作稳定记忆，并能进入 context_for
+            from src.personal.service import PersonalService
+
+            personal = PersonalService(db)
+            memory = await personal.memory(tenant.id)
+            by_id = {item["event_id"]: item for item in memory["items"]}
+            event_id = written["event"]["id"]
+            assert by_id[event_id]["phase"] == "stable"
+            assert "kept" in by_id[event_id]["reasons"]
+            context = await personal.context_for(user)
+            assert event_id in context["event_ids"]
+            assert event_id in context["prompt"]
+
+            # 召回 API：只给预览字段；按目标召回可带出确认记忆
+            recalled = await pa_memory_recall(
+                q="按我喜欢的方式跑 pytest", limit=6, user=user, db=db
+            )
+            assert recalled["count"] == 1
+            assert recalled["items"][0]["event_id"] == event_id
+            assert recalled["items"][0]["phase"] == "stable"
+            assert "text" not in recalled["items"][0]
+
+            # Amy 任务提案预填 personal_quote 引用（带预览 label）
+            proposed_with_memory = await service.amy_propose_task(
+                user, AmyProposeIn(message="按我喜欢的方式跑 pytest", project_id=str(seed.workspace.id))
+            )
+            refs = proposed_with_memory["spec"]["context_refs"]
+            assert len(refs) == 1
+            assert refs[0]["type"] == "personal_quote"
+            assert refs[0]["event_id"] == event_id
+            assert "pytest" in refs[0]["label"]
+
+            # 创建任务时固化 memory_snapshot，并把显式引用送入 Build 上下文
+            sup_memory = FakeSupervisor()
+            memory_task = await service._create_task(
+                user,
+                TaskSpecIn.model_validate(proposed_with_memory["spec"]),
+                start=True,
+                supervisor=sup_memory,
+            )
+            memory_detail = await service.get_task(user, str(memory_task.id))
+            snapshot = memory_detail["meta"]["memory_snapshot"]
+            assert snapshot[0]["event_id"] == event_id
+            assert "pytest" in snapshot[0]["excerpt"]
+            assert snapshot[0]["hash"] == written["event"]["hash"]
+            assert "记住我喜欢 pytest" in sup_memory.started[-1]["context_text"]
+            assert sup_memory.started[-1]["context_refs"][0]["type"] == "personal_quote"
 
             # agent token 鉴权：grant 绑定 BuildSession -> task；无效 token 拒绝
             sid = uuid.UUID(detail["build_session_id"])

@@ -44,5 +44,5 @@ def collect(rows: list[dict]) -> dict:
         "kinds": dict(sorted(Counter(str(row.get("kind") or "")
                                     for row in rows).items())),
         "errors": errors[:20],
-        "verdict": "replay_ok" if not errors and rows else "BROKEN",
+        "verdict": "empty" if not rows else ("replay_ok" if not errors else "BROKEN"),
     }

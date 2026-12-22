@@ -16,7 +16,7 @@ from .canonical import FIELDS, GMT8, ZERO, iso, line_hash, to_gmt8
 from src.user.permissions.service import accessible_database_ids
 from src.user.quota import is_unlimited, usage_by_user
 
-from .context import compose
+from .context import compose, recall as recall_pack
 from . import aliases as alias_mod
 from . import brief as brief_mod
 from . import day as day_mod
@@ -316,8 +316,8 @@ class PersonalService:
         target = next((row for row in rows if row.get("id") == body.event_id), None)
         if target is None:
             raise HTTPException(status_code=404, detail="这句原话不在账本里")
-        if target.get("kind") not in ("ask", "answer", "reply"):
-            raise HTTPException(status_code=422, detail="只能留下人说的话")
+        if target.get("kind") not in ("ask", "answer", "reply", "note"):
+            raise HTTPException(status_code=422, detail="只能留下人说的话或确认过的记忆")
         for row in rows:
             prov = row.get("provenance") or {}
             if row.get("kind") == "pref" and prov.get("pref_of") == body.event_id:
@@ -646,6 +646,19 @@ class PersonalService:
         if tenant is None or tenant.mode != "personal":
             return {"prompt": "", "references": [], "event_ids": []}
         return compose(await self.payloads(tenant.id), today=today)
+
+    async def recall(
+        self, user: User, query: str, *, limit: int = 6,
+        today: date | None = None,
+    ) -> dict:
+        """Goal-scoped memory recall; same tenant/gate boundary as context_for."""
+        if not user.tenant_id:
+            return {"items": [], "prompt": "", "references": [], "event_ids": []}
+        tenant = await self.relation_db.get(Tenant, user.tenant_id)
+        if tenant is None or tenant.mode != "personal":
+            return {"items": [], "prompt": "", "references": [], "event_ids": []}
+        return recall_pack(await self.payloads(tenant.id), query,
+                           today=today, limit=limit)
 
     async def ensure_tenant(self, name: str, *, mode: str) -> Tenant:
         result = await self.relation_db.execute(

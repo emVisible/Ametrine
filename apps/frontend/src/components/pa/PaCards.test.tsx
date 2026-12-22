@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { PaAttention, PaTask, PaTaskSpec } from "../../api/pa";
 import { I18nCtx } from "../../i18n/context";
 import { translate } from "../../i18n";
+import { TaskCreateForm } from "./TaskCreateDialog";
 import { TaskSpecCard } from "./TaskSpecCard";
 import { confirmedTaskSpec } from "../../utils/pa";
 import { PaHealthBanner } from "./PaHealthBanner";
@@ -296,6 +297,51 @@ describe("PA cards", () => {
     expect(html).toContain("拒绝");
   });
 
+  it("PaWorkbenchView shows the memories behind a task from snapshot or fallback refs", () => {
+    const withSnapshot = {
+      ...task,
+      meta: {
+        memory_snapshot: [
+          {
+            event_id: "ev-000007",
+            excerpt: "回答先给结论",
+            date: "2026-12-22",
+          },
+        ],
+      },
+    };
+    const html = wrap(
+      <PaWorkbenchView tasks={[withSnapshot]} selected={withSnapshot} events={[]} />,
+    );
+    expect(html).toContain("依据的记忆");
+    expect(html).toContain("ev-000007");
+    expect(html).toContain("2026-12-22");
+    expect(html).toContain("回答先给结论");
+
+    const fallback = {
+      ...task,
+      meta: {},
+      context_refs: [
+        {
+          type: "personal_quote",
+          event_id: "ev-000009",
+          label: "先列事实",
+        },
+      ],
+    };
+    const fallbackHtml = wrap(
+      <PaWorkbenchView tasks={[fallback]} selected={fallback} events={[]} />,
+    );
+    expect(fallbackHtml).toContain("依据的记忆");
+    expect(fallbackHtml).toContain("ev-000009");
+    expect(fallbackHtml).toContain("先列事实");
+
+    const without = wrap(
+      <PaWorkbenchView tasks={[task]} selected={task} events={[]} />,
+    );
+    expect(without).not.toContain("依据的记忆");
+  });
+
   it("PaWorkbenchView routes blocked completion through explicit preflight waiver", () => {
     const contract = {
       preset: "report",
@@ -481,6 +527,88 @@ describe("PA cards", () => {
     expect(confirmed.deliverable_preset).toBe("report");
     expect(confirmed.project_ref.project_id).toBe("p1");
     expect("network" in confirmed).toBe(false);
+  });
+
+  it("TaskSpecCard shows memories to carry in and keeps removals out of the confirmed spec", () => {
+    const memoryRef = {
+      type: "personal_quote",
+      event_id: "ev-000007",
+      label: "回答先给结论再解释",
+    };
+    const html = wrap(
+      <TaskSpecCard
+        spec={{ ...spec, context_refs: [memoryRef, ...spec.context_refs] }}
+        projects={[{ id: "p1", name: "Ametrine", root_path: "/tmp/ametrine" }]}
+        onConfirm={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+    expect(html).toContain("将带入的记忆");
+    expect(html).toContain("回答先给结论再解释");
+    expect(html).toContain("ev-000007");
+    expect(html).toContain("只带入这里保留的个人记忆");
+    expect(html).not.toContain("@回答先给结论再解释");
+    expect(html).toContain("@guide.md");
+
+    const kept = confirmedTaskSpec(
+      { ...spec, context_refs: [memoryRef] },
+      [memoryRef],
+      "p1",
+      "standard",
+      undefined,
+    );
+    expect(kept.context_refs).toEqual([memoryRef]);
+    const removed = confirmedTaskSpec(
+      { ...spec, context_refs: [memoryRef] },
+      [],
+      "p1",
+      "standard",
+      undefined,
+    );
+    expect(removed.context_refs).toEqual([]);
+  });
+
+  it("TaskCreateForm previews recalled memories as checked items and states empty/loading/error honestly", () => {
+    const baseProps = {
+      projects: [{ id: "p1", name: "Ametrine" }],
+      initialGoal: "按我的偏好整理报告",
+      onClose: () => {},
+      onSubmit: () => {},
+    };
+    const withMemory = wrap(
+      <TaskCreateForm
+        {...baseProps}
+        memoryItems={[
+          { event_id: "ev-000007", excerpt: "回答先给结论再解释" },
+          { event_id: "ev-000008", excerpt: "不要用 pnpm" },
+        ]}
+      />,
+    );
+    expect(withMemory).toContain("将带入的记忆");
+    expect(withMemory).toContain("回答先给结论再解释");
+    expect(withMemory).toContain("ev-000007");
+    expect(withMemory).toContain("不要用 pnpm");
+    expect(withMemory).toContain("来自个人记忆");
+    expect(withMemory).toMatch(/type="checkbox"[^>]*checked/);
+
+    const empty = wrap(<TaskCreateForm {...baseProps} memoryItems={[]} />);
+    expect(empty).toContain("没有找到相关记忆");
+    expect(empty).not.toContain("来自个人记忆");
+
+    const loading = wrap(
+      <TaskCreateForm {...baseProps} memoryItems={[]} memoryLoading />,
+    );
+    expect(loading).toContain("正在查找相关记忆…");
+
+    const failed = wrap(
+      <TaskCreateForm
+        {...baseProps}
+        memoryItems={[]}
+        memoryError="boom"
+      />,
+    );
+    expect(failed).toContain("记忆召回失败（不影响派发）：boom");
+    expect(failed).toContain("派发任务");
   });
 
   it("TaskCard shows delivery contract and preflight findings with explicit waive control", () => {

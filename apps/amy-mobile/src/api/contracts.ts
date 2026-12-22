@@ -147,6 +147,20 @@ export interface MobileDispatchOptions {
   default_preset: string;
 }
 
+export interface MobileMemoryItem {
+  event_id: string;
+  excerpt: string;
+  kind?: string;
+  phase?: string;
+  reasons?: string[];
+  date?: string;
+}
+
+export interface MobileMemoryRecall {
+  items: MobileMemoryItem[];
+  count: number;
+}
+
 export interface MobileDispatchBody {
   goal: string;
   request_id: string;
@@ -155,6 +169,7 @@ export interface MobileDispatchBody {
   acceptance?: string[];
   deliverable_preset?: string;
   approval_policy?: "standard" | "strict";
+  memory_event_ids?: string[];
 }
 
 export interface MobileControlBody {
