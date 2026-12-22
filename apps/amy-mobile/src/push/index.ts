@@ -8,6 +8,7 @@ import { resolveNotificationRoute } from "../helpers/pairing";
 import { useSession } from "../session/store";
 
 export const PUSH_TOKEN_KEY = "amy.pushToken";
+export const PUSH_OPTOUT_KEY = "amy.pushDisabled";
 export const AMY_ANDROID_CHANNEL = "amy-attention";
 
 export type EnablePushResult =
@@ -152,6 +153,7 @@ export async function enablePushNotifications(args: {
       locale: args.lang === "en" ? "en" : "zh-CN",
     });
     await AsyncStorage.setItem(PUSH_TOKEN_KEY, expoToken);
+    await AsyncStorage.removeItem(PUSH_OPTOUT_KEY);
     return { status: "enabled", expoToken };
   } catch (error) {
     if (error instanceof AmyUnauthorizedError) {
@@ -169,14 +171,27 @@ export async function disablePushNotifications(args: {
   token: string;
 }): Promise<{ status: "disabled" }> {
   const stored = await AsyncStorage.getItem(PUSH_TOKEN_KEY);
-  if (!stored) return { status: "disabled" };
+  if (!stored) {
+    await AsyncStorage.setItem(PUSH_OPTOUT_KEY, "1");
+    return { status: "disabled" };
+  }
   try {
     await createAmyApi(args.baseUrl, args.token).unsubscribeNativePush(stored);
   } catch (error) {
     if (!(error instanceof AmyApiError && error.status === 404)) throw error;
   }
   await AsyncStorage.removeItem(PUSH_TOKEN_KEY);
+  await AsyncStorage.setItem(PUSH_OPTOUT_KEY, "1");
   return { status: "disabled" };
+}
+
+/** 用户主动关闭过通知后，轮询兜底的本地提醒也保持静默，直到再次开启。 */
+export async function isPushOptedOut(): Promise<boolean> {
+  try {
+    return (await AsyncStorage.getItem(PUSH_OPTOUT_KEY)) === "1";
+  } catch {
+    return false;
+  }
 }
 
 /** 已在本地启用过推送时才刷新 token 登记；用户主动关闭/退出后即使系统权限仍开着也不会自动重开。 */

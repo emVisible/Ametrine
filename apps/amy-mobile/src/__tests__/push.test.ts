@@ -1,6 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";
 import {
+  PUSH_OPTOUT_KEY,
   PUSH_TOKEN_KEY,
   disablePushNotifications,
   enablePushNotifications,
@@ -183,6 +184,7 @@ describe("Amy push registration", () => {
       token: "ExponentPushToken[amy-device]",
     });
     expect(await AsyncStorage.getItem(PUSH_TOKEN_KEY)).toBeNull();
+    expect(await AsyncStorage.getItem(PUSH_OPTOUT_KEY)).toBe("1");
   });
 
   it("does not auto re-register after user disabled or never enabled push", async () => {

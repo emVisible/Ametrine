@@ -44,6 +44,10 @@ async function computePushState(): Promise<PushUiState> {
   }
 }
 
+export function usePushStateValue(): PushUiState {
+  return usePushStore((s) => s.state);
+}
+
 export function usePushController() {
   const { t, lang } = useI18n();
   const baseUrl = useSession((state) => state.baseUrl);

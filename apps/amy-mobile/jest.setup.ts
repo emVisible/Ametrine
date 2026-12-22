@@ -35,6 +35,7 @@ jest.mock("expo-notifications", () => ({
     type: "android",
     data: "fcm-device-token",
   })),
+  scheduleNotificationAsync: jest.fn(async () => "local-notif-id"),
   addNotificationResponseReceivedListener: jest.fn(() => ({ remove: jest.fn() })),
   getLastNotificationResponseAsync: jest.fn(async () => null),
   AndroidImportance: { HIGH: 4 },

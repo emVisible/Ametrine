@@ -7,8 +7,13 @@ import { AppState, Platform, useColorScheme, type AppStateStatus } from "react-n
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import "react-native-reanimated";
 import { I18nProvider, useI18n } from "../src/i18n";
-import { configureNotificationHandler, syncPushRegistration } from "../src/push";
+import {
+  configureNotificationHandler,
+  setupAndroidChannel,
+  syncPushRegistration,
+} from "../src/push";
 import { useNotificationNavigation } from "../src/push/hooks";
+import { usePollingAlerts } from "../src/push/pollingAlerts";
 import { useSession } from "../src/session/store";
 import { palette } from "../src/theme";
 
@@ -43,9 +48,11 @@ function RootNavigator() {
   const token = useSession((state) => state.token);
   const hydrated = useSession((state) => state.hydrated);
   useNotificationNavigation();
+  usePollingAlerts();
 
   useEffect(() => {
     if (!baseUrl || !token) return;
+    void setupAndroidChannel(t("notifications.channelName")).catch(() => {});
     void syncPushRegistration({
       baseUrl,
       token,

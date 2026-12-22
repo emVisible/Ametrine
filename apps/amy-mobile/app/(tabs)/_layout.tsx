@@ -7,6 +7,7 @@ import {
   TasksIcon,
   type IconProps,
 } from "../../src/components/icons";
+import { useInboxQuery } from "../../src/hooks/queries";
 import { useI18n } from "../../src/i18n";
 import { useSession } from "../../src/session/store";
 import { radii, useThemeColors } from "../../src/theme";
@@ -41,6 +42,8 @@ export default function TabsLayout() {
   const { t } = useI18n();
   const colors = useThemeColors();
   const token = useSession((state) => state.token);
+  const inbox = useInboxQuery();
+  const pendingCount = inbox.data?.attentions.length ?? 0;
 
   if (!token) return <Redirect href="/pair" />;
 
@@ -62,6 +65,13 @@ export default function TabsLayout() {
         name="index"
         options={{
           title: t("tabs.inbox"),
+          tabBarBadge: pendingCount > 0 ? pendingCount : undefined,
+          tabBarBadgeStyle: {
+            backgroundColor: colors.accent,
+            color: colors.inkInverse,
+            fontSize: 10,
+            fontWeight: "700",
+          },
           tabBarIcon: ({ focused }) => (
             <TabIcon
               focused={focused}
