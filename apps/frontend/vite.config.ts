@@ -32,6 +32,9 @@ export default defineConfig({
     ...(useHttps ? [basicSSL()] : []),
   ],
   server: {
+    // 通过 Tailscale Serve 以 tailnet HTTPS 访问本机 Vite（手机 PWA 同源）：
+    // 只放行 .ts.net 的 Tailscale 域名，其他 Host 仍被拒绝。
+    allowedHosts: [".ts.net"],
     proxy: {
       '/api': {
         // dev.sh 通过 AMETRINE_BACKEND_PORT 传入端口；不在 dev.sh 下启动时仍默认 3000
