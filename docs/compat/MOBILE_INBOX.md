@@ -23,9 +23,9 @@ tailscale serve --bg 3000
 tailscale serve status
 ```
 
-`tailscale serve status` 会给出 `https://<machine>.<tailnet>.ts.net`；把它的基址写进 `.env` 的 `MOBILE_PUBLIC_URL`（不要带尾部斜杠）。手机安装 Tailscale 并加入同一 tailnet 后，在手机浏览器打开该地址（或直接打开 `https://…/m/pair`）。首次启用 Serve 若 CLI 提示 “Serve is not enabled on your tailnet”，在浏览器打开它给出的管理台链接启用 Serve 即可；**不要勾选可选的 Tailscale Funnel**（那是公网暴露，收件箱只需要 tailnet 私有访问）。
+`tailscale serve status` 会给出 `https://<machine>.<tailnet>.ts.net`；把它的基址写进 `.env` 的 `MOBILE_PUBLIC_URL`（不要带尾部斜杠）。手机安装 Tailscale 并加入同一 tailnet 后，在手机浏览器打开该地址（或直接打开 `https://…/m/pair`）。
 
-如果当前由 Arborist / `arborist-start.sh` 以开发形态运行（Vite :8000 + uvicorn `127.0.0.1:3000`）：Vite 已配置 `/api` 代理并允许 `.ts.net` Host（`vite.config.ts` 的 `allowedHosts`），可直接 `tailscale serve --bg 8000` 同源访问；配对、收件箱、manifest 与 Service Worker 都可用。注意该入口依赖 Vite 开发服务（无生产缓存、HMR 在 tailnet 域名下可能重连失败但不影响页面与 PWA），长期使用建议回到上面的单进程生产模式。不要用手机直接打开 `http://127.0.0.1:8000`，那是手机自己的 localhost。
+开发模式若分别跑前端 :8000 与后端 :3000，需要你自己用反向代理把 `/api` 转到后端、其余转到前端，保持同源；否则 Service Worker/配对接口不在同源下。不要用手机直接打开 `http://127.0.0.1:8000`，那是手机自己的 localhost。
 
 ## 3. 配置 Web Push（可选）
 
