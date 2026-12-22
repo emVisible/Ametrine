@@ -54,7 +54,11 @@ export async function getPushPermission(): Promise<
   if (Platform.OS === "web") return "denied";
   const perms = await Notifications.getPermissionsAsync();
   if (perms.granted || perms.status === "granted") return "granted";
-  if (perms.status === "denied") return "denied";
+  // Android 13+ 首次安装时 POST_NOTIFICATIONS 尚未申请，系统会先报告 denied 但 canAskAgain=true；
+  // 只有系统不再允许弹窗（canAskAgain=false）才算真正被拒绝。
+  if (perms.status === "denied" && perms.canAskAgain === false) {
+    return "denied";
+  }
   return "undetermined";
 }
 

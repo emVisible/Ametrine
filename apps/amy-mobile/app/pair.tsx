@@ -183,7 +183,7 @@ export default function PairScreen() {
             <View style={styles.scanRow}>
               <AppButton
                 label={busy ? t("pair.pairing") : t("pair.scanButton")}
-                icon={<ScanIcon size={18} color={colors.white} />}
+                icon={<ScanIcon size={18} color={colors.inkInverse} />}
                 onPress={() => void openScanner()}
                 loading={busy}
                 disabled={busy}
@@ -289,7 +289,7 @@ export default function PairScreen() {
               </Text>
               <AppButton
                 label={t("pair.scanPermissionButton")}
-                icon={<ScanIcon size={16} color={colors.white} />}
+                icon={<ScanIcon size={16} color={colors.inkInverse} />}
                 onPress={() => void requestPermission()}
               />
             </View>

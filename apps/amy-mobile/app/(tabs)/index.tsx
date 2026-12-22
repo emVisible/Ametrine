@@ -21,6 +21,7 @@ import {
   EmptyState,
   ErrorBox,
   IconButton,
+  InlineError,
   SectionHeader,
   SkeletonCard,
 } from "../../src/components/ui";
@@ -98,6 +99,15 @@ export default function InboxScreen() {
         ) : null}
         {inbox.isError && !data ? (
           <ErrorBox
+            message={t("inbox.loadFailed", {
+              msg: (inbox.error as Error).message,
+            })}
+            onRetry={() => void inbox.refetch()}
+            retryLabel={t("retry")}
+          />
+        ) : null}
+        {inbox.isError && data ? (
+          <InlineError
             message={t("inbox.loadFailed", {
               msg: (inbox.error as Error).message,
             })}

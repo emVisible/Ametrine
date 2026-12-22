@@ -13,12 +13,15 @@ export function PushBanner() {
   if (push.state === "checking" || push.state === "on") return null;
   const note = pushStateMessage(push.state, t);
   const canEnable = push.state === "off" || push.state === "error";
+  const title = canEnable
+    ? t("inbox.pushTitle")
+    : t("settings.notificationsTitle");
   return (
     <Card style={{ borderColor: colors.accent }}>
       <View style={styles.titleRow}>
         <BellIcon size={16} color={colors.accentInk} />
         <Text style={[styles.title, { color: colors.ink }]}>
-          {t("inbox.pushTitle")}
+          {title}
         </Text>
       </View>
       <Text style={[styles.desc, { color: colors.inkSubtle }]}>
@@ -32,7 +35,7 @@ export function PushBanner() {
           label={
             push.busy ? t("inbox.pushWorking") : t("inbox.pushEnable")
           }
-          icon={<BellIcon size={15} color={colors.white} />}
+          icon={<BellIcon size={15} color={colors.inkInverse} />}
           onPress={() => void push.enable()}
           loading={push.busy}
           style={{ alignSelf: "flex-start" }}

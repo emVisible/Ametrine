@@ -127,7 +127,7 @@ export function AppButton({
   const colors = useThemeColors();
   const palette =
     variant === "primary"
-      ? { bg: colors.accent, border: colors.accent, fg: colors.white }
+      ? { bg: colors.accent, border: colors.accent, fg: colors.inkInverse }
       : variant === "danger"
         ? { bg: "transparent", border: colors.danger, fg: colors.danger }
         : variant === "outline"
@@ -278,6 +278,42 @@ export function ErrorBox({
   );
 }
 
+export function InlineError({
+  message,
+  onRetry,
+  retryLabel,
+}: {
+  message: string;
+  onRetry?: () => void;
+  retryLabel?: string;
+}) {
+  const colors = useThemeColors();
+  return (
+    <View
+      style={[
+        styles.inlineError,
+        { backgroundColor: colors.dangerSoft, borderColor: colors.danger },
+      ]}
+    >
+      <Text role="alert" style={{ color: colors.danger, fontSize: 12, flex: 1 }}>
+        {message}
+      </Text>
+      {onRetry && retryLabel ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={retryLabel}
+          onPress={onRetry}
+          hitSlop={8}
+        >
+          <Text style={{ color: colors.accentInk, fontSize: 12, fontWeight: "600" }}>
+            {retryLabel}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
 export function EmptyState({
   icon,
   title,
@@ -418,6 +454,15 @@ const styles = StyleSheet.create({
     borderRadius: radii.md,
     padding: spacing.md,
     gap: 4,
+  },
+  inlineError: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 6,
   },
   emptyState: {
     alignItems: "center",

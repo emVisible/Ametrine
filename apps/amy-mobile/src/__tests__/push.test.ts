@@ -5,6 +5,7 @@ import {
   disablePushNotifications,
   enablePushNotifications,
   getEasProjectId,
+  getPushPermission,
   routeFromNotificationResponse,
   syncPushRegistration,
 } from "../push";
@@ -96,11 +97,27 @@ describe("Amy push registration", () => {
     );
   });
 
+  it("treats denied-with-canAskAgain as undetermined instead of denied", async () => {
+    (Notifications.getPermissionsAsync as jest.Mock).mockResolvedValueOnce({
+      granted: false,
+      status: "denied",
+      canAskAgain: true,
+    });
+    expect(await getPushPermission()).toBe("undetermined");
+    (Notifications.getPermissionsAsync as jest.Mock).mockResolvedValueOnce({
+      granted: false,
+      status: "denied",
+      canAskAgain: false,
+    });
+    expect(await getPushPermission()).toBe("denied");
+  });
+
   it("returns denied without registering when permission is refused", async () => {
     process.env.EXPO_PUBLIC_EAS_PROJECT_ID = "proj-123";
     (Notifications.getPermissionsAsync as jest.Mock).mockResolvedValueOnce({
       granted: false,
       status: "denied",
+      canAskAgain: false,
     });
     const calls = mockFetch({});
     const result = await enablePushNotifications({

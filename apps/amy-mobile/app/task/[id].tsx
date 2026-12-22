@@ -31,6 +31,7 @@ import {
   Badge,
   Card,
   ErrorBox,
+  InlineError,
   SectionHeader,
   SkeletonCard,
 } from "../../src/components/ui";
@@ -224,6 +225,15 @@ export default function TaskDetailScreen() {
             />
           }
         >
+          {task.isError ? (
+            <InlineError
+              message={t("task.loadFailed", {
+                msg: (task.error as Error).message,
+              })}
+              onRetry={() => void task.refetch()}
+              retryLabel={t("retry")}
+            />
+          ) : null}
           <Card>
             <View style={styles.titleRow}>
               <Text style={[styles.title, { color: colors.ink }]}>
@@ -386,6 +396,8 @@ export default function TaskDetailScreen() {
                     placeholderTextColor={colors.inkSubtle}
                     aria-label={t("task.waiverPlaceholder")}
                     maxLength={500}
+                    returnKeyType="done"
+                    onSubmitEditing={submitWaiver}
                     style={[
                       styles.input,
                       {
@@ -397,11 +409,7 @@ export default function TaskDetailScreen() {
                     editable={!control.isPending}
                   />
                   <AppButton
-                    label={
-                      control.isPending
-                        ? t("settings.working")
-                        : t("task.waiveAndDone")
-                    }
+                    label={t("task.waiveAndDone")}
                     icon={<ShieldIcon size={15} color={colors.ink} />}
                     variant="outline"
                     loading={pendingAction === "done"}
@@ -439,7 +447,7 @@ export default function TaskDetailScreen() {
                       label={controlLabel(action, t)}
                       icon={controlIcon(
                         action,
-                        isStop ? colors.danger : colors.white,
+                        isStop ? colors.danger : colors.inkInverse,
                       )}
                       variant={isStop ? "danger" : "primary"}
                       loading={pendingAction === action}
@@ -462,6 +470,8 @@ export default function TaskDetailScreen() {
                     placeholderTextColor={colors.inkSubtle}
                     aria-label={t("task.steerPlaceholder")}
                     maxLength={2000}
+                    returnKeyType="send"
+                    onSubmitEditing={submitSteer}
                     style={[
                       styles.input,
                       {

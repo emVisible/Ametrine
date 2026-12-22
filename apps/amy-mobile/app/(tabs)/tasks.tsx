@@ -14,6 +14,7 @@ import {
   EmptyState,
   ErrorBox,
   IconButton,
+  InlineError,
   SkeletonCard,
 } from "../../src/components/ui";
 import { useTasksQuery } from "../../src/hooks/queries";
@@ -95,12 +96,22 @@ export default function TasksScreen() {
             retryLabel={t("retry")}
           />
         ) : null}
+        {tasks.isError && tasks.data ? (
+          <InlineError
+            message={t("tasks.loadFailed", {
+              msg: (tasks.error as Error).message,
+            })}
+            onRetry={() => void tasks.refetch()}
+            retryLabel={t("retry")}
+          />
+        ) : null}
         {tasks.data && items.length === 0 ? (
           <EmptyState
             icon={<TasksIcon size={22} color={colors.inkSubtle} />}
             title={t("tasks.empty")}
           />
-        ) : (
+        ) : null}
+        {tasks.data && items.length > 0 ? (
           <View style={styles.list}>
             {items.map((task) => (
               <TaskRow
@@ -110,7 +121,7 @@ export default function TasksScreen() {
               />
             ))}
           </View>
-        )}
+        ) : null}
       </ScrollView>
     </SafeAreaView>
   );

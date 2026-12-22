@@ -17,7 +17,7 @@ export interface ThemeColors {
   warningSoft: string;
   success: string;
   successSoft: string;
-  white: string;
+  inkInverse: string;
 }
 
 /** 与 Ametrine 网页设计令牌同源（apps/frontend/src/index.css）的浅/深色值。 */
@@ -39,7 +39,7 @@ export const palette: { light: ThemeColors; dark: ThemeColors } = {
     warningSoft: "#fbf3e4",
     success: "#157f3c",
     successSoft: "#e8f6ee",
-    white: "#ffffff",
+    inkInverse: "#ffffff",
   },
   dark: {
     canvas: "#0c0e12",
@@ -58,7 +58,7 @@ export const palette: { light: ThemeColors; dark: ThemeColors } = {
     warningSoft: "#2b2216",
     success: "#5cd68d",
     successSoft: "#12271b",
-    white: "#ffffff",
+    inkInverse: "#0c0e12",
   },
 };
 

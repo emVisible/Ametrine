@@ -84,7 +84,7 @@ export function AttentionCard({
         <View style={styles.row}>
           <AppButton
             label={t("attention.allowOnce")}
-            icon={<CheckIcon size={16} color={colors.white} />}
+            icon={<CheckIcon size={16} color={colors.inkInverse} />}
             onPress={() => onRespond({ outcome: "allowed-once" })}
             disabled={busy}
             style={{ flex: 1 }}
@@ -135,7 +135,7 @@ export function AttentionCard({
             />
             <AppButton
               label={t("attention.sendAnswer")}
-              icon={<SendIcon size={14} color={colors.white} />}
+              icon={<SendIcon size={14} color={colors.inkInverse} />}
               onPress={submitAnswer}
               disabled={busy || !answer.trim()}
             />

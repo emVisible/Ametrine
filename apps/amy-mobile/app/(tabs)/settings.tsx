@@ -175,7 +175,7 @@ export default function SettingsScreen() {
                   ? t("settings.working")
                   : t("settings.enableNotifications")
               }
-              icon={<BellIcon size={15} color={colors.white} />}
+              icon={<BellIcon size={15} color={colors.inkInverse} />}
               onPress={() => void enablePush()}
               loading={push.busy}
               disabled={pushBlocked}
@@ -208,7 +208,7 @@ export default function SettingsScreen() {
                 label={item === "zh" ? "中文" : "English"}
                 icon={
                   lang === item ? (
-                    <CheckIcon size={15} color={colors.white} />
+                    <CheckIcon size={15} color={colors.inkInverse} />
                   ) : undefined
                 }
                 variant={lang === item ? "primary" : "outline"}
