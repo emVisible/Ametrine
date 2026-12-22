@@ -101,6 +101,36 @@ describe("Amy API client", () => {
     );
   });
 
+  it("calls dispatch options and task create with the device token", async () => {
+    const calls = mockFetch({ id: "t1" });
+    const api = createAmyApi("https://ametrine.example.com", "amtm_token");
+    await api.dispatchOptions();
+    await api.dispatchTask({
+      goal: "写一份报告",
+      request_id: "req-12345678",
+      deliverable_preset: "report",
+      approval_policy: "strict",
+    });
+    expect(
+      calls.map((c) => c.url.replace("https://ametrine.example.com", "")),
+    ).toEqual(["/api/mobile/dispatch-options", "/api/mobile/tasks"]);
+    expect(calls[0]?.init?.method).toBe("GET");
+    expect(calls[1]?.init?.method).toBe("POST");
+    expect(calls[1]?.init?.body).toBe(
+      JSON.stringify({
+        goal: "写一份报告",
+        request_id: "req-12345678",
+        deliverable_preset: "report",
+        approval_policy: "strict",
+      }),
+    );
+    for (const call of calls) {
+      expect((call.init?.headers as Record<string, string>).Authorization).toBe(
+        "Bearer amtm_token",
+      );
+    }
+  });
+
   it("maps 401 to AmyUnauthorizedError and network/abort to status 0", async () => {
     mockFetch(null, 401);
     await expect(

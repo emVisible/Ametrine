@@ -15,9 +15,10 @@ from src.pa.dto import AttentionRespondIn, TaskControlIn
 from src.pa.service import PaTaskService
 from src.user.auth.service import get_current_user
 
-from . import push, views
+from . import dispatch, push, views
 from .auth import MobileContext, get_mobile_context
 from .dto import (
+    MobileTaskCreateIn,
     NativePushTokenDeleteIn,
     NativePushTokenIn,
     PairIn,
@@ -114,6 +115,26 @@ async def mobile_inbox(
     attentions = await service.list_attention(ctx.user, status="pending", limit=50)
     tasks = await service.list_tasks(ctx.user, limit=20)
     return views.project_inbox(attentions, tasks)
+
+
+@route_mobile.post("/tasks", summary="[Mobile] 快速派发任务（设备令牌、幂等、限额）")
+async def mobile_task_create(
+    body: MobileTaskCreateIn,
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+) -> dict[str, Any]:
+    return await dispatch.create_mobile_task(
+        db, ctx, body, supervisor=supervisor
+    )
+
+
+@route_mobile.get("/dispatch-options", summary="[Mobile] 快速派发选项（项目/预设）")
+async def mobile_dispatch_options(
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await dispatch.get_dispatch_options(db, ctx.user)
 
 
 @route_mobile.get("/tasks", summary="[Mobile] 任务列表（投影字段）")

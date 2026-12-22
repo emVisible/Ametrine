@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class PairIn(BaseModel):
@@ -14,6 +14,35 @@ class PairIn(BaseModel):
 
 class PairingCodeIn(BaseModel):
     base_url: Optional[str] = Field(None, max_length=1024)
+
+
+class MobileTaskCreateIn(BaseModel):
+    """移动端快速派发：只开放目标与安全默认项；危险字段由服务端固定/拒绝。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    goal: str = Field(..., min_length=1, max_length=20000)
+    request_id: str = Field(..., min_length=8, max_length=128)
+    title: Optional[str] = Field(None, max_length=200)
+    project_id: Optional[str] = Field(None, max_length=64)
+    acceptance: list[str] = Field(default_factory=list, max_length=20)
+    deliverable_preset: Optional[str] = Field(None, max_length=32)
+    approval_policy: Literal["standard", "strict"] = "standard"
+
+    @field_validator("goal")
+    @classmethod
+    def _goal_nonblank(cls, value: str) -> str:
+        if not (value or "").strip():
+            raise ValueError("目标不能为空")
+        return value
+
+    @field_validator("request_id")
+    @classmethod
+    def _request_id_trimmed(cls, value: str) -> str:
+        trimmed = (value or "").strip()
+        if len(trimmed) < 8:
+            raise ValueError("request_id 至少 8 个字符")
+        return trimmed
 
 
 class PushSubscriptionIn(BaseModel):

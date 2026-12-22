@@ -1,6 +1,8 @@
 import type {
   MobileAttentionRespondBody,
   MobileControlBody,
+  MobileDispatchBody,
+  MobileDispatchOptions,
   MobileInbox,
   MobileMe,
   MobilePushConfig,
@@ -118,6 +120,13 @@ export function createAmyApi(baseUrl: string, token: string) {
     inbox: () => authed<MobileInbox>("/api/mobile/inbox"),
     tasks: (limit = 20, offset = 0) =>
       authed<MobileTaskList>(`/api/mobile/tasks?limit=${limit}&offset=${offset}`),
+    dispatchOptions: () =>
+      authed<MobileDispatchOptions>("/api/mobile/dispatch-options"),
+    dispatchTask: (body: MobileDispatchBody) =>
+      authed<MobileTaskDetail>("/api/mobile/tasks", {
+        method: "POST",
+        body,
+      }),
     task: (taskId: string) =>
       authed<MobileTaskDetail>(`/api/mobile/tasks/${encodeURIComponent(taskId)}`),
     controlTask: (taskId: string, body: MobileControlBody) =>

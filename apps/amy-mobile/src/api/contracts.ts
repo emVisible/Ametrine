@@ -127,6 +127,36 @@ export interface MobileTaskList {
   offset: number;
 }
 
+export interface MobileDispatchWorkspace {
+  id: string;
+  name: string;
+}
+
+export interface MobileDeliverablePreset {
+  preset: string;
+  version: number;
+  min_artifacts: number;
+  required_evidence: string[];
+  scan_placeholders: boolean;
+}
+
+export interface MobileDispatchOptions {
+  workspaces: MobileDispatchWorkspace[];
+  default_workspace_id: string | null;
+  presets: MobileDeliverablePreset[];
+  default_preset: string;
+}
+
+export interface MobileDispatchBody {
+  goal: string;
+  request_id: string;
+  title?: string;
+  project_id?: string;
+  acceptance?: string[];
+  deliverable_preset?: string;
+  approval_policy?: "standard" | "strict";
+}
+
 export interface MobileControlBody {
   action: "continue" | "retry" | "stop" | "steer" | "done";
   text?: string;

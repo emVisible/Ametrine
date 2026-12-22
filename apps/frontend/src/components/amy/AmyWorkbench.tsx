@@ -1,7 +1,11 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { paAPI, type PaAttentionRespond } from "../../api/pa";
+import { buildAPI } from "../../api/build";
+import { paAPI, type PaAttentionRespond, type PaTaskSpec } from "../../api/pa";
 import { PaWorkbenchView } from "../pa/PaWorkbenchView";
+import { TaskCreateDialog } from "../pa/TaskCreateDialog";
+import { PageHeader } from "../ui";
+import { PlusIcon } from "../icons";
 import { ErrorNotice } from "../chat";
 import { useI18n } from "../../i18n/context";
 import { useToast } from "../../hooks/useToast";
@@ -11,6 +15,7 @@ export function AmyWorkbench() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
 
   const tasks = useQuery({
     // limit 进 key：与工作流的 50 条分开缓存，避免同 key 不同参数互相覆盖
@@ -65,9 +70,42 @@ export function AmyWorkbench() {
     onError: (error: Error) =>
       toast(t("amy.taskFailed", { msg: error.message }), "error"),
   });
+  const workspaces = useQuery({
+    queryKey: ["build", "workspaces"],
+    queryFn: buildAPI.workspaces,
+    enabled: createOpen,
+    staleTime: 30_000,
+  });
+  const createTask = useMutation({
+    mutationFn: (spec: PaTaskSpec) => paAPI.createTask(spec),
+    onSuccess: (task) => {
+      setCreateOpen(false);
+      setSelectedId(task.id);
+      invalidate();
+    },
+  });
+
+  const openCreate = () => {
+    createTask.reset();
+    setCreateOpen(true);
+  };
 
   return (
     <div className="space-y-4">
+      <PageHeader
+        title={t("page.workbench")}
+        description={t("amy.workbenchDesc")}
+        actions={
+          <button
+            type="button"
+            className="a-btn a-btn-primary"
+            onClick={openCreate}
+          >
+            <PlusIcon className="h-4 w-4" />
+            {t("workbench.createButton")}
+          </button>
+        }
+      />
       {tasks.isError && (
         <ErrorNotice
           message={(tasks.error as Error).message}
@@ -86,6 +124,22 @@ export function AmyWorkbench() {
         onSelect={(id) => setSelectedId(id)}
         onControl={(id, action, meta) => control.mutate({ id, action, meta })}
         onRespond={(id, body) => respond.mutate({ id, body })}
+      />
+      <TaskCreateDialog
+        open={createOpen}
+        projects={workspaces.data ?? []}
+        projectsLoading={workspaces.isLoading}
+        projectsError={
+          workspaces.isError ? (workspaces.error as Error).message : null
+        }
+        busy={createTask.isPending}
+        createError={
+          createTask.error ? (createTask.error as Error).message : null
+        }
+        onClose={() => {
+          if (!createTask.isPending) setCreateOpen(false);
+        }}
+        onSubmit={(spec) => createTask.mutate(spec)}
       />
     </div>
   );

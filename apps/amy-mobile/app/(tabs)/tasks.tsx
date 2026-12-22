@@ -8,9 +8,11 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { RefreshIcon, TasksIcon } from "../../src/components/icons";
+import { DispatchSheet } from "../../src/components/DispatchSheet";
+import { PlusIcon, RefreshIcon, TasksIcon } from "../../src/components/icons";
 import { TaskRow } from "../../src/components/TaskRow";
 import {
+  AppButton,
   EmptyState,
   ErrorBox,
   IconButton,
@@ -27,6 +29,7 @@ export default function TasksScreen() {
   const router = useRouter();
   const tasks = useTasksQuery();
   const [refreshing, setRefreshing] = useState(false);
+  const [dispatching, setDispatching] = useState(false);
   const items = tasks.data?.items ?? [];
 
   const refresh = async () => {
@@ -73,6 +76,12 @@ export default function TasksScreen() {
             </View>
           ) : null}
           <View style={{ flex: 1 }} />
+          <AppButton
+            label={t("dispatch.entry")}
+            icon={<PlusIcon size={15} color={colors.inkInverse} />}
+            onPress={() => setDispatching(true)}
+            style={styles.dispatchButton}
+          />
           <IconButton
             accessibilityLabel={t("refresh")}
             icon={<RefreshIcon size={18} color={colors.inkMuted} />}
@@ -123,6 +132,15 @@ export default function TasksScreen() {
           </View>
         ) : null}
       </ScrollView>
+      {dispatching ? (
+        <DispatchSheet
+          onClose={() => setDispatching(false)}
+          onDispatched={(task) => {
+            setDispatching(false);
+            router.push(`/task/${task.id}`);
+          }}
+        />
+      ) : null}
     </SafeAreaView>
   );
 }
@@ -147,4 +165,7 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   list: { gap: spacing.sm },
+  dispatchButton: {
+    paddingHorizontal: 10,
+  },
 });

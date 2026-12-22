@@ -39,6 +39,12 @@ export const InboxIcon: IconComponent = (props) => (
   </Icon>
 );
 
+export const PlusIcon: IconComponent = (props) => (
+  <Icon {...props}>
+    <Path d="M12 5v14M5 12h14" />
+  </Icon>
+);
+
 export const TasksIcon: IconComponent = (props) => (
   <Icon {...props}>
     <Rect x="4.5" y="4" width="15" height="16" rx="2.2" />

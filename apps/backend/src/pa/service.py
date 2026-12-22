@@ -57,6 +57,7 @@ from .dto import (
 )
 
 TERMINAL_STAGES = {"done", "cancelled"}
+DEFAULT_TASK_ACCEPTANCE = ("完成用户目标并回报结果", "说明验证方式与产出")
 DEFAULT_PA_WORKER_SLOTS = 2
 DEFAULT_EFFECT_BACKOFF_SECONDS = 5
 RETRYABLE_HTTP = {408, 425, 429, 500, 502, 503, 504}
@@ -2973,7 +2974,7 @@ class PaTaskService:
         spec = TaskSpecIn(
             title=title,
             goal=message,
-            acceptance=["完成用户目标并回报结果", "说明验证方式与产出"],
+            acceptance=list(DEFAULT_TASK_ACCEPTANCE),
             origin={"source": "amy", "message_excerpt": message[:200]},
             project_ref={"project_id": str(workspace.id), "workspace_mode": "existing"},
         )

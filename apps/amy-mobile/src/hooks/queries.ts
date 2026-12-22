@@ -13,6 +13,7 @@ import {
 import type {
   MobileAttentionRespondBody,
   MobileControlBody,
+  MobileDispatchBody,
 } from "../api/contracts";
 import { useSession } from "../session/store";
 
@@ -124,6 +125,29 @@ export function useControlTask() {
       void queryClient.invalidateQueries({ queryKey: ["amy", "inbox"] });
       void queryClient.invalidateQueries({ queryKey: ["amy", "tasks"] });
       void queryClient.invalidateQueries({ queryKey: ["amy", "task"] });
+    },
+  });
+}
+
+export function useDispatchOptionsQuery() {
+  const api = useAmyApi();
+  return useQuery({
+    queryKey: ["amy", "dispatch-options"],
+    queryFn: () => guard(api!.dispatchOptions()),
+    enabled: !!api,
+    retry: false,
+    staleTime: 60_000,
+  });
+}
+
+export function useDispatchTask() {
+  const api = useAmyApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: MobileDispatchBody) => guard(api!.dispatchTask(body)),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["amy", "inbox"] });
+      void queryClient.invalidateQueries({ queryKey: ["amy", "tasks"] });
     },
   });
 }

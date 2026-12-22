@@ -9,6 +9,7 @@ import {
   type DimensionValue,
   type StyleProp,
   type TextInputProps,
+  type TextStyle,
   type ViewStyle,
 } from "react-native";
 import { radii, spacing, useThemeColors, type ThemeColors } from "../theme";
@@ -212,12 +213,14 @@ export function TextField({
   error,
   hint,
   style,
+  inputStyle,
   ...inputProps
 }: TextInputProps & {
   label?: string;
   error?: string;
   hint?: string;
   style?: StyleProp<ViewStyle>;
+  inputStyle?: StyleProp<TextStyle>;
 }) {
   const colors = useThemeColors();
   return (
@@ -234,6 +237,7 @@ export function TextField({
             backgroundColor: colors.surface,
             borderColor: error ? colors.danger : colors.line,
           },
+          inputStyle,
         ]}
         {...inputProps}
       />

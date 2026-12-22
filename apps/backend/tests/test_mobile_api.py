@@ -5,26 +5,33 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from src.build import service as build_service_module
 from src.config import postgre_addr
+from src.mobile import dispatch as mobile_dispatch
 from src.mobile.auth import MobileContext, hash_mobile_token
 from src.mobile.controller import (
+    mobile_dispatch_options,
     mobile_inbox,
     mobile_me,
     mobile_respond_attention,
     mobile_task_control,
+    mobile_task_create,
     mobile_task_detail,
     mobile_tasks,
 )
+from src.mobile.dto import MobileTaskCreateIn
+from src.pa.delivery import list_presets
 from src.models import (
     Base,
     BuildSession,
@@ -457,3 +464,345 @@ def test_mobile_build_bound_attention_routes_supervisor(monkeypatch, tmp_path):
             assert row.status == "answered"
 
     _with_db(monkeypatch, run)
+
+
+class _DispatchSupervisor:
+    def __init__(self):
+        self.started: list[dict] = []
+
+    async def start_turn(self, user, session_id, prompt, attachments=None, *, mode="queue", **kwargs):
+        self.started.append(
+            {
+                "user_id": user.id,
+                "session_id": session_id,
+                "prompt": prompt,
+                "mode": mode,
+                "context_refs": kwargs.get("context_refs"),
+            }
+        )
+        return {"run_id": str(uuid.uuid4()), "session_id": session_id}
+
+
+def test_mobile_dispatch_options_workspaces_presets_and_scope(monkeypatch, tmp_path):
+    async def run(factory):
+        seed = await _seed(factory, tmp_path)
+        now = datetime.now(timezone.utc)
+        async with factory() as db:
+            user = await db.get(User, seed.user.id)
+            other = await db.get(User, seed.other.id)
+            newer = BuildWorkspace(
+                user_id=user.id,
+                name="Newer Project",
+                path=str(tmp_path / "newer"),
+                root_path=str(tmp_path / "newer"),
+                slug="newer-project",
+                capabilities={},
+                meta={"managed": True},
+                updated_at=now + timedelta(seconds=2),
+                created_at=now + timedelta(seconds=1),
+            )
+            worktree = BuildWorkspace(
+                user_id=user.id,
+                name="Internal Worktree",
+                path=str(tmp_path / "worktree"),
+                root_path=str(tmp_path / "worktree"),
+                slug="worktree-project",
+                capabilities={},
+                meta={"worktree_of": str(seed.workspace.id)},
+                updated_at=now + timedelta(seconds=10),
+            )
+            other_ws = BuildWorkspace(
+                user_id=other.id,
+                name="Other Private",
+                path=str(tmp_path / "other"),
+                root_path=str(tmp_path / "other"),
+                slug="other-private",
+                capabilities={},
+                meta={"managed": True},
+            )
+            db.add_all([newer, worktree, other_ws])
+            await db.commit()
+            newer_id = str(newer.id)
+            other = await db.get(User, seed.other.id)
+
+        ctx = await _ctx(factory, seed.user.id, seed.device.id)
+        other_ctx = MobileContext(user=other, device=ctx.device)
+        async with factory() as db:
+            options = await mobile_dispatch_options(ctx=ctx, db=db)
+            assert [w["name"] for w in options["workspaces"]] == [
+                "Newer Project",
+                "Mobile Repo",
+            ]
+            assert options["default_workspace_id"] == newer_id
+            assert options["default_preset"] == "standard"
+            assert options["presets"] == list_presets()
+            assert all(set(w) == {"id", "name"} for w in options["workspaces"])
+            raw = json.dumps(options, ensure_ascii=False)
+            assert str(tmp_path) not in raw
+            assert "root_path" not in raw and "worktree" not in raw.lower()
+
+            other_options = await mobile_dispatch_options(ctx=other_ctx, db=db)
+            assert [w["name"] for w in other_options["workspaces"]] == [
+                "Other Private"
+            ]
+
+        # 桌面 JWT 没有 amtm_ 前缀，被设备令牌鉴权直接拒绝（同一端点复用现有依赖）。
+        from src.mobile.auth import get_mobile_context
+
+        with pytest.raises(HTTPException) as bad_token:
+            await get_mobile_context(
+                token="eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.x", db=None  # type: ignore[arg-type]
+            )
+        assert bad_token.value.status_code == 401
+
+    _with_db(monkeypatch, run)
+
+
+def test_mobile_task_create_defaults_audit_and_idempotency(monkeypatch, tmp_path):
+    async def run(factory):
+        seed = await _seed(factory, tmp_path)
+        ctx = await _ctx(factory, seed.user.id, seed.device.id)
+        supervisor = _DispatchSupervisor()
+        body = MobileTaskCreateIn(
+            goal="  帮我调研 X\n输出报告  ",
+            request_id="req-mobile-0001",
+            deliverable_preset="report",
+            approval_policy="strict",
+        )
+        async with factory() as db:
+            created = await mobile_task_create(
+                body=body, ctx=ctx, db=db, supervisor=supervisor
+            )
+        assert created["goal"] == "帮我调研 X\n输出报告"
+        assert created["title"] == "帮我调研 X"
+        assert created["acceptance"] == ["完成用户目标并回报结果", "说明验证方式与产出"]
+        assert created["deliverable_preset"] == "report"
+        assert created["deliverable_contract"]["preset"] == "report"
+        assert created["stage"] == "working"
+        assert set(created).isdisjoint(
+            {"context_refs", "origin", "project_ref", "meta", "context_text"}
+        )
+        task_id = created["id"]
+        assert len(supervisor.started) == 1
+        assert supervisor.started[0]["context_refs"] is None
+
+        async with factory() as db:
+            row = await db.get(PaTask, uuid.UUID(task_id))
+            assert row.origin == {
+                "source": "mobile",
+                "device_id": str(seed.device.id),
+                "request_id": "req-mobile-0001",
+            }
+            assert row.capability_profile == "full"
+            assert row.model_binding == "build"
+            assert row.approval_policy == "strict"
+            assert row.context_refs == []
+            assert row.network is None
+            assert row.acceptance == ["完成用户目标并回报结果", "说明验证方式与产出"]
+            audits = (
+                await db.execute(
+                    select(PluginAudit).where(
+                        PluginAudit.profile == "mobile-dispatch",
+                        PluginAudit.action == "task_dispatch",
+                    )
+                )
+            ).scalars().all()
+            assert len(audits) == 1
+            assert audits[0].target == task_id
+            detail = audits[0].detail
+            assert detail["device_id"] == str(seed.device.id)
+            assert detail["goal_chars"] == len("帮我调研 X\n输出报告")
+            assert detail["request_id"] == "req-mobile-0001"
+            assert detail["deliverable_preset"] == "report"
+            assert detail["approval_policy"] == "strict"
+            assert "帮我调研" not in json.dumps(detail, ensure_ascii=False)
+            assert "输出报告" not in json.dumps(detail, ensure_ascii=False)
+
+        # 同设备同 request_id 重试：返回同一任务，不再启动 run、不再写审计、不增任务。
+        async with factory() as db:
+            again = await mobile_task_create(
+                body=body, ctx=ctx, db=db, supervisor=supervisor
+            )
+        assert again["id"] == task_id
+        assert len(supervisor.started) == 1
+        async with factory() as db:
+            tasks = (
+                await db.execute(
+                    select(PaTask).where(PaTask.user_id == seed.user.id)
+                )
+            ).scalars().all()
+            assert len(tasks) == 1
+            audits = (
+                await db.execute(
+                    select(PluginAudit).where(
+                        PluginAudit.profile == "mobile-dispatch"
+                    )
+                )
+            ).scalars().all()
+            assert len(audits) == 1
+
+        # 不同 request_id 正常新建。
+        async with factory() as db:
+            second = await mobile_task_create(
+                body=MobileTaskCreateIn(
+                    goal="第二个任务",
+                    request_id="req-mobile-0002",
+                    project_id=str(seed.workspace.id),
+                ),
+                ctx=ctx,
+                db=db,
+                supervisor=supervisor,
+            )
+        assert second["id"] != task_id
+        assert second["deliverable_preset"] == "standard"
+        async with factory() as db:
+            second_row = await db.get(PaTask, uuid.UUID(second["id"]))
+            assert second_row.approval_policy == "standard"
+
+    _with_db(monkeypatch, run)
+
+
+def test_mobile_task_create_rejects_extra_fields_and_foreign_project(monkeypatch, tmp_path):
+    for extra in (
+        {"network": {"mode": "full", "hosts": []}},
+        {"context_refs": [{"type": "kb_document", "document_id": "x"}]},
+        {"capability_profile": "restricted"},
+        {"budget": {"max_tokens": 1}},
+        {"model_binding": "other"},
+    ):
+        with pytest.raises(ValidationError):
+            MobileTaskCreateIn(goal="x", request_id="req-extra-0001", **extra)
+
+    async def run(factory):
+        seed = await _seed(factory, tmp_path)
+        ctx = await _ctx(factory, seed.user.id, seed.device.id)
+        async with factory() as db:
+            other = await db.get(User, seed.other.id)
+            foreign = BuildWorkspace(
+                user_id=other.id,
+                name="Foreign",
+                path=str(tmp_path / "foreign"),
+                root_path=str(tmp_path / "foreign"),
+                slug="foreign",
+                capabilities={},
+                meta={"managed": True},
+            )
+            db.add(foreign)
+            await db.commit()
+            foreign_id = str(foreign.id)
+
+        async with factory() as db:
+            with pytest.raises(HTTPException) as denied:
+                await mobile_task_create(
+                    body=MobileTaskCreateIn(
+                        goal="越权派发",
+                        request_id="req-foreign-0001",
+                        project_id=foreign_id,
+                    ),
+                    ctx=ctx,
+                    db=db,
+                    supervisor=_DispatchSupervisor(),
+                )
+            assert denied.value.status_code == 404
+            # 失败请求不留下任务或审计。
+            assert (
+                await db.execute(
+                    select(PaTask).where(PaTask.user_id == seed.user.id)
+                )
+            ).scalars().all() == []
+            assert (
+                await db.execute(
+                    select(PluginAudit).where(
+                        PluginAudit.profile == "mobile-dispatch"
+                    )
+                )
+            ).scalars().all() == []
+
+    _with_db(monkeypatch, run)
+
+
+def test_mobile_task_create_rate_limits_and_concurrent_duplicate(monkeypatch, tmp_path):
+    async def run(factory):
+        seed = await _seed(factory, tmp_path)
+        ctx = await _ctx(factory, seed.user.id, seed.device.id)
+        supervisor = _DispatchSupervisor()
+        monkeypatch.setattr(mobile_dispatch, "DEVICE_MAX_TASKS", 1)
+        body = MobileTaskCreateIn(
+            goal="限流任务",
+            request_id="req-limit-0001",
+            project_id=str(seed.workspace.id),
+        )
+        async with factory() as db:
+            first = await mobile_task_create(
+                body=body, ctx=ctx, db=db, supervisor=supervisor
+            )
+            # 同 request_id 重试仍返回已有任务，不消耗额外限额。
+            retry = await mobile_task_create(
+                body=body, ctx=ctx, db=db, supervisor=supervisor
+            )
+            assert retry["id"] == first["id"]
+            with pytest.raises(HTTPException) as device_limit:
+                await mobile_task_create(
+                    body=MobileTaskCreateIn(
+                        goal="第二个任务",
+                        request_id="req-limit-0002",
+                        project_id=str(seed.workspace.id),
+                    ),
+                    ctx=ctx,
+                    db=db,
+                    supervisor=supervisor,
+                )
+            assert device_limit.value.status_code == 429
+            assert "频繁" in device_limit.value.detail or "上限" in device_limit.value.detail
+
+        # 用户级 24h 限额（设备限额放宽后仍被用户限额拦截）。
+        monkeypatch.setattr(mobile_dispatch, "DEVICE_MAX_TASKS", 10)
+        monkeypatch.setattr(mobile_dispatch, "USER_MAX_TASKS", 1)
+        async with factory() as db:
+            with pytest.raises(HTTPException) as user_limit:
+                await mobile_task_create(
+                    body=MobileTaskCreateIn(
+                        goal="用户限额外的任务",
+                        request_id="req-limit-0003",
+                        project_id=str(seed.workspace.id),
+                    ),
+                    ctx=ctx,
+                    db=db,
+                    supervisor=supervisor,
+                )
+            assert user_limit.value.status_code == 429
+            assert "24 小时" in user_limit.value.detail
+
+    _with_db(monkeypatch, run)
+
+    async def concurrent(factory):
+        seed = await _seed(factory, tmp_path)
+        supervisor = _DispatchSupervisor()
+        body = MobileTaskCreateIn(
+            goal="并发派发同一个任务",
+            request_id="req-concurrent-0001",
+            project_id=str(seed.workspace.id),
+        )
+
+        async def invoke():
+            async with factory() as db:
+                ctx = MobileContext(
+                    user=await db.get(User, seed.user.id),
+                    device=await db.get(MobileDevice, seed.device.id),
+                )
+                return await mobile_task_create(
+                    body=body, ctx=ctx, db=db, supervisor=supervisor
+                )
+
+        results = await asyncio.gather(invoke(), invoke())
+        assert results[0]["id"] == results[1]["id"]
+        assert len(supervisor.started) == 1
+        async with factory() as db:
+            rows = (
+                await db.execute(
+                    select(PaTask).where(PaTask.user_id == seed.user.id)
+                )
+            ).scalars().all()
+            assert len(rows) == 1
+
+    _with_db(monkeypatch, concurrent)

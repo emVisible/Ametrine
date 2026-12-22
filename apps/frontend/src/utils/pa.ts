@@ -66,6 +66,45 @@ export function paReportStateText(
   return key ? t(key) : state;
 }
 
+export const DEFAULT_TASK_ACCEPTANCE = [
+  "完成用户目标并回报结果",
+  "说明验证方式与产出",
+];
+
+export interface TaskCreateDraft {
+  goal: string;
+  title: string;
+  acceptanceText: string;
+  projectId: string;
+  preset: string;
+  approvalPolicy: "standard" | "strict";
+}
+
+/** 工作台新建任务表单 → POST /api/pa/tasks 的纯映射；不携带网络/引用等危险自定义。 */
+export function buildTaskCreateSpec(draft: TaskCreateDraft): PaTaskSpec | null {
+  const goal = draft.goal.trim();
+  if (!goal) return null;
+  const acceptance = draft.acceptanceText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return {
+    goal,
+    title: draft.title.trim() || null,
+    acceptance: acceptance.length ? acceptance : [...DEFAULT_TASK_ACCEPTANCE],
+    origin: { source: "workbench" },
+    project_ref: draft.projectId.trim()
+      ? { project_id: draft.projectId.trim() }
+      : {},
+    context_refs: [],
+    capability_profile: "full",
+    model_binding: "build",
+    budget: {},
+    approval_policy: draft.approvalPolicy === "strict" ? "strict" : "standard",
+    deliverable_preset: (draft.preset || "standard").trim(),
+  };
+}
+
 /** 确认 TaskSpec 时写回的字段（纯函数，便于核对本地引用随任务提交）。 */
 export function confirmedTaskSpec(
   spec: PaTaskSpec,
