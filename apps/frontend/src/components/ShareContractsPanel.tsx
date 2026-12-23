@@ -1,0 +1,604 @@
+// src/components/ShareContractsPanel.tsx
+// 跨租户共享合同（可信本地节点 / e2ee-space）、密钥轮换、密文上传与短时能力令牌。
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  shareAPI,
+  type ShareCapabilityResult,
+  type ShareContract,
+  type ShareContractStatus,
+  type ShareMode,
+} from "../api/share";
+import { useCurrentUser } from "../hooks/useAuth";
+import { useDatabases } from "../hooks/queries";
+import { useToast } from "../hooks/useToast";
+import { useI18n } from "../i18n/context";
+import type { MsgKey } from "../i18n";
+import {
+  EmptyState,
+  ErrorState,
+  Loading,
+  Panel,
+  Select,
+  StatusBadge,
+  TextArea,
+  TextInput,
+} from "./ui";
+import { InfoIcon, KeyIcon, WarningIcon } from "./icons";
+
+const STATUS_KEY: Record<ShareContractStatus, MsgKey> = {
+  pending: "share.statusPending",
+  active: "share.statusActive",
+  rejected: "share.statusRejected",
+  revoked: "share.statusRevoked",
+  expired: "share.statusExpired",
+};
+
+function statusTone(status: ShareContractStatus) {
+  if (status === "active") return "success" as const;
+  if (status === "pending") return "warning" as const;
+  if (status === "rejected" || status === "revoked") return "danger" as const;
+  return "neutral" as const;
+}
+
+function modeLabel(mode: ShareMode, t: (key: MsgKey) => string) {
+  return mode === "trusted_local_node"
+    ? t("share.modeTrusted")
+    : t("share.modeE2ee");
+}
+
+function formatTime(raw?: string | null) {
+  if (!raw) return "—";
+  return raw.replace("T", " ").slice(0, 16);
+}
+
+export function ShareContractsPanel() {
+  const { t } = useI18n();
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const { data: me } = useCurrentUser();
+  const databases = useDatabases();
+  const activeTenant = me?.active_tenant_id ?? me?.tenant_id ?? null;
+  const activeRole =
+    activeTenant != null
+      ? me?.tenant_roles?.[String(activeTenant)]
+      : undefined;
+  const canManage = activeRole === "owner" || activeRole === "admin";
+
+  const ownedQ = useQuery({
+    queryKey: ["share", "contracts", "owned"],
+    queryFn: () => shareAPI.list("owned"),
+    staleTime: 10_000,
+  });
+  const receivedQ = useQuery({
+    queryKey: ["share", "contracts", "received"],
+    queryFn: () => shareAPI.list("received"),
+    staleTime: 10_000,
+  });
+
+  const [resourceId, setResourceId] = useState("");
+  const [granteeTenant, setGranteeTenant] = useState("");
+  const [mode, setMode] = useState<ShareMode>("trusted_local_node");
+  const [scopeMode, setScopeMode] = useState<"read" | "read_write">("read");
+  const [wrappedKey, setWrappedKey] = useState("");
+  const [rotatingId, setRotatingId] = useState<string | null>(null);
+  const [rotateWrappedKey, setRotateWrappedKey] = useState("");
+  const [uploadingId, setUploadingId] = useState<string | null>(null);
+  const [ciphertext, setCiphertext] = useState("");
+  const [issuedCapability, setIssuedCapability] =
+    useState<ShareCapabilityResult | null>(null);
+
+  const invalidate = () => {
+    queryClient.invalidateQueries({ queryKey: ["share", "contracts"] });
+    queryClient.invalidateQueries({ queryKey: ["knowledge", "databases"] });
+  };
+
+  const create = useMutation({
+    mutationFn: () =>
+      shareAPI.create({
+        grantee_tenant_id: Number(granteeTenant),
+        resource_type: "database",
+        resource_id: resourceId,
+        mode,
+        scopes: scopeMode === "read_write" ? ["read", "write"] : ["read"],
+        wrapped_key: mode === "e2ee_space" ? wrappedKey.trim() : undefined,
+      }),
+    onSuccess: () => {
+      setWrappedKey("");
+      setGranteeTenant("");
+      invalidate();
+      toast(t("share.created"), "success");
+    },
+    onError: (error: Error) =>
+      toast(t("share.createFailed", { msg: error.message }), "error"),
+  });
+
+  const accept = useMutation({
+    mutationFn: (id: string) => shareAPI.accept(id),
+    onSuccess: () => {
+      invalidate();
+      toast(t("share.accepted"), "success");
+    },
+    onError: (error: Error) =>
+      toast(t("share.actionFailed", { msg: error.message }), "error"),
+  });
+
+  const reject = useMutation({
+    mutationFn: (id: string) => shareAPI.reject(id),
+    onSuccess: () => {
+      invalidate();
+      toast(t("share.rejected"), "success");
+    },
+    onError: (error: Error) =>
+      toast(t("share.actionFailed", { msg: error.message }), "error"),
+  });
+
+  const revoke = useMutation({
+    mutationFn: (id: string) => shareAPI.revoke(id),
+    onSuccess: () => {
+      invalidate();
+      toast(t("share.revoked"), "success");
+    },
+    onError: (error: Error) =>
+      toast(t("share.actionFailed", { msg: error.message }), "error"),
+  });
+
+  const rotate = useMutation({
+    mutationFn: (vars: { id: string; wrapped?: string }) =>
+      shareAPI.rotateKey(vars.id, vars.wrapped),
+    onSuccess: () => {
+      setRotatingId(null);
+      setRotateWrappedKey("");
+      invalidate();
+      toast(t("share.rotateDone"), "success");
+    },
+    onError: (error: Error) =>
+      toast(t("share.actionFailed", { msg: error.message }), "error"),
+  });
+
+  const upload = useMutation({
+    mutationFn: (vars: { id: string; ciphertext: string }) =>
+      shareAPI.uploadCiphertext(vars.id, vars.ciphertext),
+    onSuccess: () => {
+      setUploadingId(null);
+      setCiphertext("");
+      invalidate();
+      toast(t("share.ciphertextDone"), "success");
+    },
+    onError: (error: Error) =>
+      toast(t("share.actionFailed", { msg: error.message }), "error"),
+  });
+
+  const capability = useMutation({
+    mutationFn: (id: string) => shareAPI.issueCapability(id),
+    onSuccess: (data) => {
+      setIssuedCapability(data);
+      toast(
+        t("share.capabilityIssued", {
+          scopes: data.scopes.join(", "),
+          time: formatTime(data.expires_at),
+        }),
+        "success",
+      );
+    },
+    onError: (error: Error) =>
+      toast(t("share.actionFailed", { msg: error.message }), "error"),
+  });
+
+  const loading =
+    (ownedQ.isLoading && !ownedQ.data) ||
+    (receivedQ.isLoading && !receivedQ.data);
+  const loadError = ownedQ.error ?? receivedQ.error;
+  if (loading) return <Loading label={t("share.loading")} />;
+  if (loadError && !ownedQ.data && !receivedQ.data) {
+    return (
+      <ErrorState
+        error={loadError}
+        onRetry={() => {
+          ownedQ.refetch();
+          receivedQ.refetch();
+        }}
+        title={t("share.loadFailed", {
+          msg: loadError instanceof Error ? loadError.message : "",
+        })}
+      />
+    );
+  }
+
+  const databasesList = databases.data ?? [];
+  const dbName = (id: string) => {
+    const found = databasesList.find((item) => String(item.id) === id);
+    return found ? found.name : `#${id}`;
+  };
+  const owned = ownedQ.data ?? [];
+  const received = receivedQ.data ?? [];
+
+  const renderContract = (contract: ShareContract, side: "owned" | "received") => {
+    const isE2ee = contract.mode === "e2ee_space";
+    const otherTenant = side === "owned"
+      ? contract.grantee_tenant_id
+      : contract.owner_tenant_id;
+    return (
+      <li key={contract.id} className="space-y-2 py-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <StatusBadge tone={statusTone(contract.status)}>
+            {t(STATUS_KEY[contract.status])}
+          </StatusBadge>
+          <StatusBadge tone={isE2ee ? "warning" : "neutral"}>
+            {modeLabel(contract.mode, t)}
+          </StatusBadge>
+          <span className="text-[--text-sm] font-medium text-ink">
+            {t(side === "owned" ? "share.ownedMeta" : "share.receivedMeta", {
+              resource: dbName(contract.resource_id),
+              tenant: otherTenant,
+            })}
+          </span>
+          <span className="ml-auto font-mono text-[10px] text-ink-subtle">
+            {contract.id.slice(0, 8)}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-subtle">
+          <span>{t("share.scopes", { scopes: contract.scopes.join(", ") })}</span>
+          <span>·</span>
+          <span>{t("share.keyVersion", { version: contract.key_version })}</span>
+          <span>·</span>
+          <span>{t("share.createdAt", { time: formatTime(contract.created_at) })}</span>
+          {isE2ee && (
+            <>
+              <span>·</span>
+              <span>
+                {t("share.ciphertextMeta", {
+                  version: contract.ciphertext.version,
+                  bytes: contract.ciphertext.bytes,
+                })}
+              </span>
+            </>
+          )}
+        </div>
+        <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-ink-muted">
+          <InfoIcon className="mt-0.5 h-3 w-3 shrink-0 text-ink-subtle" aria-hidden />
+          <span>{contract.notice}</span>
+        </p>
+        {contract.degraded_reasons &&
+          Object.keys(contract.degraded_reasons).length > 0 && (
+            <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-warning">
+              <WarningIcon className="mt-0.5 h-3 w-3 shrink-0" aria-hidden />
+              <span>
+                {t("share.degradedPrefix")}{" "}
+                {Object.values(contract.degraded_reasons).join("；")}
+              </span>
+            </p>
+          )}
+        <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-warning">
+          <WarningIcon className="mt-0.5 h-3 w-3 shrink-0" aria-hidden />
+          <span>{contract.recall_notice}</span>
+        </p>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {side === "received" && contract.status === "pending" && canManage && (
+            <>
+              <button
+                type="button"
+                className="a-btn a-btn-primary !py-1 text-[11px]"
+                disabled={accept.isPending}
+                onClick={() => accept.mutate(contract.id)}
+              >
+                {t("share.accept")}
+              </button>
+              <button
+                type="button"
+                className="a-btn a-btn-outline !py-1 text-[11px]"
+                disabled={reject.isPending}
+                onClick={() => reject.mutate(contract.id)}
+              >
+                {t("share.reject")}
+              </button>
+            </>
+          )}
+          {side === "received" && contract.status === "active" && (
+            <button
+              type="button"
+              className="a-btn a-btn-primary !py-1 text-[11px]"
+              disabled={capability.isPending}
+              onClick={() => capability.mutate(contract.id)}
+            >
+              {t("share.issueCapability")}
+            </button>
+          )}
+          {side === "owned" && canManage && ["pending", "active"].includes(contract.status) && (
+            <>
+              <button
+                type="button"
+                className="a-btn a-btn-outline !py-1 text-[11px]"
+                disabled={rotate.isPending}
+                onClick={() => {
+                  if (isE2ee) {
+                    setRotatingId(
+                      rotatingId === contract.id ? null : contract.id,
+                    );
+                    setRotateWrappedKey("");
+                  } else {
+                    rotate.mutate({ id: contract.id });
+                  }
+                }}
+              >
+                {t("share.rotateKey")}
+              </button>
+              {isE2ee && (
+                <button
+                  type="button"
+                  className="a-btn a-btn-outline !py-1 text-[11px]"
+                  onClick={() => {
+                    setUploadingId(
+                      uploadingId === contract.id ? null : contract.id,
+                    );
+                    setCiphertext("");
+                  }}
+                >
+                  {t("share.uploadCiphertext")}
+                </button>
+              )}
+            </>
+          )}
+          {(contract.status === "pending" || contract.status === "active") && canManage && (
+            <button
+              type="button"
+              className="a-btn a-btn-outline !py-1 text-[11px]"
+              disabled={revoke.isPending}
+              onClick={() => revoke.mutate(contract.id)}
+            >
+              {t("share.revoke")}
+            </button>
+          )}
+        </div>
+
+        {rotatingId === contract.id && isE2ee && (
+          <div className="space-y-2 rounded-[--radius-md] border border-line bg-surface-sunken px-3 py-2.5">
+            <TextArea
+              label={t("share.rotateWrappedLabel")}
+              placeholder={t("share.rotateWrappedPlaceholder")}
+              value={rotateWrappedKey}
+              onChange={(e) => setRotateWrappedKey(e.target.value)}
+              rows={2}
+            />
+            <div className="flex justify-end gap-1.5">
+              <button
+                type="button"
+                className="a-btn a-btn-outline !py-1 text-[11px]"
+                onClick={() => setRotatingId(null)}
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                type="button"
+                className="a-btn a-btn-primary !py-1 text-[11px]"
+                disabled={rotate.isPending || !rotateWrappedKey.trim()}
+                onClick={() =>
+                  rotate.mutate({
+                    id: contract.id,
+                    wrapped: rotateWrappedKey.trim(),
+                  })
+                }
+              >
+                {t("share.confirmRotate")}
+              </button>
+            </div>
+          </div>
+        )}
+        {uploadingId === contract.id && isE2ee && (
+          <div className="space-y-2 rounded-[--radius-md] border border-line bg-surface-sunken px-3 py-2.5">
+            <TextArea
+              label={t("share.ciphertextLabel")}
+              placeholder={t("share.ciphertextPlaceholder")}
+              value={ciphertext}
+              onChange={(e) => setCiphertext(e.target.value)}
+              rows={3}
+            />
+            <div className="flex justify-end gap-1.5">
+              <button
+                type="button"
+                className="a-btn a-btn-outline !py-1 text-[11px]"
+                onClick={() => setUploadingId(null)}
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                type="button"
+                className="a-btn a-btn-primary !py-1 text-[11px]"
+                disabled={upload.isPending || !ciphertext.trim()}
+                onClick={() =>
+                  upload.mutate({ id: contract.id, ciphertext: ciphertext.trim() })
+                }
+              >
+                {t("share.confirmUpload")}
+              </button>
+            </div>
+          </div>
+        )}
+      </li>
+    );
+  };
+
+  return (
+    <div className="space-y-4">
+      <Panel
+        title={t("share.boundaryTitle")}
+        description={t("share.desc")}
+        bodyClass="space-y-2 px-4 py-3"
+      >
+        <p className="flex items-start gap-2 text-[11px] leading-relaxed text-ink-muted">
+          <InfoIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-subtle" aria-hidden />
+          <span>{t("share.boundaryTrusted")}</span>
+        </p>
+        <p className="flex items-start gap-2 text-[11px] leading-relaxed text-ink-muted">
+          <InfoIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-subtle" aria-hidden />
+          <span>{t("share.boundaryE2ee")}</span>
+        </p>
+        <p className="flex items-start gap-2 text-[11px] leading-relaxed text-warning">
+          <WarningIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+          <span>{t("share.boundaryRecall")}</span>
+        </p>
+      </Panel>
+
+      <Panel
+        title={t("share.createTitle")}
+        description={t("share.createDesc")}
+        bodyClass="space-y-3 px-4 py-3"
+      >
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Select
+            label={t("share.resourceLabel")}
+            value={resourceId}
+            onChange={(value) => setResourceId(String(value))}
+            placeholder={
+              databasesList.length
+                ? t("share.resourcePlaceholder")
+                : t("share.noDatabases")
+            }
+            disabled={!canManage || databasesList.length === 0}
+            options={databasesList.map((db) => ({
+              value: String(db.id),
+              label: `${db.name} (#${db.id})`,
+            }))}
+          />
+          <TextInput
+            label={t("share.granteeLabel")}
+            placeholder={t("share.granteePlaceholder")}
+            inputMode="numeric"
+            value={granteeTenant}
+            onChange={(e) => setGranteeTenant(e.target.value.replace(/\D/g, ""))}
+          />
+          <Select
+            label={t("share.modeLabel")}
+            value={mode}
+            onChange={(value) => {
+              const next = String(value) as ShareMode;
+              setMode(next);
+              if (next === "e2ee_space") setScopeMode("read");
+            }}
+            options={[
+              { value: "trusted_local_node", label: t("share.modeTrusted") },
+              { value: "e2ee_space", label: t("share.modeE2ee") },
+            ]}
+          />
+          <Select
+            label={t("share.scopesLabel")}
+            value={scopeMode}
+            onChange={(value) =>
+              setScopeMode(String(value) as "read" | "read_write")
+            }
+            disabled={mode === "e2ee_space"}
+            options={[
+              { value: "read", label: t("share.scopeRead") },
+              { value: "read_write", label: t("share.scopeReadWrite") },
+            ]}
+          />
+        </div>
+        {mode === "e2ee_space" && (
+          <TextArea
+            label={t("share.wrappedKeyLabel")}
+            placeholder={t("share.wrappedKeyPlaceholder")}
+            value={wrappedKey}
+            onChange={(e) => setWrappedKey(e.target.value)}
+            rows={2}
+          />
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {!canManage ? (
+            <p className="text-[11px] text-ink-subtle">{t("share.managerOnly")}</p>
+          ) : (
+            <p className="text-[11px] leading-relaxed text-ink-subtle">
+              {t("share.createHint")}
+            </p>
+          )}
+          <button
+            type="button"
+            className="a-btn a-btn-primary !py-1.5 text-[12px]"
+            disabled={
+              create.isPending ||
+              !canManage ||
+              !resourceId ||
+              !granteeTenant ||
+              (mode === "e2ee_space" && !wrappedKey.trim())
+            }
+            onClick={() => create.mutate()}
+          >
+            {create.isPending ? t("share.creating") : t("share.create")}
+          </button>
+        </div>
+      </Panel>
+
+      {issuedCapability && (
+        <Panel
+          title={t("share.issuedTitle")}
+          description={t("share.issuedDesc")}
+          bodyClass="space-y-2 px-4 py-3"
+        >
+          <TextArea
+            readOnly
+            rows={3}
+            aria-label={t("share.capabilityLabel")}
+            value={issuedCapability.token}
+            className="font-mono !text-[10px] break-all"
+          />
+          <p className="text-[11px] text-ink-subtle tnum">
+            {t("share.capabilityMeta", {
+              id: issuedCapability.contract_id.slice(0, 8),
+              version: issuedCapability.key_version,
+              scopes: issuedCapability.scopes.join(", "),
+              time: formatTime(issuedCapability.expires_at),
+            })}
+          </p>
+          <p className="text-[11px] leading-relaxed text-ink-muted">
+            {issuedCapability.notice}
+          </p>
+          {issuedCapability.degraded.length > 0 && (
+            <p className="text-[11px] leading-relaxed text-warning">
+              {t("share.degradedPrefix")}{" "}
+              {Object.values(issuedCapability.capabilities.degraded_reasons).join("；")}
+            </p>
+          )}
+          <p className="text-[11px] leading-relaxed text-warning">
+            {issuedCapability.recall_notice}
+          </p>
+        </Panel>
+      )}
+
+      <Panel
+        title={t("share.ownedTitle")}
+        description={t("share.ownedDesc")}
+        bodyClass="px-4 py-3"
+      >
+        {owned.length === 0 ? (
+          <EmptyState
+            icon={KeyIcon}
+            title={t("share.emptyOwned")}
+            description={t("share.emptyOwnedDesc")}
+          />
+        ) : (
+          <ul className="divide-y divide-line-subtle">
+            {owned.map((contract) => renderContract(contract, "owned"))}
+          </ul>
+        )}
+      </Panel>
+
+      <Panel
+        title={t("share.receivedTitle")}
+        description={t("share.receivedDesc")}
+        bodyClass="px-4 py-3"
+      >
+        {received.length === 0 ? (
+          <EmptyState
+            icon={KeyIcon}
+            title={t("share.emptyReceived")}
+            description={t("share.emptyReceivedDesc")}
+          />
+        ) : (
+          <ul className="divide-y divide-line-subtle">
+            {received.map((contract) => renderContract(contract, "received"))}
+          </ul>
+        )}
+      </Panel>
+    </div>
+  );
+}

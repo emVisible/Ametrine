@@ -1630,6 +1630,75 @@ class TenantKey(Base):
                   server_default=text("'{}'::jsonb"))
 
 
+class ShareContract(Base):
+    """跨租户显式共享合同：owner 租户发起、grantee 租户接受后生效，可撤销/过期/轮换密钥。"""
+
+    __tablename__ = "share_contract"
+    __table_args__ = (
+        Index("ix_share_contract_owner_status", "owner_tenant_id", "status"),
+        Index("ix_share_contract_grantee_status", "grantee_tenant_id", "status"),
+        Index("ix_share_contract_resource", "resource_type", "resource_id"),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    owner_tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    grantee_tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    resource_type = Column(String(32), nullable=False, default="database")
+    resource_id = Column(String(128), nullable=False)
+    mode = Column(String(24), nullable=False, default="trusted_local_node")
+    scopes = Column(JSONB, nullable=False, default=list,
+                    server_default=text("'[]'::jsonb"))
+    status = Column(String(16), nullable=False, default="pending",
+                    server_default="pending")
+    key_version = Column(Integer, nullable=False, default=1, server_default="1")
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+    created_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    accepted_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    accepted_at = Column(DateTime(timezone=True), nullable=True)
+    rejected_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    rejected_at = Column(DateTime(timezone=True), nullable=True)
+    revoked_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+    revoke_reason = Column(String(500), nullable=False, default="", server_default="")
+    ciphertext = Column(Text, nullable=True)
+    ciphertext_sha256 = Column(String(64), nullable=True)
+    ciphertext_version = Column(Integer, nullable=False, default=0, server_default="0")
+    ciphertext_updated_at = Column(DateTime(timezone=True), nullable=True)
+    meta = Column(JSONB, nullable=False, default=dict,
+                  server_default=text("'{}'::jsonb"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class ShareContractKey(Base):
+    """跨租户共享合同的密钥包裹版本：可信本地节点服务端包裹；e2ee 仅存客户端不透明密文。"""
+
+    __tablename__ = "share_contract_key"
+
+    contract_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("share_contract.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    version = Column(Integer, primary_key=True)
+    wrapped_key = Column(Text, nullable=False)
+    wrap_scheme = Column(String(32), nullable=False, default="tenant_key_wrap")
+    recipient_tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False
+    )
+    recipient_key_version = Column(Integer, nullable=True)
+    created_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+    revoke_reason = Column(String(200), nullable=True)
+    meta = Column(JSONB, nullable=False, default=dict,
+                  server_default=text("'{}'::jsonb"))
+
+
 class MobileDevice(Base):
     """移动端配对设备：桌面一次性配对码换取的不透明令牌，只存 SHA-256 哈希。"""
 

@@ -1,0 +1,167 @@
+"""跨租户共享合同 API：生命周期、密钥轮换、e2ee 密文与能力令牌访问。"""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.client import get_relation_db
+from src.middleware.tags import ControllerTag
+from src.models import User
+from src.user.auth.service import get_current_user
+
+from .dto import (
+    ShareCapabilityIn,
+    ShareCiphertextIn,
+    ShareContractCreateIn,
+    ShareContractRevokeIn,
+    ShareKeyRotateIn,
+)
+from .service import ShareContractService
+
+route_share = APIRouter(prefix="/share", tags=[ControllerTag.user])
+
+
+def _bearer(request: Request) -> Optional[str]:
+    raw = request.headers.get("authorization") or ""
+    if raw.lower().startswith("bearer "):
+        return raw[7:].strip() or None
+    return None
+
+
+@route_share.post("/contracts", summary="[Share] 发起跨租户共享合同（owner 租户管理员）")
+async def share_contract_create(
+    body: ShareContractCreateIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).create_contract(
+        current_user,
+        grantee_tenant_id=body.grantee_tenant_id,
+        resource_type=body.resource_type,
+        resource_id=body.resource_id,
+        mode=body.mode,
+        scopes=body.scopes,
+        wrapped_key=body.wrapped_key,
+        expires_at=body.expires_at,
+        meta=body.meta,
+    )
+
+
+@route_share.get("/contracts", summary="[Share] 我的活动租户相关共享合同")
+async def share_contract_list(
+    direction: str = Query("all", pattern="^(owned|received|all)$"),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).list_contracts(
+        current_user, direction=direction
+    )
+
+
+@route_share.post("/contracts/{contract_id}/accept", summary="[Share] 目标租户接受共享合同")
+async def share_contract_accept(
+    contract_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).accept_contract(current_user, contract_id)
+
+
+@route_share.post("/contracts/{contract_id}/reject", summary="[Share] 目标租户拒绝共享合同")
+async def share_contract_reject(
+    contract_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).reject_contract(current_user, contract_id)
+
+
+@route_share.post("/contracts/{contract_id}/revoke", summary="[Share] 撤销共享合同（任一方管理员）")
+async def share_contract_revoke(
+    contract_id: str,
+    body: Optional[ShareContractRevokeIn] = None,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).revoke_contract(
+        current_user, contract_id, reason=(body.reason if body else "")
+    )
+
+
+@route_share.post(
+    "/contracts/{contract_id}/keys/rotate",
+    summary="[Share] 轮换共享密钥（可信模式服务端生成/包裹；e2ee 需上传新包裹）",
+)
+async def share_contract_rotate_key(
+    contract_id: str,
+    body: Optional[ShareKeyRotateIn] = None,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).rotate_key(
+        current_user,
+        contract_id,
+        wrapped_key=(body.wrapped_key if body else None),
+    )
+
+
+@route_share.put(
+    "/contracts/{contract_id}/ciphertext",
+    summary="[Share] 上传 e2ee_space 不透明密文载荷（owner 管理员）",
+)
+async def share_contract_upload_ciphertext(
+    contract_id: str,
+    body: ShareCiphertextIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).upload_ciphertext(
+        current_user, contract_id, ciphertext=body.ciphertext
+    )
+
+
+@route_share.post(
+    "/contracts/{contract_id}/capabilities",
+    summary="[Share] 授权租户成员签发共享短时能力令牌",
+)
+async def share_contract_capability(
+    contract_id: str,
+    body: Optional[ShareCapabilityIn] = None,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    payload = body or ShareCapabilityIn()
+    return await ShareContractService(db).issue_capability(
+        current_user,
+        contract_id,
+        ttl_seconds=payload.ttl_seconds,
+        device_id=payload.device_id,
+        scopes=payload.scopes,
+    )
+
+
+@route_share.get(
+    "/access/contracts/{contract_id}/key",
+    summary="[Share] 用共享能力令牌获取密钥（可信模式解包明文；e2ee 仅不透明包裹）",
+)
+async def share_access_key(
+    contract_id: str,
+    request: Request,
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).access_key(_bearer(request), contract_id)
+
+
+@route_share.get(
+    "/access/contracts/{contract_id}/content",
+    summary="[Share] 用共享能力令牌获取 e2ee_space 密文载荷",
+)
+async def share_access_content(
+    contract_id: str,
+    request: Request,
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).access_content(_bearer(request), contract_id)

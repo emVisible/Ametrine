@@ -1,0 +1,957 @@
+"""跨租户共享合同服务：显式双租户合同、能力令牌、密钥包裹/轮换/撤销、密文仓。"""
+
+from __future__ import annotations
+
+import base64
+import copy
+import hashlib
+import os
+from datetime import datetime, timezone
+from typing import Any, Iterable
+from uuid import UUID, uuid4
+
+from fastapi import HTTPException
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.capability.service import CapabilityContext, CapabilityService, normalize_scopes
+from src.models import (
+    Database,
+    Device,
+    PluginAudit,
+    ShareContract,
+    ShareContractKey,
+    Tenant,
+    TenantMember,
+    User,
+)
+from src.share import keywrap
+
+SHARE_MODES = ("trusted_local_node", "e2ee_space")
+SHARE_SCOPES = ("read", "write")
+SHARE_RESOURCE_TYPES = ("database",)
+SHARE_CAPABILITY_AUDIENCE = "share.contract"
+SHARE_CAPABILITY_PREFIX_SCOPES = {"read": "share:read", "write": "share:write"}
+DEFAULT_SHARE_CAPABILITY_TTL = 900
+MAX_SHARE_CAPABILITY_TTL = 3600
+
+_MODE_CAPABILITIES: dict[str, dict[str, Any]] = {
+    "trusted_local_node": {
+        "mode": "trusted_local_node",
+        "server_key_escrow": True,
+        "server_can_decrypt": True,
+        "standard_kb_access": True,
+        "max_scopes": ["read", "write"],
+        "key_delivery": "server_unwrapped",
+        "key_wrap_scheme": "tenant_key_wrap",
+        "revocation_effect": "immediate_server_access_denial",
+        "synced_plaintext_recallable": False,
+        "degraded": [],
+        "degraded_reasons": {},
+        "notice": (
+            "可信本地节点：服务端按接收租户根密钥包裹/解包共享密钥，授权成员可按合同范围"
+            "直接访问共享知识库；撤销立即拒绝后续访问，但已同步到对方设备的明文无法物理收回。"
+        ),
+        "recall_notice": "已同步的明文副本留在对方设备上，撤销合同或轮换密钥都无法物理收回。",
+    },
+    "e2ee_space": {
+        "mode": "e2ee_space",
+        "server_key_escrow": False,
+        "server_can_decrypt": False,
+        "standard_kb_access": False,
+        "max_scopes": ["read"],
+        "key_delivery": "opaque_wrapped_key",
+        "key_wrap_scheme": "client_opaque",
+        "revocation_effect": "future_ciphertext_and_key_fetch_denied",
+        "synced_plaintext_recallable": False,
+        "degraded": [
+            "no_server_side_rag",
+            "no_standard_kb_access",
+            "no_write",
+            "no_server_key_recovery",
+            "no_physical_recall",
+        ],
+        "degraded_reasons": {
+            "no_server_side_rag": "服务端没有明文密钥，无法代理解密或参与检索",
+            "no_standard_kb_access": "只能通过共享能力令牌获取密文与包裹密钥，标准知识库列表不暴露",
+            "no_write": "首批 e2ee_space 仅只读共享",
+            "no_server_key_recovery": "服务端不托管明文密钥，客户端丢失密钥后无法恢复",
+            "no_physical_recall": "已同步到对方设备的密文或明文无法物理收回",
+        },
+        "notice": (
+            "e2ee-space：服务端只保存密文与不透明密钥包裹，无法解密、检索或写入；撤销与"
+            "密钥轮换只阻止后续取密文和密钥，已同步的密文与明文在对方设备上无法物理收回。"
+        ),
+        "recall_notice": "已同步的密文与明文留在对方设备上，撤销合同或轮换密钥都无法物理收回。",
+    },
+}
+
+
+def mode_capabilities(mode: str) -> dict[str, Any]:
+    caps = _MODE_CAPABILITIES.get(mode)
+    if caps is None:
+        raise ValueError(f"未知共享模式：{mode}")
+    return copy.deepcopy(caps)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def effective_status(row: ShareContract, now: datetime | None = None) -> str:
+    if row.status in ("revoked", "rejected"):
+        return row.status
+    expires = _aware(row.expires_at)
+    if expires is not None and expires <= (now or _now()):
+        return "expired"
+    return row.status
+
+
+def serialize_contract(row: ShareContract) -> dict[str, Any]:
+    caps = mode_capabilities(row.mode)
+    ciphertext = row.ciphertext
+    return {
+        "id": str(row.id),
+        "owner_tenant_id": int(row.owner_tenant_id),
+        "grantee_tenant_id": int(row.grantee_tenant_id),
+        "resource_type": row.resource_type,
+        "resource_id": row.resource_id,
+        "mode": row.mode,
+        "scopes": list(row.scopes or []),
+        "status": effective_status(row),
+        "stored_status": row.status,
+        "key_version": int(row.key_version or 0),
+        "key_wrap_scheme": keywrap_scheme_for_mode(row.mode),
+        "expires_at": _iso(row.expires_at),
+        "created_by": row.created_by,
+        "created_at": _iso(row.created_at),
+        "updated_at": _iso(row.updated_at),
+        "accepted_by": row.accepted_by,
+        "accepted_at": _iso(row.accepted_at),
+        "rejected_by": row.rejected_by,
+        "rejected_at": _iso(row.rejected_at),
+        "revoked_by": row.revoked_by,
+        "revoked_at": _iso(row.revoked_at),
+        "revoke_reason": row.revoke_reason or "",
+        "ciphertext": {
+            "uploaded": ciphertext is not None,
+            "version": int(row.ciphertext_version or 0),
+            "sha256": row.ciphertext_sha256,
+            "bytes": len(ciphertext.encode("utf-8")) if ciphertext is not None else 0,
+            "updated_at": _iso(row.ciphertext_updated_at),
+        },
+        "capabilities": caps,
+        "degraded": list(caps["degraded"]),
+        "degraded_reasons": dict(caps["degraded_reasons"]),
+        "notice": caps["notice"],
+        "recall_notice": caps["recall_notice"],
+        "synced_plaintext_recallable": False,
+        "meta": dict(row.meta or {}),
+    }
+
+
+def keywrap_scheme_for_mode(mode: str) -> str:
+    return "tenant_key_wrap" if mode == "trusted_local_node" else "client_opaque"
+
+
+def _serialize_key_meta(row: ShareContractKey) -> dict[str, Any]:
+    return {
+        "contract_id": str(row.contract_id),
+        "version": int(row.version),
+        "wrap_scheme": row.wrap_scheme,
+        "recipient_tenant_id": int(row.recipient_tenant_id),
+        "recipient_key_version": row.recipient_key_version,
+        "created_at": _iso(row.created_at),
+        "revoked_at": _iso(row.revoked_at),
+        "revoke_reason": row.revoke_reason,
+    }
+
+
+async def trusted_database_permission(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    database_id: int,
+    owner_tenant_id: int,
+    permission: str,
+) -> bool:
+    """可信本地节点合同：授权租户的活动成员按合同 scope 获得库级读/写。"""
+    if permission not in ("read", "write"):
+        return False
+    user = await db.get(User, user_id)
+    if user is None or user.is_active is False or user.tenant_id is None:
+        return False
+    active_tid = int(user.tenant_id)
+    member = await db.scalar(
+        select(TenantMember.id).where(
+            TenantMember.tenant_id == active_tid,
+            TenantMember.user_id == user_id,
+        )
+    )
+    if member is None:
+        return False
+    now = _now()
+    rows = (
+        await db.execute(
+            select(ShareContract).where(
+                ShareContract.grantee_tenant_id == active_tid,
+                ShareContract.owner_tenant_id == int(owner_tenant_id),
+                ShareContract.resource_type == "database",
+                ShareContract.resource_id == str(int(database_id)),
+                ShareContract.mode == "trusted_local_node",
+                ShareContract.status == "active",
+                or_(
+                    ShareContract.expires_at.is_(None),
+                    ShareContract.expires_at > now,
+                ),
+            )
+        )
+    ).scalars().all()
+    return any(permission in (row.scopes or []) for row in rows)
+
+
+async def trusted_shared_database_ids(db: AsyncSession, grantee_tenant_id: int) -> set[int]:
+    """授权租户当前可通过可信本地节点合同读取的知识库 id（不含 e2ee_space）。"""
+    now = _now()
+    rows = (
+        await db.execute(
+            select(ShareContract.resource_id).where(
+                ShareContract.grantee_tenant_id == int(grantee_tenant_id),
+                ShareContract.resource_type == "database",
+                ShareContract.mode == "trusted_local_node",
+                ShareContract.status == "active",
+                or_(
+                    ShareContract.expires_at.is_(None),
+                    ShareContract.expires_at > now,
+                ),
+            )
+        )
+    ).scalars().all()
+    ids: set[int] = set()
+    for raw in rows:
+        try:
+            ids.add(int(raw))
+        except (TypeError, ValueError):
+            continue
+    if not ids:
+        return set()
+    existing = (
+        await db.execute(select(Database.id).where(Database.id.in_(ids)))
+    ).scalars().all()
+    return {int(item) for item in existing}
+
+
+class ShareContractService:
+    def __init__(self, db: AsyncSession):
+        self.db = db
+
+    # ── 审计 / 上下文校验 ─────────────────────────────────────────────
+    def _audit(
+        self,
+        user_id: int | None,
+        tenant_id: int | None,
+        *,
+        action: str,
+        target: str,
+        detail: dict[str, Any],
+        status_text: str = "ok",
+    ) -> None:
+        self.db.add(
+            PluginAudit(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                profile="share",
+                action=action,
+                target=target[:255],
+                status=status_text,
+                detail=detail,
+            )
+        )
+
+    async def _require_manager(self, user: User, tenant_id: int) -> None:
+        if user is None or user.is_active is False:
+            raise HTTPException(status_code=403, detail="账号不可用")
+        if getattr(user, "tenant_id", None) is None or int(user.tenant_id) != int(tenant_id):
+            raise HTTPException(status_code=403, detail="请先切换到目标租户")
+        member = await self.db.scalar(
+            select(TenantMember.id).where(
+                TenantMember.tenant_id == int(tenant_id),
+                TenantMember.user_id == user.id,
+                TenantMember.role.in_(("owner", "admin")),
+            )
+        )
+        if member is None:
+            raise HTTPException(
+                status_code=403, detail="仅该租户所有者/管理员可操作共享合同"
+            )
+
+    async def _require_member(self, user: User, tenant_id: int) -> None:
+        if user is None or user.is_active is False:
+            raise HTTPException(status_code=403, detail="账号不可用")
+        if getattr(user, "tenant_id", None) is None or int(user.tenant_id) != int(tenant_id):
+            raise HTTPException(status_code=403, detail="请先切换到目标租户")
+        member = await self.db.scalar(
+            select(TenantMember.id).where(
+                TenantMember.tenant_id == int(tenant_id),
+                TenantMember.user_id == user.id,
+            )
+        )
+        if member is None:
+            raise HTTPException(status_code=403, detail="不是该租户的成员")
+
+    async def _load_contract(self, contract_id: str) -> ShareContract:
+        try:
+            cid = UUID(str(contract_id))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail="共享合同不存在") from exc
+        row = await self.db.get(ShareContract, cid)
+        if row is None:
+            raise HTTPException(status_code=404, detail="共享合同不存在")
+        return row
+
+    async def _contract_for_side(
+        self, contract_id: str, user: User, side: str
+    ) -> ShareContract:
+        row = await self._load_contract(contract_id)
+        active = getattr(user, "tenant_id", None)
+        if active is None or int(active) not in (
+            int(row.owner_tenant_id),
+            int(row.grantee_tenant_id),
+        ):
+            raise HTTPException(status_code=404, detail="共享合同不存在")
+        expected = (
+            int(row.owner_tenant_id) if side == "owner" else int(row.grantee_tenant_id)
+        )
+        if int(active) != expected:
+            raise HTTPException(status_code=403, detail="请先切换到合同对应的租户")
+        return row
+
+    async def _bump_grantee_epoch(self, tenant_id: int) -> None:
+        await self.db.execute(
+            update(Tenant)
+            .where(Tenant.id == int(tenant_id))
+            .values(acl_epoch=func.coalesce(Tenant.acl_epoch, 0) + 1)
+        )
+
+    # ── 资源/参数校验 ─────────────────────────────────────────────────
+    async def _validate_database_resource(
+        self, owner_tenant_id: int, resource_type: str, resource_id: str
+    ) -> Database:
+        if resource_type not in SHARE_RESOURCE_TYPES:
+            raise HTTPException(status_code=422, detail="不支持的共享资源类型")
+        try:
+            db_id = int(str(resource_id))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="知识库资源 ID 不合法") from exc
+        database = await self.db.get(Database, db_id)
+        if database is None:
+            raise HTTPException(status_code=404, detail="共享资源不存在")
+        if database.tenant_id is not None:
+            if int(database.tenant_id) != int(owner_tenant_id):
+                raise HTTPException(status_code=404, detail="共享资源不存在")
+        else:
+            owner_tenant = await self.db.get(Tenant, int(owner_tenant_id))
+            if owner_tenant is None or owner_tenant.database_id != database.id:
+                raise HTTPException(status_code=404, detail="共享资源不存在")
+        return database
+
+    @staticmethod
+    def _normalize_scopes(mode: str, scopes: Iterable[str] | None) -> tuple[str, ...]:
+        if not scopes:
+            raise HTTPException(status_code=422, detail="scopes 至少需要 read")
+        out: list[str] = []
+        for raw in scopes:
+            if not isinstance(raw, str) or raw not in SHARE_SCOPES:
+                raise HTTPException(status_code=422, detail="共享 scope 只允许 read / write")
+            if raw not in out:
+                out.append(raw)
+        if "read" not in out:
+            raise HTTPException(status_code=422, detail="共享 scope 必须包含 read")
+        if mode == "e2ee_space" and "write" in out:
+            raise HTTPException(
+                status_code=422, detail="e2ee_space 首批只支持只读共享，不能包含 write"
+            )
+        return tuple(out)
+
+    async def _current_key(self, contract_id, version: int) -> ShareContractKey:
+        row = await self.db.get(ShareContractKey, (contract_id, int(version)))
+        if row is None:
+            raise HTTPException(status_code=404, detail="共享密钥版本不存在")
+        return row
+
+    async def _revoke_keys(
+        self, contract_id, *, reason: str, skip_version: int | None = None
+    ) -> int:
+        stmt = (
+            update(ShareContractKey)
+            .where(
+                ShareContractKey.contract_id == contract_id,
+                ShareContractKey.revoked_at.is_(None),
+            )
+            .values(revoked_at=_now(), revoke_reason=reason[:200])
+        )
+        if skip_version is not None:
+            stmt = stmt.where(ShareContractKey.version != int(skip_version))
+        result = await self.db.execute(stmt)
+        return int(result.rowcount or 0)
+
+    # ── 合同生命周期 ──────────────────────────────────────────────────
+    async def create_contract(
+        self,
+        user: User,
+        *,
+        grantee_tenant_id: int,
+        resource_type: str = "database",
+        resource_id: str,
+        mode: str = "trusted_local_node",
+        scopes: Iterable[str] | None = None,
+        wrapped_key: str | None = None,
+        expires_at: datetime | None = None,
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        owner_tid = getattr(user, "tenant_id", None)
+        if owner_tid is None:
+            raise HTTPException(status_code=422, detail="缺少活动租户")
+        await self._require_manager(user, int(owner_tid))
+        if mode not in SHARE_MODES:
+            raise HTTPException(status_code=422, detail="不支持的跨租户共享模式")
+        scope_tuple = self._normalize_scopes(mode, scopes)
+        grantee = await self.db.get(Tenant, int(grantee_tenant_id))
+        if grantee is None:
+            raise HTTPException(status_code=404, detail="目标租户不存在")
+        if int(grantee_tenant_id) == int(owner_tid):
+            raise HTTPException(status_code=422, detail="跨租户共享的目标租户不能是当前租户")
+        database = await self._validate_database_resource(
+            int(owner_tid), resource_type, resource_id
+        )
+        expires = _aware(expires_at)
+        if expires is not None and expires <= _now():
+            raise HTTPException(status_code=422, detail="合同过期时间必须在未来")
+        now = _now()
+        existing = (
+            await self.db.execute(
+                select(ShareContract).where(
+                    ShareContract.owner_tenant_id == int(owner_tid),
+                    ShareContract.grantee_tenant_id == int(grantee_tenant_id),
+                    ShareContract.resource_type == resource_type,
+                    ShareContract.resource_id == str(database.id),
+                    ShareContract.mode == mode,
+                    ShareContract.status.in_(("pending", "active")),
+                )
+            )
+        ).scalars().all()
+        if any(effective_status(row, now) in ("pending", "active") for row in existing):
+            raise HTTPException(status_code=409, detail="该资源与目标租户已有待接受或生效中的共享合同")
+        contract_id = uuid4()
+        if mode == "trusted_local_node":
+            raw_key = os.urandom(32)
+            wrapped, recipient_key_version = await keywrap.wrap_share_key(
+                self.db,
+                tenant_id=int(grantee_tenant_id),
+                contract_id=str(contract_id),
+                version=1,
+                raw_key=raw_key,
+                created_by=user.id,
+            )
+            wrap_scheme = "tenant_key_wrap"
+        else:
+            cleaned = (wrapped_key or "").strip()
+            if not cleaned:
+                raise HTTPException(
+                    status_code=422, detail="e2ee_space 必须提供客户端包裹后的 wrapped_key"
+                )
+            wrapped, recipient_key_version = cleaned, None
+            wrap_scheme = "client_opaque"
+        row = ShareContract(
+            id=contract_id,
+            owner_tenant_id=int(owner_tid),
+            grantee_tenant_id=int(grantee_tenant_id),
+            resource_type=resource_type,
+            resource_id=str(database.id),
+            mode=mode,
+            scopes=list(scope_tuple),
+            status="pending",
+            key_version=1,
+            expires_at=expires,
+            created_by=user.id,
+            meta=dict(meta or {}),
+        )
+        self.db.add(row)
+        self.db.add(
+            ShareContractKey(
+                contract_id=contract_id,
+                version=1,
+                wrapped_key=wrapped,
+                wrap_scheme=wrap_scheme,
+                recipient_tenant_id=int(grantee_tenant_id),
+                recipient_key_version=recipient_key_version,
+                created_by=user.id,
+                meta={"mode": mode},
+            )
+        )
+        self._audit(
+            user.id,
+            int(owner_tid),
+            action="create",
+            target=str(contract_id),
+            detail={
+                "grantee_tenant_id": int(grantee_tenant_id),
+                "resource_type": resource_type,
+                "resource_id": str(database.id),
+                "mode": mode,
+                "scopes": list(scope_tuple),
+                "key_version": 1,
+                "wrap_scheme": wrap_scheme,
+            },
+        )
+        await self.db.commit()
+        await self.db.refresh(row)
+        return serialize_contract(row)
+
+    async def list_contracts(
+        self, user: User, *, direction: str = "all"
+    ) -> list[dict[str, Any]]:
+        active = getattr(user, "tenant_id", None)
+        if active is None:
+            return []
+        member = await self.db.scalar(
+            select(TenantMember.id).where(
+                TenantMember.tenant_id == int(active),
+                TenantMember.user_id == user.id,
+            )
+        )
+        if member is None:
+            return []
+        if direction == "owned":
+            cond = ShareContract.owner_tenant_id == int(active)
+        elif direction == "received":
+            cond = ShareContract.grantee_tenant_id == int(active)
+        else:
+            cond = or_(
+                ShareContract.owner_tenant_id == int(active),
+                ShareContract.grantee_tenant_id == int(active),
+            )
+        rows = (
+            await self.db.execute(
+                select(ShareContract)
+                .where(cond)
+                .order_by(ShareContract.created_at.desc(), ShareContract.id)
+                .limit(200)
+            )
+        ).scalars().all()
+        return [serialize_contract(row) for row in rows]
+
+    async def accept_contract(self, user: User, contract_id: str) -> dict[str, Any]:
+        row = await self._contract_for_side(contract_id, user, "grantee")
+        await self._require_manager(user, int(row.grantee_tenant_id))
+        status = effective_status(row)
+        if status == "expired":
+            raise HTTPException(status_code=409, detail="共享合同已过期")
+        if status != "pending":
+            raise HTTPException(status_code=409, detail=f"共享合同当前状态为 {status}，不能接受")
+        now = _now()
+        row.status = "active"
+        row.accepted_by = user.id
+        row.accepted_at = now
+        await self._bump_grantee_epoch(int(row.grantee_tenant_id))
+        self._audit(
+            user.id,
+            int(row.grantee_tenant_id),
+            action="accept",
+            target=str(row.id),
+            detail={"owner_tenant_id": int(row.owner_tenant_id), "mode": row.mode},
+        )
+        await self.db.commit()
+        await self.db.refresh(row)
+        return serialize_contract(row)
+
+    async def reject_contract(self, user: User, contract_id: str) -> dict[str, Any]:
+        row = await self._contract_for_side(contract_id, user, "grantee")
+        await self._require_manager(user, int(row.grantee_tenant_id))
+        status = effective_status(row)
+        if status != "pending":
+            raise HTTPException(status_code=409, detail=f"共享合同当前状态为 {status}，不能拒绝")
+        now = _now()
+        row.status = "rejected"
+        row.rejected_by = user.id
+        row.rejected_at = now
+        await self._revoke_keys(row.id, reason="contract_rejected")
+        self._audit(
+            user.id,
+            int(row.grantee_tenant_id),
+            action="reject",
+            target=str(row.id),
+            detail={"owner_tenant_id": int(row.owner_tenant_id), "mode": row.mode},
+        )
+        await self.db.commit()
+        await self.db.refresh(row)
+        return serialize_contract(row)
+
+    async def revoke_contract(
+        self, user: User, contract_id: str, *, reason: str = ""
+    ) -> dict[str, Any]:
+        row = await self._load_contract(contract_id)
+        active = getattr(user, "tenant_id", None)
+        if active is None or int(active) not in (
+            int(row.owner_tenant_id),
+            int(row.grantee_tenant_id),
+        ):
+            raise HTTPException(status_code=404, detail="共享合同不存在")
+        await self._require_manager(user, int(active))
+        if row.status == "revoked":
+            return {
+                "ok": True,
+                "revoked": False,
+                "contract": serialize_contract(row),
+            }
+        if row.status == "rejected":
+            raise HTTPException(status_code=409, detail="共享合同已被拒绝，无需撤销")
+        now = _now()
+        row.status = "revoked"
+        row.revoked_by = user.id
+        row.revoked_at = now
+        row.revoke_reason = (reason or "").strip()[:500]
+        await self._revoke_keys(
+            row.id, reason=f"contract_revoked:{row.revoke_reason or 'user'}"
+        )
+        await self._bump_grantee_epoch(int(row.grantee_tenant_id))
+        self._audit(
+            user.id,
+            int(active),
+            action="revoke",
+            target=str(row.id),
+            detail={
+                "reason": row.revoke_reason,
+                "mode": row.mode,
+                "key_version": int(row.key_version or 0),
+            },
+        )
+        await self.db.commit()
+        await self.db.refresh(row)
+        return {
+            "ok": True,
+            "revoked": True,
+            "contract": serialize_contract(row),
+        }
+
+    # ── 密钥轮换 / e2ee 密文载荷 ──────────────────────────────────────
+    async def rotate_key(
+        self, user: User, contract_id: str, *, wrapped_key: str | None = None
+    ) -> dict[str, Any]:
+        row = await self._contract_for_side(contract_id, user, "owner")
+        await self._require_manager(user, int(row.owner_tenant_id))
+        status = effective_status(row)
+        if status not in ("pending", "active"):
+            raise HTTPException(status_code=409, detail=f"共享合同当前状态为 {status}，不能轮换密钥")
+        previous_version = int(row.key_version or 1)
+        new_version = previous_version + 1
+        if row.mode == "trusted_local_node":
+            raw_key = os.urandom(32)
+            wrapped, recipient_key_version = await keywrap.wrap_share_key(
+                self.db,
+                tenant_id=int(row.grantee_tenant_id),
+                contract_id=str(row.id),
+                version=new_version,
+                raw_key=raw_key,
+                created_by=user.id,
+            )
+            wrap_scheme = "tenant_key_wrap"
+        else:
+            cleaned = (wrapped_key or "").strip()
+            if not cleaned:
+                raise HTTPException(
+                    status_code=422, detail="e2ee_space 轮换密钥必须提供新的 wrapped_key"
+                )
+            wrapped, recipient_key_version = cleaned, None
+            wrap_scheme = "client_opaque"
+        await self._revoke_keys(
+            row.id, reason="key_rotated", skip_version=new_version
+        )
+        new_key = ShareContractKey(
+            contract_id=row.id,
+            version=new_version,
+            wrapped_key=wrapped,
+            wrap_scheme=wrap_scheme,
+            recipient_tenant_id=int(row.grantee_tenant_id),
+            recipient_key_version=recipient_key_version,
+            created_by=user.id,
+            meta={"mode": row.mode},
+        )
+        self.db.add(new_key)
+        row.key_version = new_version
+        await self._bump_grantee_epoch(int(row.grantee_tenant_id))
+        self._audit(
+            user.id,
+            int(row.owner_tenant_id),
+            action="key_rotate",
+            target=str(row.id),
+            detail={
+                "previous_version": previous_version,
+                "version": new_version,
+                "wrap_scheme": wrap_scheme,
+                "mode": row.mode,
+            },
+        )
+        await self.db.commit()
+        await self.db.refresh(row)
+        await self.db.refresh(new_key)
+        return {
+            "ok": True,
+            "contract": serialize_contract(row),
+            "previous_version": previous_version,
+            "key": _serialize_key_meta(new_key),
+            "recall_notice": mode_capabilities(row.mode)["recall_notice"],
+        }
+
+    async def upload_ciphertext(
+        self, user: User, contract_id: str, *, ciphertext: str
+    ) -> dict[str, Any]:
+        row = await self._contract_for_side(contract_id, user, "owner")
+        await self._require_manager(user, int(row.owner_tenant_id))
+        if row.mode != "e2ee_space":
+            raise HTTPException(
+                status_code=409,
+                detail="仅 e2ee_space 合同保存不透明密文载荷；可信本地节点直接通过知识库权限访问",
+            )
+        status = effective_status(row)
+        if status not in ("pending", "active"):
+            raise HTTPException(status_code=409, detail=f"共享合同当前状态为 {status}，不能上传密文")
+        text = ciphertext or ""
+        if not text.strip():
+            raise HTTPException(status_code=422, detail="密文不能为空")
+        encoded = text.encode("utf-8")
+        now = _now()
+        row.ciphertext = text
+        row.ciphertext_sha256 = hashlib.sha256(encoded).hexdigest()
+        row.ciphertext_version = int(row.ciphertext_version or 0) + 1
+        row.ciphertext_updated_at = now
+        self._audit(
+            user.id,
+            int(row.owner_tenant_id),
+            action="ciphertext_upload",
+            target=str(row.id),
+            detail={
+                "version": int(row.ciphertext_version),
+                "bytes": len(encoded),
+                "sha256": row.ciphertext_sha256,
+            },
+        )
+        await self.db.commit()
+        await self.db.refresh(row)
+        return {"ok": True, "contract": serialize_contract(row)}
+
+    # ── 能力令牌颁发 / 校验 ───────────────────────────────────────────
+    async def issue_capability(
+        self,
+        user: User,
+        contract_id: str,
+        *,
+        ttl_seconds: int = DEFAULT_SHARE_CAPABILITY_TTL,
+        device_id: str | None = None,
+        scopes: Iterable[str] | None = None,
+    ) -> dict[str, Any]:
+        row = await self._contract_for_side(contract_id, user, "grantee")
+        await self._require_member(user, int(row.grantee_tenant_id))
+        status = effective_status(row)
+        if status != "active":
+            raise HTTPException(status_code=409, detail=f"共享合同当前状态为 {status}，不能签发能力令牌")
+        if ttl_seconds < 1 or ttl_seconds > MAX_SHARE_CAPABILITY_TTL:
+            raise HTTPException(
+                status_code=422,
+                detail=f"ttl_seconds 必须在 1..{MAX_SHARE_CAPABILITY_TTL} 之间",
+            )
+        contract_scopes = list(row.scopes or [])
+        requested = list(scopes) if scopes is not None else contract_scopes
+        if not requested:
+            raise HTTPException(status_code=422, detail="scopes 不能为空")
+        normalized = list(normalize_scopes(requested))
+        extra = [item for item in normalized if item not in contract_scopes]
+        if extra:
+            raise HTTPException(
+                status_code=403,
+                detail=f"请求的共享 scope 超出合同范围：{', '.join(extra)}",
+            )
+        token_scopes = tuple(SHARE_CAPABILITY_PREFIX_SCOPES[item] for item in normalized)
+        issued = await CapabilityService(self.db).issue(
+            user=user,
+            tenant_id=int(row.grantee_tenant_id),
+            scopes=token_scopes,
+            audience=SHARE_CAPABILITY_AUDIENCE,
+            ttl_seconds=int(ttl_seconds),
+            device_id=device_id,
+            act=[{"type": "share_contract", "id": str(row.id)}],
+            created_by=user.id,
+            meta={
+                "contract_id": str(row.id),
+                "key_version": int(row.key_version or 0),
+                "mode": row.mode,
+                "owner_tenant_id": int(row.owner_tenant_id),
+            },
+        )
+        self._audit(
+            user.id,
+            int(row.grantee_tenant_id),
+            action="capability_issue",
+            target=str(row.id),
+            detail={
+                "jti": issued.jti,
+                "scopes": list(token_scopes),
+                "key_version": int(row.key_version or 0),
+                "mode": row.mode,
+                "device_id": device_id,
+                "expires_at": issued.expires_at.isoformat(),
+            },
+        )
+        await self.db.commit()
+        caps = mode_capabilities(row.mode)
+        return {
+            "token": issued.token,
+            "jti": issued.jti,
+            "expires_at": issued.expires_at.isoformat(),
+            "contract_id": str(row.id),
+            "mode": row.mode,
+            "key_version": int(row.key_version or 0),
+            "scopes": list(token_scopes),
+            "capabilities": caps,
+            "degraded": list(caps["degraded"]),
+            "notice": caps["notice"],
+            "recall_notice": caps["recall_notice"],
+        }
+
+    async def verify_capability(
+        self,
+        token: str | None,
+        contract_id: str,
+        *,
+        permission: str = "read",
+    ) -> tuple[CapabilityContext, ShareContract]:
+        row = await self._load_contract(contract_id)
+        if permission not in ("read", "write"):
+            raise HTTPException(status_code=403, detail="不支持的共享权限")
+        required_scope = SHARE_CAPABILITY_PREFIX_SCOPES[permission]
+        ctx = await CapabilityService(self.db).verify(
+            token or "",
+            audience=SHARE_CAPABILITY_AUDIENCE,
+            required_scopes=(required_scope,),
+        )
+        meta = ctx.grant.meta or {}
+        if str(meta.get("contract_id") or "") != str(row.id):
+            raise HTTPException(status_code=403, detail="能力令牌与共享合同不匹配")
+        if ctx.tenant_id is None or int(ctx.tenant_id) != int(row.grantee_tenant_id):
+            raise HTTPException(status_code=403, detail="能力令牌租户与共享合同不匹配")
+        act_items = tuple(dict(item) for item in (ctx.act or ()))
+        if {"type": "share_contract", "id": str(row.id)} not in act_items:
+            raise HTTPException(status_code=403, detail="能力令牌缺少共享合同委托声明")
+        status = effective_status(row)
+        if status != "active":
+            raise HTTPException(status_code=403, detail=f"共享合同未生效或已失效（{status}）")
+        if int(meta.get("key_version") or 0) != int(row.key_version or 0):
+            raise HTTPException(status_code=403, detail="共享密钥已轮换，请重新签发能力令牌")
+        return ctx, row
+
+    async def access_key(self, token: str | None, contract_id: str) -> dict[str, Any]:
+        ctx, row = await self.verify_capability(token, contract_id, permission="read")
+        key_row = await self._current_key(row.id, int(row.key_version or 0))
+        if key_row.revoked_at is not None:
+            raise HTTPException(status_code=403, detail="共享密钥已撤销")
+        caps = mode_capabilities(row.mode)
+        self._audit(
+            ctx.user_id,
+            int(row.grantee_tenant_id),
+            action="key_fetch",
+            target=str(row.id),
+            detail={"mode": row.mode, "key_version": int(row.key_version or 0)},
+        )
+        await self.db.commit()
+        base = {
+            "contract_id": str(row.id),
+            "mode": row.mode,
+            "key_version": int(key_row.version),
+            "wrap_scheme": key_row.wrap_scheme,
+            "capabilities": caps,
+            "degraded": list(caps["degraded"]),
+            "degraded_reasons": dict(caps["degraded_reasons"]),
+            "notice": caps["notice"],
+            "recall_notice": caps["recall_notice"],
+            "synced_plaintext_recallable": False,
+            "owner_tenant_id": int(row.owner_tenant_id),
+            "grantee_tenant_id": int(row.grantee_tenant_id),
+            "resource_type": row.resource_type,
+            "resource_id": row.resource_id,
+            "scopes": list(row.scopes or []),
+        }
+        if row.mode == "trusted_local_node":
+            try:
+                raw = await keywrap.unwrap_share_key(
+                    self.db,
+                    tenant_id=int(row.grantee_tenant_id),
+                    contract_id=str(row.id),
+                    version=int(key_row.version),
+                    wrapped_key=key_row.wrapped_key,
+                    recipient_key_version=int(key_row.recipient_key_version or 1),
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+            return {
+                **base,
+                "share_key": base64.b64encode(raw).decode("ascii"),
+                "key_encoding": "base64",
+                "opaque": False,
+            }
+        return {
+            **base,
+            "wrapped_key": key_row.wrapped_key,
+            "opaque": True,
+        }
+
+    async def access_content(self, token: str | None, contract_id: str) -> dict[str, Any]:
+        ctx, row = await self.verify_capability(token, contract_id, permission="read")
+        if row.mode != "e2ee_space":
+            raise HTTPException(
+                status_code=409,
+                detail="可信本地节点模式直接通过共享知识库权限访问，不使用 e2ee 密文载荷",
+            )
+        if row.ciphertext is None:
+            raise HTTPException(status_code=404, detail="共享合同尚未上传密文载荷")
+        caps = mode_capabilities(row.mode)
+        self._audit(
+            ctx.user_id,
+            int(row.grantee_tenant_id),
+            action="content_fetch",
+            target=str(row.id),
+            detail={
+                "mode": row.mode,
+                "content_version": int(row.ciphertext_version or 0),
+                "bytes": len(row.ciphertext.encode("utf-8")),
+            },
+        )
+        await self.db.commit()
+        return {
+            "contract_id": str(row.id),
+            "mode": row.mode,
+            "content_version": int(row.ciphertext_version or 0),
+            "ciphertext": row.ciphertext,
+            "ciphertext_sha256": row.ciphertext_sha256,
+            "bytes": len(row.ciphertext.encode("utf-8")),
+            "updated_at": _iso(row.ciphertext_updated_at),
+            "key_version": int(row.key_version or 0),
+            "capabilities": caps,
+            "degraded": list(caps["degraded"]),
+            "degraded_reasons": dict(caps["degraded_reasons"]),
+            "notice": caps["notice"],
+            "recall_notice": caps["recall_notice"],
+            "synced_plaintext_recallable": False,
+        }
+

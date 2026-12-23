@@ -80,6 +80,7 @@ from src.middleware.response import IResponse
 from src.models import Base
 from src.vector.errors import MilvusServiceUnavailable
 from src.relation.controller import route_relation
+from src.share.controller import route_share
 from src.system.arbor import route_arbor
 from src.system.controller import route_system
 from src.capability.controller import route_capability, route_device
@@ -283,6 +284,7 @@ app.include_router(route_personal, prefix=route_prefix)
 app.include_router(route_pa, prefix=route_prefix)
 app.include_router(route_mobile, prefix=route_prefix)
 app.include_router(route_offline, prefix=route_prefix)
+app.include_router(route_share, prefix=route_prefix)
 app.include_router(route_user_permission, prefix="/api")
 app.include_router(route_authz, prefix="/api")
 app.include_router(route_device, prefix=route_prefix)

@@ -15,11 +15,12 @@ import { MobileDevicesPanel } from "../components/mobile/MobileDevicesPanel";
 import { BreakGlassPanel } from "../components/BreakGlassPanel";
 import { TenantRootPolicyPanel } from "../components/TenantRootPolicyPanel";
 import { OfflinePanel } from "../components/OfflinePanel";
+import { ShareContractsPanel } from "../components/ShareContractsPanel";
 import { useCurrentUser, useIsAdmin } from "../hooks/useAuth";
 import { CheckIcon, InfoIcon, MoonIcon, SunIcon, WarningIcon } from "../components/icons";
 import type { User } from "../types/user";
 
-type Tab = "general" | "quota" | "mobile" | "offline" | "access";
+type Tab = "general" | "quota" | "mobile" | "offline" | "share" | "access";
 
 /** 存文案键而不是文案：切语言时不必重建这张表 */
 const TABS: { key: Tab; labelKey: MsgKey }[] = [
@@ -27,6 +28,7 @@ const TABS: { key: Tab; labelKey: MsgKey }[] = [
   { key: "quota", labelKey: "settings.tabQuota" },
   { key: "mobile", labelKey: "settings.tabMobile" },
   { key: "offline", labelKey: "settings.tabOffline" },
+  { key: "share", labelKey: "settings.tabShare" },
 ];
 
 function FieldRow({
@@ -306,6 +308,8 @@ export default function SettingsPage() {
         <MobileDevicesPanel key={user.id} />
       ) : activeTab === "offline" ? (
         <OfflinePanel />
+      ) : activeTab === "share" ? (
+        <ShareContractsPanel />
       ) : (
         <div className="space-y-4">
           <TenantRootPolicyPanel />

@@ -103,6 +103,9 @@ async def accessible_database_ids(relation_db: AsyncSession, user_id: int):
                 )
             )
             ids.update(int(row[0]) for row in bound_result.all())
+            from src.share.service import trusted_shared_database_ids  # noqa: PLC0415
+
+            ids.update(await trusted_shared_database_ids(relation_db, active_tid))
     elif user.tenant_id is not None:
         # 测试/未迁移遗留账号（无任何 TenantMember 行）：沿用旧 user.tenant_id（含多库 Database.tenant_id）
         legacy_result = await relation_db.execute(
@@ -302,6 +305,16 @@ class PermissionService:
         if tenant_id:
             if await self.is_active_tenant_member(user_id, tenant_id):
                 return True
+            from src.share.service import trusted_database_permission  # noqa: PLC0415
+
+            if await trusted_database_permission(
+                self.relation_db,
+                user_id=user_id,
+                database_id=int(db_id),
+                owner_tenant_id=int(tenant_id),
+                permission="read",
+            ):
+                return True
             # 非活动成员/非成员（如平台管理员）只能靠 break-glass 或显式 relation 读取
             return await self._authz_check(user_id, int(tenant_id), int(db_id), "read")
 
@@ -328,6 +341,16 @@ class PermissionService:
         if tenant_id:
             # 租户 Owner/Admin（当前活动租户）可以写；其余由租户内 relation 决定
             if await self.is_active_tenant_admin(user_id, tenant_id):
+                return True
+            from src.share.service import trusted_database_permission  # noqa: PLC0415
+
+            if await trusted_database_permission(
+                self.relation_db,
+                user_id=user_id,
+                database_id=int(db_id),
+                owner_tenant_id=int(tenant_id),
+                permission="write",
+            ):
                 return True
             return await self._authz_check(user_id, int(tenant_id), int(db_id), "write")
 
