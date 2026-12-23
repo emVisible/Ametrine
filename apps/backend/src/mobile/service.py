@@ -24,6 +24,7 @@ from src.models import (
     MobileDevice,
     MobilePushSubscription,
     MobilePushToken,
+    OfflineAuthzPack,
     PluginAudit,
     TenantMember,
     User,
@@ -430,6 +431,14 @@ class MobileDeviceService:
                 .where(
                     CapabilityGrant.device_id == row.device_id,
                     CapabilityGrant.revoked_at.is_(None),
+                )
+                .values(revoked_at=now, revoke_reason="mobile_device_revoked")
+            )
+            await self.db.execute(
+                update(OfflineAuthzPack)
+                .where(
+                    OfflineAuthzPack.device_id == row.device_id,
+                    OfflineAuthzPack.revoked_at.is_(None),
                 )
                 .values(revoked_at=now, revoke_reason="mobile_device_revoked")
             )

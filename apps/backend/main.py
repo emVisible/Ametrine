@@ -67,6 +67,7 @@ from src.middleware.exceptions import (
 from src.middleware.logger import config_logger, log_config
 from src.mobile import push as mobile_push
 from src.mobile.controller import route_mobile
+from src.offline.controller import route_offline
 from src.personal.controller import route_personal
 from src.pa.controller import route_pa
 from src.pa.proactive import source_poll_loop
@@ -281,6 +282,7 @@ app.include_router(route_conversation, prefix=route_prefix)
 app.include_router(route_personal, prefix=route_prefix)
 app.include_router(route_pa, prefix=route_prefix)
 app.include_router(route_mobile, prefix=route_prefix)
+app.include_router(route_offline, prefix=route_prefix)
 app.include_router(route_user_permission, prefix="/api")
 app.include_router(route_authz, prefix="/api")
 app.include_router(route_device, prefix=route_prefix)

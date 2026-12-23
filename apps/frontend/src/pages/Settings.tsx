@@ -14,17 +14,19 @@ import { Select, Tabs } from "../components/ui";
 import { MobileDevicesPanel } from "../components/mobile/MobileDevicesPanel";
 import { BreakGlassPanel } from "../components/BreakGlassPanel";
 import { TenantRootPolicyPanel } from "../components/TenantRootPolicyPanel";
+import { OfflinePanel } from "../components/OfflinePanel";
 import { useCurrentUser, useIsAdmin } from "../hooks/useAuth";
 import { CheckIcon, InfoIcon, MoonIcon, SunIcon, WarningIcon } from "../components/icons";
 import type { User } from "../types/user";
 
-type Tab = "general" | "quota" | "mobile" | "access";
+type Tab = "general" | "quota" | "mobile" | "offline" | "access";
 
 /** 存文案键而不是文案：切语言时不必重建这张表 */
 const TABS: { key: Tab; labelKey: MsgKey }[] = [
   { key: "general", labelKey: "settings.tabGeneral" },
   { key: "quota", labelKey: "settings.tabQuota" },
   { key: "mobile", labelKey: "settings.tabMobile" },
+  { key: "offline", labelKey: "settings.tabOffline" },
 ];
 
 function FieldRow({
@@ -302,6 +304,8 @@ export default function SettingsPage() {
         <QuotaPanel key={user.id} user={user} />
       ) : activeTab === "mobile" ? (
         <MobileDevicesPanel key={user.id} />
+      ) : activeTab === "offline" ? (
+        <OfflinePanel />
       ) : (
         <div className="space-y-4">
           <TenantRootPolicyPanel />

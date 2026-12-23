@@ -1508,6 +1508,128 @@ class CapabilityGrant(Base):
                   server_default=text("'{}'::jsonb"))
 
 
+class OfflineAuthzPack(Base):
+    """签名离线授权包账本：绑定个人租户/设备/scope/ACL epoch/TTL，可吊销。"""
+
+    __tablename__ = "offline_authz_pack"
+    __table_args__ = (
+        Index("ix_offline_pack_user_exp", "user_id", "expires_at"),
+        Index("ix_offline_pack_tenant", "tenant_id", "revoked_at"),
+    )
+
+    jti = Column(String(64), primary_key=True)
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    device_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("device.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    scopes = Column(JSONB, nullable=False, default=list,
+                    server_default=text("'[]'::jsonb"))
+    acl_epoch = Column(Integer, nullable=False, default=0, server_default="0")
+    user_token_version = Column(Integer, nullable=False, default=0,
+                                server_default="0")
+    device_key_version = Column(Integer, nullable=True)
+    issued_at = Column(DateTime(timezone=True), server_default=func.now())
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+    revoke_reason = Column(String(200), nullable=True)
+    created_by = Column(
+        Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
+    meta = Column(JSONB, nullable=False, default=dict,
+                  server_default=text("'{}'::jsonb"))
+
+
+class OfflineDocument(Base):
+    """离线可编辑内容：个人租户内的字段级 LWW 内容与胜出操作版本。"""
+
+    __tablename__ = "offline_document"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    owner_user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title = Column(String(200), nullable=False, default="", server_default="")
+    body = Column(Text, nullable=False, default="", server_default="")
+    tags = Column(JSONB, nullable=False, default=list,
+                  server_default=text("'[]'::jsonb"))
+    revisions = Column(JSONB, nullable=False, default=dict,
+                       server_default=text("'{}'::jsonb"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    meta = Column(JSONB, nullable=False, default=dict,
+                  server_default=text("'{}'::jsonb"))
+
+
+class OfflineOperation(Base):
+    """离线操作日志：幂等 op_id、接受/冲突隔离/拒绝事实与冲突处理记录。"""
+
+    __tablename__ = "offline_operation"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "op_id", name="uq_offline_op_tenant_op"),
+        Index("ix_offline_op_tenant_doc", "tenant_id", "doc_id"),
+        Index("ix_offline_op_tenant_status", "tenant_id", "status"),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    op_id = Column(String(64), nullable=False)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    doc_id = Column(UUID(as_uuid=True), nullable=False)
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    device_id = Column(UUID(as_uuid=True), nullable=True)
+    pack_jti = Column(String(64), nullable=True, index=True)
+    replica_id = Column(String(64), nullable=False, default="web")
+    kind = Column(String(16), nullable=False, default="set")
+    field = Column(String(16), nullable=True)
+    value = Column(JSONB, nullable=True)
+    base_op_id = Column(String(64), nullable=True)
+    clock = Column(BigInteger, nullable=True)
+    client_at = Column(DateTime(timezone=True), nullable=True)
+    received_at = Column(DateTime(timezone=True), server_default=func.now())
+    status = Column(String(16), nullable=False, default="accepted")
+    reason = Column(String(200), nullable=True)
+    conflict = Column(JSONB, nullable=True)
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
+    resolution = Column(String(16), nullable=True)
+
+
+class TenantKey(Base):
+    """租户根密钥版本（信封加密保存）；空间密钥由根密钥经 HKDF 派生。"""
+
+    __tablename__ = "tenant_key"
+
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), primary_key=True
+    )
+    version = Column(Integer, primary_key=True, default=1)
+    wrapped_key = Column(Text, nullable=False)
+    status = Column(String(16), nullable=False, default="active",
+                    server_default="active")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    retired_at = Column(DateTime(timezone=True), nullable=True)
+    created_by = Column(
+        Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
+    meta = Column(JSONB, nullable=False, default=dict,
+                  server_default=text("'{}'::jsonb"))
+
+
 class MobileDevice(Base):
     """移动端配对设备：桌面一次性配对码换取的不透明令牌，只存 SHA-256 哈希。"""
 

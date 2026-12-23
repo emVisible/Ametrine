@@ -16,6 +16,7 @@ from src.models import (
     MobileDevice,
     MobilePushSubscription,
     MobilePushToken,
+    OfflineAuthzPack,
     PluginAudit,
     User,
 )
@@ -197,6 +198,14 @@ class DeviceService:
             )
             .values(revoked_at=now, revoke_reason="device_key_rotated")
         )
+        pack_result = await self.db.execute(
+            update(OfflineAuthzPack)
+            .where(
+                OfflineAuthzPack.device_id == row.id,
+                OfflineAuthzPack.revoked_at.is_(None),
+            )
+            .values(revoked_at=now, revoke_reason="device_key_rotated")
+        )
         self._audit(
             user,
             action="rotate_key",
@@ -204,6 +213,7 @@ class DeviceService:
             detail={
                 "key_version": row.key_version,
                 "revoked_capabilities": int(result.rowcount or 0),
+                "revoked_offline_packs": int(pack_result.rowcount or 0),
             },
         )
         await self.db.commit()
@@ -222,6 +232,14 @@ class DeviceService:
             .where(
                 CapabilityGrant.device_id == row.id,
                 CapabilityGrant.revoked_at.is_(None),
+            )
+            .values(revoked_at=now, revoke_reason="device_revoked")
+        )
+        pack_result = await self.db.execute(
+            update(OfflineAuthzPack)
+            .where(
+                OfflineAuthzPack.device_id == row.id,
+                OfflineAuthzPack.revoked_at.is_(None),
             )
             .values(revoked_at=now, revoke_reason="device_revoked")
         )
@@ -248,6 +266,7 @@ class DeviceService:
                 "name": row.name,
                 "kind": row.kind,
                 "revoked_capabilities": int(result.rowcount or 0),
+                "revoked_offline_packs": int(pack_result.rowcount or 0),
                 "mobile_devices": len(mobile_rows),
             },
         )
