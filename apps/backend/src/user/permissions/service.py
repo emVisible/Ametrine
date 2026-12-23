@@ -247,6 +247,10 @@ class PermissionService:
         if tenant_id:
             if await self.is_tenant_member(user_id, tenant_id):
                 return True
+            # 旧数据只有 user.tenant_id 单租户归属（迁移会补 TenantMember）
+            legacy = await self.relation_db.get(User, user_id)
+            if legacy is not None and legacy.tenant_id == tenant_id:
+                return True
             # 非成员（如平台管理员）只能靠显式 break-glass 读取
             return await self._authz_check(user_id, int(tenant_id), int(db_id), "read")
 
@@ -613,6 +617,32 @@ class PermissionService:
             inherit_acl=info["inherit_acl"],
             parent_allowed=parent,
         )
+
+    async def filter_chunk_hits(
+        self, user_id: int, hits: list[dict], *, nested_entity: bool = False
+    ) -> list[dict]:
+        """检索结果权限过滤：在补正文/重排/送模型之前逐块复核 ACL。"""
+        out: list[dict] = []
+        cache: dict[tuple[str, int], bool] = {}
+        for hit in hits or []:
+            src = (hit.get("entity") or {}) if nested_entity else hit
+            raw_doc = src.get("doc_id")
+            raw_chunk = src.get("chunk_id")
+            if raw_doc is None or raw_chunk is None:
+                continue
+            try:
+                doc_id = str(raw_doc)
+                chunk_id = int(raw_chunk)
+            except (TypeError, ValueError):
+                continue
+            key = (doc_id, chunk_id)
+            allowed = cache.get(key)
+            if allowed is None:
+                allowed = await self.can_access_chunk(user_id, doc_id, chunk_id)
+                cache[key] = allowed
+            if allowed:
+                out.append(hit)
+        return out
 
     async def require_read_collection(self, user_id: int, collection_name: str):
         if not await self.can_access_collection(user_id, collection_name):

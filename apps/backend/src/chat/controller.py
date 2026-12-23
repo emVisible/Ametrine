@@ -202,6 +202,7 @@ async def _stream_rag(
     user_context: str = "",
     redis_client=None,
     user_id=None,
+    perm_service: PermissionService | None = None,
 ):
     try:
         inference_usage.enter(
@@ -214,7 +215,12 @@ async def _stream_rag(
             database_name=database_name,
             collection_name=collection_name,
             data=dto.message,
+            limit=30,
         )
+        if perm_service is not None and user_id is not None:
+            context = await perm_service.filter_chunk_hits(
+                user_id, context, nested_entity=True
+            )
         output = await service.rerank(
             question=dto.message,
             context=context,
@@ -422,6 +428,7 @@ async def chat(
             user_context=user_context,
             redis_client=redis_client,
             user_id=current_user.id,
+            perm_service=perm_service,
         )
     else:
         stream = _stream_llm(

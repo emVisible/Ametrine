@@ -221,6 +221,8 @@ async def _retrieve_kb(
     relation_docs=None,
     history: list[dict[str, str]] | None = None,
     intent: str = "answer",
+    user_id: int | None = None,
+    permission_service=None,
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any], str | None]:
     if relation_db is None:
         relation_db = getattr(
@@ -243,6 +245,8 @@ async def _retrieve_kb(
         history=history,
         intent=intent,
         sources=sources,
+        user_id=user_id,
+        permission_service=permission_service,
     )
 
 
@@ -485,6 +489,8 @@ async def stream_amy_turn(
         )
         if should_retrieve:
             try:
+                from src.user.permissions.service import PermissionService  # noqa: PLC0415
+
                 citations, source_texts, trace, degraded = await _retrieve_kb(
                     llm_service=llm_service,
                     document_service=document_service,
@@ -493,6 +499,8 @@ async def stream_amy_turn(
                     relation_db=history_service.relation_db,
                     history=pc.history,
                     intent=pc.intent,
+                    user_id=pc.user.id,
+                    permission_service=PermissionService(history_service.relation_db),
                 )
             except HTTPException as exc:
                 _code, detail = _public_error(exc)

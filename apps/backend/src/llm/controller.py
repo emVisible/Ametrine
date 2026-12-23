@@ -188,13 +188,17 @@ async def search(
     for source_db, _source_col in sources:
         await perm_service.require_read_database(current_user.id, source_db)
 
+    fetch_limit = min(max(dto.top_k * 3, dto.top_k), 80)
     if len(sources) == 1:
         single_db, single_col = sources[0]
         context = await document_service.document_query_service(
             database_name=single_db,
             collection_name=single_col,
             data=raw_prompt,
-            limit=dto.top_k,
+            limit=fetch_limit,
+        )
+        context = await perm_service.filter_chunk_hits(
+            current_user.id, context, nested_entity=True
         )
         candidates = len(context)
         if dto.rerank:
@@ -223,8 +227,9 @@ async def search(
                 ),
             )
         fused = await document_service.documents_query_multi_service(
-            data=raw_prompt, sources=sources, limit=dto.top_k
+            data=raw_prompt, sources=sources, limit=fetch_limit
         )
+        fused = await perm_service.filter_chunk_hits(current_user.id, fused)
         candidates = len(fused)
         if dto.rerank:
             # 先补正文（一条都不丢），再让重排模型给一次 0..1 的相关性分；

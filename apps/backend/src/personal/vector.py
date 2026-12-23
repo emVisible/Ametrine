@@ -17,17 +17,27 @@ class _EmbeddingHost:
 
 
 async def _sources(db: AsyncSession, user_id: int) -> list[tuple[str, str]]:
+    from src.user.permissions.service import PermissionService  # noqa: PLC0415
+
     readable = await accessible_database_ids(db, user_id)
     if readable is not None and not readable:
         return []
+    visible_collections = await PermissionService(db).accessible_collection_ids(user_id)
+    if not visible_collections:
+        return []
     stmt = (
-        select(Database.name, Collection.name)
+        select(Database.name, Collection.name, Collection.id)
         .join(Collection, Collection.database_id == Database.id)
         .order_by(Database.name, Collection.name)
     )
     if readable is not None:
         stmt = stmt.where(Database.id.in_(readable))
-    return [(row[0], row[1]) for row in (await db.execute(stmt)).all()]
+    rows = (await db.execute(stmt)).all()
+    return [
+        (row[0], row[1])
+        for row in rows
+        if int(row[2]) in visible_collections
+    ]
 
 
 def _passage(chunk: DocumentChunk, document: Document, collection: Collection,
@@ -74,6 +84,19 @@ async def search(db: AsyncSession, user_id: int, query: str,
         return {"documents": [], "degraded": True,
                 "reason": type(exc).__name__}
 
+    from src.user.permissions.service import PermissionService  # noqa: PLC0415
+
+    perm = PermissionService(db)
+    filtered_hits = []
+    for hit in hits:
+        try:
+            if await perm.can_access_chunk(
+                user_id, hit.get("doc_id"), int(hit.get("chunk_id"))
+            ):
+                filtered_hits.append(hit)
+        except (TypeError, ValueError):
+            continue
+    hits = filtered_hits
     ids = [int(hit["chunk_id"]) for hit in hits if hit.get("chunk_id") is not None]
     if not ids:
         return {"documents": [], "degraded": False, "reason": "no_hits"}

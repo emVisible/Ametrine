@@ -185,6 +185,8 @@ async def retrieve_once(
     query: str,
     sources: list[dict[str, str]],
     limit: int = DEFAULT_LIMIT,
+    user_id: int | None = None,
+    permission_service=None,
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any], str | None]:
     """单轮：向量 + 词法 → RRF → 正文补全 → 可选重排 → citation。"""
     started = perf_counter()
@@ -198,6 +200,9 @@ async def retrieve_once(
         config_logger.warning("amy lexical search degraded: %s", type(exc).__name__)
         degraded = "lexical_unavailable"
 
+    if permission_service is not None and user_id is not None:
+        vector_run = await permission_service.filter_chunk_hits(user_id, vector_run)
+        lexical_run = await permission_service.filter_chunk_hits(user_id, lexical_run)
     candidates = len(vector_run) + len(lexical_run)
     merged = rrf_merge([run for run in (vector_run, lexical_run) if run]) if (vector_run or lexical_run) else []
     output: list[dict[str, Any]] = []
@@ -328,6 +333,8 @@ async def retrieve_with_policy(
     sources: list[dict[str, str]],
     max_rounds: int | None = None,
     budget_seconds: float | None = None,
+    user_id: int | None = None,
+    permission_service=None,
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any], str | None]:
     started = perf_counter()
     base_query = prepare_query(message, history)
@@ -369,6 +376,8 @@ async def retrieve_with_policy(
                 relation_docs=relation_docs,
                 query=query,
                 sources=sources,
+                user_id=user_id,
+                permission_service=permission_service,
             )
         except HTTPException:
             raise

@@ -86,14 +86,22 @@ async def _accessible_sources(user: User, relation_db: AsyncSession) -> list[dic
     ids = await accessible_database_ids(relation_db, user.id)
     if ids is not None and not ids:
         return []
+    visible_collections = await PermissionService(relation_db).accessible_collection_ids(user.id)
+    if not visible_collections:
+        return []
     query = (
-        select(Database.name, Collection.name)
+        select(Database.name, Collection.name, Collection.id)
         .join(Collection, Collection.database_id == Database.id)
         .order_by(Database.name, Collection.name)
     )
     if ids is not None:
         query = query.where(Database.id.in_(ids))
-    pairs = (await relation_db.execute(query)).all()
+    rows = (await relation_db.execute(query)).all()
+    pairs = [
+        (row[0], row[1])
+        for row in rows
+        if int(row[2]) in visible_collections
+    ]
     if not pairs:
         return []
 
@@ -174,10 +182,10 @@ async def resolve_scope(
             if key in seen:
                 continue
             seen.add(key)
-            await permission_service.require_read_database(user.id, db_name)
+            await permission_service.require_read_collection(user.id, col_name)
             found = available_by_pair.get(key)
             if found is None:
-                # 可能是越权来源（已在上面 403）或集合名不存在
+                # 可能是越权来源（已在上面 403）或集合名不存在/属于其它库
                 raise HTTPException(status_code=422, detail=f"知识库集合不存在：{db_name}/{col_name}")
             chosen.append(found)
         return _scope_payload(

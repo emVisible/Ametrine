@@ -20,10 +20,13 @@ async def document_search(
     perm_service: PermissionService = Depends(get_permission_service),
     vector_service: VectorService = Depends(get_vector_service),
 ):
-    await perm_service.require_read_database(current_user.id, dto.database_name)
-    return await vector_service.document_service.document_query_service(
+    await perm_service.require_read_collection(current_user.id, dto.collection_name)
+    hits = await vector_service.document_service.document_query_service(
         database_name=dto.database_name,
         collection_name=dto.collection_name,
         data=dto.data,
-        limit=dto.limit,
+        limit=min(max(int(dto.limit or 10) * 3, 10), 80),
+    )
+    return await perm_service.filter_chunk_hits(
+        current_user.id, hits, nested_entity=True
     )
