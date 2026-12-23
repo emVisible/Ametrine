@@ -693,7 +693,7 @@ def test_mobile_memory_recall_and_task_create_with_memory_refs(monkeypatch, tmp_
             tenant = Tenant(name=f"mobile-mem-{uuid.uuid4().hex[:6]}", mode="personal")
             db.add(tenant)
             await db.flush()
-            user.tenant_id = tenant.id
+            user.personal_tenant_id = tenant.id
             await db.commit()
             await db.refresh(user)
             written = await PaTaskService(db).amy_memory_write(

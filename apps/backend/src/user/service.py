@@ -11,7 +11,7 @@ from .dto import UserCreate, UserUpdate, UserRead, UserListResponse
 # 改这些字段 = 这个人的身份/权限变了 = 之前发的会话一律不再可信。
 # 刻意**不含** name/email/avatar/preferences/system_prompt/配额：
 # 那些是个人偏好或资源策略，改了不该把人从正在写的对话里踢出去。
-_SESSION_REVOKING_FIELDS = frozenset({"role_id", "is_active", "password", "tenant_id"})
+_SESSION_REVOKING_FIELDS = frozenset({"role_id", "is_active", "password"})
 
 
 class UserService:
@@ -71,6 +71,13 @@ class UserService:
         from src.user.quota import period_usage
 
         row = UserRead.model_validate(user)
+        # 不再有 user.tenant_id 持久列：透出本次会话的活动租户（未绑定时为空），
+        # 避免把管理员当前上下文误当成被查看用户的默认租户。
+        row.tenant_id = (
+            int(user.__dict__["_active_tenant_id"])
+            if user.__dict__.get("_active_tenant_id") is not None
+            else None
+        )
         row.daily_token_used = await period_usage(self.relation_db, user.id, "day")
         row.monthly_token_used = await period_usage(self.relation_db, user.id, "month")
         row.total_token_used = await period_usage(self.relation_db, user.id, "all")

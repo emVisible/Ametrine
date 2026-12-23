@@ -714,7 +714,7 @@ def test_context_resolver_refs_permissions_budget_and_personal_quote(monkeypatch
                     payload=payload,
                 )
             )
-            user.tenant_id = tenant.id
+            user.personal_tenant_id = tenant.id
             await db.commit()
             await db.refresh(user)
             quote = await resolver.resolve(

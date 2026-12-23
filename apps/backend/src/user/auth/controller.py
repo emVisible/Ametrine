@@ -141,9 +141,6 @@ async def current_user(
             )
         ).all()
     }
-    if current_user.tenant_id is not None and int(current_user.tenant_id) not in tenant_roles:
-        # legacy 归属（尚未回填 TenantMember）按普通成员暴露
-        tenant_roles[int(current_user.tenant_id)] = "member"
     return {
         "id": current_user.id,
         "name": current_user.name,
@@ -219,12 +216,7 @@ async def switch_tenant(
     tenant = await relation_db.get(Tenant, body.tenant_id)
     if tenant is None:
         raise HTTPException(status_code=404, detail="租户不存在")
-    # 持久化最后使用的租户作为下次登录默认；本会话由新令牌 tid 声明固定。
-    user_row = await relation_db.get(User, current_user.id)
-    if user_row is None:
-        raise HTTPException(status_code=404, detail="用户不存在")
-    user_row.tenant_id = body.tenant_id
-    await relation_db.commit()
+    # 活动租户只写进当前会话声明与新令牌 tid；不把成员关系或默认租户写回用户表。
     apply_active_tenant(current_user, body.tenant_id)
     token = auth_service.create_access_token(
         {

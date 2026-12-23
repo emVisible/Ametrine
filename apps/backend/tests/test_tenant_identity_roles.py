@@ -64,6 +64,7 @@ async def _mkuser(db, name: str, *, role_id: int = 1, tenant_id=None):
         role_id=role_id,
         is_active=True,
         token_version=0,
+        personal_tenant_id=tenant_id,
         tenant_id=tenant_id,
     )
     db.add(user)
@@ -81,9 +82,9 @@ async def _tenant_fixture(db):
     db.add(database)
     await db.flush()
     tenant.database_id = database.id
-    owner = await _mkuser(db, "owner")
-    admin_member = await _mkuser(db, "admin")
-    member = await _mkuser(db, "member")
+    owner = await _mkuser(db, "owner", tenant_id=tenant.id)
+    admin_member = await _mkuser(db, "admin", tenant_id=tenant.id)
+    member = await _mkuser(db, "member", tenant_id=tenant.id)
     outsider = await _mkuser(db, "outsider")
     await db.commit()
     return tenant, database, owner, admin_member, member, outsider

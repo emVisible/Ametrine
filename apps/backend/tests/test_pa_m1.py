@@ -44,6 +44,7 @@ from src.models import (
     PluginAudit,
     Role,
     Tenant,
+    TenantMember,
     User,
     UserDatabasePermission,
 )
@@ -238,7 +239,7 @@ def test_pa_task_create_context_control_report_and_auto_report(monkeypatch, tmp_
                 )
             )
             user = await db.get(User, seed.user.id)
-            user.tenant_id = tenant.id
+            user.personal_tenant_id = tenant.id
             await db.commit()
             await db.refresh(user)
 
@@ -680,7 +681,8 @@ def test_pa_amy_memory_gate_and_agent_tool_auth(monkeypatch, tmp_path):
             tenant = Tenant(name=f"pa-mem-{uuid.uuid4().hex[:6]}", mode="personal")
             db.add(tenant)
             await db.flush()
-            user.tenant_id = tenant.id
+            db.add(TenantMember(tenant_id=tenant.id, user_id=user.id, role="owner"))
+            user.personal_tenant_id = tenant.id
             await db.commit()
             await db.refresh(user)
 

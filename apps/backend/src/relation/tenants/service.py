@@ -37,8 +37,6 @@ class TenantService:
                 )
             ).scalars().all()
         )
-        if viewer.tenant_id is not None:
-            ids.add(int(viewer.tenant_id))
         if viewer.personal_tenant_id is not None:
             ids.add(int(viewer.personal_tenant_id))
         return {int(i) for i in ids}
@@ -136,7 +134,6 @@ class TenantService:
                 User.role_id,
                 User.is_active,
                 User.email,
-                User.tenant_id,
                 User.last_login_at,
                 User.daily_token_limit,
                 User.monthly_token_limit,
@@ -153,8 +150,7 @@ class TenantService:
             db_id: n for db_id, n in collections_rows.all() if db_id is not None
         }
 
-        # 租户归属可能同时来自 TenantMember（多对多）和 legacy 的 user.tenant_id，
-        # 两套记录在旧版界面里各显示一半，这里合并成一个成员集合再输出。
+        # 成员事实只来自 TenantMember（多对多）；不再有 legacy 单租户指针。
         members_by_tenant: dict[int, dict[int, dict]] = {}
         for tenant_id, user_id, role, created_at, name in members_rows.all():
             members_by_tenant.setdefault(tenant_id, {})[user_id] = {
@@ -164,23 +160,6 @@ class TenantService:
                 "joined_at": created_at.isoformat() if created_at else None,
                 "source": "member",
             }
-        legacy_rows = await self.relation_db.execute(
-            select(User.tenant_id, User.id, User.name).where(
-                User.tenant_id.is_not(None)
-            )
-        )
-        for tenant_id, user_id, name in legacy_rows.all():
-            legacy_bucket = members_by_tenant.setdefault(tenant_id, {})
-            legacy_bucket.setdefault(
-                user_id,
-                {
-                    "user_id": user_id,
-                    "name": name,
-                    "role": "member",
-                    "joined_at": None,
-                    "source": "legacy",
-                },
-            )
 
         tenant_bindings: dict[int, int] = {}
         tenants = []
@@ -244,6 +223,10 @@ class TenantService:
             ) in grants_rows.all()
         ]
 
+        tenant_for_user: dict[int, int] = {}
+        for tid, bucket in members_by_tenant.items():
+            for uid in bucket:
+                tenant_for_user.setdefault(uid, tid)
         users = [
             {
                 "id": uid,
@@ -251,7 +234,7 @@ class TenantService:
                 "role_id": role_id,
                 "is_active": is_active,
                 "email": email,
-                "tenant_id": user_tenant_id,
+                "tenant_id": tenant_for_user.get(uid),
                 "last_login_at": last_login.isoformat() if last_login else None,
                 "daily_token_limit": daily_limit,
                 "daily_token_used": daily_usage.get(uid, 0),
@@ -269,7 +252,6 @@ class TenantService:
                 role_id,
                 is_active,
                 email,
-                user_tenant_id,
                 last_login,
                 daily_limit,
                 monthly_limit,
@@ -387,10 +369,6 @@ class TenantService:
             raise HTTPException(status_code=400, detail="用户已在该租户中")
 
         self.relation_db.add(TenantMember(user_id=user_id, tenant_id=tenant_id, role=role))
-        # 活动租户只做展示/默认上下文，不写成员关系；只有完全无活动指向的遗留账号
-        # 首次入租户时补一个默认活动指针（新账号由个人租户负责默认 active）。
-        if user.tenant_id is None and user.personal_tenant_id is None:
-            user.tenant_id = tenant_id
         await self.relation_db.commit()
         return {"message": "已加入租户"}
 
@@ -414,27 +392,6 @@ class TenantService:
             if int(count or 0) <= 1:
                 raise HTTPException(status_code=400, detail="至少保留一名租户所有者")
         await self.relation_db.delete(member)
-
-        user = await self.relation_db.get(User, user_id)
-        if user and user.tenant_id == tenant_id:
-            # 活动租户随成员资格一并失效：优先回落个人租户，其次剩余任一有效成员租户。
-            remaining = [
-                int(row[0])
-                for row in (
-                    await self.relation_db.execute(
-                        select(TenantMember.tenant_id).where(
-                            TenantMember.user_id == user_id,
-                            TenantMember.tenant_id != tenant_id,
-                        )
-                    )
-                ).all()
-            ]
-            if user.personal_tenant_id is not None and int(user.personal_tenant_id) in remaining:
-                user.tenant_id = int(user.personal_tenant_id)
-            elif remaining:
-                user.tenant_id = sorted(remaining)[0]
-            else:
-                user.tenant_id = None
         await self.relation_db.commit()
         return {"message": "已移出租户"}
 

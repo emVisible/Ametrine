@@ -215,6 +215,8 @@ def test_legacy_user_tenant_fallback_sees_multi_kb():
                 is_active=True, token_version=0, tenant_id=tenant.id,
             )
             db.add(legacy_user)
+            await db.flush()
+            db.add(TenantMember(tenant_id=tenant.id, user_id=legacy_user.id, role="member"))
             await db.commit()
             assert database.id in await accessible_database_ids(db, legacy_user.id)
             perm = PermissionService(db)

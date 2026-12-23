@@ -136,7 +136,6 @@ function GrantControl({
  */
 function MemberRow({
   user,
-  legacy,
   tenantId,
   overview,
   tenantDbIds,
@@ -144,7 +143,6 @@ function MemberRow({
   onToggle,
 }: {
   user: TenantOverviewUser;
-  legacy: boolean;
   tenantId: number;
   overview: TenantOverview;
   tenantDbIds: Set<number>;
@@ -169,7 +167,6 @@ function MemberRow({
             {user.name.charAt(0).toUpperCase()}
           </span>
           <span className="truncate font-medium text-ink">{user.name}</span>
-          {legacy && <StatusBadge tone="warning">{t("admin.access.legacyBadge")}</StatusBadge>}
           {!user.is_active && (
             <StatusBadge tone="danger">{t("common.disabled")}</StatusBadge>
           )}
@@ -363,7 +360,6 @@ function MemberSection({
               <MemberRow
                 key={m.user_id}
                 user={user}
-                legacy={m.source === "legacy"}
                 tenantId={tenantId}
                 overview={overview}
                 tenantDbIds={tenantDbIds}
@@ -584,14 +580,6 @@ export default function AdminTenantDetailPage() {
                 <span className="text-[11px] text-ink-muted">{t("common.members")}</span>
                 <span className="text-[--text-sm] text-ink tnum">
                   {tenant.member_count}
-                </span>
-              </li>
-              <li className="flex items-center justify-between gap-3 py-1.5">
-                <span className="text-[11px] text-ink-muted">
-                  {t("admin.access.legacyBadge")}
-                </span>
-                <span className="text-[--text-sm] text-ink tnum">
-                  {tenant.members.filter((m) => m.source === "legacy").length}
                 </span>
               </li>
             </ul>

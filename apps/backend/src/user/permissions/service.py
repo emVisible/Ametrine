@@ -63,8 +63,8 @@ async def _active_break_glass_database_ids(
 async def accessible_database_ids(relation_db: AsyncSession, user_id: int):
     """这个用户能读哪些知识库；返回集合（不再是 admin → None 全放行）。
 
-    口径：直接授权（can_read）+ 租户成员绑定库 + legacy user.tenant_id 绑定库
-    + 有效 break-glass（限时/审计）+ 管理员对未绑定租户的遗留库的兼容可见；
+    口径：直接授权（can_read）+ 活动租户成员绑定库 + 有效 break-glass（限时/审计）
+    + 管理员对未绑定租户的遗留库的兼容可见；
     租户绑定的知识库不再因全局管理员身份自动可见。
     """
     user_result = await relation_db.execute(select(User).where(User.id == user_id))
@@ -89,7 +89,7 @@ async def accessible_database_ids(relation_db: AsyncSession, user_id: int):
         ).all()
     }
     if member_ids:
-        # 已迁移/新账号：只按活动租户（会话 tid 或默认 user.tenant_id）聚合该租户名下库。
+        # 只按当前活动租户（会话 tid / 上下文）聚合该租户名下库。
         # 其它成员租户需切换活动租户；显式 break-glass 与直接授权仍在下方追加。
         active_tid = int(user.tenant_id) if user.tenant_id is not None else None
         if active_tid is not None and active_tid in member_ids:
@@ -106,19 +106,6 @@ async def accessible_database_ids(relation_db: AsyncSession, user_id: int):
             from src.share.service import trusted_shared_database_ids  # noqa: PLC0415
 
             ids.update(await trusted_shared_database_ids(relation_db, active_tid))
-    elif user.tenant_id is not None:
-        # 测试/未迁移遗留账号（无任何 TenantMember 行）：沿用旧 user.tenant_id（含多库 Database.tenant_id）
-        legacy_result = await relation_db.execute(
-            select(Tenant.database_id).where(
-                Tenant.id == user.tenant_id, Tenant.database_id.is_not(None)
-            )
-        )
-        ids.update(int(row[0]) for row in legacy_result.all())
-        legacy_multi = await relation_db.execute(
-            select(Database.id).where(Database.tenant_id == user.tenant_id)
-        )
-        ids.update(int(row[0]) for row in legacy_multi.all())
-
     ids.update(await _active_break_glass_database_ids(relation_db, user_id))
 
     # 兼容迁移期：没有归属任何租户的遗留知识库仍由管理员维护；绑定租户的库需成员/授权/break-glass。
@@ -225,27 +212,12 @@ class PermissionService:
             return None
         return int(user.tenant_id)
 
-    async def _has_any_membership(self, user_id: int) -> bool:
-        return (
-            await self.relation_db.scalar(
-                select(TenantMember.id)
-                .where(TenantMember.user_id == user_id)
-                .limit(1)
-            )
-        ) is not None
-
     async def is_active_tenant_member(self, user_id: int, tenant_id: int) -> bool:
-        """活动租户上下文下是否是目标租户成员。
-
-        未迁移遗留账号（完全没有 TenantMember 行）沿用 user.tenant_id 兼容；
-        已迁移/新账号只认「活动租户 == 目标租户」且成员行存在。
-        """
+        """活动租户上下文下是否是目标租户成员（只认 tenant_member 成员事实）。"""
         active = await self._active_tenant_id(user_id)
         if active is None or int(tenant_id) != active:
             return False
-        if await self.is_tenant_member(user_id, tenant_id):
-            return True
-        return not await self._has_any_membership(user_id)
+        return await self.is_tenant_member(user_id, tenant_id)
 
     async def is_active_tenant_admin(self, user_id: int, tenant_id: int) -> bool:
         active = await self._active_tenant_id(user_id)

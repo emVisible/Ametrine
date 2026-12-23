@@ -39,12 +39,43 @@ class PersonalService:
     def __init__(self, relation_db: AsyncSession):
         self.relation_db = relation_db
 
+    async def _personal_tenant_id(self, user: User) -> int | None:
+        tid = getattr(user, "personal_tenant_id", None)
+        if tid is not None:
+            return int(tid)
+        tid = await self.relation_db.scalar(
+            select(TenantMember.tenant_id)
+            .join(Tenant, Tenant.id == TenantMember.tenant_id)
+            .where(
+                TenantMember.user_id == user.id,
+                Tenant.mode == "personal",
+            )
+            .order_by(TenantMember.id.asc())
+            .limit(1)
+        )
+        if tid is not None:
+            return int(tid)
+        active = getattr(user, "tenant_id", None)
+        if active is not None:
+            active_tenant = await self.relation_db.get(Tenant, int(active))
+            if active_tenant is not None and active_tenant.mode == "personal":
+                return int(active)
+        return None
+
     async def tenant_id(self, user: User) -> int:
-        tid = getattr(user, "personal_tenant_id", None) or user.tenant_id
+        tid = await self._personal_tenant_id(user)
         if not tid:
+            active = getattr(user, "tenant_id", None)
+            if active is not None:
+                active_tenant = await self.relation_db.get(Tenant, int(active))
+                if active_tenant is not None and active_tenant.mode != "personal":
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="当前租户不是个人空间，个人账本不可用",
+                    )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="当前账号没有绑定租户，个人账本不可用",
+                detail="当前账号没有绑定个人租户，个人账本不可用",
             )
         tenant = await self.relation_db.get(Tenant, tid)
         if tenant is None:
@@ -89,9 +120,9 @@ class PersonalService:
             .order_by(Tenant.name))).all()
         users = (await self.relation_db.execute(
             select(User.id, User.name, User.email, User.is_active,
-                   func.coalesce(User.personal_tenant_id, User.tenant_id).label("tenant_id"),
+                   User.personal_tenant_id.label("tenant_id"),
                    User.daily_token_limit, User.monthly_token_limit)
-            .where(func.coalesce(User.personal_tenant_id, User.tenant_id).is_not(None)))).all()
+            .where(User.personal_tenant_id.is_not(None)))).all()
         counts = {row[0]: row[1] for row in (await self.relation_db.execute(
             select(PersonalLedger.tenant_id, func.count()).group_by(
                 PersonalLedger.tenant_id))).all()}
@@ -138,7 +169,7 @@ class PersonalService:
         user = await self.relation_db.get(User, user_id)
         if user is None:
             raise HTTPException(status_code=404, detail="用户不存在")
-        tid = getattr(user, "personal_tenant_id", None) or user.tenant_id
+        tid = await self._personal_tenant_id(user)
         tenant = await self.relation_db.get(Tenant, tid) if tid else None
         if tenant is None or tenant.mode != "personal":
             raise HTTPException(status_code=422, detail="目标用户不属于个人租户")
@@ -176,40 +207,18 @@ class PersonalService:
                 await self._ensure_personal_membership(tenant.id, user.id)
                 await self.relation_db.commit()
                 return {"created": False, "tenant_id": tenant.id, "mode": tenant.mode}
-        # 旧数据只有 user.tenant_id 指向个人租户：回填指针并补成员行。
-        if user.tenant_id:
-            legacy = await self.relation_db.get(Tenant, user.tenant_id)
-            if legacy is not None and legacy.mode == "personal":
-                user.personal_tenant_id = legacy.id
-                await self._ensure_personal_membership(legacy.id, user.id)
-                await self.relation_db.commit()
-                return {"created": False, "tenant_id": legacy.id, "mode": legacy.mode}
-            if legacy is not None and legacy.mode != "personal":
-                # 团队租户成员：创建独立个人租户，但不抢占当前 active tenant。
-                tenant = (await self.relation_db.execute(
-                    select(Tenant).where(Tenant.name == f"personal-{user_id}")
-                )).scalar_one_or_none()
-                if tenant is None:
-                    tenant = Tenant(name=f"personal-{user_id}", mode="personal")
-                    self.relation_db.add(tenant)
-                    await self.relation_db.flush()
-                user.personal_tenant_id = tenant.id
-                await self._ensure_personal_membership(tenant.id, user.id)
-                await self.relation_db.commit()
-                return {"created": True, "tenant_id": tenant.id, "mode": tenant.mode}
         tenant = (await self.relation_db.execute(
             select(Tenant).where(Tenant.name == f"personal-{user_id}")
         )).scalar_one_or_none()
+        created = tenant is None
         if tenant is None:
             tenant = Tenant(name=f"personal-{user_id}", mode="personal")
             self.relation_db.add(tenant)
             await self.relation_db.flush()
         user.personal_tenant_id = tenant.id
-        if user.tenant_id is None:
-            user.tenant_id = tenant.id
         await self._ensure_personal_membership(tenant.id, user.id)
         await self.relation_db.commit()
-        return {"created": True, "tenant_id": tenant.id, "mode": tenant.mode}
+        return {"created": created, "tenant_id": tenant.id, "mode": tenant.mode}
 
     async def settings(self, user_id: int) -> dict:
         user = await self.relation_db.get(User, user_id)
@@ -687,7 +696,7 @@ class PersonalService:
 
     async def context_for(self, user: User, today: date | None = None) -> dict:
         """Personal context is automatic; it is not a selectable assistant."""
-        tid = getattr(user, "personal_tenant_id", None) or user.tenant_id
+        tid = await self._personal_tenant_id(user)
         if not tid:
             return {"prompt": "", "references": [], "event_ids": []}
         tenant = await self.relation_db.get(Tenant, tid)
@@ -700,7 +709,7 @@ class PersonalService:
         today: date | None = None,
     ) -> dict:
         """Goal-scoped memory recall; same tenant/gate boundary as context_for."""
-        tid = getattr(user, "personal_tenant_id", None) or user.tenant_id
+        tid = await self._personal_tenant_id(user)
         if not tid:
             return {"items": [], "prompt": "", "references": [], "event_ids": []}
         tenant = await self.relation_db.get(Tenant, tid)

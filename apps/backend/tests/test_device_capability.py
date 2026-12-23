@@ -128,6 +128,7 @@ async def _seed(factory):
             is_active=True,
             token_version=0,
             tenant_id=t1.id,
+            personal_tenant_id=t1.id,
         )
         mate = User(
             name=f"mate-{uuid.uuid4().hex[:6]}",
@@ -136,6 +137,7 @@ async def _seed(factory):
             is_active=True,
             token_version=0,
             tenant_id=t1.id,
+            personal_tenant_id=t1.id,
         )
         outsider = User(
             name=f"out-{uuid.uuid4().hex[:6]}",
@@ -144,6 +146,7 @@ async def _seed(factory):
             is_active=True,
             token_version=0,
             tenant_id=t2.id,
+            personal_tenant_id=t2.id,
         )
         db.add_all([owner, mate, outsider])
         await db.flush()

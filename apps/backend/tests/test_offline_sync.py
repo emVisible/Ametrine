@@ -228,6 +228,7 @@ def test_offline_authz_pack_ttl_epoch_scope_device_and_revoke():
                 with pytest.raises(HTTPException) as invalid:
                     await svc.issue(owner, **kwargs)
                 assert invalid.value.status_code == status_code, kwargs
+            team_only.tenant_id = seed.team.id
             with pytest.raises(HTTPException) as not_personal:
                 await svc.issue(team_only)
             assert not_personal.value.status_code == 403

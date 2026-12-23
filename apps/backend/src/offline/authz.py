@@ -74,25 +74,32 @@ async def _membership_ok(db: AsyncSession, user: User, tenant_id: int) -> bool:
             )
         )
     ).scalar_one_or_none()
-    if member is not None:
-        return True
-    any_member = (
-        await db.execute(
-            select(TenantMember.id).where(TenantMember.user_id == user.id).limit(1)
-        )
-    ).scalar_one_or_none()
-    return (
-        any_member is None
-        and getattr(user, "tenant_id", None) is not None
-        and int(user.tenant_id) == int(tenant_id)
-    )
+    return member is not None
 
 
 async def personal_tenant_for(db: AsyncSession, user: User) -> tuple[int, Tenant]:
     """离线能力首批仅支持个人租户；解析当前用户的个人租户并校验成员资格。"""
-    tid = getattr(user, "personal_tenant_id", None) or getattr(user, "tenant_id", None)
+    tid = getattr(user, "personal_tenant_id", None)
     if not tid:
-        raise HTTPException(status_code=400, detail="当前账号没有绑定租户，离线能力不可用")
+        tid = await db.scalar(
+            select(TenantMember.tenant_id)
+            .join(Tenant, Tenant.id == TenantMember.tenant_id)
+            .where(
+                TenantMember.user_id == user.id,
+                Tenant.mode == "personal",
+            )
+            .limit(1)
+        )
+    if not tid:
+        active = getattr(user, "tenant_id", None)
+        if active is not None:
+            active_tenant = await db.get(Tenant, int(active))
+            if active_tenant is not None and active_tenant.mode != "personal":
+                raise HTTPException(
+                    status_code=403,
+                    detail="离线能力首批仅支持个人租户（团队共享空间需在线）",
+                )
+        raise HTTPException(status_code=400, detail="当前账号没有绑定个人租户，离线能力不可用")
     tenant = await db.get(Tenant, int(tid))
     if tenant is None:
         raise HTTPException(status_code=404, detail="租户不存在")

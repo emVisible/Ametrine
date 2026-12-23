@@ -191,19 +191,7 @@ class CapabilityService:
                 )
             )
         ).scalar_one_or_none()
-        if member is not None:
-            return True
-        any_member = (
-            await self.db.execute(
-                select(TenantMember.id).where(TenantMember.user_id == user.id).limit(1)
-            )
-        ).scalar_one_or_none()
-        # 未迁移遗留账号（完全无 TenantMember 行）兼容 user.tenant_id
-        return (
-            any_member is None
-            and getattr(user, "tenant_id", None) is not None
-            and int(user.tenant_id) == int(tenant_id)
-        )
+        return member is not None
 
     async def _load_parent_chain(self, parent_jti: str, user_id: int) -> list[CapabilityGrant]:
         chain: list[CapabilityGrant] = []

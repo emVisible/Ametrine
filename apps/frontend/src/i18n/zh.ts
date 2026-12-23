@@ -1503,8 +1503,6 @@ export const zh = {
       removeMemberTitle: "把 {name} 移出这个租户？",
       removeMemberMsg:
         "移出后他会立刻失去该租户知识库的读权限；单独授权过的其他知识库不受影响。",
-      legacyMembersNote:
-        "{names} 的归属来自旧的「单租户」字段，还没有对应的成员记录。加入或移出一次即可对齐。",
       deleteTenantWithMembersMsg:
         "不可撤销。这个租户还有 {n} 名成员，删除后他们会失去随租户的知识库读权限。",
       unassigned: "未分配租户",
@@ -1517,7 +1515,6 @@ export const zh = {
       openTenant: "进入租户页",
       memberTotal: "共 {n} 名成员",
       memberShort: "{n} 人",
-      legacyBadge: "旧口径",
       tenantMissing: "这个租户不存在",
       tenantMissingDesc: "编号 {id} 的租户可能已被删除。",
       backToTenants: "返回租户列表",

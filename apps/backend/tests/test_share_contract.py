@@ -104,6 +104,7 @@ async def _seed(factory):
             is_active=True,
             token_version=0,
             tenant_id=t_owner.id,
+            personal_tenant_id=t_owner.id,
         )
         owner_member = User(
             name=f"owner-member-{uuid.uuid4().hex[:6]}",
@@ -112,6 +113,7 @@ async def _seed(factory):
             is_active=True,
             token_version=0,
             tenant_id=t_owner.id,
+            personal_tenant_id=t_owner.id,
         )
         grantee = User(
             name=f"grantee-{uuid.uuid4().hex[:6]}",
@@ -120,6 +122,7 @@ async def _seed(factory):
             is_active=True,
             token_version=0,
             tenant_id=t_grantee.id,
+            personal_tenant_id=t_grantee.id,
         )
         grantee_member = User(
             name=f"grantee-member-{uuid.uuid4().hex[:6]}",
@@ -128,6 +131,7 @@ async def _seed(factory):
             is_active=True,
             token_version=0,
             tenant_id=t_grantee.id,
+            personal_tenant_id=t_grantee.id,
         )
         third = User(
             name=f"third-{uuid.uuid4().hex[:6]}",
@@ -136,6 +140,7 @@ async def _seed(factory):
             is_active=True,
             token_version=0,
             tenant_id=t_third.id,
+            personal_tenant_id=t_third.id,
         )
         db.add_all([owner, owner_member, grantee, grantee_member, third])
         await db.flush()

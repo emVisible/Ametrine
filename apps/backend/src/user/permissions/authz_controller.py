@@ -237,23 +237,6 @@ async def list_principals(
             "source": "member",
             "is_active": bool(active),
         }
-    # legacy 归属（仅 user.tenant_id、尚无 TenantMember 行）也列出，避免管理员看不到旧成员
-    legacy = (
-        await db.execute(
-            select(User.id, User.name, User.is_active).where(
-                User.tenant_id == tid
-            )
-        )
-    ).all()
-    for uid, name, active in legacy:
-        if int(uid) not in users:
-            users[int(uid)] = {
-                "id": int(uid),
-                "name": name,
-                "role": "member",
-                "source": "legacy",
-                "is_active": bool(active),
-            }
     return {
         "tenant_id": tid,
         "users": sorted(users.values(), key=lambda item: item["name"]),

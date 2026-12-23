@@ -14,7 +14,7 @@ from main import app
 from src.client import get_relation_db
 from src.config import algorithm, postgre_addr, secret_key
 from src.models import (Base, Collection, Database, Document, DocumentChunk,
-                        PersonalHouse, Role, Tenant, User)
+                        PersonalHouse, Role, Tenant, TenantMember, User)
 from src.personal.canonical import GMT8, ZERO, line_hash
 from src.personal.service import PersonalService
 from src.vector.documents.service import DocumentService
@@ -82,7 +82,7 @@ async def api(anyio_backend):
             await db.flush()
             user = User(name=f"user-{uuid4().hex[:6]}", password=hash("x"),
                         role_id=1, is_active=True, token_version=0,
-                        tenant_id=one.id)
+                        personal_tenant_id=one.id)
             knowledge_user = User(name=f"knowledge-user-{uuid4().hex[:6]}",
                                   password=hash("x"), role_id=1,
                                   is_active=True, token_version=0,
@@ -90,6 +90,11 @@ async def api(anyio_backend):
             admin_user = User(name=f"admin-{uuid4().hex[:6]}", password=hash("x"),
                               role_id=3, is_active=True, token_version=0)
             db.add_all([user, knowledge_user, admin_user])
+            await db.flush()
+            db.add_all([
+                TenantMember(tenant_id=one.id, user_id=user.id, role="owner"),
+                TenantMember(tenant_id=knowledge.id, user_id=knowledge_user.id, role="member"),
+            ])
             await db.commit()
             collection = Collection(name=f"col-{uuid4().hex[:6]}",
                                     database_id=database.id)

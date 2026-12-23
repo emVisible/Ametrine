@@ -4,7 +4,6 @@ from fastapi.security import OAuth2PasswordBearer
 from jose import jwt, JWTError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from sqlalchemy.orm.attributes import set_committed_value
 from src.client import get_relation_db
 from src.config import algorithm, secret_key
 from src.models import TenantMember
@@ -22,8 +21,8 @@ async def resolve_active_tenant_id(
 ) -> int | None:
     """解析请求的活动租户：显式 tid 必须仍是有效成员；否则回落到默认有效成员。
 
-    没有任何 TenantMember 行的未迁移遗留账号保留 user.tenant_id 兼容（旧测试/旧数据）；
-    新账号与已迁移账号只以 TenantMember 为成员事实，不再用 user.tenant_id 兼任成员表。
+    成员事实只认 TenantMember（user.tenant_id 落库旧列已删除）；显式 tid 失效时
+    回落到个人租户或任一仍有效的成员租户，无成员行时返回 None（由 bootstrap 建个人空间）。
     """
     rows = (
         await relation_db.execute(
@@ -35,18 +34,13 @@ async def resolve_active_tenant_id(
         if requested in memberships:
             return int(requested)
         if not memberships:
-            # 未迁移遗留账号：登录时按 user.tenant_id 签发了 tid，必须允许继续使用
-            if user.tenant_id is not None and int(user.tenant_id) == int(requested):
-                return int(requested)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="租户成员资格已失效，请重新选择租户",
             )
         # 显式 tid 已被移除/不可用：回落到仍有效的默认租户，避免把账号锁死在旧令牌上
-    candidates = [user.tenant_id, user.personal_tenant_id]
-    for candidate in candidates:
-        if candidate is not None and int(candidate) in memberships:
-            return int(candidate)
+    if user.personal_tenant_id is not None and int(user.personal_tenant_id) in memberships:
+        return int(user.personal_tenant_id)
     if memberships:
         return sorted(memberships)[0]
     if requested is not None:
@@ -54,17 +48,12 @@ async def resolve_active_tenant_id(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="租户成员资格已失效，请重新选择租户",
         )
-    # 未迁移遗留账号：没有成员行时沿用 user.tenant_id
-    if user.tenant_id is not None:
-        return int(user.tenant_id)
-    if user.personal_tenant_id is not None:
-        return int(user.personal_tenant_id)
     return None
 
 
 def apply_active_tenant(user, tenant_id: int | None) -> None:
-    """把活动租户写进当前会话对象（不标脏，不落库）。"""
-    set_committed_value(user, "tenant_id", tenant_id)
+    """把活动租户写进当前会话对象（纯内存属性，不落库）。"""
+    user.tenant_id = tenant_id
 
 
 async def bind_grant_tenant(relation_db: Session, user, tenant_id: int | None) -> None:
@@ -84,23 +73,10 @@ async def bind_grant_tenant(relation_db: Session, user, tenant_id: int | None) -
         )
     ).scalar_one_or_none()
     if member is None:
-        # 未迁移遗留账号（无任何 TenantMember 行）且 grant 等于其 legacy 租户指针时兼容；
-        # 已迁移账号或成员已被移除时一律拒绝。
-        any_member = (
-            await relation_db.execute(
-                select(TenantMember.id).where(TenantMember.user_id == user.id).limit(1)
-            )
-        ).scalar_one_or_none()
-        legacy_ok = (
-            any_member is None
-            and getattr(user, "tenant_id", None) is not None
-            and int(user.tenant_id) == int(tenant_id)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="委托令牌所属租户的成员资格已失效",
         )
-        if not legacy_ok:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="委托令牌所属租户的成员资格已失效",
-            )
     apply_active_tenant(user, int(tenant_id))
     from src.rls import activate_rls_tenant  # noqa: PLC0415
 

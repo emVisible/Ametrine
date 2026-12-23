@@ -369,7 +369,8 @@ def test_m1_migrations_single_head_and_revises_previous_head():
         spec.loader.exec_module(module)
         revisions[module.revision] = module.down_revision
     heads = [rev for rev in revisions if rev not in set(revisions.values())]
-    assert heads == ["w9f0a1b2c3d4"]
+    assert heads == ["x0a1b2c3d4e5"]
+    assert revisions["x0a1b2c3d4e5"] == "w9f0a1b2c3d4"
     assert revisions["w9f0a1b2c3d4"] == "v8e9f0a1b2c3"
     assert revisions["v8e9f0a1b2c3"] == "u7d8e9f0a1b2"
     assert revisions["u7d8e9f0a1b2"] == "t6c7d8e9f0a1"

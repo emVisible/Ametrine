@@ -193,8 +193,7 @@ export interface TenantOverviewMember {
   name: string;
   role: string;
   joined_at: string | null;
-  /** legacy = 这条归属只存在于旧的 user.tenant_id 上，TenantMember 里没有对应行 */
-  source: "member" | "legacy";
+  source: "member";
 }
 
 export interface TenantOverviewRow {

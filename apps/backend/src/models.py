@@ -59,12 +59,34 @@ class User(Base):
     # 不会给已存在的表补列（补列靠迁移），没有默认值的 NULL 会让每次校验都要特判。
     token_version = Column(Integer, nullable=False, server_default="0", default=0)
 
-    tenant_id = Column(Integer, ForeignKey("tenant.id"), nullable=True, index=True)
-    tenant = relationship("Tenant", back_populates="users", foreign_keys=[tenant_id])
-    # 个人档案租户（Tenant.mode='personal'）的稳定归属；与知识库成员租户 user.tenant_id 解耦。
+    # 个人档案租户（Tenant.mode='personal'）的稳定持久归属；成员租户由 tenant_member 表达。
     personal_tenant_id = Column(
         Integer, ForeignKey("tenant.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    # 活动租户是会话/请求上下文状态，不再落库（User.tenant_id 列已迁移删除）。
+    # 仍通过 tenant_id 属性保持服务层读取形状：优先本次会话 apply_active_tenant，
+    # 其次当前 RLS 请求上下文租户，最后回落到自己的个人租户。
+    @property
+    def tenant_id(self):
+        raw = self.__dict__.get("_active_tenant_id")
+        if raw is not None:
+            return int(raw)
+        try:
+            from src.rls import current_rls_context
+
+            tid, bypass = current_rls_context()
+            if tid is not None and not bypass:
+                return int(tid)
+        except Exception:  # noqa: BLE001 导入期/无上下文环境
+            pass
+        personal = self.__dict__.get("personal_tenant_id")
+        return int(personal) if personal is not None else None
+
+    @tenant_id.setter
+    def tenant_id(self, value):
+        self.__dict__["_active_tenant_id"] = (
+            int(value) if value is not None else None
+        )
 
     daily_token_limit = Column(Integer, default=100000)
     daily_token_used = Column(Integer, default=0)
@@ -99,7 +121,6 @@ class Tenant(Base):
         cascade="all, delete",
         foreign_keys=[database_id],
     )
-    users = relationship("User", back_populates="tenant", foreign_keys="User.tenant_id")
     acl_epoch = Column(Integer, nullable=False, default=0, server_default="0")
     # 租户工作区允许根策略：null = 继承服务端共享根；[] = 仅各用户自己的托管命名空间。
     allowed_roots = Column(JSONB, nullable=True)

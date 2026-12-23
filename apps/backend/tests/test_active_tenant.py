@@ -137,10 +137,9 @@ def test_active_tenant_claim_switch_and_membership_scope():
             )
             resolved = await get_current_user(token_b, user_service=UserService(db))
             assert resolved.tenant_id == f["b"].id
-            await db.refresh(user)
-            assert user.tenant_id == f["a"].id
+            assert "tenant_id" not in User.__table__.columns
 
-            # 无 tid 旧令牌回落到 user.tenant_id（默认 A）
+            # 无 tid 令牌回落到个人租户 A
             token_legacy = svc.create_access_token({"sub": str(user.id), "tv": 0})
             resolved_a = await get_current_user(
                 token_legacy, user_service=UserService(db)
@@ -161,19 +160,19 @@ def test_active_tenant_claim_switch_and_membership_scope():
                 await resolve_active_tenant_id(db, solo, requested=999999)
             assert revoked.value.status_code == 401
 
-            # 未迁移遗留账号（无 TenantMember 行）仍可按 user.tenant_id 签发/校验 tid
-            legacy = User(
-                name=f"legacy-{uuid.uuid4().hex[:6]}", password="x", role_id=1,
+            # 无双轨遗留回退：无 TenantMember 的账号不能凭旧 tenant_id 获得活动租户
+            unassigned = User(
+                name=f"unassigned-{uuid.uuid4().hex[:6]}", password="x", role_id=1,
                 is_active=True, token_version=0, tenant_id=f["a"].id,
             )
-            db.add(legacy)
+            db.add(unassigned)
             await db.commit()
-            assert await resolve_active_tenant_id(db, legacy) == f["a"].id
-            assert await resolve_active_tenant_id(
-                db, legacy, requested=f["a"].id
-            ) == f["a"].id
+            assert await resolve_active_tenant_id(db, unassigned) is None
+            with pytest.raises(HTTPException) as stale_tid:
+                await resolve_active_tenant_id(db, unassigned, requested=f["a"].id)
+            assert stale_tid.value.status_code == 401
 
-            # 切换接口：校验成员、更新默认 active、签发带 tid 的新 token
+            # 切换接口：校验成员、切换会话 active 声明、签发带 tid 的新 token
             switched = await switch_tenant(
                 SwitchTenantIn(tenant_id=f["b"].id),
                 current_user=resolved_a,
@@ -189,8 +188,8 @@ def test_active_tenant_claim_switch_and_membership_scope():
                 switched["access_token"], key=secret_key, algorithms=[algorithm]
             )
             assert payload["tid"] == f["b"].id
-            await db.refresh(user)
             assert user.tenant_id == f["b"].id
+            assert user.personal_tenant_id == f["a"].id
             tenants = await list_my_tenants(current_user=user, relation_db=db)
             assert {t["id"] for t in tenants} == {f["a"].id, f["b"].id}
             assert next(t for t in tenants if t["id"] == f["b"].id)["is_active"] is True
@@ -333,8 +332,13 @@ def test_build_grant_binds_session_tenant_and_rejects_revoked_member():
 
             await bind_grant_tenant(db, user, f["b"].id)
             assert user.tenant_id == f["b"].id
-            await db.refresh(user)
-            assert user.tenant_id == f["a"].id  # 只在当前会话对象生效，不写库
+            from src.rls import reset_rls_context
+
+            reset_rls_context()
+            async with factory() as db2:
+                fresh = await db2.get(User, user.id)
+                # 新会话未激活时默认回落个人租户，证明活动租户未写回用户表
+                assert fresh.tenant_id == f["a"].id
             with pytest.raises(HTTPException) as denied:
                 await bind_grant_tenant(db, user, f["other"].id)
             assert denied.value.status_code == 403
@@ -356,16 +360,14 @@ def test_add_remove_member_does_not_hijack_active_tenant():
             f = await _seed(db)
             user = await db.get(User, f["user"].id)
             service = TenantService(db, DatabaseService(db))
-            # user 活动租户已被切换接口设为 B；移出 B 后应回落到个人租户 A
+            # 活动租户不落库；移出 B 后成员事实只剩 A，下一次解析回落个人租户 A
             user.tenant_id = f["b"].id
             await db.commit()
             await service.remove_member(f["b"].id, user.id)
-            await db.refresh(user)
-            assert user.tenant_id == f["a"].id
-            # 重新加入 B 不改变当前活动租户 A
+            assert await resolve_active_tenant_id(db, user) == f["a"].id
+            # 重新加入 B 不改变默认回落 A
             await service.add_member(f["b"].id, user.id, "member")
-            await db.refresh(user)
-            assert user.tenant_id == f["a"].id
+            assert await resolve_active_tenant_id(db, user) == f["a"].id
             member = (
                 await db.execute(
                     select(TenantMember).where(

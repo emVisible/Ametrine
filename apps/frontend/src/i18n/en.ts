@@ -1543,8 +1543,6 @@ export const en: Messages = {
       removeMemberTitle: "Remove {name} from this tenant?",
       removeMemberMsg:
         "They immediately lose read access to this tenant's knowledge base. Bases granted individually are unaffected.",
-      legacyMembersNote:
-        "{names} belong through the legacy single-tenant field and have no membership record yet. Adding or removing once will reconcile them.",
       deleteTenantWithMembersMsg:
         "This cannot be undone. {n} members will lose the tenant's knowledge base access.",
       unassigned: "No tenant",
@@ -1559,7 +1557,6 @@ export const en: Messages = {
       openTenant: "Open tenant page",
       memberTotal: "{n} members",
       memberShort: "{n} people",
-      legacyBadge: "Legacy",
       tenantMissing: "This tenant does not exist",
       tenantMissingDesc: "Tenant #{id} may have been deleted.",
       backToTenants: "Back to tenants",
