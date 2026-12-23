@@ -14,6 +14,8 @@ export interface KbDatabase {
   collection_count?: number;
   document_count?: number;
   created_at?: string;
+  can_write?: boolean;
+  can_manage?: boolean;
 }
 
 export interface KbCollection {
@@ -24,6 +26,9 @@ export interface KbCollection {
   database_name?: string | null;
   document_count?: number;
   created_at?: string;
+  inherit_acl?: boolean;
+  can_write?: boolean;
+  can_manage?: boolean;
 }
 
 export interface KbDocument {
@@ -32,6 +37,11 @@ export interface KbDocument {
   uploader?: string | null;
   collection_id?: number;
   created_at?: string;
+  inherit_acl?: boolean;
+  can_write?: boolean;
+  can_manage?: boolean;
+  /** 重分块后进入待复核的分块数（仅 manage 权限时返回非零） */
+  acl_pending_review?: number;
   /** 原文还在不在盘上。服务端每次现算，不是存出来的列。
    *  false 意味着这篇永远无法重新切分或换 embedding 模型重索引。 */
   source_available?: boolean;
@@ -47,13 +57,90 @@ export interface KbDocument {
   } | null;
 }
 
+export interface KbChunkAclAnchor {
+  text_sha256?: string;
+  pending_review?: boolean;
+  reason?: string;
+}
+
 export interface KbChunk {
   id: number;
-  doc_id?: number;
+  doc_id?: number | string;
   content: string;
   created_at?: string;
   /** false = 停用：正文与向量都留着，但检索取不到它，因此不会进 prompt 与引用 */
   enabled?: boolean;
+  /** false = 分块级独立 ACL（不继承文档权限） */
+  inherit_acl?: boolean;
+  acl_anchor?: KbChunkAclAnchor | null;
+  can_write?: boolean;
+  can_manage?: boolean;
+}
+
+export type AclResourceType =
+  | "database"
+  | "collection"
+  | "document"
+  | "chunk"
+  | "workspace";
+export type AclRelationLevel = "read" | "write" | "manage" | "owner";
+
+export interface AclRelation {
+  id: string;
+  tenant_id: number;
+  resource_type: AclResourceType;
+  resource_id: string;
+  relation: AclRelationLevel;
+  subject_type: "user" | "group";
+  subject_id: string;
+  expires_at?: string | null;
+  created_by?: number | null;
+  created_at?: string | null;
+  condition?: Record<string, unknown>;
+}
+
+export interface AclGroup {
+  id: string;
+  tenant_id: number;
+  name: string;
+  members: { user_id: number; name: string }[];
+  created_at?: string | null;
+}
+
+export interface AclPrincipalUser {
+  id: number;
+  name: string;
+  role: string;
+  source: "member" | "legacy";
+  is_active: boolean;
+}
+
+export interface AclPrincipals {
+  tenant_id: number;
+  users: AclPrincipalUser[];
+  groups: AclGroup[];
+}
+
+export interface AclResourceMeta {
+  resource_type: AclResourceType;
+  resource_id: string;
+  tenant_id: number | null;
+  inherit_acl: boolean | null;
+  acl_anchor: Record<string, unknown>;
+  pending_review: boolean;
+  can_read: boolean;
+  can_write: boolean;
+  can_manage: boolean;
+}
+
+export interface PendingReviewChunk {
+  document_id: string;
+  chunk_id: number;
+  resource_id: string;
+  content: string;
+  enabled: boolean;
+  inherit_acl: boolean;
+  acl_anchor: Record<string, unknown>;
 }
 
 /** GET /relation/document/chunk/stats —— 每个文档现算的分块计数。

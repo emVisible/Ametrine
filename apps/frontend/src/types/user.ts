@@ -29,6 +29,8 @@ export interface CurrentUser {
   tenant_id?: number | null
   personal_tenant_id?: number | null
   tenant_mode?: string | null
+  /** 租户 ID → 租户内角色（owner/admin/member）；个人租户等也可能在列 */
+  tenant_roles?: Record<string, string> | null
   permissions: string[]
   /** 当前系统推理模式；聊天页顶部要显示本地 / 远端标识 */
   inference_mode?: "local" | "remote" | null

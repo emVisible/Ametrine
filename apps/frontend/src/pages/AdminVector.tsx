@@ -53,6 +53,7 @@ import type {
   KbDocument,
 } from "../types/knowledge";
 import { KnowledgeTabs } from "../components/KnowledgeTabs";
+import { AclButton } from "../components/AclDialog";
 import {
   BookIcon,
   ChevronRightIcon,
@@ -61,6 +62,7 @@ import {
   LayersIcon,
   LibraryIcon,
   PlusIcon,
+  ShieldIcon,
   UploadIcon,
 } from "../components/icons";
 
@@ -131,6 +133,7 @@ function DatabaseRow({
   // 后端把建集合收紧成管理员专属后，普通成员进来是只读的：
   // 继续显示按钮只会换来一个 403。
   const isAdmin = useIsAdmin();
+  const canManage = database.can_manage ?? isAdmin;
   const [creating, setCreating] = useState(false);
   const [query, setQuery] = useState("");
   const [form, setForm] = useState({ name: "", description: "" });
@@ -279,15 +282,23 @@ function DatabaseRow({
         </>
       }
       actions={
-        isAdmin && (
-          <button
-            type="button"
-            className="a-btn a-btn-outline !py-1 text-[11px]"
-            onClick={() => setCreating(true)}
-          >
-            <PlusIcon className="h-3.5 w-3.5" />
-            {t("admin.vector.newCol")}
-          </button>
+        canManage && (
+          <span className="flex items-center gap-1.5">
+            <AclButton
+              resourceType="database"
+              resourceId={String(database.id)}
+              title={database.name}
+              className="a-btn a-btn-outline !py-1 text-[11px]"
+            />
+            <button
+              type="button"
+              className="a-btn a-btn-outline !py-1 text-[11px]"
+              onClick={() => setCreating(true)}
+            >
+              <PlusIcon className="h-3.5 w-3.5" />
+              {t("admin.vector.newCol")}
+            </button>
+          </span>
         )
       }
     >
@@ -325,36 +336,55 @@ function DatabaseRow({
             const failed = docs.filter(
               (d) => d.meta?.index_status === "failed",
             ).length;
+            const canManageCol = col.can_manage ?? isAdmin;
             return (
               <li key={col.id} className="min-w-0">
-                <Link
-                  to={`/admin/vector/${database.id}/${col.id}`}
-                  className="flex h-full flex-col gap-1 rounded-[--radius-md] border border-line bg-surface px-2.5 py-2 transition-ui hover:border-accent-border hover:bg-surface-sunken"
-                >
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <LayersIcon className="h-3.5 w-3.5 shrink-0 text-ink-subtle" />
-                    <span className="min-w-0 flex-1 truncate text-[--text-sm] font-medium text-ink">
-                      {col.name}
-                    </span>
-                    {failed > 0 && (
-                      <span
-                        className="shrink-0 rounded-full bg-danger-soft px-1.5 text-[10px] text-danger tnum"
-                        title={t("admin.vector.failedN", { n: failed })}
-                      >
-                        {failed}
+                <div className="flex h-full flex-col rounded-[--radius-md] border border-line bg-surface transition-ui hover:border-accent-border hover:bg-surface-sunken">
+                  <Link
+                    to={`/admin/vector/${database.id}/${col.id}`}
+                    className="flex min-w-0 flex-1 flex-col gap-1 px-2.5 py-2"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <LayersIcon className="h-3.5 w-3.5 shrink-0 text-ink-subtle" />
+                      <span className="min-w-0 flex-1 truncate text-[--text-sm] font-medium text-ink">
+                        {col.name}
                       </span>
-                    )}
-                  </span>
-                  {/* 描述与计数共用一行：名字长时各自截断，谁也不把谁挤下去 */}
-                  <span className="flex min-w-0 items-baseline justify-between gap-2">
-                    <span className="min-w-0 flex-1 truncate text-[10px] text-ink-subtle">
-                      {col.description || t("ui.noDescription")}
+                      {/* 独立权限在卡片上先标出来：不展开权限弹层也能看出它不跟随知识库 */}
+                      {col.inherit_acl === false && (
+                        <span title={t("admin.acl.independentBadge")}>
+                          <ShieldIcon className="h-3 w-3 shrink-0 text-warning" />
+                        </span>
+                      )}
+                      {failed > 0 && (
+                        <span
+                          className="shrink-0 rounded-full bg-danger-soft px-1.5 text-[10px] text-danger tnum"
+                          title={t("admin.vector.failedN", { n: failed })}
+                        >
+                          {failed}
+                        </span>
+                      )}
                     </span>
-                    <span className="shrink-0 text-[10px] text-ink-muted tnum">
-                      {docs.length}/{indexed}
+                    {/* 描述与计数共用一行：名字长时各自截断，谁也不把谁挤下去 */}
+                    <span className="flex min-w-0 items-baseline justify-between gap-2">
+                      <span className="min-w-0 flex-1 truncate text-[10px] text-ink-subtle">
+                        {col.description || t("ui.noDescription")}
+                      </span>
+                      <span className="shrink-0 text-[10px] text-ink-muted tnum">
+                        {docs.length}/{indexed}
+                      </span>
                     </span>
-                  </span>
-                </Link>
+                  </Link>
+                  {canManageCol && (
+                    <div className="flex justify-end px-1.5 pb-1">
+                      <AclButton
+                        resourceType="collection"
+                        resourceId={String(col.id)}
+                        title={col.name}
+                        className="a-btn a-btn-ghost !px-1.5 !py-0.5 text-[10px] text-ink-subtle"
+                      />
+                    </div>
+                  )}
+                </div>
               </li>
             );
           })}
@@ -706,7 +736,10 @@ function RecallPanel({
 function ChunkRow({
   chunk,
   ordinal,
+  docId,
+  documentTitle,
   canWrite,
+  canManage,
   busy,
   onToggle,
   onSave,
@@ -714,7 +747,10 @@ function ChunkRow({
 }: {
   chunk: KbChunk;
   ordinal: number;
+  docId: string;
+  documentTitle: string;
   canWrite: boolean;
+  canManage: boolean;
   busy: boolean;
   onToggle: (enabled: boolean) => void;
   onSave: (content: string) => void;
@@ -725,6 +761,7 @@ function ChunkRow({
   const [draft, setDraft] = useState(chunk.content ?? "");
   const enabled = chunk.enabled !== false;
   const trimmed = draft.trim();
+  const pendingReview = Boolean(chunk.acl_anchor?.pending_review);
 
   return (
     <li className="rounded-[--radius-md] border border-line bg-surface-sunken p-3">
@@ -739,6 +776,16 @@ function ChunkRow({
         {!enabled && (
           <span className="a-badge border-warning-border bg-warning-soft text-warning">
             {t("admin.vector.chunkOffBadge")}
+          </span>
+        )}
+        {pendingReview && (
+          <span className="a-badge border-warning-border bg-warning-soft text-warning">
+            {t("admin.acl.pendingBadge")}
+          </span>
+        )}
+        {!pendingReview && chunk.inherit_acl === false && (
+          <span className="a-badge border-line bg-surface text-ink-muted">
+            {t("admin.acl.independentBadge")}
           </span>
         )}
         <span className="ml-auto text-[11px] text-ink-subtle tnum">
@@ -789,34 +836,47 @@ function ChunkRow({
           <p className="whitespace-pre-wrap text-[--text-sm] leading-relaxed text-ink">
             {chunk.content}
           </p>
-          {canWrite && (
+          {(canWrite || canManage) && (
             <div className="mt-2 flex justify-end gap-1.5">
-              <button
-                type="button"
-                className="a-btn a-btn-outline !py-1 text-[11px]"
-                disabled={busy}
-                onClick={() => onToggle(!enabled)}
-              >
-                {enabled
-                  ? t("admin.vector.chunkOff")
-                  : t("admin.vector.chunkOn")}
-              </button>
-              <button
-                type="button"
-                className="a-btn a-btn-outline !py-1 text-[11px]"
-                disabled={busy}
-                onClick={() => setEditing(true)}
-              >
-                {t("common.edit")}
-              </button>
-              <button
-                type="button"
-                className="a-btn a-btn-danger !py-1 text-[11px]"
-                disabled={busy}
-                onClick={onDelete}
-              >
-                {t("common.del")}
-              </button>
+              {canWrite && (
+                <>
+                  <button
+                    type="button"
+                    className="a-btn a-btn-outline !py-1 text-[11px]"
+                    disabled={busy}
+                    onClick={() => onToggle(!enabled)}
+                  >
+                    {enabled
+                      ? t("admin.vector.chunkOff")
+                      : t("admin.vector.chunkOn")}
+                  </button>
+                  <button
+                    type="button"
+                    className="a-btn a-btn-outline !py-1 text-[11px]"
+                    disabled={busy}
+                    onClick={() => setEditing(true)}
+                  >
+                    {t("common.edit")}
+                  </button>
+                  <button
+                    type="button"
+                    className="a-btn a-btn-danger !py-1 text-[11px]"
+                    disabled={busy}
+                    onClick={onDelete}
+                  >
+                    {t("common.del")}
+                  </button>
+                </>
+              )}
+              {canManage && (
+                <AclButton
+                  resourceType="chunk"
+                  resourceId={`${docId}:${chunk.id}`}
+                  title={`${documentTitle} #${chunk.id}`}
+                  documentId={docId}
+                  className="a-btn a-btn-outline !py-1 text-[11px]"
+                />
+              )}
             </div>
           )}
         </>
@@ -878,7 +938,10 @@ function ChunkViewer({
               key={chunk.id}
               chunk={chunk}
               ordinal={paged.offset + i + 1}
-              canWrite={canWrite}
+              docId={docId}
+              documentTitle={documentTitle}
+              canWrite={chunk.can_write ?? canWrite}
+              canManage={chunk.can_manage ?? canWrite}
               busy={busy}
               onToggle={(enabled) =>
                 toggle.mutate({ docId, chunkId: chunk.id, enabled })
@@ -912,6 +975,7 @@ function DocumentList({
   const { t } = useI18n();
   const confirm = useConfirm();
   const isAdmin = useIsAdmin();
+  const canWriteCollection = collection.can_write ?? isAdmin;
   const remove = useDeleteDocument();
   const toggleDoc = useSetDocumentEnabled();
   const stats = useChunkStats(collection.id);
@@ -962,7 +1026,19 @@ function DocumentList({
               {doc.uploader
                 ? t("admin.vector.uploader", { name: doc.uploader })
                 : t("admin.vector.uploaderUnknown")}
+              {doc.inherit_acl === false && (
+                <span className="ml-1.5 text-ink-muted">
+                  · {t("admin.acl.independentBadge")}
+                </span>
+              )}
             </p>
+            {(doc.acl_pending_review ?? 0) > 0 && (
+              <p className="mt-0.5">
+                <StatusBadge tone="warning">
+                  {t("admin.acl.pendingN", { n: doc.acl_pending_review ?? 0 })}
+                </StatusBadge>
+              </p>
+            )}
             {/* 原文丢了 = 这篇永远只能以现在的切分存在。不写出来，用户就会以为
                 「重建索引」是个随时可点的按钮。 */}
             {doc.source_available === false && (
@@ -1026,6 +1102,8 @@ function DocumentList({
         // 整篇的开关只是「把它的所有分块一起翻」的快捷方式，状态从现算的计数读，
         // 不再额外存一份文档级开关（两处都能表达同一件事时，就会出现没人定义过的组合）。
         const allOff = !!s && s.enabled === 0;
+        const canWriteDoc = doc.can_write ?? isAdmin;
+        const canManageDoc = doc.can_manage ?? isAdmin;
         return (
           <div className="flex flex-wrap justify-end gap-1.5">
             <button
@@ -1035,7 +1113,7 @@ function DocumentList({
             >
               {t("admin.vector.viewChunks")}
             </button>
-            {isAdmin && (
+            {canWriteDoc && (
               <button
                 type="button"
                 className="a-btn a-btn-outline !py-1 text-[11px]"
@@ -1052,9 +1130,17 @@ function DocumentList({
                   : t("admin.vector.docOff")}
               </button>
             )}
+            {canManageDoc && (
+              <AclButton
+                resourceType="document"
+                resourceId={String(doc.id)}
+                title={doc.title || t("rag.untitled")}
+                documentId={String(doc.id)}
+              />
+            )}
             {/* 知识库原来只能往里加：传错了、传重了都清不掉。
-                删除是破坏性动作，所以只在管理员视角出现，且必须过确认。 */}
-            {isAdmin && (
+                删除是破坏性动作，仅对有写权限的人出现，且必须过确认。 */}
+            {canWriteDoc && (
               <button
                 type="button"
                 className="a-btn a-btn-danger !py-1 text-[11px]"
@@ -1097,62 +1183,64 @@ function DocumentList({
 
       <RecallPanel database={database} collection={collection} />
 
-      <div className="mb-4">
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragging(true);
-          }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragging(false);
-            submitFiles(e.dataTransfer.files);
-          }}
-          className={`a-card flex flex-col items-center justify-center gap-2 px-6 py-8 text-center transition-colors ${
-            dragging ? "border-accent bg-accent-soft" : ""
-          }`}
-        >
-          <input
-            ref={inputRef}
-            type="file"
-            hidden
-            // 与后端白名单（LOADER_MAPPING）逐一对应：以前这里写着 .png/.jpg 却没有 OCR，
-            // 用户挑得到、后端必然回 415 —— accept 属性不是装饰，它是承诺。
-            // .xls 也已从两侧一起删掉：unstructured 0.22.x 里没有 partition.xls，
-            // 旧版 Excel 是结构性不可用，不是"再装一个包"能修的。
-            accept=".pdf,.doc,.docx,.txt,.md,.csv,.xlsx,.ppt,.pptx,.html,.epub,.eml,.odt"
-            onChange={(e) => {
-              submitFiles(e.target.files);
-              e.target.value = "";
+      {canWriteCollection && (
+        <div className="mb-4">
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
             }}
-          />
-          <span className="flex h-9 w-9 items-center justify-center rounded-full border border-line bg-surface-sunken text-ink-subtle">
-            <UploadIcon className="h-4 w-4" />
-          </span>
-          <p className="text-[--text-sm] text-ink">
-            {t("admin.vector.dropHint")}
-            <button
-              type="button"
-              className="mx-1 text-accent-ink underline decoration-accent-border underline-offset-2 hover:decoration-accent"
-              onClick={() => inputRef.current?.click()}
-              disabled={uploading}
-            >
-              {t("admin.vector.pickFile")}
-            </button>
-            {t("admin.vector.uploadTo", { name: collection.name })}
-          </p>
-          <p className="text-[11px] text-ink-subtle">
-            {t("admin.vector.formats")}
-          </p>
-          {uploading && (
-            <p className="mt-1 flex items-center gap-1.5 text-[11px] text-accent-ink">
-              <Loading label="" />
-              {t("admin.vector.indexing")}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              submitFiles(e.dataTransfer.files);
+            }}
+            className={`a-card flex flex-col items-center justify-center gap-2 px-6 py-8 text-center transition-colors ${
+              dragging ? "border-accent bg-accent-soft" : ""
+            }`}
+          >
+            <input
+              ref={inputRef}
+              type="file"
+              hidden
+              // 与后端白名单（LOADER_MAPPING）逐一对应：以前这里写着 .png/.jpg 却没有 OCR，
+              // 用户挑得到、后端必然回 415 —— accept 属性不是装饰，它是承诺。
+              // .xls 也已从两侧一起删掉：unstructured 0.22.x 里没有 partition.xls，
+              // 旧版 Excel 是结构性不可用，不是"再装一个包"能修的。
+              accept=".pdf,.doc,.docx,.txt,.md,.csv,.xlsx,.ppt,.pptx,.html,.epub,.eml,.odt"
+              onChange={(e) => {
+                submitFiles(e.target.files);
+                e.target.value = "";
+              }}
+            />
+            <span className="flex h-9 w-9 items-center justify-center rounded-full border border-line bg-surface-sunken text-ink-subtle">
+              <UploadIcon className="h-4 w-4" />
+            </span>
+            <p className="text-[--text-sm] text-ink">
+              {t("admin.vector.dropHint")}
+              <button
+                type="button"
+                className="mx-1 text-accent-ink underline decoration-accent-border underline-offset-2 hover:decoration-accent"
+                onClick={() => inputRef.current?.click()}
+                disabled={uploading}
+              >
+                {t("admin.vector.pickFile")}
+              </button>
+              {t("admin.vector.uploadTo", { name: collection.name })}
             </p>
-          )}
+            <p className="text-[11px] text-ink-subtle">
+              {t("admin.vector.formats")}
+            </p>
+            {uploading && (
+              <p className="mt-1 flex items-center gap-1.5 text-[11px] text-accent-ink">
+                <Loading label="" />
+                {t("admin.vector.indexing")}
+              </p>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       <Panel
         title={t("admin.vector.docCount", { n: documents.length })}
@@ -1196,7 +1284,7 @@ function DocumentList({
         <ChunkViewer
           documentId={viewing.id}
           documentTitle={viewing.title || t("rag.untitled")}
-          canWrite={isAdmin}
+          canWrite={viewing.can_write ?? isAdmin}
           onClose={() => setViewing(null)}
         />
       )}

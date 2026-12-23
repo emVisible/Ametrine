@@ -7,6 +7,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { collectionAPI, databaseAPI, documentAPI } from "../api/rag";
+import { authzAPI, type GrantRelationBody } from "../api/authz";
 import { apiClient } from "../api/client";
 import { conversationAPI, type UnresolvedRow } from "../api/converstion";
 import { systemAPI, type SystemOverview } from "../api/system";
@@ -34,7 +35,15 @@ import { tenantAPI } from "../api/tenant";
 import { useI18n } from "../i18n/context";
 import type { MsgKey } from "../i18n";
 import { useToast } from "./useToast";
-import type { KbCollection, KbDocument } from "../types/knowledge";
+import type {
+  AclPrincipals,
+  AclRelation,
+  AclResourceMeta,
+  AclResourceType,
+  KbCollection,
+  KbDocument,
+  PendingReviewChunk,
+} from "../types/knowledge";
 
 export const qk = {
   systemOverview: ["system", "overview"] as const,
@@ -45,6 +54,12 @@ export const qk = {
   documents: (colId: number) => ["knowledge", "documents", colId] as const,
   chunks: (docId: number | string) => ["knowledge", "chunks", docId] as const,
   chunkStats: (colId: number) => ["knowledge", "chunk-stats", colId] as const,
+  aclResource: (type: AclResourceType, id: string) =>
+    ["authz", "resource", type, id] as const,
+  aclRelations: (type: AclResourceType, id: string) =>
+    ["authz", "relations", type, id] as const,
+  aclPrincipals: (tenantId: number) => ["authz", "principals", tenantId] as const,
+  aclPendingReview: (docId: string) => ["authz", "pending", docId] as const,
   tenants: ["access", "tenants"] as const,
   tenantOverview: ["access", "tenant-overview"] as const,
   unresolved: ["conversation", "unresolved"] as const,
@@ -377,6 +392,134 @@ export function useDeleteChunk() {
       documentAPI.deleteChunk(vars.docId, vars.chunkId),
     successKey: "admin.vector.chunkDeleted",
     errorKey: "admin.vector.chunkDeleteFailed",
+  });
+}
+
+/* ───────────────────────── 资源 ACL / 授权组 ───────────────────────── */
+
+export function useAclResource(
+  resourceType: AclResourceType,
+  resourceId: string,
+  enabled = true,
+) {
+  return useQuery<AclResourceMeta>({
+    queryKey: qk.aclResource(resourceType, resourceId),
+    queryFn: () => authzAPI.resource(resourceType, resourceId),
+    enabled: enabled && !!resourceId,
+    retry: false,
+  });
+}
+
+export function useAclRelations(
+  resourceType: AclResourceType,
+  resourceId: string,
+  enabled = true,
+) {
+  return useQuery<AclRelation[]>({
+    queryKey: qk.aclRelations(resourceType, resourceId),
+    queryFn: () => authzAPI.relations(resourceType, resourceId),
+    enabled: enabled && !!resourceId,
+    retry: false,
+  });
+}
+
+export function useAclPrincipals(tenantId: number | null, enabled = true) {
+  return useQuery<AclPrincipals>({
+    queryKey: qk.aclPrincipals(tenantId ?? 0),
+    queryFn: () => authzAPI.principals(tenantId as number),
+    enabled: enabled && tenantId != null,
+    retry: false,
+  });
+}
+
+export function useAclPendingReview(documentId: string | null, enabled = true) {
+  return useQuery<PendingReviewChunk[]>({
+    queryKey: qk.aclPendingReview(documentId ?? ""),
+    queryFn: () => authzAPI.pendingReview(documentId as string),
+    enabled: enabled && !!documentId,
+    retry: false,
+  });
+}
+
+function useAuthzMutation<TVars>(options: {
+  mutationFn: (vars: TVars) => Promise<unknown>;
+  successKey?: MsgKey;
+  errorKey: MsgKey;
+}) {
+  const queryClient = useQueryClient();
+  const { t } = useI18n();
+  const { toast } = useToast();
+  return useMutation({
+    mutationFn: options.mutationFn,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["authz"] });
+      // 权限变化会改变当前用户可见的库/集合/文档/分块与按钮状态
+      queryClient.invalidateQueries({ queryKey: ["knowledge"] });
+      if (options.successKey) toast(t(options.successKey), "success");
+    },
+    onError: (error: Error) =>
+      toast(t(options.errorKey, { msg: error.message }), "error"),
+  });
+}
+
+export function useSetAclInherit() {
+  return useAuthzMutation<{
+    resourceType: "collection" | "document" | "chunk";
+    resourceId: string;
+    inheritAcl: boolean;
+  }>({
+    mutationFn: (vars) =>
+      authzAPI.setInherit(vars.resourceType, vars.resourceId, vars.inheritAcl),
+    successKey: "admin.acl.inheritSaved",
+    errorKey: "admin.acl.actionFailed",
+  });
+}
+
+export function useGrantAcl() {
+  return useAuthzMutation<GrantRelationBody>({
+    mutationFn: (vars) => authzAPI.grant(vars),
+    successKey: "admin.acl.granted",
+    errorKey: "admin.acl.actionFailed",
+  });
+}
+
+export function useRevokeAcl() {
+  return useAuthzMutation<string>({
+    mutationFn: (relationId) => authzAPI.revoke(relationId),
+    successKey: "admin.acl.revoked",
+    errorKey: "admin.acl.actionFailed",
+  });
+}
+
+export function useCreateAclGroup() {
+  return useAuthzMutation<{ tenantId: number; name: string }>({
+    mutationFn: (vars) => authzAPI.createGroup(vars.tenantId, vars.name),
+    successKey: "admin.acl.groupCreated",
+    errorKey: "admin.acl.actionFailed",
+  });
+}
+
+export function useDeleteAclGroup() {
+  return useAuthzMutation<string>({
+    mutationFn: (groupId) => authzAPI.deleteGroup(groupId),
+    successKey: "admin.acl.groupDeleted",
+    errorKey: "admin.acl.actionFailed",
+  });
+}
+
+export function useAddGroupMember() {
+  return useAuthzMutation<{ groupId: string; userId: number }>({
+    mutationFn: (vars) => authzAPI.addGroupMember(vars.groupId, vars.userId),
+    successKey: "admin.acl.memberAdded",
+    errorKey: "admin.acl.actionFailed",
+  });
+}
+
+export function useRemoveGroupMember() {
+  return useAuthzMutation<{ groupId: string; userId: number }>({
+    mutationFn: (vars) => authzAPI.removeGroupMember(vars.groupId, vars.userId),
+    successKey: "admin.acl.memberRemoved",
+    errorKey: "admin.acl.actionFailed",
   });
 }
 
