@@ -384,6 +384,7 @@ async def set_inherit_acl(
             )
         ).scalar_one()
         row.inherit_acl = body.inherit_acl
+        row.acl_anchor = content_anchor(row.content or "")
     if tenant_id is not None:
         await service.bump_acl_epoch(tenant_id)
     await db.commit()

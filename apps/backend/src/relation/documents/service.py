@@ -254,8 +254,20 @@ class DocumentService:
         await self.relation_db.refresh(document)
         return document
 
-    async def chunk_create_service(self, doc_id: UUID, content: str):
-        chunk = DocumentChunk(doc_id=doc_id, content=content)
+    async def chunk_create_service(
+        self,
+        doc_id: UUID,
+        content: str,
+        *,
+        inherit_acl: bool = True,
+        acl_anchor: dict | None = None,
+    ):
+        chunk = DocumentChunk(
+            doc_id=doc_id,
+            content=content,
+            inherit_acl=bool(inherit_acl),
+            acl_anchor=dict(acl_anchor or {}),
+        )
         self.relation_db.add(chunk)
         await self.relation_db.commit()
         await self.relation_db.refresh(chunk)

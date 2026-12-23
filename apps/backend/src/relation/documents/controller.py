@@ -602,6 +602,50 @@ async def reindex_document(
     old_chunks = await pg_service.chunk_get_by_document_service(doc_id=document_id)
     old_ids = [chunk.id for chunk in old_chunks]
 
+    from sqlalchemy import delete, select as sa_select  # noqa: PLC0415
+    from src.models import AuthzRelation  # noqa: PLC0415
+    from src.relation import chunk_acl  # noqa: PLC0415
+    from src.user.permissions.authz import AuthzService  # noqa: PLC0415
+
+    old_resource_to_chunk = {
+        PermissionService.chunk_resource_id(str(document_id), int(cid)): int(cid)
+        for cid in old_ids
+    }
+    old_relations_by_chunk: dict[int, list] = {int(cid): [] for cid in old_ids}
+    if old_resource_to_chunk:
+        rel_rows = (
+            await pg_service.relation_db.execute(
+                sa_select(AuthzRelation).where(
+                    AuthzRelation.resource_type == "chunk",
+                    AuthzRelation.resource_id.in_(list(old_resource_to_chunk.keys())),
+                )
+            )
+        ).scalars().all()
+        for rel in rel_rows:
+            cid = old_resource_to_chunk.get(str(rel.resource_id))
+            if cid is not None:
+                old_relations_by_chunk[cid].append(rel)
+    acl_plan = chunk_acl.plan_rechunk_acl(
+        [
+            {
+                "id": chunk.id,
+                "content": chunk.content or "",
+                "inherit_acl": bool(chunk.inherit_acl),
+            }
+            for chunk in old_chunks
+        ],
+        [{"index": i, "content": chunk.page_content} for i, chunk in enumerate(chunks)],
+        old_relations_by_chunk,
+    )
+    doc_acl_info = await perm_service._document_info(document_id)
+    acl_tenant_id = (
+        doc_acl_info["collection"]["tenant_id"] if doc_acl_info else None
+    )
+    acl_had_restrictions = any(old_relations_by_chunk.values()) or any(
+        not bool(chunk.inherit_acl) for chunk in old_chunks
+    )
+    pending_review_created = 0
+
     milvus.use_database(db_name=located["database_name"])
     available_fields = _collection_fields(milvus, located["collection_name"])
     created_at = int(time())
@@ -609,10 +653,53 @@ async def reindex_document(
     # ── 先写新的 ──
     new_rows = []
     try:
-        for chunk, embedding in zip(chunks, embeddings):
+        for index, (chunk, embedding) in enumerate(zip(chunks, embeddings)):
+            plan = acl_plan["plans"][index]
+            inherit = bool(plan["inherit_acl"])
+            anchor = dict(plan["anchor"] or {})
+            if plan["relations"] and acl_tenant_id is None:
+                inherit = False
+                anchor = {
+                    **anchor,
+                    "pending_review": True,
+                    "reason": "rechunk_acl_tenant_missing",
+                }
+            if bool(plan.get("pending_review")) or (
+                plan["relations"] and acl_tenant_id is None
+            ):
+                pending_review_created += 1
             row = await pg_service.chunk_create_service(
-                doc_id=document_id, content=chunk.page_content
+                doc_id=document_id,
+                content=chunk.page_content,
+                inherit_acl=inherit,
+                acl_anchor=anchor,
             )
+            if plan["relations"] and acl_tenant_id is not None:
+                new_rid = PermissionService.chunk_resource_id(str(document_id), row.id)
+                copied: set[tuple[str, str, str]] = set()
+                for old_rel in plan["relations"]:
+                    key = (
+                        old_rel.relation,
+                        old_rel.subject_type,
+                        str(old_rel.subject_id),
+                    )
+                    if key in copied:
+                        continue
+                    copied.add(key)
+                    pg_service.relation_db.add(
+                        AuthzRelation(
+                            tenant_id=int(acl_tenant_id),
+                            resource_type="chunk",
+                            resource_id=new_rid,
+                            relation=old_rel.relation,
+                            subject_type=old_rel.subject_type,
+                            subject_id=old_rel.subject_id,
+                            condition=dict(old_rel.condition or {}),
+                            expires_at=old_rel.expires_at,
+                            created_by=old_rel.created_by,
+                        )
+                    )
+                await pg_service.relation_db.commit()
             item = {
                 "embedding": [float(x) for x in embedding],
                 "doc_id": str(document_id),
@@ -676,6 +763,19 @@ async def reindex_document(
                     doc_id=document_id, chunk_id=chunk_id
                 )
             retired = len(old_ids)
+            old_rids = list(old_resource_to_chunk.keys())
+            if old_rids:
+                await pg_service.relation_db.execute(
+                    delete(AuthzRelation).where(
+                        AuthzRelation.resource_type == "chunk",
+                        AuthzRelation.resource_id.in_(old_rids),
+                    )
+                )
+                await pg_service.relation_db.commit()
+            if acl_tenant_id is not None and acl_had_restrictions:
+                await AuthzService(pg_service.relation_db).bump_acl_epoch(
+                    int(acl_tenant_id)
+                )
 
     await pg_service.document_update_meta_service(
         document_id=document_id,
@@ -698,6 +798,9 @@ async def reindex_document(
         "embedding_model": inference_bindings.embedding_identity(),
         # 原文换了内容就明说：这让调用方能区分「只是换了切分参数」与「顺手把新版本收进来了」
         "content_changed": old_digest is not None and old_digest != digest,
+        "acl_migrated_chunks": len(acl_plan["migrated_old_ids"]),
+        "acl_unmapped_chunks": len(acl_plan["unmapped_old_ids"]),
+        "acl_pending_review_chunks": pending_review_created,
     }
 
 
