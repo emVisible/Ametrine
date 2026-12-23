@@ -39,6 +39,7 @@ class UserRead(BaseModel):
     is_active: bool = True               
     role_id: int
     tenant_id: Optional[int] = None
+    personal_tenant_id: Optional[int] = None
     preferences: Optional[dict] = None
     system_prompt: Optional[str] = None
     # 这三个数字**不再是 ORM 列的值**。那三列（daily/monthly/total_token_used）全仓没有

@@ -112,10 +112,20 @@ class PermissionService:
 
     async def is_tenant_owner(self, user_id: int, tenant_id: int) -> bool:
         result = await self.relation_db.execute(
-            select(TenantMember).where(
+            select(TenantMember.id).where(
                 TenantMember.user_id == user_id,
                 TenantMember.tenant_id == tenant_id,
                 TenantMember.role == "owner",
+            )
+        )
+        return result.scalar_one_or_none() is not None
+
+    async def is_tenant_admin(self, user_id: int, tenant_id: int) -> bool:
+        result = await self.relation_db.execute(
+            select(TenantMember.id).where(
+                TenantMember.user_id == user_id,
+                TenantMember.tenant_id == tenant_id,
+                TenantMember.role.in_(("owner", "admin")),
             )
         )
         return result.scalar_one_or_none() is not None
@@ -190,11 +200,37 @@ class PermissionService:
         if perm_result.scalar_one_or_none():
             return True
 
-        # 租户 owner 可以写
+        # 租户 owner/admin 可以写
         if tenant_id:
-            return await self.is_tenant_owner(user_id, tenant_id)
+            return await self.is_tenant_admin(user_id, tenant_id)
 
         return False
+
+    async def can_manage_database(self, user_id: int, database_name: str) -> bool:
+        """数据库权限管理：全局管理员、租户 owner/admin、或持 can_manage 直授。"""
+        if await self.is_admin(user_id):
+            return True
+        located = await self._locate_database(database_name)
+        if not located:
+            return False
+        db_id, tenant_id = located
+        if tenant_id and await self.is_tenant_admin(user_id, tenant_id):
+            return True
+        result = await self.relation_db.execute(
+            select(UserDatabasePermission.id).where(
+                UserDatabasePermission.user_id == user_id,
+                UserDatabasePermission.database_id == db_id,
+                UserDatabasePermission.can_manage == True,  # noqa: E712
+            )
+        )
+        return result.scalar_one_or_none() is not None
+
+    async def require_manage_database(self, user_id: int, database_name: str):
+        if not await self.can_manage_database(user_id, database_name):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"您无权管理知识库 {database_name} 的授权",
+            )
 
     # ═══ 集合权限（继承数据库） ═══
     async def can_access_collection(
@@ -266,6 +302,19 @@ class PermissionService:
         can_write: bool = False,
         can_manage: bool = False,
     ):
+        user = await self.relation_db.get(User, user_id)
+        if user is None:
+            raise HTTPException(status_code=404, detail="用户不存在")
+        database = await self.relation_db.get(Database, database_id)
+        if database is None:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+        # 权限位单调：manage ⊃ write ⊃ read；不允许 write/manage 但不可读。
+        can_write = bool(can_write or can_manage)
+        can_read = bool(can_read or can_write)
+        if not can_read:
+            raise HTTPException(
+                status_code=422, detail="至少授予读取权限；撤销授权请使用删除接口"
+            )
         result = await self.relation_db.execute(
             select(UserDatabasePermission).where(
                 UserDatabasePermission.user_id == user_id,

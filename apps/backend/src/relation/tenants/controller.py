@@ -1,7 +1,19 @@
 from fastapi import APIRouter, Body, Depends, HTTPException
 from src.middleware.tags import ControllerTag
-from src.user.auth.service import get_admin_user
+from src.user.auth.service import get_admin_user, get_current_user, is_admin
+from src.user.permissions.service import PermissionService, get_permission_service
 from .service import TenantService, get_tenant_service
+
+
+async def _require_tenant_manager(
+    tenant_id: int,
+    current_user,
+    perm_service: PermissionService,
+) -> None:
+    if is_admin(current_user):
+        return
+    if not await perm_service.is_tenant_admin(current_user.id, tenant_id):
+        raise HTTPException(status_code=403, detail="仅管理员或该租户所有者/管理员可操作")
 
 # 租户是隔离边界，不是个人资源：建/删租户、增删成员都会改变别人能看到什么。
 # 读只要登录（父路由 /relation 已挂 get_current_user），写在这里逐条收紧到管理员。
@@ -67,28 +79,26 @@ async def get_members(
     return await service.get_members(tenant_id)
 
 
-@route_tenant.post(
-    "/{tenant_id}/members/{user_id}",
-    summary="添加成员",
-    dependencies=[Depends(get_admin_user)],
-)
+@route_tenant.post("/{tenant_id}/members/{user_id}", summary="添加成员")
 async def add_member(
     tenant_id: int,
     user_id: int,
     role: str = Body("member", embed=True),
+    current_user=Depends(get_current_user),
     service: TenantService = Depends(get_tenant_service),
+    perm_service: PermissionService = Depends(get_permission_service),
 ):
+    await _require_tenant_manager(tenant_id, current_user, perm_service)
     return await service.add_member(tenant_id, user_id, role)
 
 
-@route_tenant.delete(
-    "/{tenant_id}/members/{user_id}",
-    summary="移除成员",
-    dependencies=[Depends(get_admin_user)],
-)
+@route_tenant.delete("/{tenant_id}/members/{user_id}", summary="移除成员")
 async def remove_member(
     tenant_id: int,
     user_id: int,
+    current_user=Depends(get_current_user),
     service: TenantService = Depends(get_tenant_service),
+    perm_service: PermissionService = Depends(get_permission_service),
 ):
+    await _require_tenant_manager(tenant_id, current_user, perm_service)
     return await service.remove_member(tenant_id, user_id)

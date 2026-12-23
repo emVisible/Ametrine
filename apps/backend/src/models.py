@@ -60,7 +60,11 @@ class User(Base):
     token_version = Column(Integer, nullable=False, server_default="0", default=0)
 
     tenant_id = Column(Integer, ForeignKey("tenant.id"), nullable=True, index=True)
-    tenant = relationship("Tenant", back_populates="users")
+    tenant = relationship("Tenant", back_populates="users", foreign_keys=[tenant_id])
+    # 个人档案租户（Tenant.mode='personal'）的稳定归属；与知识库成员租户 user.tenant_id 解耦。
+    personal_tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="SET NULL"), nullable=True, index=True
+    )
 
     daily_token_limit = Column(Integer, default=100000)
     daily_token_used = Column(Integer, default=0)
@@ -90,7 +94,7 @@ class Tenant(Base):
 
     database_id = Column(Integer, ForeignKey("database.id"), unique=True, nullable=True)
     database = relationship("Database", back_populates="tenant", cascade="all, delete")
-    users = relationship("User", back_populates="tenant")
+    users = relationship("User", back_populates="tenant", foreign_keys="User.tenant_id")
 
 
 class Database(Base):
@@ -318,7 +322,12 @@ class TenantMember(Base):
     tenant = relationship("Tenant", backref="members")
     user = relationship("User", backref="tenant_memberships")
 
-    __table_args__ = (UniqueConstraint("tenant_id", "user_id"),)
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "user_id"),
+        CheckConstraint(
+            "role IN ('owner','admin','member')", name="ck_tenant_member_role"
+        ),
+    )
 
 
 class InferenceRoleBinding(Base):

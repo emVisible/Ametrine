@@ -118,6 +118,7 @@ async def current_user(
         "name": current_user.name,
         "email": current_user.email,
         "tenant_id": current_user.tenant_id,
+        "personal_tenant_id": current_user.personal_tenant_id,
         "tenant_mode": tenant.mode if tenant else None,
         "permissions": permission_map(current_user.role_id),
         # 聊天页顶部要显示「本地 / 远端」标识：直接带上当前模式与角色模型摘要（同步快照，零 IO）。

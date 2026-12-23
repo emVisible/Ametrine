@@ -313,9 +313,14 @@ class TenantService:
             for m, name in result.all()
         ]
 
+    VALID_TENANT_ROLES = frozenset({"owner", "admin", "member"})
+
     async def add_member(self, tenant_id: int, user_id: int, role: str = "member"):
         if not await self.get_tenant_by_id(tenant_id):
             raise HTTPException(status_code=404, detail="Tenant not found")
+        role = (role or "member").strip().lower()
+        if role not in self.VALID_TENANT_ROLES:
+            raise HTTPException(status_code=422, detail="租户角色只能是 owner / admin / member")
         user = await self.relation_db.get(User, user_id)
         if not user:
             raise HTTPException(status_code=404, detail="用户不存在")
@@ -347,6 +352,15 @@ class TenantService:
         member = result.scalar_one_or_none()
         if not member:
             raise HTTPException(status_code=404, detail="用户不在此租户中")
+        if member.role == "owner":
+            count = await self.relation_db.scalar(
+                select(func.count(TenantMember.id)).where(
+                    TenantMember.tenant_id == tenant_id,
+                    TenantMember.role == "owner",
+                )
+            )
+            if int(count or 0) <= 1:
+                raise HTTPException(status_code=400, detail="至少保留一名租户所有者")
         await self.relation_db.delete(member)
 
         user = await self.relation_db.get(User, user_id)

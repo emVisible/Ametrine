@@ -7,6 +7,7 @@ export interface User {
   is_active: boolean
   role_id: number
   tenant_id: number | null
+  personal_tenant_id?: number | null
   preferences: Record<string, unknown> | null
   system_prompt: string | null
   // 用量三项由服务端**现算**后填进响应（与 /api/current 同一口径）。
@@ -26,6 +27,7 @@ export interface CurrentUser {
   name: string
   email: string
   tenant_id?: number | null
+  personal_tenant_id?: number | null
   tenant_mode?: string | null
   permissions: string[]
   /** 当前系统推理模式；聊天页顶部要显示本地 / 远端标识 */
