@@ -14,6 +14,13 @@ from fastapi import HTTPException
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.authz_policy import (
+    CAP_SHARES_MANAGE,
+    DEFAULT_CLEARANCE,
+    load_tenant_actor,
+    policy_engine,
+    tenant_has_capability,
+)
 from src.capability.service import CapabilityContext, CapabilityService, normalize_scopes
 from src.models import (
     Database,
@@ -280,21 +287,40 @@ class ShareContractService:
             )
         )
 
+    async def _contract_database(self, row: ShareContract) -> Database | None:
+        try:
+            db_id = int(row.resource_id)
+        except (TypeError, ValueError):
+            return None
+        return await self.db.get(Database, db_id)
+
+    async def _require_contract_clearance(
+        self, user_id: int, row: ShareContract
+    ) -> None:
+        database = await self._contract_database(row)
+        if database is None:
+            raise HTTPException(status_code=404, detail="共享资源不存在")
+        if database.classification == "restricted":
+            raise HTTPException(
+                status_code=403, detail="restricted 密级资源默认禁止跨租户共享"
+            )
+        actor = await load_tenant_actor(self.db, user_id, int(row.grantee_tenant_id))
+        clearance = actor.clearance if actor is not None else DEFAULT_CLEARANCE
+        if not policy_engine.clearance_allows(clearance, database.classification):
+            raise HTTPException(
+                status_code=403, detail="当前 clearance 低于共享资源密级"
+            )
+
     async def _require_manager(self, user: User, tenant_id: int) -> None:
         if user is None or user.is_active is False:
             raise HTTPException(status_code=403, detail="账号不可用")
         if getattr(user, "tenant_id", None) is None or int(user.tenant_id) != int(tenant_id):
             raise HTTPException(status_code=403, detail="请先切换到目标租户")
-        member = await self.db.scalar(
-            select(TenantMember.id).where(
-                TenantMember.tenant_id == int(tenant_id),
-                TenantMember.user_id == user.id,
-                TenantMember.role.in_(("owner", "admin")),
-            )
-        )
-        if member is None:
+        if not await tenant_has_capability(
+            self.db, user.id, int(tenant_id), CAP_SHARES_MANAGE
+        ):
             raise HTTPException(
-                status_code=403, detail="仅该租户所有者/管理员可操作共享合同"
+                status_code=403, detail="仅具备共享管理能力的租户成员可操作共享合同"
             )
 
     async def _require_member(self, user: User, tenant_id: int) -> None:
@@ -436,6 +462,22 @@ class ShareContractService:
         database = await self._validate_database_resource(
             int(owner_tid), resource_type, resource_id
         )
+        if database.classification == "restricted":
+            raise HTTPException(
+                status_code=403,
+                detail="restricted 密级资源默认禁止跨租户共享",
+            )
+        owner_actor = await load_tenant_actor(self.db, user.id, int(owner_tid))
+        owner_clearance = (
+            owner_actor.clearance if owner_actor is not None else DEFAULT_CLEARANCE
+        )
+        if not policy_engine.clearance_allows(
+            owner_clearance, database.classification
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="当前 clearance 低于共享资源密级，不能发起共享",
+            )
         expires = _aware(expires_at)
         if expires is not None and expires <= _now():
             raise HTTPException(status_code=422, detail="合同过期时间必须在未来")
@@ -772,6 +814,7 @@ class ShareContractService:
                 status_code=422,
                 detail=f"ttl_seconds 必须在 1..{MAX_SHARE_CAPABILITY_TTL} 之间",
             )
+        await self._require_contract_clearance(int(user.id), row)
         contract_scopes = list(row.scopes or [])
         requested = list(scopes) if scopes is not None else contract_scopes
         if not requested:
@@ -863,6 +906,7 @@ class ShareContractService:
 
     async def access_key(self, token: str | None, contract_id: str) -> dict[str, Any]:
         ctx, row = await self.verify_capability(token, contract_id, permission="read")
+        await self._require_contract_clearance(int(ctx.user_id), row)
         key_row = await self._current_key(row.id, int(row.key_version or 0))
         if key_row.revoked_at is not None:
             raise HTTPException(status_code=403, detail="共享密钥已撤销")
@@ -918,6 +962,7 @@ class ShareContractService:
 
     async def access_content(self, token: str | None, contract_id: str) -> dict[str, Any]:
         ctx, row = await self.verify_capability(token, contract_id, permission="read")
+        await self._require_contract_clearance(int(ctx.user_id), row)
         if row.mode != "e2ee_space":
             raise HTTPException(
                 status_code=409,

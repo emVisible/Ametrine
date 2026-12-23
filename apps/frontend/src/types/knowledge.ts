@@ -121,6 +121,12 @@ export interface AclPrincipals {
   groups: AclGroup[];
 }
 
+export type ClassificationLevel =
+  | "public"
+  | "internal"
+  | "confidential"
+  | "restricted";
+
 export interface AclResourceMeta {
   resource_type: AclResourceType;
   resource_id: string;
@@ -128,6 +134,10 @@ export interface AclResourceMeta {
   inherit_acl: boolean | null;
   acl_anchor: Record<string, unknown>;
   pending_review: boolean;
+  /** 资源自身存储的密级（database/collection/document）；chunk/workspace 为 null */
+  classification?: ClassificationLevel | null;
+  effective_classification?: ClassificationLevel | null;
+  parent_classification?: ClassificationLevel | null;
   can_read: boolean;
   can_write: boolean;
   can_manage: boolean;
@@ -192,8 +202,33 @@ export interface TenantOverviewMember {
   user_id: number;
   name: string;
   role: string;
+  clearance?: string;
+  custom_role_id?: number | null;
+  custom_role_name?: string | null;
+  capabilities?: string[];
   joined_at: string | null;
   source: "member";
+}
+
+export interface TenantMemberInfo {
+  user_id: number;
+  name: string;
+  role: string;
+  clearance: string;
+  custom_role_id: number | null;
+  custom_role_name?: string | null;
+  capabilities: string[];
+  created_at?: string | null;
+}
+
+export interface TenantRoleInfo {
+  id: number | null;
+  tenant_id?: number;
+  name: string;
+  builtin: boolean;
+  permissions: string[];
+  created_by?: number | null;
+  created_at?: string | null;
 }
 
 export interface TenantOverviewRow {

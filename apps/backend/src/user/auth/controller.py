@@ -11,7 +11,8 @@ from src.client import get_relation_db
 from src.config import access_token_expire_minutes
 from src.middleware.logger import config_logger
 from src.middleware.tags import ControllerTag
-from src.models import Tenant, TenantMember, User
+from src.authz_policy import policy_engine
+from src.models import Tenant, TenantMember, TenantRole, User
 from src.utils.security import hash as hash_password, verify
 from ..quota import usage_snapshot
 from ..service import UserService, get_user_service
@@ -131,16 +132,23 @@ async def current_user(
     from src.inference import bindings as inference_bindings
 
     snap = inference_bindings.snapshot()
-    tenant_roles = {
-        int(tid): role
-        for tid, role in (
-            await quota_db.execute(
-                select(TenantMember.tenant_id, TenantMember.role).where(
-                    TenantMember.user_id == current_user.id
-                )
+    tenant_roles: dict[int, str] = {}
+    tenant_capabilities: dict[int, list[str]] = {}
+    for tid, role, extra in (
+        await quota_db.execute(
+            select(
+                TenantMember.tenant_id,
+                TenantMember.role,
+                TenantRole.permissions,
             )
-        ).all()
-    }
+            .outerjoin(TenantRole, TenantRole.id == TenantMember.custom_role_id)
+            .where(TenantMember.user_id == current_user.id)
+        )
+    ).all():
+        tenant_roles[int(tid)] = role
+        tenant_capabilities[int(tid)] = sorted(
+            policy_engine.capabilities_for(role, extra)
+        )
     return {
         "id": current_user.id,
         "name": current_user.name,
@@ -150,6 +158,7 @@ async def current_user(
         "personal_tenant_id": current_user.personal_tenant_id,
         "tenant_mode": tenant.mode if tenant else None,
         "tenant_roles": tenant_roles,
+        "tenant_capabilities": tenant_capabilities,
         "permissions": permission_map(current_user.role_id),
         # 聊天页顶部要显示「本地 / 远端」标识：直接带上当前模式与角色模型摘要（同步快照，零 IO）。
         "inference_mode": snap.get("mode", "local"),
@@ -176,8 +185,9 @@ async def list_my_tenants(
 ):
     rows = (
         await relation_db.execute(
-            select(TenantMember, Tenant)
+            select(TenantMember, Tenant, TenantRole.permissions)
             .join(Tenant, Tenant.id == TenantMember.tenant_id)
+            .outerjoin(TenantRole, TenantRole.id == TenantMember.custom_role_id)
             .where(TenantMember.user_id == current_user.id)
             .order_by(Tenant.name)
         )
@@ -188,11 +198,16 @@ async def list_my_tenants(
             "name": tenant.name,
             "mode": tenant.mode,
             "role": member.role,
+            "clearance": member.clearance or "internal",
+            "custom_role_id": member.custom_role_id,
+            "capabilities": sorted(
+                policy_engine.capabilities_for(member.role, extra)
+            ),
             "is_active": int(tenant.id) == int(current_user.tenant_id)
             if current_user.tenant_id is not None
             else False,
         }
-        for member, tenant in rows
+        for member, tenant, extra in rows
     ]
 
 

@@ -1,22 +1,35 @@
 from fastapi import APIRouter, Body, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
+from src.authz_policy import (
+    CAP_MEMBERS_MANAGE,
+    CAP_SETTINGS_MANAGE,
+)
 from src.build import root_policy
 from src.middleware.tags import ControllerTag
 from src.user.auth.service import get_admin_user, get_current_user, is_admin
 from src.user.permissions.service import PermissionService, get_permission_service
+from src.models import TenantRole
 from .service import TenantService, get_tenant_service
 
 
-async def _require_tenant_manager(
+async def _require_tenant_capability(
     tenant_id: int,
     current_user,
     perm_service: PermissionService,
+    *capabilities: str,
 ) -> None:
     if is_admin(current_user):
         return
-    if not await perm_service.is_tenant_admin(current_user.id, tenant_id):
-        raise HTTPException(status_code=403, detail="仅管理员或该租户所有者/管理员可操作")
+    for capability in capabilities:
+        if await perm_service.has_tenant_capability(
+            current_user.id, tenant_id, capability
+        ):
+            return
+    raise HTTPException(
+        status_code=403,
+        detail="仅管理员或具备对应能力的租户成员可操作",
+    )
 
 # 租户是隔离边界，不是个人资源：建/删租户、增删成员都会改变别人能看到什么。
 # 读只要登录（父路由 /relation 已挂 get_current_user），写在这里逐条收紧到管理员。
@@ -86,6 +99,22 @@ class RootPolicyIn(BaseModel):
     allowed_roots: Optional[list[str]] = None
 
 
+class MemberUpdateIn(BaseModel):
+    role: Optional[str] = None
+    clearance: Optional[str] = None
+    custom_role_id: Optional[int] = None
+
+
+class TenantRoleIn(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64)
+    permissions: list[str] = Field(default_factory=list)
+
+
+class TenantRoleUpdateIn(BaseModel):
+    name: Optional[str] = None
+    permissions: Optional[list[str]] = None
+
+
 @route_tenant.get(
     "/{tenant_id}/root-policy", summary="获取租户工作区允许根策略"
 )
@@ -95,7 +124,9 @@ async def get_root_policy(
     service: TenantService = Depends(get_tenant_service),
     perm_service: PermissionService = Depends(get_permission_service),
 ):
-    await _require_tenant_manager(tenant_id, current_user, perm_service)
+    await _require_tenant_capability(
+        tenant_id, current_user, perm_service, CAP_SETTINGS_MANAGE
+    )
     tenant = await service.get_tenant_by_id(tenant_id)
     if not tenant:
         raise HTTPException(status_code=404, detail="Tenant not found")
@@ -112,7 +143,9 @@ async def set_root_policy(
     service: TenantService = Depends(get_tenant_service),
     perm_service: PermissionService = Depends(get_permission_service),
 ):
-    await _require_tenant_manager(tenant_id, current_user, perm_service)
+    await _require_tenant_capability(
+        tenant_id, current_user, perm_service, CAP_SETTINGS_MANAGE
+    )
     tenant = await service.get_tenant_by_id(tenant_id)
     if not tenant:
         raise HTTPException(status_code=404, detail="Tenant not found")
@@ -126,7 +159,12 @@ async def get_members(
     tenant_id: int,
     current_user=Depends(get_current_user),
     service: TenantService = Depends(get_tenant_service),
+    perm_service: PermissionService = Depends(get_permission_service),
 ):
+    if not is_admin(current_user):
+        await _require_tenant_capability(
+            tenant_id, current_user, perm_service, CAP_MEMBERS_MANAGE
+        )
     return await service.get_members(tenant_id, viewer=current_user)
 
 
@@ -135,12 +173,45 @@ async def add_member(
     tenant_id: int,
     user_id: int,
     role: str = Body("member", embed=True),
+    clearance: Optional[str] = Body(None, embed=True),
+    custom_role_id: Optional[int] = Body(None, embed=True),
     current_user=Depends(get_current_user),
     service: TenantService = Depends(get_tenant_service),
     perm_service: PermissionService = Depends(get_permission_service),
 ):
-    await _require_tenant_manager(tenant_id, current_user, perm_service)
-    return await service.add_member(tenant_id, user_id, role)
+    await _require_tenant_capability(
+        tenant_id, current_user, perm_service, CAP_MEMBERS_MANAGE
+    )
+    return await service.add_member(
+        tenant_id,
+        user_id,
+        role,
+        clearance=clearance,
+        custom_role_id=custom_role_id,
+    )
+
+
+@route_tenant.patch("/{tenant_id}/members/{user_id}", summary="更新成员角色/密级许可")
+async def update_member(
+    tenant_id: int,
+    user_id: int,
+    body: MemberUpdateIn,
+    current_user=Depends(get_current_user),
+    service: TenantService = Depends(get_tenant_service),
+    perm_service: PermissionService = Depends(get_permission_service),
+):
+    await _require_tenant_capability(
+        tenant_id, current_user, perm_service, CAP_MEMBERS_MANAGE
+    )
+    changes = body.model_dump(exclude_unset=True)
+    kwargs = {}
+    if "role" in changes:
+        kwargs["role"] = changes["role"]
+    if "clearance" in changes:
+        kwargs["clearance"] = changes["clearance"]
+    if "custom_role_id" in changes:
+        kwargs["custom_role_id"] = changes["custom_role_id"]
+    return await service.update_member(tenant_id, user_id, **kwargs)
 
 
 @route_tenant.delete("/{tenant_id}/members/{user_id}", summary="移除成员")
@@ -151,5 +222,83 @@ async def remove_member(
     service: TenantService = Depends(get_tenant_service),
     perm_service: PermissionService = Depends(get_permission_service),
 ):
-    await _require_tenant_manager(tenant_id, current_user, perm_service)
+    await _require_tenant_capability(
+        tenant_id, current_user, perm_service, CAP_MEMBERS_MANAGE
+    )
     return await service.remove_member(tenant_id, user_id)
+
+
+@route_tenant.get("/{tenant_id}/roles", summary="租户角色列表（内置 + 自定义能力包）")
+async def list_tenant_roles(
+    tenant_id: int,
+    current_user=Depends(get_current_user),
+    service: TenantService = Depends(get_tenant_service),
+    perm_service: PermissionService = Depends(get_permission_service),
+):
+    await _require_tenant_capability(
+        tenant_id,
+        current_user,
+        perm_service,
+        CAP_MEMBERS_MANAGE,
+        CAP_SETTINGS_MANAGE,
+    )
+    return await service.list_tenant_roles(tenant_id)
+
+
+@route_tenant.post("/{tenant_id}/roles", summary="创建租户自定义角色")
+async def create_tenant_role(
+    tenant_id: int,
+    body: TenantRoleIn,
+    current_user=Depends(get_current_user),
+    service: TenantService = Depends(get_tenant_service),
+    perm_service: PermissionService = Depends(get_permission_service),
+):
+    await _require_tenant_capability(
+        tenant_id, current_user, perm_service, CAP_SETTINGS_MANAGE
+    )
+    return await service.create_tenant_role(
+        tenant_id,
+        body.name,
+        body.permissions,
+        created_by=current_user.id,
+    )
+
+
+@route_tenant.patch("/{tenant_id}/roles/{role_id}", summary="更新租户自定义角色")
+async def update_tenant_role(
+    tenant_id: int,
+    role_id: int,
+    body: TenantRoleUpdateIn,
+    current_user=Depends(get_current_user),
+    service: TenantService = Depends(get_tenant_service),
+    perm_service: PermissionService = Depends(get_permission_service),
+):
+    await _require_tenant_capability(
+        tenant_id, current_user, perm_service, CAP_SETTINGS_MANAGE
+    )
+    row = await service.relation_db.get(TenantRole, role_id)
+    if row is None or int(row.tenant_id) != int(tenant_id):
+        raise HTTPException(status_code=404, detail="自定义角色不存在")
+    changes = body.model_dump(exclude_unset=True)
+    return await service.update_tenant_role(
+        role_id,
+        name=changes.get("name"),
+        permissions=changes.get("permissions"),
+    )
+
+
+@route_tenant.delete("/{tenant_id}/roles/{role_id}", summary="删除租户自定义角色")
+async def delete_tenant_role(
+    tenant_id: int,
+    role_id: int,
+    current_user=Depends(get_current_user),
+    service: TenantService = Depends(get_tenant_service),
+    perm_service: PermissionService = Depends(get_permission_service),
+):
+    await _require_tenant_capability(
+        tenant_id, current_user, perm_service, CAP_SETTINGS_MANAGE
+    )
+    row = await service.relation_db.get(TenantRole, role_id)
+    if row is None or int(row.tenant_id) != int(tenant_id):
+        raise HTTPException(status_code=404, detail="自定义角色不存在")
+    return await service.delete_tenant_role(role_id)

@@ -191,10 +191,17 @@ class PersonalService:
         )).scalar_one_or_none()
         if existing is None:
             self.relation_db.add(
-                TenantMember(tenant_id=tenant_id, user_id=user_id, role="owner")
+                TenantMember(
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    role="owner",
+                    clearance="restricted",
+                )
             )
-        elif existing.role != "owner":
-            existing.role = "owner"
+        else:
+            if existing.role != "owner":
+                existing.role = "owner"
+            existing.clearance = "restricted"
 
     async def bootstrap(self, user_id: int) -> dict:
         user = await self.relation_db.get(User, user_id)

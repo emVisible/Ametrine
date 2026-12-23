@@ -36,6 +36,24 @@ export const authzAPI = {
     apiClient<{ ok: boolean }>(`/authz/relations/${relationId}`, {
       method: "DELETE",
     }),
+  setClassification: (
+    resourceType: "database" | "collection" | "document",
+    resourceId: string,
+    classification: string,
+  ) =>
+    apiClient<{
+      resource_type: string;
+      resource_id: string;
+      classification: string;
+      effective_classification: string;
+    }>("/authz/classification", {
+      method: "PATCH",
+      body: {
+        resource_type: resourceType,
+        resource_id: resourceId,
+        classification,
+      },
+    }),
   setInherit: (
     resourceType: "collection" | "document" | "chunk",
     resourceId: string,

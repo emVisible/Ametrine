@@ -11,6 +11,7 @@ import { useI18n } from "../i18n/context";
 import type { TenantRootPolicy } from "../types/knowledge";
 import { Loading, Panel, Select, TextArea, Toggle } from "./ui";
 import { FolderIcon } from "./icons";
+import { CAP_SETTINGS_MANAGE } from "../utils/capabilities";
 
 function RootPolicyEditor({
   policy,
@@ -135,14 +136,14 @@ export function TenantRootPolicyPanel() {
   const { t } = useI18n();
   const isAdmin = useIsAdmin();
   const { data: me } = useCurrentUser();
-  const tenantRoles = me?.tenant_roles;
+  const tenantCaps = me?.tenant_capabilities;
   const managedTenants = useMemo(
     () =>
-      Object.entries(tenantRoles ?? {})
-        .filter(([, role]) => role === "owner" || role === "admin")
+      Object.entries(tenantCaps ?? {})
+        .filter(([, caps]) => caps.includes(CAP_SETTINGS_MANAGE))
         .map(([id]) => Number(id))
         .sort((a, b) => a - b),
-    [tenantRoles],
+    [tenantCaps],
   );
   const { data: tenants } = useTenants();
   const [selected, setSelected] = useState<number | null>(null);

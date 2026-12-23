@@ -15,11 +15,17 @@ import { MobileDevicesPanel } from "../components/mobile/MobileDevicesPanel";
 import { DeviceCapabilityPanel } from "../components/DeviceCapabilityPanel";
 import { BreakGlassPanel } from "../components/BreakGlassPanel";
 import { TenantRootPolicyPanel } from "../components/TenantRootPolicyPanel";
+import { TenantRolesPanel } from "../components/TenantRolesPanel";
 import { OfflinePanel } from "../components/OfflinePanel";
 import { ShareContractsPanel } from "../components/ShareContractsPanel";
 import { useCurrentUser, useIsAdmin } from "../hooks/useAuth";
 import { CheckIcon, InfoIcon, MoonIcon, SunIcon, WarningIcon } from "../components/icons";
 import type { User } from "../types/user";
+import {
+  CAP_BREAK_GLASS_APPROVE,
+  CAP_MEMBERS_MANAGE,
+  CAP_SETTINGS_MANAGE,
+} from "../utils/capabilities";
 
 type Tab = "general" | "quota" | "mobile" | "devices" | "offline" | "share" | "access";
 
@@ -266,11 +272,16 @@ export default function SettingsPage() {
   const [activeTab, setActiveTab] = useState<Tab>("general");
   const isAdmin = useIsAdmin();
   const { data: currentUser } = useCurrentUser();
-  const hasTenantAdmin = Object.values(currentUser?.tenant_roles ?? {}).some(
-    (role) => role === "owner" || role === "admin",
+  const hasTenantGovernance = Object.values(
+    currentUser?.tenant_capabilities ?? {},
+  ).some(
+    (caps) =>
+      caps.includes(CAP_SETTINGS_MANAGE) ||
+      caps.includes(CAP_MEMBERS_MANAGE) ||
+      caps.includes(CAP_BREAK_GLASS_APPROVE),
   );
   const tabs =
-    isAdmin || hasTenantAdmin
+    isAdmin || hasTenantGovernance
       ? [...TABS, { key: "access" as const, labelKey: "settings.tabAccess" as const }]
       : TABS;
 
@@ -316,6 +327,7 @@ export default function SettingsPage() {
         <ShareContractsPanel />
       ) : (
         <div className="space-y-4">
+          <TenantRolesPanel />
           <TenantRootPolicyPanel />
           <BreakGlassPanel />
         </div>

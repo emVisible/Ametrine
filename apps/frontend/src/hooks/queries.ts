@@ -44,6 +44,8 @@ import type {
   KbCollection,
   KbDocument,
   PendingReviewChunk,
+  TenantMemberInfo,
+  TenantRoleInfo,
 } from "../types/knowledge";
 
 export const qk = {
@@ -65,6 +67,10 @@ export const qk = {
     ["authz", "break-glass", tenantId ?? "all"] as const,
   tenantRootPolicy: (tenantId: number) =>
     ["tenant", "root-policy", tenantId] as const,
+  tenantMembers: (tenantId: number) =>
+    ["tenant", "members", tenantId] as const,
+  tenantRoles: (tenantId: number) =>
+    ["tenant", "roles", tenantId] as const,
   tenants: ["access", "tenants"] as const,
   tenantOverview: ["access", "tenant-overview"] as const,
   unresolved: ["conversation", "unresolved"] as const,
@@ -464,6 +470,23 @@ function useAuthzMutation<TVars>(options: {
     },
     onError: (error: Error) =>
       toast(t(options.errorKey, { msg: error.message }), "error"),
+  });
+}
+
+export function useSetAclClassification() {
+  return useAuthzMutation<{
+    resourceType: "database" | "collection" | "document";
+    resourceId: string;
+    classification: string;
+  }>({
+    mutationFn: (vars) =>
+      authzAPI.setClassification(
+        vars.resourceType,
+        vars.resourceId,
+        vars.classification,
+      ),
+    successKey: "admin.acl.classificationSaved",
+    errorKey: "admin.acl.actionFailed",
   });
 }
 
@@ -1053,5 +1076,141 @@ export function useInferenceLiveness() {
     mutationFn: () => inferenceAPI.liveness(),
     onError: (error: Error) =>
       toast(t("admin.inference.probeFailed", { msg: error.message }), "error"),
+  });
+}
+
+/* ───────────────────────── 租户成员 / 自定义角色 ───────────────────────── */
+
+export function useTenantMembers(tenantId: number | null, enabled = true) {
+  return useQuery<TenantMemberInfo[]>({
+    queryKey: qk.tenantMembers(tenantId ?? 0),
+    queryFn: () => tenantAPI.getMembers(tenantId as number),
+    enabled: enabled && tenantId != null,
+    retry: false,
+  });
+}
+
+export function useTenantRoles(tenantId: number | null, enabled = true) {
+  return useQuery<TenantRoleInfo[]>({
+    queryKey: qk.tenantRoles(tenantId ?? 0),
+    queryFn: () => tenantAPI.getRoles(tenantId as number),
+    enabled: enabled && tenantId != null,
+    retry: false,
+  });
+}
+
+export function useUpdateMember() {
+  const queryClient = useQueryClient();
+  const { t } = useI18n();
+  const { toast } = useToast();
+  return useMutation({
+    mutationFn: (vars: {
+      tenantId: number;
+      userId: number;
+      role?: string;
+      clearance?: string;
+      custom_role_id?: number | null;
+    }) =>
+      tenantAPI.updateMember(vars.tenantId, vars.userId, {
+        role: vars.role,
+        clearance: vars.clearance,
+        custom_role_id: vars.custom_role_id,
+      }),
+    onSuccess: (_data, vars) => {
+      queryClient.invalidateQueries({
+        queryKey: qk.tenantMembers(vars.tenantId),
+      });
+      queryClient.invalidateQueries({ queryKey: qk.tenantOverview });
+      queryClient.invalidateQueries({ queryKey: qk.tenants });
+      queryClient.invalidateQueries({ queryKey: ["currentUser"] });
+      toast(t("admin.tenantRoles.memberUpdated"), "success");
+    },
+    onError: (error: Error) =>
+      toast(
+        t("admin.tenantRoles.actionFailed", { msg: error.message }),
+        "error",
+      ),
+  });
+}
+
+export function useCreateTenantRole() {
+  const queryClient = useQueryClient();
+  const { t } = useI18n();
+  const { toast } = useToast();
+  return useMutation({
+    mutationFn: (vars: {
+      tenantId: number;
+      name: string;
+      permissions: string[];
+    }) =>
+      tenantAPI.createRole(vars.tenantId, {
+        name: vars.name,
+        permissions: vars.permissions,
+      }),
+    onSuccess: (_data, vars) => {
+      queryClient.invalidateQueries({
+        queryKey: qk.tenantRoles(vars.tenantId),
+      });
+      queryClient.invalidateQueries({ queryKey: qk.tenantMembers(vars.tenantId) });
+      toast(t("admin.tenantRoles.roleCreated"), "success");
+    },
+    onError: (error: Error) =>
+      toast(
+        t("admin.tenantRoles.actionFailed", { msg: error.message }),
+        "error",
+      ),
+  });
+}
+
+export function useUpdateTenantRole() {
+  const queryClient = useQueryClient();
+  const { t } = useI18n();
+  const { toast } = useToast();
+  return useMutation({
+    mutationFn: (vars: {
+      tenantId: number;
+      roleId: number;
+      name?: string;
+      permissions?: string[];
+    }) =>
+      tenantAPI.updateRole(vars.tenantId, vars.roleId, {
+        name: vars.name,
+        permissions: vars.permissions,
+      }),
+    onSuccess: (_data, vars) => {
+      queryClient.invalidateQueries({
+        queryKey: qk.tenantRoles(vars.tenantId),
+      });
+      queryClient.invalidateQueries({ queryKey: qk.tenantMembers(vars.tenantId) });
+      queryClient.invalidateQueries({ queryKey: qk.tenantOverview });
+      toast(t("admin.tenantRoles.roleUpdated"), "success");
+    },
+    onError: (error: Error) =>
+      toast(
+        t("admin.tenantRoles.actionFailed", { msg: error.message }),
+        "error",
+      ),
+  });
+}
+
+export function useDeleteTenantRole() {
+  const queryClient = useQueryClient();
+  const { t } = useI18n();
+  const { toast } = useToast();
+  return useMutation({
+    mutationFn: (vars: { tenantId: number; roleId: number }) =>
+      tenantAPI.deleteRole(vars.tenantId, vars.roleId),
+    onSuccess: (_data, vars) => {
+      queryClient.invalidateQueries({
+        queryKey: qk.tenantRoles(vars.tenantId),
+      });
+      queryClient.invalidateQueries({ queryKey: qk.tenantMembers(vars.tenantId) });
+      toast(t("admin.tenantRoles.roleDeleted"), "success");
+    },
+    onError: (error: Error) =>
+      toast(
+        t("admin.tenantRoles.actionFailed", { msg: error.message }),
+        "error",
+      ),
   });
 }

@@ -32,6 +32,26 @@ class Role(Base):
     members = relationship("User", back_populates="role")
 
 
+class TenantRole(Base):
+    """租户自定义角色：在基础角色之上追加一组显式能力包。"""
+
+    __tablename__ = "tenant_role"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name = Column(String(64), nullable=False)
+    permissions = Column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    created_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "name", name="uq_tenant_role_name"),
+    )
+
+
 class User(Base):
     __tablename__ = "user"
 
@@ -138,12 +158,22 @@ class Database(Base):
     tenant_id = Column(
         Integer, ForeignKey("tenant.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    # 密级：public < internal < confidential < restricted；子级取路径上最高密级。
+    classification = Column(
+        String(16), nullable=False, default="internal", server_default="internal"
+    )
 
     tenant = relationship(
         "Tenant",
         back_populates="database",
         uselist=False,
         foreign_keys="Tenant.database_id",
+    )
+    __table_args__ = (
+        CheckConstraint(
+            "classification IN ('public','internal','confidential','restricted')",
+            name="ck_database_classification",
+        ),
     )
     collections = relationship(
         "Collection", back_populates="database", cascade="all, delete"
@@ -158,12 +188,21 @@ class Collection(Base):
     description = Column(String, nullable=True)
     # False = 独立权限（不继承知识库级授权，只认本集合/文档显式授权与租户管理员）
     inherit_acl = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    classification = Column(
+        String(16), nullable=False, default="internal", server_default="internal"
+    )
 
     documents = relationship(
         "Document", back_populates="collection", cascade="all, delete"
     )
-    database_id = Column(Integer, ForeignKey("database.id"))
+    database_id = Column(Integer, ForeignKey("database.id"), index=True)
     database = relationship("Database", back_populates="collections")
+    __table_args__ = (
+        CheckConstraint(
+            "classification IN ('public','internal','confidential','restricted')",
+            name="ck_collection_classification",
+        ),
+    )
 
 
 class Document(Base):
@@ -175,11 +214,20 @@ class Document(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     meta = Column(JSONB, nullable=True)
     inherit_acl = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    classification = Column(
+        String(16), nullable=False, default="internal", server_default="internal"
+    )
 
     collection_id = Column(Integer, ForeignKey("collection.id"), index=True)
     collection = relationship("Collection", back_populates="documents")
     chunks = relationship(
         "DocumentChunk", back_populates="document", cascade="all, delete"
+    )
+    __table_args__ = (
+        CheckConstraint(
+            "classification IN ('public','internal','confidential','restricted')",
+            name="ck_document_classification",
+        ),
     )
 
 
@@ -204,7 +252,7 @@ class DocumentChunk(Base):
     acl_anchor = Column(JSONB, nullable=False, default=dict,
                         server_default=text("'{}'::jsonb"))
 
-    doc_id = Column(UUID(as_uuid=True), ForeignKey("document.id"))
+    doc_id = Column(UUID(as_uuid=True), ForeignKey("document.id"), index=True)
     document = relationship("Document", back_populates="chunks")
 
 
@@ -361,8 +409,21 @@ class TenantMember(Base):
     tenant_id = Column(
         Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False
     )
-    user_id = Column(Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
     role = Column(String, default="member")  # owner, admin, member
+    # 密级许可：成员在该租户内可读取/写入的最高密级（默认 internal）。
+    clearance = Column(
+        String(16), nullable=False, default="internal", server_default="internal"
+    )
+    # 可选自定义角色（追加能力包；基础角色仍由 role 表达）。
+    custom_role_id = Column(
+        Integer,
+        ForeignKey("tenant_role.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     tenant = relationship("Tenant", backref="members")
@@ -372,6 +433,10 @@ class TenantMember(Base):
         UniqueConstraint("tenant_id", "user_id"),
         CheckConstraint(
             "role IN ('owner','admin','member')", name="ck_tenant_member_role"
+        ),
+        CheckConstraint(
+            "clearance IN ('public','internal','confidential','restricted')",
+            name="ck_tenant_member_clearance",
         ),
     )
 
@@ -695,6 +760,14 @@ class AuthzRelation(Base):
             "tenant_id",
             "resource_type",
             "resource_id",
+        ),
+        Index(
+            "ix_authz_relation_subject",
+            "tenant_id",
+            "resource_type",
+            "relation",
+            "subject_type",
+            "subject_id",
         ),
     )
 

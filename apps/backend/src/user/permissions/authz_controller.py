@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.authz_policy import CAP_ACL_MANAGE, tenant_has_capability
 from src.client import get_relation_db
 from src.middleware.tags import ControllerTag
 from src.relation.chunk_acl import content_anchor
@@ -90,17 +91,13 @@ class BreakGlassDecideIn(BaseModel):
 async def _require_tenant_manager(
     db: AsyncSession, user: User, tenant_id: int
 ) -> None:
+    """ACL/组/待复核管理入口：平台管理员或具备 acl.manage 能力的租户成员。"""
     if is_admin(user):
         return
-    row = await db.scalar(
-        select(TenantMember.id).where(
-            TenantMember.tenant_id == tenant_id,
-            TenantMember.user_id == user.id,
-            TenantMember.role.in_(("owner", "admin")),
-        )
-    )
-    if row is None:
-        raise HTTPException(status_code=403, detail="仅管理员或该租户所有者/管理员可操作")
+    if not await tenant_has_capability(
+        db, user.id, tenant_id, CAP_ACL_MANAGE
+    ):
+        raise HTTPException(status_code=403, detail="仅管理员或具备 ACL 管理能力的租户成员可操作")
 
 
 async def _load_group(db: AsyncSession, group_id: str) -> AuthzGroup:
@@ -287,6 +284,36 @@ async def get_resource_acl(
         pending_review = bool(anchor.get("pending_review"))
     elif resource_type == "workspace":
         inherit_acl = None
+    classification = None
+    effective_classification = None
+    parent_classification = None
+    if resource_type == "database":
+        database_row = await db.get(Database, int(resource_id))
+        located = (
+            await perm_service._locate_database(database_row.name)
+            if database_row is not None
+            else None
+        )
+        if located:
+            classification = located[2]
+            effective_classification = located[2]
+    elif resource_type == "collection":
+        info = await perm_service._collection_info_by_id(int(resource_id))
+        if info:
+            classification = info["own_classification"]
+            effective_classification = info["classification"]
+            parent_classification = info["database_classification"]
+    elif resource_type == "document":
+        info = await perm_service._document_info(resource_id)
+        if info:
+            classification = info["own_classification"]
+            effective_classification = info["classification"]
+            parent_classification = info["collection"]["classification"]
+    elif resource_type == "chunk":
+        doc_id, raw_chunk = resource_id.split(":", 1)
+        info = await perm_service._chunk_info(doc_id, int(raw_chunk))
+        if info:
+            effective_classification = info["document"]["classification"]
     return {
         "resource_type": resource_type,
         "resource_id": resource_id,
@@ -294,10 +321,27 @@ async def get_resource_acl(
         "inherit_acl": inherit_acl,
         "acl_anchor": anchor,
         "pending_review": pending_review,
+        "classification": classification,
+        "effective_classification": effective_classification,
+        "parent_classification": parent_classification,
         "can_read": True,
         "can_write": True,
         "can_manage": True,
     }
+
+
+@route_authz.patch("/classification", summary="[Authz] 设置资源密级（强制 clearance/不得降级）")
+async def set_classification(
+    body: ClassificationIn,
+    current_user: User = Depends(get_current_user),
+    perm_service: PermissionService = Depends(get_permission_service),
+):
+    return await perm_service.set_resource_classification(
+        current_user.id,
+        body.resource_type,
+        body.resource_id,
+        body.classification,
+    )
 
 
 @route_authz.get("/pending-review", summary="[Authz] 重分块后待复核的分块（租户管理员）")
@@ -314,8 +358,10 @@ async def list_pending_review(
     if tenant_id is None:
         if not is_admin(current_user):
             raise HTTPException(status_code=403, detail="仅租户管理员可复核")
-    elif not await perm_service.is_tenant_admin(current_user.id, tenant_id):
-        raise HTTPException(status_code=403, detail="仅该租户所有者/管理员可复核待处理分块")
+    elif not await perm_service.has_tenant_capability(
+        current_user.id, tenant_id, CAP_ACL_MANAGE
+    ):
+        raise HTTPException(status_code=403, detail="仅具备 ACL 管理能力的租户成员可复核待处理分块")
     try:
         doc_uuid = UUID(str(document_id))
     except (TypeError, ValueError) as exc:
@@ -357,6 +403,12 @@ class InheritIn(BaseModel):
     resource_type: str = Field(..., pattern="^(collection|document|chunk)$")
     resource_id: str = Field(..., min_length=1, max_length=128)
     inherit_acl: bool
+
+
+class ClassificationIn(BaseModel):
+    resource_type: str = Field(..., pattern="^(database|collection|document)$")
+    resource_id: str = Field(..., min_length=1, max_length=128)
+    classification: str = Field(..., min_length=1, max_length=16)
 
 
 async def _resolve_acl_target(

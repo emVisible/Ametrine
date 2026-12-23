@@ -17,6 +17,7 @@ import {
   useGrantAcl,
   useRemoveGroupMember,
   useRevokeAcl,
+  useSetAclClassification,
   useSetAclInherit,
 } from "../hooks/queries";
 import type {
@@ -25,6 +26,7 @@ import type {
   AclRelation,
   AclRelationLevel,
   AclResourceType,
+  ClassificationLevel,
 } from "../types/knowledge";
 import {
   ErrorState,
@@ -36,6 +38,7 @@ import {
   Toggle,
 } from "./ui";
 import { PlusIcon, ShieldIcon, TrashIcon } from "./icons";
+import { CAP_ACL_MANAGE } from "../utils/capabilities";
 
 const RESOURCE_LABEL: Record<AclResourceType, MsgKey> = {
   database: "admin.acl.resource.database",
@@ -58,6 +61,21 @@ const RELATION_OPTIONS: { value: AclRelationLevel; labelKey: MsgKey }[] = [
   { value: "manage", labelKey: "admin.acl.relation.manage" },
   { value: "owner", labelKey: "admin.acl.relation.owner" },
 ];
+
+const CLASSIFICATION_OPTIONS: { value: ClassificationLevel; labelKey: MsgKey }[] = [
+  { value: "public", labelKey: "admin.acl.classification.public" },
+  { value: "internal", labelKey: "admin.acl.classification.internal" },
+  { value: "confidential", labelKey: "admin.acl.classification.confidential" },
+  { value: "restricted", labelKey: "admin.acl.classification.restricted" },
+];
+
+function classificationTone(
+  level: ClassificationLevel | null | undefined,
+): "neutral" | "warning" | "danger" {
+  if (level === "confidential") return "warning";
+  if (level === "restricted") return "danger";
+  return "neutral";
+}
 
 function relationTone(relation: AclRelationLevel): "neutral" | "accent" | "success" | "warning" {
   if (relation === "read") return "neutral";
@@ -198,22 +216,27 @@ function AclDialogInner({
   const principalsQ = useAclPrincipals(tenantId, tenantId != null);
   const principalUsers = principalsQ.data?.users ?? [];
   const groups = principalsQ.data?.groups ?? [];
-  const tenantRole = tenantId != null ? me?.tenant_roles?.[String(tenantId)] : null;
+  const tenantCaps =
+    tenantId != null ? me?.tenant_capabilities?.[String(tenantId)] ?? [] : [];
   const canReviewPending =
     resourceType === "document" &&
     !!documentId &&
-    (tenantId != null
-      ? tenantRole === "owner" || tenantRole === "admin"
-      : isAdmin);
+    (tenantId != null ? tenantCaps.includes(CAP_ACL_MANAGE) : isAdmin);
   const pendingQ = useAclPendingReview(
     canReviewPending ? (documentId as string) : null,
     canReviewPending,
   );
 
   const setInherit = useSetAclInherit();
+  const setClass = useSetAclClassification();
   const grant = useGrantAcl();
   const revoke = useRevokeAcl();
   const createGroup = useCreateAclGroup();
+  const [classificationDraft, setClassificationDraft] = useState<string | null>(
+    null,
+  );
+  const classification =
+    classificationDraft ?? resource?.classification ?? "";
 
   const [subjectType, setSubjectType] = useState<"user" | "group">("user");
   const [subjectId, setSubjectId] = useState<string>("");
@@ -299,6 +322,69 @@ function AclDialogInner({
                   }
                 />
               </div>
+            )}
+
+          {(resourceType === "database" ||
+            resourceType === "collection" ||
+            resourceType === "document") &&
+            resource.classification != null && (
+              <section className="rounded-[--radius-md] border border-line bg-surface-sunken px-3 py-2.5">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-[--text-sm] font-medium text-ink">
+                    {t("admin.acl.classificationTitle")}
+                  </h3>
+                  {resource.effective_classification && (
+                    <StatusBadge
+                      tone={classificationTone(
+                        resource.effective_classification,
+                      )}
+                    >
+                      {t("admin.acl.classificationEffective", {
+                        level: t(
+                          `admin.acl.classification.${resource.effective_classification}` as MsgKey,
+                        ),
+                      })}
+                    </StatusBadge>
+                  )}
+                </div>
+                <p className="text-[11px] leading-relaxed text-ink-subtle">
+                  {t("admin.acl.classificationDesc")}
+                </p>
+                <div className="mt-2 flex flex-wrap items-end gap-2">
+                  <Select
+                    label={t("admin.acl.classificationLabel")}
+                    value={classification}
+                    onChange={(value) => setClassificationDraft(String(value))}
+                    options={CLASSIFICATION_OPTIONS.map((o) => ({
+                      value: o.value,
+                      label: t(o.labelKey),
+                    }))}
+                    className="!w-40 !py-1 text-[12px]"
+                    panelClassName="w-44"
+                  />
+                  <button
+                    type="button"
+                    className="a-btn a-btn-primary !py-1.5 text-[12px]"
+                    disabled={
+                      !classification ||
+                      classification === resource.classification ||
+                      setClass.isPending
+                    }
+                    onClick={() =>
+                      setClass.mutate({
+                        resourceType: resourceType as
+                          | "database"
+                          | "collection"
+                          | "document",
+                        resourceId,
+                        classification,
+                      })
+                    }
+                  >
+                    {t("admin.acl.classificationSave")}
+                  </button>
+                </div>
+              </section>
             )}
 
           {resource.pending_review && (

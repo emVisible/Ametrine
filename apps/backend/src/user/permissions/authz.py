@@ -15,6 +15,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import delete, func, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.authz_policy import CAP_BREAK_GLASS_APPROVE, tenant_has_capability
 from src.models import (
     AuthzGroup,
     AuthzGroupMember,
@@ -588,14 +589,10 @@ class AuthzService:
         return row
 
     async def _is_tenant_admin(self, user_id: int, tenant_id: int) -> bool:
-        row = await self.db.scalar(
-            select(TenantMember.id).where(
-                TenantMember.tenant_id == tenant_id,
-                TenantMember.user_id == user_id,
-                TenantMember.role.in_(("owner", "admin")),
-            )
+        """break-glass 审批权：具备 break_glass.approve 能力（owner/admin 默认拥有）。"""
+        return await tenant_has_capability(
+            self.db, user_id, tenant_id, CAP_BREAK_GLASS_APPROVE
         )
-        return row is not None
 
     async def _break_glass_scope(
         self, *, user_id: int, tenant_id: int, resource_type: str

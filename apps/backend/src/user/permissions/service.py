@@ -4,6 +4,18 @@ from datetime import datetime, timezone
 from fastapi import Depends, HTTPException, status
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from src.authz_policy import (
+    CAP_KB_MANAGE_ALL,
+    CAP_KB_READ_ALL,
+    CAP_KB_WRITE_ALL,
+    DEFAULT_CLEARANCE,
+    TenantActor,
+    classification_rank,
+    load_tenant_actor,
+    max_classification,
+    normalize_classification,
+    policy_engine,
+)
 from src.client import get_relation_db
 from src.user.auth.service import is_admin as is_admin_
 from src.models import (
@@ -120,12 +132,138 @@ async def accessible_database_ids(relation_db: AsyncSession, user_id: int):
             )
         ).scalars().all()
         ids.update(int(item) for item in unbound)
-    return ids
+    if not ids:
+        return set()
+    # 密级/clearance 强制条件：超过成员许可的库（含直接授权、共享、break-glass）不可见。
+    rows = (
+        await relation_db.execute(
+            select(
+                Database.id,
+                Database.classification,
+                func.coalesce(Database.tenant_id, Tenant.id),
+            )
+            .outerjoin(Tenant, Tenant.database_id == Database.id)
+            .where(Database.id.in_(ids))
+        )
+    ).all()
+    allowed: set[int] = set()
+    perm = PermissionService(relation_db)
+    for db_id, classification, tenant_id in rows:
+        if tenant_id is None:
+            # 未绑定租户的遗留库仅管理员兼容维护，不套用租户 clearance。
+            allowed.add(int(db_id))
+            continue
+        if await perm._clearance_allows(
+            user_id,
+            int(tenant_id),
+            classification,
+            db_id=int(db_id),
+            permission="read",
+        ):
+            allowed.add(int(db_id))
+    return allowed
 
 
 class PermissionService:
     def __init__(self, relation_db: AsyncSession):
         self.relation_db = relation_db
+        self._actor_cache: dict[tuple[int, int], TenantActor | None] = {}
+
+    async def _actor(
+        self, user_id: int, tenant_id: int | None
+    ) -> TenantActor | None:
+        if tenant_id is None:
+            return None
+        key = (int(user_id), int(tenant_id))
+        if key not in self._actor_cache:
+            self._actor_cache[key] = await load_tenant_actor(
+                self.relation_db, user_id, int(tenant_id)
+            )
+        return self._actor_cache[key]
+
+    async def _clearance(self, user_id: int, tenant_id: int | None) -> str:
+        actor = await self._actor(user_id, tenant_id)
+        return actor.clearance if actor is not None else DEFAULT_CLEARANCE
+
+    async def _has_capability(
+        self, user_id: int, tenant_id: int | None, capability: str
+    ) -> bool:
+        actor = await self._actor(user_id, tenant_id)
+        return actor is not None and capability in actor.capabilities
+
+    async def has_tenant_capability(
+        self, user_id: int, tenant_id: int, capability: str
+    ) -> bool:
+        return await self._has_capability(user_id, tenant_id, capability)
+
+    async def _has_active_capability(
+        self, user_id: int, tenant_id: int, capability: str
+    ) -> bool:
+        active = await self._active_tenant_id(user_id)
+        if active is None or int(active) != int(tenant_id):
+            return False
+        return await self._has_capability(user_id, tenant_id, capability)
+
+    async def _clearance_for_access(
+        self,
+        user_id: int,
+        tenant_id: int,
+        *,
+        db_id: int | None = None,
+        permission: str = "read",
+    ) -> str:
+        """取得访问者在这个资源访问路径上的有效 clearance。
+
+        - 资源租户成员：用该租户成员许可（审核/租户管理员不能绕过）；
+        - 非成员经显式库授权或有效可信共享合同访问：用其活动租户的成员许可；
+        - 其余（平台管理员 break-glass、遗留直连）：最低默认 internal。
+        """
+        actor = await self._actor(user_id, int(tenant_id))
+        if actor is not None:
+            return actor.clearance
+        active = await self._active_tenant_id(user_id)
+        if active is None or int(active) == int(tenant_id) or db_id is None:
+            return DEFAULT_CLEARANCE
+        direct = await self.relation_db.scalar(
+            select(UserDatabasePermission.id).where(
+                UserDatabasePermission.user_id == user_id,
+                UserDatabasePermission.database_id == int(db_id),
+            )
+        )
+        via_share = False
+        if direct is None:
+            from src.share.service import trusted_database_permission  # noqa: PLC0415
+
+            via_share = await trusted_database_permission(
+                self.relation_db,
+                user_id=user_id,
+                database_id=int(db_id),
+                owner_tenant_id=int(tenant_id),
+                permission="read",
+            )
+        if direct is None and not via_share:
+            return DEFAULT_CLEARANCE
+        other = await self._actor(user_id, int(active))
+        return other.clearance if other is not None else DEFAULT_CLEARANCE
+
+    async def _clearance_allows(
+        self,
+        user_id: int,
+        tenant_id: int | None,
+        classification: str | None,
+        *,
+        db_id: int | None = None,
+        permission: str = "read",
+    ) -> bool:
+        if tenant_id is None:
+            return True
+        clearance = await self._clearance_for_access(
+            user_id,
+            int(tenant_id),
+            db_id=db_id,
+            permission=permission,
+        )
+        return policy_engine.clearance_allows(clearance, classification)
 
     async def require_read_database(self, user_id: int, database_name: str):
         if not await self.can_read_database(user_id, database_name):
@@ -227,15 +365,12 @@ class PermissionService:
 
     # ═══ 定位 ═══
     async def _locate_database(self, database_name: str):
-        """按名字一次取回 (database_id, tenant_id)。
-
-        两件事：归属关系存在 Tenant.database_id 上，Database 侧没有 tenant_id 列；
-        而 db.tenant 这类关系属性在 AsyncSession 里未预加载就访问会抛 MissingGreenlet。
-        """
+        """按名字一次取回 (database_id, tenant_id, classification)。"""
         result = await self.relation_db.execute(
             select(
                 Database.id,
                 func.coalesce(Database.tenant_id, Tenant.id),
+                Database.classification,
             )
             .outerjoin(Tenant, Tenant.database_id == Database.id)
             .where(Database.name == database_name)
@@ -260,7 +395,15 @@ class PermissionService:
         located = await self._locate_database(database_name)
         if not located:
             return False
-        db_id, tenant_id = located
+        db_id, tenant_id, classification = located
+        if tenant_id is not None and not await self._clearance_allows(
+            user_id,
+            int(tenant_id),
+            classification,
+            db_id=int(db_id),
+            permission="read",
+        ):
+            return False
 
         # 1. 直接授权检查
         perm_result = await self.relation_db.execute(
@@ -297,7 +440,15 @@ class PermissionService:
         located = await self._locate_database(database_name)
         if not located:
             return False
-        db_id, tenant_id = located
+        db_id, tenant_id, classification = located
+        if tenant_id is not None and not await self._clearance_allows(
+            user_id,
+            int(tenant_id),
+            classification,
+            db_id=int(db_id),
+            permission="write",
+        ):
+            return False
 
         # 直接授权
         perm_result = await self.relation_db.execute(
@@ -311,8 +462,10 @@ class PermissionService:
             return True
 
         if tenant_id:
-            # 租户 Owner/Admin（当前活动租户）可以写；其余由租户内 relation 决定
-            if await self.is_active_tenant_admin(user_id, tenant_id):
+            # 具备 kb.write_all 的角色（owner/admin/自定义能力）可写；其余由 relation 决定
+            if await self._has_active_capability(
+                user_id, int(tenant_id), CAP_KB_WRITE_ALL
+            ):
                 return True
             from src.share.service import trusted_database_permission  # noqa: PLC0415
 
@@ -330,13 +483,23 @@ class PermissionService:
         return await self.is_admin(user_id)
 
     async def can_manage_database(self, user_id: int, database_name: str) -> bool:
-        """数据库权限管理：租户 owner/admin、持 can_manage 直授、或 relation manage；
+        """数据库权限管理：具备 kb.manage_all、持 can_manage 直授、或 relation manage；
         未绑定租户的遗留库由管理员管理。平台管理员对租户绑定库没有默认旁路。"""
         located = await self._locate_database(database_name)
         if not located:
             return False
-        db_id, tenant_id = located
-        if tenant_id and await self.is_active_tenant_admin(user_id, tenant_id):
+        db_id, tenant_id, classification = located
+        if tenant_id is not None and not await self._clearance_allows(
+            user_id,
+            int(tenant_id),
+            classification,
+            db_id=int(db_id),
+            permission="manage",
+        ):
+            return False
+        if tenant_id and await self._has_active_capability(
+            user_id, int(tenant_id), CAP_KB_MANAGE_ALL
+        ):
             return True
         result = await self.relation_db.execute(
             select(UserDatabasePermission.id).where(
@@ -399,9 +562,25 @@ class PermissionService:
         resource_id: str,
         inherit_acl: bool,
         parent_allowed,
+        classification: str | None = None,
     ) -> bool:
         if tenant_id is not None:
-            if await self.is_active_tenant_admin(user_id, tenant_id):
+            if not await self._clearance_allows(
+                user_id,
+                int(tenant_id),
+                classification,
+                db_id=db_id,
+                permission=permission,
+            ):
+                return False
+            cap = (
+                CAP_KB_MANAGE_ALL
+                if permission in ("manage", "owner")
+                else CAP_KB_WRITE_ALL
+                if permission == "write"
+                else CAP_KB_READ_ALL
+            )
+            if await self._has_active_capability(user_id, int(tenant_id), cap):
                 return True
             from .authz import AuthzService  # noqa: PLC0415
 
@@ -441,6 +620,8 @@ class PermissionService:
                 Database.name,
                 Database.id,
                 func.coalesce(Database.tenant_id, Tenant.id),
+                Database.classification,
+                Collection.classification,
             )
             .join(Database, Database.id == Collection.database_id)
             .outerjoin(Tenant, Tenant.database_id == Database.id)
@@ -449,7 +630,10 @@ class PermissionService:
         row = result.first()
         if not row:
             return None
-        cid, cname, inherit, dbid, dbname, db_pk, tenant_id = row
+        (
+            cid, cname, inherit, dbid, dbname, db_pk, tenant_id,
+            db_class, col_class,
+        ) = row
         return {
             "collection_id": int(cid),
             "collection_name": cname,
@@ -458,6 +642,9 @@ class PermissionService:
             "database_name": dbname,
             "db_pk": int(db_pk) if db_pk is not None else None,
             "tenant_id": int(tenant_id) if tenant_id is not None else None,
+            "database_classification": db_class,
+            "classification": max_classification(db_class, col_class),
+            "own_classification": col_class,
         }
 
     async def _collection_info_by_id(self, collection_id: int):
@@ -470,6 +657,8 @@ class PermissionService:
                 Database.name,
                 Database.id,
                 func.coalesce(Database.tenant_id, Tenant.id),
+                Database.classification,
+                Collection.classification,
             )
             .join(Database, Database.id == Collection.database_id)
             .outerjoin(Tenant, Tenant.database_id == Database.id)
@@ -478,7 +667,10 @@ class PermissionService:
         row = result.first()
         if not row:
             return None
-        cid, cname, inherit, dbid, dbname, db_pk, tenant_id = row
+        (
+            cid, cname, inherit, dbid, dbname, db_pk, tenant_id,
+            db_class, col_class,
+        ) = row
         return {
             "collection_id": int(cid),
             "collection_name": cname,
@@ -487,6 +679,9 @@ class PermissionService:
             "database_name": dbname,
             "db_pk": int(db_pk) if db_pk is not None else None,
             "tenant_id": int(tenant_id) if tenant_id is not None else None,
+            "database_classification": db_class,
+            "classification": max_classification(db_class, col_class),
+            "own_classification": col_class,
         }
 
     async def _document_info(self, document_id):
@@ -507,6 +702,9 @@ class PermissionService:
                 Database.name,
                 Database.id,
                 func.coalesce(Database.tenant_id, Tenant.id),
+                Document.classification,
+                Database.classification,
+                Collection.classification,
             )
             .join(Collection, Collection.id == Document.collection_id)
             .join(Database, Database.id == Collection.database_id)
@@ -516,10 +714,17 @@ class PermissionService:
         row = result.first()
         if not row:
             return None
-        doc_id, doc_inherit, cid, cname, c_inherit, dbid, dbname, db_pk, tenant_id = row
+        (
+            doc_id, doc_inherit, cid, cname, c_inherit, dbid, dbname, db_pk,
+            tenant_id, doc_class, db_class, col_class,
+        ) = row
+        col_effective = max_classification(db_class, col_class)
+        doc_effective = max_classification(col_effective, doc_class)
         return {
             "document_id": str(doc_id),
             "inherit_acl": bool(doc_inherit),
+            "classification": doc_effective,
+            "own_classification": doc_class,
             "collection": {
                 "collection_id": int(cid),
                 "collection_name": cname,
@@ -528,6 +733,9 @@ class PermissionService:
                 "database_name": dbname,
                 "db_pk": int(db_pk) if db_pk is not None else None,
                 "tenant_id": int(tenant_id) if tenant_id is not None else None,
+                "database_classification": db_class,
+                "classification": col_effective,
+                "own_classification": col_class,
             },
         }
 
@@ -571,6 +779,7 @@ class PermissionService:
             resource_id=str(info["collection_id"]),
             inherit_acl=info["inherit_acl"],
             parent_allowed=parent,
+            classification=info["classification"],
         )
 
     async def _document_allowed_info(self, user_id: int, info: dict, permission: str) -> bool:
@@ -589,6 +798,7 @@ class PermissionService:
             resource_id=info["document_id"],
             inherit_acl=info["inherit_acl"],
             parent_allowed=parent,
+            classification=info["classification"],
         )
 
     async def can_access_collection(
@@ -662,6 +872,7 @@ class PermissionService:
             resource_id=info["resource_id"],
             inherit_acl=info["inherit_acl"],
             parent_allowed=parent,
+            classification=doc_info["classification"],
         )
 
     async def can_access_source(
@@ -705,7 +916,7 @@ class PermissionService:
     async def allowed_document_ids_for_source(
         self, user_id: int, database_name: str, collection_name: str
     ) -> list[str] | None:
-        """向量检索前的文档级 ACL 下推：返回可见 doc_id；None = 无需文档过滤。
+        """向量检索前的文档级 ACL + 密级下推：返回可见 doc_id；None = 无需文档过滤。
 
         独立文档（inherit_acl=False）不进向量召回候选，避免 HNSW 名额被权限外文档占掉；
         分块级独立 ACL 仍由 filter_chunk_hits 在送模型前复核。
@@ -717,9 +928,11 @@ class PermissionService:
             return []
         rows = (
             await self.relation_db.execute(
-                select(Document.id, Document.inherit_acl).where(
-                    Document.collection_id == info["collection_id"]
-                )
+                select(
+                    Document.id,
+                    Document.inherit_acl,
+                    Document.classification,
+                ).where(Document.collection_id == info["collection_id"])
             )
         ).all()
         if not rows:
@@ -727,32 +940,49 @@ class PermissionService:
         tenant_id = info["tenant_id"]
         if tenant_id is None:
             return None if await self.is_admin(user_id) else []
-        if await self.is_tenant_admin(user_id, tenant_id):
-            return None
         from .authz import AuthzService  # noqa: PLC0415
 
         svc = AuthzService(self.relation_db)
-        if await svc.active_break_glass(
+        tid = int(tenant_id)
+        if await self._has_active_capability(
+            user_id, tid, CAP_KB_READ_ALL
+        ) or await svc.active_break_glass(
             user_id=user_id,
-            tenant_id=tenant_id,
+            tenant_id=tid,
             resource_type="database",
             resource_id=str(info["db_pk"]),
         ):
-            return None
-        if all(bool(inherit) for _doc_id, inherit in rows):
-            return None
-        visible_docs = await svc.visible_resource_ids(
-            user_id=user_id,
-            tenant_id=tenant_id,
-            resource_type="document",
-            permission="read",
+            acl_allowed = {str(doc_id) for doc_id, _inherit, _cls in rows}
+        elif all(bool(inherit) for _doc_id, inherit, _cls in rows):
+            acl_allowed = {str(doc_id) for doc_id, _inherit, _cls in rows}
+        else:
+            visible_docs = await svc.visible_resource_ids(
+                user_id=user_id,
+                tenant_id=tid,
+                resource_type="document",
+                permission="read",
+            )
+            if visible_docs is None:
+                acl_allowed = {str(doc_id) for doc_id, _inherit, _cls in rows}
+            else:
+                acl_allowed = {
+                    str(doc_id)
+                    for doc_id, inherit, _cls in rows
+                    if bool(inherit) or str(doc_id) in visible_docs
+                }
+        clearance = await self._clearance_for_access(
+            user_id, tid, db_id=info["db_pk"], permission="read"
         )
-        if visible_docs is None:
-            return None
+        parent_class = info["classification"]
         allowed = sorted(
-            str(doc_id)
-            for doc_id, inherit in rows
-            if bool(inherit) or str(doc_id) in visible_docs
+            {
+                str(doc_id)
+                for doc_id, _inherit, doc_class in rows
+                if str(doc_id) in acl_allowed
+                and policy_engine.clearance_allows(
+                    clearance, max_classification(parent_class, doc_class)
+                )
+            }
         )
         if len(allowed) == len(rows):
             return None
@@ -761,12 +991,12 @@ class PermissionService:
     async def chunk_filter_for_source(
         self, user_id: int, database_name: str, collection_name: str
     ) -> str | None:
-        """向量检索前的文档+分块级 ACL 下推表达式；None=不过滤，""=无结果。
+        """向量检索前的文档+分块级 ACL 与密级下推表达式；None=不过滤，""=无结果。
 
         复用 Milvus 既有标量字段 doc_id/chunk_id（无需重建集合 schema）：
-        - 文档级独立/不可见文档不进入 doc_id 列表；
+        - 文档级独立/不可见/超 clearance 文档不进入 doc_id 列表；
         - 可读文档内 inherit_acl=False 的分块若没有显式分块授权，用 chunk_id not in 排除；
-        - 显式授权的分块即使所属文档不可读，也用 chunk_id in 额外放行。
+        - 显式授权的分块即使所属文档 ACL 不可读，也用 chunk_id in 额外放行（仍需密级通过）。
         """
         info = await self._collection_info_by_name(collection_name)
         if info is None or info["database_name"] != database_name:
@@ -775,52 +1005,68 @@ class PermissionService:
             return ""
         rows = (
             await self.relation_db.execute(
-                select(Document.id, Document.inherit_acl).where(
-                    Document.collection_id == info["collection_id"]
-                )
+                select(
+                    Document.id,
+                    Document.inherit_acl,
+                    Document.classification,
+                ).where(Document.collection_id == info["collection_id"])
             )
         ).all()
         if not rows:
             return ""
         tenant_id = info["tenant_id"]
-        from src.vector.documents.acl import chunk_filter_expr  # noqa: PLC0415
-
         if tenant_id is None:
-            if await self.is_admin(user_id):
-                return None
-            return ""
-        if await self.is_tenant_admin(user_id, tenant_id):
-            return None
+            return None if await self.is_admin(user_id) else ""
+        from src.vector.documents.acl import chunk_filter_expr  # noqa: PLC0415
         from .authz import AuthzService  # noqa: PLC0415
 
         svc = AuthzService(self.relation_db)
-        if await svc.active_break_glass(
+        tid = int(tenant_id)
+        clearance = await self._clearance_for_access(
+            user_id, tid, db_id=info["db_pk"], permission="read"
+        )
+        parent_class = info["classification"]
+        clearance_ok_docs = {
+            str(doc_id)
+            for doc_id, _inherit, doc_class in rows
+            if policy_engine.clearance_allows(
+                clearance, max_classification(parent_class, doc_class)
+            )
+        }
+        acl_unrestricted = await self._has_active_capability(
+            user_id, tid, CAP_KB_READ_ALL
+        ) or await svc.active_break_glass(
             user_id=user_id,
-            tenant_id=tenant_id,
+            tenant_id=tid,
             resource_type="database",
             resource_id=str(info["db_pk"]),
-        ):
-            return None
-        visible_docs = await svc.visible_resource_ids(
-            user_id=user_id,
-            tenant_id=tenant_id,
-            resource_type="document",
-            permission="read",
         )
-        if visible_docs is None:
-            return None
-        allowed_docs = {
-            str(doc_id)
-            for doc_id, inherit in rows
-            if bool(inherit) or str(doc_id) in visible_docs
-        }
+        if acl_unrestricted:
+            acl_allowed_docs = {str(doc_id) for doc_id, _inherit, _cls in rows}
+        elif all(bool(inherit) for _doc_id, inherit, _cls in rows):
+            acl_allowed_docs = {str(doc_id) for doc_id, _inherit, _cls in rows}
+        else:
+            visible_docs = await svc.visible_resource_ids(
+                user_id=user_id,
+                tenant_id=tid,
+                resource_type="document",
+                permission="read",
+            )
+            if visible_docs is None:
+                acl_allowed_docs = {str(doc_id) for doc_id, _inherit, _cls in rows}
+            else:
+                acl_allowed_docs = {
+                    str(doc_id)
+                    for doc_id, inherit, _cls in rows
+                    if bool(inherit) or str(doc_id) in visible_docs
+                }
+        allowed_docs = acl_allowed_docs & clearance_ok_docs
         doc_arg: list[str] | None
         if len(allowed_docs) == len(rows):
             doc_arg = None
         else:
             doc_arg = sorted(allowed_docs)
 
-        # 收集集合内独立分块（inherit_acl=False）：需显式分块授权才可读
         independent_rows = (
             await self.relation_db.execute(
                 select(DocumentChunk.id, DocumentChunk.doc_id)
@@ -831,48 +1077,61 @@ class PermissionService:
                 )
             )
         ).all()
-        visible_chunks = await svc.visible_resource_ids(
-            user_id=user_id,
-            tenant_id=tenant_id,
-            resource_type="chunk",
-            permission="read",
+        visible_chunks = (
+            None
+            if acl_unrestricted
+            else await svc.visible_resource_ids(
+                user_id=user_id,
+                tenant_id=tid,
+                resource_type="chunk",
+                permission="read",
+            )
         )
-        if visible_chunks is None:
-            return None
-        visible_keys = {str(item) for item in visible_chunks}
         denied: list[int] = []
-        for chunk_id, doc_id in independent_rows:
-            key = self.chunk_resource_id(str(doc_id), int(chunk_id))
-            if key not in visible_keys:
-                denied.append(int(chunk_id))
-
         extra: list[int] = []
-        if doc_arg is not None and visible_keys:
-            candidate_ids: set[int] = set()
-            for key in visible_keys:
-                try:
-                    candidate_ids.add(int(key.rsplit(":", 1)[1]))
-                except (IndexError, ValueError):
+        if visible_chunks is not None:
+            visible_keys = {str(item) for item in visible_chunks}
+            for chunk_id, doc_id in independent_rows:
+                if str(doc_id) not in clearance_ok_docs:
                     continue
-            if candidate_ids:
-                matched = (
-                    await self.relation_db.execute(
-                        select(DocumentChunk.id, DocumentChunk.doc_id)
-                        .join(Document, Document.id == DocumentChunk.doc_id)
-                        .where(
-                            Document.collection_id == info["collection_id"],
-                            DocumentChunk.id.in_(candidate_ids),
+                key = self.chunk_resource_id(str(doc_id), int(chunk_id))
+                if key not in visible_keys:
+                    denied.append(int(chunk_id))
+            if doc_arg is not None and visible_keys:
+                candidate_ids: set[int] = set()
+                for key in visible_keys:
+                    try:
+                        candidate_ids.add(int(key.rsplit(":", 1)[1]))
+                    except (IndexError, ValueError):
+                        continue
+                if candidate_ids:
+                    matched = (
+                        await self.relation_db.execute(
+                            select(DocumentChunk.id, DocumentChunk.doc_id)
+                            .join(Document, Document.id == DocumentChunk.doc_id)
+                            .where(
+                                Document.collection_id == info["collection_id"],
+                                DocumentChunk.id.in_(candidate_ids),
+                            )
                         )
-                    )
-                ).all()
-                allowed_set = set(doc_arg)
-                for chunk_id, doc_id in matched:
-                    key = self.chunk_resource_id(str(doc_id), int(chunk_id))
-                    if key in visible_keys and str(doc_id) not in allowed_set:
-                        extra.append(int(chunk_id))
-        if doc_arg is None and not denied:
+                    ).all()
+                    for chunk_id, doc_id in matched:
+                        dkey = str(doc_id)
+                        key = self.chunk_resource_id(dkey, int(chunk_id))
+                        if (
+                            key in visible_keys
+                            and dkey in clearance_ok_docs
+                            and dkey not in allowed_docs
+                        ):
+                            extra.append(int(chunk_id))
+        if doc_arg is None and not denied and not extra:
             return None
-        if doc_arg is not None and len(doc_arg) == len(rows) and not denied and not extra:
+        if (
+            doc_arg is not None
+            and len(doc_arg) == len(rows)
+            and not denied
+            and not extra
+        ):
             return None
         return chunk_filter_expr(
             doc_arg, denied_chunk_ids=denied, extra_chunk_ids=extra
@@ -958,7 +1217,8 @@ class PermissionService:
             raise HTTPException(status_code=403, detail=f"您无权管理分块 {chunk_id} 的权限")
 
     async def accessible_collection_ids(self, user_id: int) -> set[int]:
-        """当前用户可读的集合 id 集合：继承集合走库权限，独立集合走显式 relation/租户管理员/break-glass。"""
+        """当前用户可读的集合 id 集合：继承集合走库权限，独立集合走显式 relation/能力；
+        同时套用路径最高密级 vs 成员 clearance（强制条件，管理员也不能绕过）。"""
         accessible_dbs = await accessible_database_ids(self.relation_db, user_id)
         user_row = await self.relation_db.get(User, user_id)
         active_tid = (
@@ -988,25 +1248,29 @@ class PermissionService:
             select(
                 Database.id,
                 func.coalesce(Database.tenant_id, Tenant.id),
+                Database.classification,
             )
             .outerjoin(Tenant, Tenant.database_id == Database.id)
             .where(Database.id.in_(target_db_ids))
         )
-        db_tenant = {
-            int(db_id): (int(tid) if tid is not None else None)
-            for db_id, tid in db_rows.all()
-        }
+        db_tenant: dict[int, int | None] = {}
+        db_classification: dict[int, str] = {}
+        for db_id, tid, classification in db_rows.all():
+            db_tenant[int(db_id)] = int(tid) if tid is not None else None
+            db_classification[int(db_id)] = classification
         col_rows = await self.relation_db.execute(
-            select(Collection.id, Collection.database_id, Collection.inherit_acl).where(
-                Collection.database_id.in_(target_db_ids)
-            )
+            select(
+                Collection.id,
+                Collection.database_id,
+                Collection.inherit_acl,
+                Collection.classification,
+            ).where(Collection.database_id.in_(target_db_ids))
         )
         columns = col_rows.all()
         from .authz import AuthzService  # noqa: PLC0415
 
         svc = AuthzService(self.relation_db)
-        # 库级/租户级 break-glass：库里全部集合（含独立集合）都只读可见。
-        # 直接以数据库范围判定，避免「can_access_collection 为真但列表里没有」。
+        # 库级/租户级 break-glass：库里全部集合（含独立集合）都只读可见（密级仍强制）。
         break_glass_collections: set[int] = set()
         if columns:
             for dbid in {int(row[1]) for row in columns}:
@@ -1017,17 +1281,21 @@ class PermissionService:
                     resource_id=str(dbid),
                 ):
                     break_glass_collections.add(dbid)
-        all_tenants = set(member_tenants) | {tid for tid in db_tenant.values() if tid is not None}
+        all_tenants = set(member_tenants) | {
+            tid for tid in db_tenant.values() if tid is not None
+        }
         admin_tenants: set[int] = set()
         granted: dict[int, set[str]] = {}
         unrestricted: set[int] = set()
         for tid in all_tenants:
-            if await self.is_active_tenant_admin(user_id, tid):
+            if await self._has_active_capability(user_id, tid, CAP_KB_READ_ALL):
                 admin_tenants.add(tid)
                 continue
             visible = await svc.visible_resource_ids(
-                user_id=user_id, tenant_id=tid,
-                resource_type="collection", permission="read",
+                user_id=user_id,
+                tenant_id=tid,
+                resource_type="collection",
+                permission="read",
             )
             if visible is None:
                 unrestricted.add(tid)
@@ -1035,10 +1303,19 @@ class PermissionService:
                 granted[tid] = visible
         is_admin_user = await self.is_admin(user_id)
         result: set[int] = set()
-        for cid, dbid, inherit in columns:
+        for cid, dbid, inherit, col_class in columns:
             cid = int(cid)
             dbid = int(dbid)
             tid = db_tenant.get(dbid)
+            if tid is not None:
+                effective = max_classification(
+                    db_classification.get(dbid), col_class
+                )
+                clearance = await self._clearance_for_access(
+                    user_id, tid, db_id=dbid, permission="read"
+                )
+                if not policy_engine.clearance_allows(clearance, effective):
+                    continue
             if dbid in break_glass_collections:
                 result.add(cid)
                 continue
@@ -1055,6 +1332,168 @@ class PermissionService:
             if inherit and dbid in accessible_dbs:
                 result.add(cid)
         return result
+
+    # ═══ 密级管理（强制条件） ═══
+    async def set_resource_classification(
+        self,
+        user_id: int,
+        resource_type: str,
+        resource_id: str,
+        classification: str,
+    ) -> dict:
+        """设置资源密级：需 manage 权限 + 足够 clearance；子级不得低于父级密级。"""
+        from uuid import UUID  # noqa: PLC0415
+
+        try:
+            target = normalize_classification(classification)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if resource_type not in ("database", "collection", "document"):
+            raise HTTPException(
+                status_code=422, detail="只支持设置知识库/集合/文档密级（分块随文档）"
+            )
+        tenant_id: int | None = None
+        effective = target
+        if resource_type == "database":
+            try:
+                db_id = int(resource_id)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail="知识库 ID 不合法") from exc
+            database = await self.relation_db.get(Database, db_id)
+            if database is None:
+                raise HTTPException(status_code=404, detail="知识库不存在")
+            await self.require_manage_database(user_id, database.name)
+            located = await self._locate_database(database.name)
+            tenant_id = (
+                int(located[1]) if located and located[1] is not None else None
+            )
+            if tenant_id is not None and not await self._clearance_allows(
+                user_id,
+                tenant_id,
+                max_classification(database.classification, target),
+            ):
+                raise HTTPException(
+                    status_code=403, detail="当前 clearance 不足以设置该密级"
+                )
+            database.classification = target
+            effective = target
+            row = database
+            stored_id = str(database.id)
+        elif resource_type == "collection":
+            try:
+                col_id = int(resource_id)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail="集合 ID 不合法") from exc
+            info = await self._collection_info_by_id(col_id)
+            if info is None:
+                raise HTTPException(status_code=404, detail="集合不存在")
+            await self.require_manage_collection(user_id, info["collection_name"])
+            parent = info["database_classification"]
+            if classification_rank(target) < classification_rank(parent):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"密级不能低于所属知识库密级 {parent}（禁止降级写入）",
+                )
+            tenant_id = info["tenant_id"]
+            if tenant_id is not None and not await self._clearance_allows(
+                user_id,
+                tenant_id,
+                max_classification(info["classification"], target),
+            ):
+                raise HTTPException(
+                    status_code=403, detail="当前 clearance 不足以设置该密级"
+                )
+            row = await self.relation_db.get(Collection, col_id)
+            if row is None:
+                raise HTTPException(status_code=404, detail="集合不存在")
+            row.classification = target
+            effective = max_classification(parent, target)
+            stored_id = str(col_id)
+        else:
+            try:
+                doc_uuid = UUID(str(resource_id))
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail="文档 ID 不合法") from exc
+            info = await self._document_info(doc_uuid)
+            if info is None:
+                raise HTTPException(status_code=404, detail="文档不存在")
+            await self.require_manage_document(user_id, info["document_id"])
+            parent = info["collection"]["classification"]
+            if classification_rank(target) < classification_rank(parent):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"密级不能低于所属集合密级 {parent}（禁止降级写入）",
+                )
+            tenant_id = info["collection"]["tenant_id"]
+            if tenant_id is not None and not await self._clearance_allows(
+                user_id,
+                tenant_id,
+                max_classification(info["classification"], target),
+            ):
+                raise HTTPException(
+                    status_code=403, detail="当前 clearance 不足以设置该密级"
+                )
+            row = await self.relation_db.get(Document, doc_uuid)
+            if row is None:
+                raise HTTPException(status_code=404, detail="文档不存在")
+            row.classification = target
+            effective = max_classification(parent, target)
+            stored_id = str(doc_uuid)
+        if resource_type == "database" and target == "restricted":
+            # 受限密级默认禁止跨租户共享：已存在的待接受/生效中合同立即撤销。
+            from src.models import (  # noqa: PLC0415
+                PluginAudit,
+                ShareContract,
+                ShareContractKey,
+            )
+
+            now = datetime.now(timezone.utc)
+            contracts = (
+                await self.relation_db.execute(
+                    select(ShareContract).where(
+                        ShareContract.resource_type == "database",
+                        ShareContract.resource_id == stored_id,
+                        ShareContract.status.in_(("pending", "active")),
+                    )
+                )
+            ).scalars().all()
+            for contract in contracts:
+                contract.status = "revoked"
+                contract.revoked_by = user_id
+                contract.revoked_at = now
+                contract.revoke_reason = "classification_restricted"
+                await self.relation_db.execute(
+                    update(ShareContractKey)
+                    .where(
+                        ShareContractKey.contract_id == contract.id,
+                        ShareContractKey.revoked_at.is_(None),
+                    )
+                    .values(
+                        revoked_at=now,
+                        revoke_reason="classification_restricted",
+                    )
+                )
+                await self._bump_acl_epoch(int(contract.grantee_tenant_id))
+                self.relation_db.add(
+                    PluginAudit(
+                        tenant_id=int(contract.owner_tenant_id),
+                        user_id=user_id,
+                        profile="share",
+                        action="revoke_by_classification",
+                        target=str(contract.id)[:255],
+                        status="ok",
+                        detail={"classification": target},
+                    )
+                )
+        await self._bump_acl_epoch(tenant_id)
+        await self.relation_db.commit()
+        return {
+            "resource_type": resource_type,
+            "resource_id": stored_id,
+            "tenant_id": tenant_id,
+            "classification": target,
+            "effective_classification": effective,
+        }
 
     # ═══ 资源过滤 ═══
     async def get_accessible_databases(self, user_id: int):

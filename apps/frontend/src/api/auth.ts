@@ -20,6 +20,9 @@ export interface AuthTenant {
   name: string
   mode: string
   role: "owner" | "admin" | "member" | string
+  clearance?: string
+  custom_role_id?: number | null
+  capabilities?: string[]
   is_active: boolean
 }
 
