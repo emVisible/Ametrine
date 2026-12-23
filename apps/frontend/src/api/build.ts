@@ -149,6 +149,7 @@ export interface BuildContextRef {
   root_id?: string;
   path?: string;
   title?: string;
+  description?: string;
   source_hash?: string;
   truncated?: boolean;
 }

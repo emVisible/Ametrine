@@ -8,7 +8,6 @@ import {
   type BuildEvent,
   type BuildEventsResponse,
   type BuildInteraction,
-  type BuildRefCandidates,
   type BuildWorkspace,
 } from "../api/build";
 import {
@@ -88,8 +87,10 @@ import {
   showBrowserNotification,
 } from "../utils/buildNotifications";
 import {
+  candidateRefs,
   contextRefKey,
   contextRefLabel,
+  contextRefSecondary,
   formatContextTokens,
   latestContextUsage,
   mergeContextRef,
@@ -150,6 +151,7 @@ function ContextRefChips({
   refs: BuildContextRef[];
   onRemove?: (index: number) => void;
 }) {
+  const { t } = useI18n();
   if (refs.length === 0) return null;
   return (
     <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -159,6 +161,11 @@ function ContextRefChips({
           className="inline-flex items-center gap-1 rounded-[--radius-sm] border border-line-subtle bg-surface-sunken px-1.5 py-0.5 text-[10px] text-ink-muted"
         >
           @{contextRefLabel(ref)}
+          {ref.truncated && (
+            <span className="text-warning" title={t("build.refTruncatedHint")}>
+              · {t("build.refTruncated")}
+            </span>
+          )}
           {onRemove && (
             <button
               type="button"
@@ -173,39 +180,6 @@ function ContextRefChips({
       ))}
     </div>
   );
-}
-
-function candidateRefs(data?: BuildRefCandidates): BuildContextRef[] {
-  if (!data) return [];
-  return [
-    ...data.databases.map((item) => ({
-      type: "kb_database" as const,
-      name: item.name,
-      label: item.label,
-    })),
-    ...data.collections.map((item) => ({
-      type: "kb_collection" as const,
-      database_name: item.database_name,
-      collection_name: item.collection_name,
-      label: item.label,
-    })),
-    ...data.documents.map((item) => ({
-      type: "kb_document" as const,
-      document_id: item.document_id,
-      database_name: item.database_name,
-      collection_name: item.collection_name,
-      title: item.title,
-      label: item.label,
-    })),
-    ...data.artifacts.map((item) => ({
-      type: "build_artifact" as const,
-      artifact_id: item.artifact_id,
-      path: item.path,
-      title: item.title,
-      session_id: item.session_id,
-      label: item.label,
-    })),
-  ];
 }
 
 type ToolbarIcon = ComponentType<{ className?: string }>;
@@ -351,14 +325,19 @@ function ContextMeter({
       }`}
     >
       <span className="relative h-1.5 w-12 overflow-hidden rounded-full bg-surface-sunken">
-        <span
-          className={`absolute inset-y-0 left-0 rounded-full ${bounded >= 80 ? "bg-warning" : "bg-accent"}`}
-          style={{ width: `${Math.max(3, bounded)}%` }}
-        />
+        {bounded > 0 && (
+          <span
+            className={`absolute inset-y-0 left-0 rounded-full ${bounded >= 80 ? "bg-warning" : "bg-accent"}`}
+            style={{ width: `${Math.min(100, Math.max(3, bounded))}%` }}
+          />
+        )}
       </span>
-      <span className="font-semibold text-ink">{percent}%</span>
+      <span className="font-semibold text-ink">
+        {contextWindow > 0 ? `${percent}%` : "—"}
+      </span>
       <span className="hidden sm:inline">
-        {formatContextTokens(used)} / {contextWindow ? formatContextTokens(contextWindow) : "—"}
+        {formatContextTokens(used)}
+        {contextWindow > 0 ? ` / ${formatContextTokens(contextWindow)}` : ""}
       </span>
     </span>
   );
@@ -2680,6 +2659,9 @@ export default function BuildPage() {
             value={refQuery}
             onChange={(event) => setRefQuery(event.target.value)}
           />
+          <p className="text-[10px] leading-relaxed text-ink-subtle">
+            {t("build.refsBudgetHint")}
+          </p>
           {contextRefs.length > 0 && (
             <ContextRefChips refs={contextRefs} onRemove={removeContextRef} />
           )}
@@ -2715,12 +2697,19 @@ export default function BuildPage() {
                         <li key={contextRefKey(ref)}>
                           <button
                             type="button"
-                            className="flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] hover:bg-surface-sunken disabled:opacity-60"
+                            className="flex w-full items-start gap-2 px-3 py-2 text-left text-[11px] hover:bg-surface-sunken disabled:opacity-60"
                             disabled={selected}
                             onClick={() => addContextRef(ref)}
                           >
-                            <span className="min-w-0 flex-1 truncate text-ink">
-                              {contextRefLabel(ref)}
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-ink">
+                                {contextRefLabel(ref)}
+                              </span>
+                              {contextRefSecondary(ref) && (
+                                <span className="mt-0.5 block truncate font-mono text-[10px] text-ink-subtle">
+                                  {contextRefSecondary(ref)}
+                                </span>
+                              )}
                             </span>
                             {selected && (
                               <span className="shrink-0 text-[10px] text-success">

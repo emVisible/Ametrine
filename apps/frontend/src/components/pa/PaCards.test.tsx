@@ -342,6 +342,47 @@ describe("PA cards", () => {
     expect(without).not.toContain("依据的记忆");
   });
 
+  it("PaWorkbenchView shows explicit context refs and truncation honestly", () => {
+    const withContext = {
+      ...task,
+      context_refs: [
+        {
+          type: "kb_document",
+          document_id: "d1",
+          title: "guide.md",
+          label: "guide.md",
+          truncated: true,
+        },
+        {
+          type: "local_file",
+          root_id: "r1",
+          path: "notes/plan.md",
+          label: "本地文件 notes/plan.md",
+        },
+      ],
+      context_truncated: true,
+    };
+    const html = wrap(
+      <PaWorkbenchView tasks={[withContext]} selected={withContext} events={[]} />,
+    );
+    expect(html).toContain("显式上下文引用");
+    expect(html).toContain("guide.md");
+    expect(html).toContain("已截断");
+    expect(html).toContain("本地文件 notes/plan.md");
+    expect(html).toContain("部分引用内容超出上下文预算");
+    expect(html).toContain('data-testid="pa-context-truncated"');
+
+    const withoutTruncation = wrap(
+      <PaWorkbenchView
+        tasks={[{ ...task, context_refs: [withContext.context_refs[1]!] }]}
+        selected={{ ...task, context_refs: [withContext.context_refs[1]!] }}
+        events={[]}
+      />,
+    );
+    expect(withoutTruncation).toContain("显式上下文引用");
+    expect(withoutTruncation).not.toContain("部分引用内容超出上下文预算");
+  });
+
   it("PaWorkbenchView routes blocked completion through explicit preflight waiver", () => {
     const contract = {
       preset: "report",
@@ -513,7 +554,7 @@ describe("PA cards", () => {
       />,
     );
     expect(html).toContain("@本地文件 notes/notes/plan.md");
-    expect(html).toContain("本地资料（只读）");
+    expect(html).toContain("添加上下文引用");
     expect(html).toContain("移除引用");
 
     const confirmed = confirmedTaskSpec(

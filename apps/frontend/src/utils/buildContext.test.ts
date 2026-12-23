@@ -2,8 +2,10 @@
 import { describe, expect, it } from "vitest";
 import type { BuildEvent } from "../api/build";
 import {
+  candidateRefs,
   contextRefKey,
   contextRefLabel,
+  contextRefSecondary,
   formatContextTokens,
   latestContextUsage,
   mergeContextRef,
@@ -111,6 +113,53 @@ describe("build context utils", () => {
       "kb_document:d1",
     ]);
     expect(pruneRootContextRefs(mixed, "")).toBe(mixed);
+  });
+
+  it("maps reference candidates with descriptions and exposes secondary labels", () => {
+    const refs = candidateRefs({
+      databases: [
+        { type: "kb_database", name: "kb", description: "产品文档", label: "kb" },
+      ],
+      collections: [
+        {
+          type: "kb_collection",
+          database_name: "kb",
+          collection_name: "docs",
+          description: "接口文档",
+          label: "kb/docs",
+        },
+      ],
+      documents: [
+        {
+          type: "kb_document",
+          document_id: "d1",
+          title: "guide.md",
+          database_name: "kb",
+          collection_name: "docs",
+          label: "guide.md",
+        },
+      ],
+      artifacts: [
+        {
+          type: "build_artifact",
+          artifact_id: "a1",
+          path: "out/report.md",
+          title: "Report",
+          session_id: "s1",
+          label: "out/report.md",
+        },
+      ],
+    });
+    expect(refs.map(contextRefKey)).toEqual([
+      "kb_database:kb",
+      "kb_collection:kb/docs",
+      "kb_document:d1",
+      "build_artifact:a1",
+    ]);
+    expect(contextRefSecondary(refs[0]!)).toBe("产品文档");
+    expect(contextRefSecondary(refs[2]!)).toBe("kb/docs");
+    expect(contextRefSecondary(refs[3]!)).toBe("out/report.md");
+    expect(candidateRefs(undefined)).toEqual([]);
   });
 
   it("keys personal quotes by event id, labels excerpts and removes them by key", () => {

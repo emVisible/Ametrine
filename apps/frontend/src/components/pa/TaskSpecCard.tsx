@@ -5,6 +5,7 @@ import { useI18n } from "../../i18n/context";
 import { LayersIcon } from "../icons";
 import { Modal } from "../ui";
 import { LocalRefsPicker } from "../build/LocalRefsPicker";
+import { ContextRefPicker } from "../build/ContextRefPicker";
 import {
   contextRefKey,
   contextRefLabel,
@@ -264,7 +265,7 @@ export function TaskSpecCard({
                 className="a-btn a-btn-outline mt-1.5 !px-2 !py-0.5 text-[11px]"
                 onClick={() => setLocalRefsOpen(true)}
               >
-                {t("amy.localRefsButton")}
+                {t("amy.contextPickerButton")}
               </button>
             </dd>
           </div>
@@ -349,8 +350,8 @@ export function TaskSpecCard({
       <Modal
         open={localRefsOpen}
         onClose={() => setLocalRefsOpen(false)}
-        title={t("build.localRefsTitle")}
-        description={t("build.localRefsPromise")}
+        title={t("amy.contextPickerTitle")}
+        description={t("amy.contextPickerDesc")}
         width="max-w-2xl"
         footer={
           <div className="flex justify-end">
@@ -364,12 +365,21 @@ export function TaskSpecCard({
           </div>
         }
       >
-        <LocalRefsPicker
-          contextRefs={contextRefs}
-          onAdd={addLocalRef}
-          onRemoveRootRefs={removeRootContextRefs}
-          showHeading={false}
-        />
+        <div className="space-y-4">
+          <ContextRefPicker
+            workspaceId={projectId || undefined}
+            contextRefs={contextRefs}
+            onAdd={addLocalRef}
+            showHeading={false}
+          />
+          <div className="border-t border-line-subtle pt-3">
+            <LocalRefsPicker
+              contextRefs={contextRefs}
+              onAdd={addLocalRef}
+              onRemoveRootRefs={removeRootContextRefs}
+            />
+          </div>
+        </div>
       </Modal>
     </section>
   );

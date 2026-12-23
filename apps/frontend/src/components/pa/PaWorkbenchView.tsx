@@ -7,6 +7,7 @@ import type {
 } from "../../api/pa";
 import { useI18n } from "../../i18n/context";
 import { networkSummary } from "../../utils/amy";
+import { contextRefLabel, contextRefSecondary } from "../../utils/buildContext";
 import {
   PA_ACTION_KEY,
   PA_CONTROL_ACTIONS,
@@ -66,6 +67,12 @@ export function PaWorkbenchView({
   const timeline = events.length > 0 ? events : selected?.events ?? [];
   const evidence = selected?.evidence ?? [];
   const memoryItems = selected ? memorySnapshotItems(selected) : [];
+  const explicitRefs = (selected?.context_refs ?? []).filter(
+    (ref) => ref.type !== "personal_quote",
+  );
+  const contextTruncated =
+    Boolean(selected?.context_truncated) ||
+    (selected?.context_refs ?? []).some((ref) => ref.truncated);
   const stageDetailLabel = paStageDetailText(selected?.stage_detail, t);
 
   return (
@@ -181,6 +188,45 @@ export function PaWorkbenchView({
                 ))}
               </ul>
             </div>
+          )}
+
+          {explicitRefs.length > 0 && (
+            <div
+              className="mt-3 rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-2.5 py-2"
+              data-testid="pa-explicit-context"
+            >
+              <div className="text-[10px] text-ink-subtle">
+                {t("amy.contextLabel")}
+              </div>
+              <ul className="mt-1 space-y-1">
+                {explicitRefs.map((ref, index) => (
+                  <li
+                    key={`${ref.type}-${index}`}
+                    className="text-[11px] leading-relaxed text-ink-muted"
+                  >
+                    <span>{contextRefLabel(ref)}</span>
+                    {ref.truncated && (
+                      <span className="ml-1.5 text-warning">
+                        · {t("build.refTruncated")}
+                      </span>
+                    )}
+                    {contextRefSecondary(ref) && (
+                      <span className="ml-1.5 font-mono text-[10px] text-ink-subtle">
+                        {contextRefSecondary(ref)}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {contextTruncated && (
+            <p
+              className="mt-2 text-[10px] leading-relaxed text-warning"
+              data-testid="pa-context-truncated"
+            >
+              {t("amy.contextTruncatedHint")}
+            </p>
           )}
 
           <PreflightFindings

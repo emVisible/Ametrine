@@ -1,6 +1,6 @@
 // src/utils/buildContext.ts
 // Build 上下文读数和 / 命令解析。
-import type { BuildContextRef, BuildEvent } from "../api/build";
+import type { BuildContextRef, BuildEvent, BuildRefCandidates } from "../api/build";
 
 export interface ContextUsage {
   used: number;
@@ -83,6 +83,54 @@ export function contextRefLabel(ref: BuildContextRef): string {
 
 function localRefKey(ref: BuildContextRef): string {
   return `${ref.type}:${ref.root_id || ""}:${ref.path || ""}`;
+}
+
+export function contextRefSecondary(ref: BuildContextRef): string {
+  if (ref.description) return ref.description;
+  if (ref.type === "kb_collection") {
+    return `${ref.database_name || ""}/${ref.collection_name || ""}`;
+  }
+  if (ref.type === "kb_document" || ref.type === "doc") {
+    return `${ref.database_name || ""}/${ref.collection_name || ""}`;
+  }
+  if (ref.type === "build_artifact") return ref.path || "";
+  return "";
+}
+
+export function candidateRefs(data?: BuildRefCandidates): BuildContextRef[] {
+  if (!data) return [];
+  return [
+    ...data.databases.map((item) => ({
+      type: "kb_database" as const,
+      name: item.name,
+      description: item.description,
+      label: item.label,
+    })),
+    ...data.collections.map((item) => ({
+      type: "kb_collection" as const,
+      database_name: item.database_name,
+      collection_name: item.collection_name,
+      description: item.description,
+      label: item.label,
+    })),
+    ...data.documents.map((item) => ({
+      type: "kb_document" as const,
+      document_id: item.document_id,
+      database_name: item.database_name,
+      collection_name: item.collection_name,
+      title: item.title,
+      description: `${item.database_name}/${item.collection_name}`,
+      label: item.label,
+    })),
+    ...data.artifacts.map((item) => ({
+      type: "build_artifact" as const,
+      artifact_id: item.artifact_id,
+      path: item.path,
+      title: item.title,
+      session_id: item.session_id,
+      label: item.label,
+    })),
+  ];
 }
 
 export function contextRefKey(ref: BuildContextRef): string {
