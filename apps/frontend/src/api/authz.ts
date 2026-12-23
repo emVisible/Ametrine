@@ -8,6 +8,7 @@ import type {
   AclRelationLevel,
   AclResourceMeta,
   AclResourceType,
+  BreakGlassRequest,
   PendingReviewChunk,
 } from "../types/knowledge";
 
@@ -76,6 +77,31 @@ export const authzAPI = {
     apiClient<PendingReviewChunk[]>(
       `/authz/pending-review?document_id=${encodeURIComponent(documentId)}`,
     ),
+  listBreakGlass: (tenantId?: number | null) =>
+    apiClient<BreakGlassRequest[]>(
+      tenantId != null
+        ? `/authz/break-glass?tenant_id=${tenantId}`
+        : "/authz/break-glass",
+    ),
+  requestBreakGlass: (body: {
+    tenant_id: number;
+    reason: string;
+    scope_type: "tenant" | "database" | "workspace";
+    scope_id?: string | null;
+    duration_minutes?: number;
+  }) =>
+    apiClient<BreakGlassRequest>("/authz/break-glass", {
+      method: "POST",
+      body,
+    }),
+  decideBreakGlass: (
+    requestId: string,
+    body: { approve: boolean; note?: string; ttl_minutes?: number },
+  ) =>
+    apiClient<BreakGlassRequest>(`/authz/break-glass/${requestId}/decide`, {
+      method: "POST",
+      body,
+    }),
 };
 
 export type { AclGroup };

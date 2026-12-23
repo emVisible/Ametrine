@@ -143,6 +143,22 @@ export interface PendingReviewChunk {
   acl_anchor: Record<string, unknown>;
 }
 
+export interface BreakGlassRequest {
+  id: string;
+  tenant_id: number;
+  operator_user_id: number;
+  scope_type: "tenant" | "database" | "workspace";
+  scope_id?: string | null;
+  reason: string;
+  status: "pending" | "approved" | "denied";
+  approved_by?: number | null;
+  approved_at?: string | null;
+  expires_at?: string | null;
+  decision_note?: string | null;
+  created_at?: string | null;
+  meta?: Record<string, unknown>;
+}
+
 /** GET /relation/document/chunk/stats —— 每个文档现算的分块计数。
  *  刻意不读 document.meta.chunk_count：那是上传时写死的一次性数字，
  *  删过一块之后它不会自己变小。 */

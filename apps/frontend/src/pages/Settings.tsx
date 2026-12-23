@@ -12,10 +12,12 @@ import { LangSwitcher } from "../i18n/I18nProvider";
 import { intlLocale, type MsgKey } from "../i18n";
 import { Select, Tabs } from "../components/ui";
 import { MobileDevicesPanel } from "../components/mobile/MobileDevicesPanel";
+import { BreakGlassPanel } from "../components/BreakGlassPanel";
+import { useCurrentUser, useIsAdmin } from "../hooks/useAuth";
 import { CheckIcon, InfoIcon, MoonIcon, SunIcon, WarningIcon } from "../components/icons";
 import type { User } from "../types/user";
 
-type Tab = "general" | "quota" | "mobile";
+type Tab = "general" | "quota" | "mobile" | "access";
 
 /** 存文案键而不是文案：切语言时不必重建这张表 */
 const TABS: { key: Tab; labelKey: MsgKey }[] = [
@@ -255,6 +257,15 @@ export default function SettingsPage() {
   const token = useAuthStore((s) => s.token);
   const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<Tab>("general");
+  const isAdmin = useIsAdmin();
+  const { data: currentUser } = useCurrentUser();
+  const hasTenantAdmin = Object.values(currentUser?.tenant_roles ?? {}).some(
+    (role) => role === "owner" || role === "admin",
+  );
+  const tabs =
+    isAdmin || hasTenantAdmin
+      ? [...TABS, { key: "access" as const, labelKey: "settings.tabAccess" as const }]
+      : TABS;
 
   const { data: user, isLoading } = useQuery<User>({
     queryKey: ["user", storedUser?.id],
@@ -277,7 +288,7 @@ export default function SettingsPage() {
         ariaLabel={t("settings.groups")}
         value={activeTab}
         onChange={setActiveTab}
-        items={TABS.map((tab) => ({ key: tab.key, label: t(tab.labelKey) }))}
+        items={tabs.map((tab) => ({ key: tab.key, label: t(tab.labelKey) }))}
       />
 
       {isLoading || !user ? (
@@ -288,8 +299,10 @@ export default function SettingsPage() {
         <PreferencesPanel key={user.id} user={user} />
       ) : activeTab === "quota" ? (
         <QuotaPanel key={user.id} user={user} />
-      ) : (
+      ) : activeTab === "mobile" ? (
         <MobileDevicesPanel key={user.id} />
+      ) : (
+        <BreakGlassPanel />
       )}
     </div>
   );

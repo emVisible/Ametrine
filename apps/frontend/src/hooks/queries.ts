@@ -40,6 +40,7 @@ import type {
   AclRelation,
   AclResourceMeta,
   AclResourceType,
+  BreakGlassRequest,
   KbCollection,
   KbDocument,
   PendingReviewChunk,
@@ -60,6 +61,8 @@ export const qk = {
     ["authz", "relations", type, id] as const,
   aclPrincipals: (tenantId: number) => ["authz", "principals", tenantId] as const,
   aclPendingReview: (docId: string) => ["authz", "pending", docId] as const,
+  breakGlass: (tenantId: number | null) =>
+    ["authz", "break-glass", tenantId ?? "all"] as const,
   tenants: ["access", "tenants"] as const,
   tenantOverview: ["access", "tenant-overview"] as const,
   unresolved: ["conversation", "unresolved"] as const,
@@ -520,6 +523,67 @@ export function useRemoveGroupMember() {
     mutationFn: (vars) => authzAPI.removeGroupMember(vars.groupId, vars.userId),
     successKey: "admin.acl.memberRemoved",
     errorKey: "admin.acl.actionFailed",
+  });
+}
+
+export function useBreakGlassRequests(
+  tenantId: number | null,
+  enabled = true,
+) {
+  return useQuery<BreakGlassRequest[]>({
+    queryKey: qk.breakGlass(tenantId),
+    queryFn: () => authzAPI.listBreakGlass(tenantId),
+    enabled,
+    retry: false,
+  });
+}
+
+export function useRequestBreakGlass() {
+  const queryClient = useQueryClient();
+  const { t } = useI18n();
+  const { toast } = useToast();
+  return useMutation({
+    mutationFn: (body: {
+      tenant_id: number;
+      reason: string;
+      scope_type: "tenant" | "database" | "workspace";
+      scope_id?: string | null;
+      duration_minutes?: number;
+    }) => authzAPI.requestBreakGlass(body),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["authz", "break-glass"] });
+      toast(t("admin.breakGlass.requested"), "success");
+    },
+    onError: (error: Error) =>
+      toast(t("admin.breakGlass.actionFailed", { msg: error.message }), "error"),
+  });
+}
+
+export function useDecideBreakGlass() {
+  const queryClient = useQueryClient();
+  const { t } = useI18n();
+  const { toast } = useToast();
+  return useMutation({
+    mutationFn: (vars: {
+      requestId: string;
+      approve: boolean;
+      note?: string;
+      ttlMinutes?: number;
+    }) =>
+      authzAPI.decideBreakGlass(vars.requestId, {
+        approve: vars.approve,
+        note: vars.note ?? "",
+        ttl_minutes: vars.ttlMinutes ?? 60,
+      }),
+    onSuccess: (_data, vars) => {
+      queryClient.invalidateQueries({ queryKey: ["authz", "break-glass"] });
+      toast(
+        t(vars.approve ? "admin.breakGlass.approved" : "admin.breakGlass.denied"),
+        "success",
+      );
+    },
+    onError: (error: Error) =>
+      toast(t("admin.breakGlass.actionFailed", { msg: error.message }), "error"),
   });
 }
 
