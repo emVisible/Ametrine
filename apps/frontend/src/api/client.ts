@@ -7,6 +7,8 @@ interface RequestOptions {
   method?: string
   body?: unknown
   headers?: Record<string, string>
+  /** 401 来自请求体里的短时令牌（如离线授权包）而不是登录会话时，保留登录态并透出服务端原因。 */
+  preserveSession?: boolean
 }
 
 interface ApiResponse<T> {
@@ -61,6 +63,9 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
   const response = await fetch(`${API_BASE}${endpoint}`, config)
 
   if (response.status === 401) {
+    if (options.preserveSession) {
+      throw new Error(await readErrorMessage(response))
+    }
     // token 过期：清掉登录态即可，ProtectedRoute 订阅同一 store 会完成跳转，
     // 不需要 window.location 整页刷新（那会丢掉 SPA 已加载的状态）
     useAuthStore.getState().logout()

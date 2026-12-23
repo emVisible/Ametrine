@@ -2165,6 +2165,31 @@ export const en: Messages = {
     revokeFailed: "Revoke failed: {msg}",
   },
   offline: {
+    localTitle: "Local offline editing",
+    localDesc:
+      "The pack snapshot and pending operations live only in this browser (localStorage); you can still edit while offline, then re-sync when reconnected for re-authorization.",
+    localEmpty:
+      "No local offline snapshot yet. Issue a pack with a document snapshot to cache its token and documents on this browser.",
+    localPack: "Snapshot epoch {epoch} · {pending} pending · pack expires {time}",
+    syncNow: "Sync offline changes",
+    syncing: "Syncing…",
+    clearLocal: "Clear local copy",
+    localPendingNote:
+      "Pending operations are not on the server yet; nothing is silently stored while offline or after authorization becomes invalid.",
+    syncRejected:
+      "Sync refused: {msg}. Local changes remain in the offline queue and were not written to the server; issue a fresh pack and sync again.",
+    syncSummary:
+      "Last sync: {accepted} accepted · {duplicates} duplicate(s) · {conflicts} isolated conflict(s) · {rejected} rejected",
+    localDocsLabel: "Cached snapshot documents (editable offline)",
+    localDocsEmpty:
+      "No documents in the snapshot yet; create one online and issue a fresh pack with a snapshot.",
+    editDoc: "Edit offline",
+    saveToQueue: "Add to offline queue",
+    noChanges: "No field changed",
+    queued: "Queued offline ({n} operation(s)); not on the server yet",
+    localCleared: "Local offline copy cleared",
+    nothingToSync: "No pending offline operations",
+    syncDone: "Sync done: {accepted} accepted, {conflicts} conflict(s), {rejected} rejected",
     loading: "Loading offline capability…",
     loadFailed: "Offline capability unavailable: {msg}",
     desc: "Personal tenants first: offline edits cover personal documents only; sharing, permissions and export stay online.",

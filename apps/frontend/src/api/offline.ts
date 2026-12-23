@@ -58,6 +58,44 @@ export interface OfflinePackIssued {
   snapshot?: { tenant_id: number; acl_epoch: number; docs: OfflineDoc[] };
 }
 
+export interface OfflineSyncOp {
+  op_id: string;
+  doc_id: string;
+  replica_id: string;
+  kind?: "create" | "set";
+  field?: "title" | "body" | "tags";
+  value: unknown;
+  base_op_id?: string | null;
+  clock?: number | null;
+}
+
+export interface OfflineSyncConflict {
+  op_id: string;
+  doc_id: string;
+  field: string | null;
+  current_value?: unknown;
+  current_op_id?: string | null;
+  incoming_value?: unknown;
+  base_op_id?: string | null;
+  reason?: string | null;
+}
+
+export interface OfflineSyncResult {
+  ok: boolean;
+  pack: { jti: string; tenant_id: number; acl_epoch: number; expires_at: string };
+  counts: {
+    accepted: number;
+    duplicates: number;
+    conflicts: number;
+    rejected: number;
+  };
+  accepted: string[];
+  duplicates: string[];
+  conflicts: OfflineSyncConflict[];
+  rejected: { op_id: string; reason: string }[];
+  docs: OfflineDoc[];
+}
+
 export interface OfflineKeyVersion {
   version: number;
   status: string;
@@ -130,6 +168,12 @@ export const offlineAPI = {
     ),
   createDoc: (body: { title: string; body: string; tags?: string[] }) =>
     apiClient<OfflineDoc>("/offline/docs", { method: "POST", body }),
+  sync: (pack: string, ops: OfflineSyncOp[]) =>
+    apiClient<OfflineSyncResult>("/offline/sync", {
+      method: "POST",
+      body: { pack, ops },
+      preserveSession: true,
+    }),
   resolveConflict: (opId: string, action: "keep_current" | "apply_offline") =>
     apiClient<{ resolution: string; doc: OfflineDoc | null }>(
       `/offline/conflicts/${encodeURIComponent(opId)}/resolve`,

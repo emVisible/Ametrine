@@ -2107,6 +2107,30 @@ export const zh = {
     revokeFailed: "撤销失败：{msg}",
   },
   offline: {
+    localTitle: "本机离线编辑",
+    localDesc:
+      "授权包快照与待同步操作只保存在本机浏览器（localStorage）；断网时仍可编辑，重连后再同步复核。",
+    localEmpty:
+      "还没有本机离线快照。签发授权包（附带文档快照）后会把令牌和文档缓存到本机。",
+    localPack: "快照 epoch {epoch} · 待同步 {pending} 条 · 包到期 {time}",
+    syncNow: "同步离线改动",
+    syncing: "同步中…",
+    clearLocal: "清除本机离线副本",
+    localPendingNote:
+      "待同步操作尚未写入服务端；离线期间或授权失效时不会静默落库。",
+    syncRejected:
+      "同步被拒绝：{msg}。本地改动仍保留在离线队列，未写入服务端；请重新签发授权包后再同步。",
+    syncSummary:
+      "本次同步：接受 {accepted} · 重复 {duplicates} · 冲突隔离 {conflicts} · 拒绝 {rejected}",
+    localDocsLabel: "本机快照文档（可离线编辑）",
+    localDocsEmpty: "快照里还没有文档；可在线新建文档后重新签发带快照的授权包。",
+    editDoc: "离线编辑",
+    saveToQueue: "加入离线队列",
+    noChanges: "字段没有变化",
+    queued: "已加入离线队列（{n} 条操作），尚未写入服务端",
+    localCleared: "已清除本机离线副本",
+    nothingToSync: "没有待同步的离线操作",
+    syncDone: "同步完成：接受 {accepted}，冲突 {conflicts}，拒绝 {rejected}",
     loading: "读取离线能力…",
     loadFailed: "离线能力不可用：{msg}",
     desc: "个人租户优先：离线只编辑个人文档；共享、权限与导出仍需在线。",

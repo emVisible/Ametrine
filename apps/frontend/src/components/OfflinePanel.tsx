@@ -6,6 +6,16 @@ import { offlineAPI, type OfflinePackStatus } from "../api/offline";
 import { useToast } from "../hooks/useToast";
 import { useI18n } from "../i18n/context";
 import type { MsgKey } from "../i18n";
+import useAuthStore from "../stores/useAuthStore";
+import type { OfflineDoc } from "../api/offline";
+import {
+  createPackState,
+  loadLocalState,
+  mergeSyncResult,
+  queueFieldOps,
+  saveLocalState,
+  type LocalOfflineState,
+} from "../utils/offlineQueue";
 import {
   EmptyState,
   ErrorState,
@@ -36,6 +46,13 @@ function formatTime(raw?: string | null) {
   return raw.replace("T", " ").slice(0, 16);
 }
 
+function parseTags(raw: string) {
+  return raw
+    .split(/[,，]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
 function formatValue(value: unknown) {
   if (typeof value === "string") return value || "（空）";
   try {
@@ -49,6 +66,21 @@ export function OfflinePanel() {
   const { t } = useI18n();
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const userId = useAuthStore((s) => s.user?.id);
+  const [local, setLocal] = useState<LocalOfflineState | null>(() =>
+    loadLocalState(userId),
+  );
+  const [editingDocId, setEditingDocId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editBody, setEditBody] = useState("");
+  const [editTags, setEditTags] = useState("");
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncSummary, setSyncSummary] = useState<{
+    accepted: number;
+    duplicates: number;
+    conflicts: number;
+    rejected: number;
+  } | null>(null);
   const [ttl, setTtl] = useState(86400);
   const [issuedPack, setIssuedPack] = useState<{
     token: string;
@@ -70,6 +102,16 @@ export function OfflinePanel() {
   const invalidate = () =>
     queryClient.invalidateQueries({ queryKey: ["offline", "overview"] });
 
+  const commitLocal = (
+    updater: (prev: LocalOfflineState | null) => LocalOfflineState | null,
+  ) => {
+    setLocal((prev) => {
+      const next = updater(prev);
+      saveLocalState(userId, next);
+      return next;
+    });
+  };
+
   const issue = useMutation({
     mutationFn: () =>
       offlineAPI.createPack({ ttl_seconds: ttl, include_snapshot: true }),
@@ -81,6 +123,11 @@ export function OfflinePanel() {
         docs: data.snapshot?.docs.length ?? 0,
         epoch: data.acl_epoch,
       });
+      if (data.snapshot) {
+        commitLocal((prev) => createPackState(data, prev));
+        setSyncError(null);
+        setSyncSummary(null);
+      }
       invalidate();
       toast(
         t("offline.issued", {
@@ -109,10 +156,7 @@ export function OfflinePanel() {
       offlineAPI.createDoc({
         title: docTitle.trim(),
         body: docBody,
-        tags: docTags
-          .split(/[,，]/)
-          .map((item) => item.trim())
-          .filter(Boolean),
+        tags: parseTags(docTags),
       }),
     onSuccess: () => {
       setDocTitle("");
@@ -191,18 +235,227 @@ export function OfflinePanel() {
       toast(t("offline.verifyFailed", { msg: error.message }), "error"),
   });
 
-  if (overview.isLoading) {
+  const syncLocal = useMutation({
+    mutationFn: () => {
+      if (!local || local.pending.length === 0) {
+        return Promise.reject(new Error(t("offline.nothingToSync")));
+      }
+      return offlineAPI.sync(local.pack, local.pending);
+    },
+    onSuccess: (result) => {
+      commitLocal((prev) =>
+        prev ? mergeSyncResult(prev, result) : prev,
+      );
+      invalidate();
+      setSyncError(null);
+      setSyncSummary(result.counts);
+      setEditingDocId(null);
+      toast(
+        t("offline.syncDone", {
+          accepted: result.counts.accepted,
+          conflicts: result.counts.conflicts,
+          rejected: result.counts.rejected,
+        }),
+        result.counts.conflicts > 0 || result.counts.rejected > 0
+          ? "warning"
+          : "success",
+      );
+    },
+    onError: (error: Error) => setSyncError(error.message),
+  });
+
+  const beginEditDoc = (doc: OfflineDoc) => {
+    setEditingDocId(doc.id);
+    setEditTitle(doc.title);
+    setEditBody(doc.body);
+    setEditTags(doc.tags.join(", "));
+  };
+
+  const queueEdit = () => {
+    if (!local || !editingDocId) return;
+    const { state: next, added } = queueFieldOps(local, editingDocId, {
+      title: editTitle,
+      body: editBody,
+      tags: parseTags(editTags),
+    });
+    if (added.length === 0) {
+      toast(t("offline.noChanges"), "info");
+      return;
+    }
+    commitLocal(() => next);
+    setEditingDocId(null);
+    setSyncSummary(null);
+    toast(t("offline.queued", { n: added.length }), "success");
+  };
+
+  const clearLocal = () => {
+    commitLocal(() => null);
+    setEditingDocId(null);
+    setSyncError(null);
+    setSyncSummary(null);
+    toast(t("offline.localCleared"), "success");
+  };
+
+  const localSection = (
+    <Panel
+      title={t("offline.localTitle")}
+      description={t("offline.localDesc")}
+      bodyClass="space-y-3 px-4 py-3"
+    >
+      {!local ? (
+        <p className="text-[12px] leading-relaxed text-ink-subtle">
+          {t("offline.localEmpty")}
+        </p>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusBadge tone={local.pending.length ? "warning" : "success"}>
+              {t("offline.localPack", {
+                epoch: local.aclEpoch,
+                pending: local.pending.length,
+                time: formatTime(local.expiresAt),
+              })}
+            </StatusBadge>
+            <button
+              type="button"
+              className="a-btn a-btn-primary !py-1 text-[11px]"
+              disabled={syncLocal.isPending || local.pending.length === 0}
+              onClick={() => syncLocal.mutate()}
+            >
+              {syncLocal.isPending
+                ? t("offline.syncing")
+                : t("offline.syncNow")}
+            </button>
+            <button
+              type="button"
+              className="a-btn a-btn-outline !py-1 text-[11px]"
+              disabled={syncLocal.isPending}
+              onClick={clearLocal}
+            >
+              {t("offline.clearLocal")}
+            </button>
+          </div>
+          {local.pending.length > 0 && (
+            <p className="text-[11px] leading-relaxed text-warning">
+              {t("offline.localPendingNote")}
+            </p>
+          )}
+          {syncError && (
+            <p
+              role="alert"
+              className="rounded-[--radius-md] border border-danger-border bg-danger-soft px-2.5 py-2 text-[11px] leading-relaxed text-danger"
+            >
+              {t("offline.syncRejected", { msg: syncError })}
+            </p>
+          )}
+          {syncSummary && (
+            <p className="text-[11px] leading-relaxed text-ink-muted">
+              {t("offline.syncSummary", {
+                accepted: syncSummary.accepted,
+                duplicates: syncSummary.duplicates,
+                conflicts: syncSummary.conflicts,
+                rejected: syncSummary.rejected,
+              })}
+            </p>
+          )}
+          <div>
+            <p className="text-[11px] font-medium text-ink-muted">
+              {t("offline.localDocsLabel")}
+            </p>
+            {local.docs.length === 0 ? (
+              <p className="mt-1 text-[12px] text-ink-subtle">
+                {t("offline.localDocsEmpty")}
+              </p>
+            ) : (
+              <ul className="mt-1 divide-y divide-line-subtle">
+                {local.docs.map((doc) => (
+                  <li key={doc.id} className="py-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[--text-sm] font-medium text-ink">
+                        {doc.title || t("offline.untitled")}
+                      </span>
+                      {doc.tags.map((tag) => (
+                        <StatusBadge key={tag}>{tag}</StatusBadge>
+                      ))}
+                      <button
+                        type="button"
+                        className="a-btn a-btn-outline ml-auto !py-0.5 text-[11px]"
+                        onClick={() => beginEditDoc(doc)}
+                      >
+                        {t("offline.editDoc")}
+                      </button>
+                    </div>
+                    {doc.body && (
+                      <p className="mt-1 max-h-16 overflow-hidden whitespace-pre-wrap text-[12px] leading-relaxed text-ink-muted">
+                        {doc.body}
+                      </p>
+                    )}
+                    {editingDocId === doc.id && (
+                      <div className="mt-2 space-y-2 rounded-[--radius-md] border border-line bg-surface-sunken px-3 py-2.5">
+                        <TextInput
+                          label={t("offline.docTitleLabel")}
+                          value={editTitle}
+                          onChange={(e) => setEditTitle(e.target.value)}
+                        />
+                        <TextInput
+                          label={t("offline.docTagsLabel")}
+                          value={editTags}
+                          onChange={(e) => setEditTags(e.target.value)}
+                        />
+                        <TextArea
+                          label={t("offline.docBodyLabel")}
+                          value={editBody}
+                          onChange={(e) => setEditBody(e.target.value)}
+                          rows={3}
+                        />
+                        <div className="flex justify-end gap-1.5">
+                          <button
+                            type="button"
+                            className="a-btn a-btn-outline !py-1 text-[11px]"
+                            onClick={() => setEditingDocId(null)}
+                          >
+                            {t("common.cancel")}
+                          </button>
+                          <button
+                            type="button"
+                            className="a-btn a-btn-primary !py-1 text-[11px]"
+                            onClick={queueEdit}
+                          >
+                            {t("offline.saveToQueue")}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </>
+      )}
+    </Panel>
+  );
+
+  if (overview.isLoading && !overview.data && !local) {
     return <Loading label={t("offline.loading")} />;
   }
-  if (overview.isError || !overview.data) {
+  if (!overview.data) {
     return (
-      <ErrorState
-        error={overview.error}
-        onRetry={() => overview.refetch()}
-        title={t("offline.loadFailed", {
-          msg: overview.error instanceof Error ? overview.error.message : "",
-        })}
-      />
+      <div className="space-y-4">
+        {localSection}
+        {overview.isError ? (
+          <ErrorState
+            error={overview.error}
+            onRetry={() => overview.refetch()}
+            title={t("offline.loadFailed", {
+              msg:
+                overview.error instanceof Error ? overview.error.message : "",
+            })}
+          />
+        ) : (
+          <Loading label={t("offline.loading")} />
+        )}
+      </div>
     );
   }
   const data = overview.data;
@@ -210,6 +463,7 @@ export function OfflinePanel() {
 
   return (
     <div className="space-y-4">
+      {localSection}
       <Panel
         title={t("offline.boundaryTitle")}
         description={t("offline.desc")}
