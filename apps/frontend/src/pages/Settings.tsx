@@ -12,6 +12,7 @@ import { LangSwitcher } from "../i18n/I18nProvider";
 import { intlLocale, type MsgKey } from "../i18n";
 import { Select, Tabs } from "../components/ui";
 import { MobileDevicesPanel } from "../components/mobile/MobileDevicesPanel";
+import { DeviceCapabilityPanel } from "../components/DeviceCapabilityPanel";
 import { BreakGlassPanel } from "../components/BreakGlassPanel";
 import { TenantRootPolicyPanel } from "../components/TenantRootPolicyPanel";
 import { OfflinePanel } from "../components/OfflinePanel";
@@ -20,13 +21,14 @@ import { useCurrentUser, useIsAdmin } from "../hooks/useAuth";
 import { CheckIcon, InfoIcon, MoonIcon, SunIcon, WarningIcon } from "../components/icons";
 import type { User } from "../types/user";
 
-type Tab = "general" | "quota" | "mobile" | "offline" | "share" | "access";
+type Tab = "general" | "quota" | "mobile" | "devices" | "offline" | "share" | "access";
 
 /** 存文案键而不是文案：切语言时不必重建这张表 */
 const TABS: { key: Tab; labelKey: MsgKey }[] = [
   { key: "general", labelKey: "settings.tabGeneral" },
   { key: "quota", labelKey: "settings.tabQuota" },
   { key: "mobile", labelKey: "settings.tabMobile" },
+  { key: "devices", labelKey: "settings.tabDevices" },
   { key: "offline", labelKey: "settings.tabOffline" },
   { key: "share", labelKey: "settings.tabShare" },
 ];
@@ -306,6 +308,8 @@ export default function SettingsPage() {
         <QuotaPanel key={user.id} user={user} />
       ) : activeTab === "mobile" ? (
         <MobileDevicesPanel key={user.id} />
+      ) : activeTab === "devices" ? (
+        <DeviceCapabilityPanel />
       ) : activeTab === "offline" ? (
         <OfflinePanel />
       ) : activeTab === "share" ? (
