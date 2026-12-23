@@ -129,6 +129,29 @@ export function useControlTask() {
   });
 }
 
+export function useTaskArtifactsQuery(taskId?: string | null) {
+  const api = useAmyApi();
+  return useQuery({
+    queryKey: ["amy", "task-artifacts", taskId ?? ""],
+    queryFn: () => guard(api!.taskArtifacts(taskId!)),
+    enabled: !!api && !!taskId,
+    retry: false,
+  });
+}
+
+export function useArtifactContentQuery(
+  taskId?: string | null,
+  artifactId?: string | null,
+) {
+  const api = useAmyApi();
+  return useQuery({
+    queryKey: ["amy", "artifact-content", taskId ?? "", artifactId ?? ""],
+    queryFn: () => guard(api!.artifactContent(taskId!, artifactId!)),
+    enabled: !!api && !!taskId && !!artifactId,
+    retry: false,
+  });
+}
+
 export function useDispatchOptionsQuery() {
   const api = useAmyApi();
   return useQuery({

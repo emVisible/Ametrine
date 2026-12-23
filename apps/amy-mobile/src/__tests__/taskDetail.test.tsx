@@ -3,7 +3,13 @@ import { Alert } from "react-native";
 import TaskDetailScreen from "../../app/task/[id]";
 import { I18nProvider } from "../i18n";
 import { useSession } from "../session/store";
-import { useControlTask, useRespondAttention, useTaskQuery } from "../hooks/queries";
+import {
+  useArtifactContentQuery,
+  useControlTask,
+  useRespondAttention,
+  useTaskArtifactsQuery,
+  useTaskQuery,
+} from "../hooks/queries";
 
 jest.mock("expo-router", () => ({
   useLocalSearchParams: () => ({ id: "t1" }),
@@ -12,11 +18,15 @@ jest.mock("expo-router", () => ({
 
 jest.mock("../hooks/queries", () => ({
   useTaskQuery: jest.fn(),
+  useTaskArtifactsQuery: jest.fn(),
+  useArtifactContentQuery: jest.fn(),
   useControlTask: jest.fn(),
   useRespondAttention: jest.fn(),
 }));
 
 const mockUseTaskQuery = useTaskQuery as jest.Mock;
+const mockUseTaskArtifactsQuery = useTaskArtifactsQuery as jest.Mock;
+const mockUseArtifactContentQuery = useArtifactContentQuery as jest.Mock;
 const mockUseControlTask = useControlTask as jest.Mock;
 const mockUseRespondAttention = useRespondAttention as jest.Mock;
 
@@ -69,11 +79,27 @@ function setupMocks() {
     isError: false,
     error: null,
   });
+  mockUseTaskArtifactsQuery.mockReturnValue({
+    data: { items: [], count: 0 },
+    isLoading: false,
+    isError: false,
+    error: null,
+    refetch: jest.fn(),
+  });
+  mockUseArtifactContentQuery.mockReturnValue({
+    data: undefined,
+    isLoading: false,
+    isError: false,
+    error: null,
+    refetch: jest.fn(),
+  });
   return { mutate };
 }
 
 beforeEach(() => {
   mockUseTaskQuery.mockReset();
+  mockUseTaskArtifactsQuery.mockReset();
+  mockUseArtifactContentQuery.mockReset();
   mockUseControlTask.mockReset();
   mockUseRespondAttention.mockReset();
   useSession.setState({
@@ -117,6 +143,62 @@ describe("Amy TaskDetailScreen", () => {
     expect(queryByText("回答")).toBeNull();
     // preflight 失败时普通完成按钮让位给带原因的忽略流程
     expect(queryByText("完成")).toBeNull();
+  });
+
+  it("lists artifacts and opens a text document in the viewer", async () => {
+    setupMocks();
+    mockUseTaskArtifactsQuery.mockReturnValue({
+      data: {
+        items: [
+          {
+            id: "a1",
+            title: "交付报告",
+            path: "report.md",
+            kind: "doc",
+            size: 2048,
+            previewable: true,
+          },
+          {
+            id: "a2",
+            title: "",
+            path: "out/blob.bin",
+            kind: "file",
+            size: 10,
+            previewable: false,
+          },
+        ],
+        count: 2,
+      },
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: jest.fn(),
+    });
+    mockUseArtifactContentQuery.mockReturnValue({
+      data: {
+        id: "a1",
+        title: "交付报告",
+        path: "report.md",
+        size: 2048,
+        binary: false,
+        truncated: true,
+        content: "# 交付报告\n全部通过",
+      },
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: jest.fn(),
+    });
+    const { getByText, getAllByText, queryByText } = await renderScreen();
+    expect(getByText("文档产物")).toBeTruthy();
+    expect(getByText("交付报告")).toBeTruthy();
+    expect(getByText("out/blob.bin · 10 B")).toBeTruthy();
+    expect(getByText("暂不支持预览")).toBeTruthy();
+    expect(queryByText("全部通过", { exact: false })).toBeNull();
+
+    await fireEvent.press(getByText("交付报告"));
+    expect(getByText("内容较长，仅显示前面部分。")).toBeTruthy();
+    expect(getAllByText(/全部通过/).length).toBeGreaterThan(0);
   });
 
   it("submits preflight waiver with reason", async () => {

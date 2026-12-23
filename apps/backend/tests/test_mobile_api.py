@@ -26,6 +26,8 @@ from src.mobile.controller import (
     mobile_me,
     mobile_memory_recall,
     mobile_respond_attention,
+    mobile_task_artifact_content,
+    mobile_task_artifacts,
     mobile_task_control,
     mobile_task_create,
     mobile_task_detail,
@@ -34,6 +36,7 @@ from src.mobile.controller import (
 from src.mobile.dto import MobileTaskCreateIn
 from src.pa.delivery import list_presets
 from src.models import (
+    Artifact,
     Base,
     BuildSession,
     BuildWorkspace,
@@ -763,6 +766,94 @@ def test_mobile_memory_recall_and_task_create_with_memory_refs(monkeypatch, tmp_
             assert len(audits) == 1
             assert audits[0].detail["memory_refs"] == 1
             assert "pytest" not in json.dumps(audits[0].detail, ensure_ascii=False)
+
+    _with_db(monkeypatch, run)
+
+
+def test_mobile_task_artifacts_list_and_text_preview(monkeypatch, tmp_path):
+    async def run(factory):
+        seed = await _seed(factory, tmp_path)
+        ctx = await _ctx(factory, seed.user.id, seed.device.id)
+        other = await _ctx(factory, seed.other.id, seed.device.id)
+        (tmp_path / "report.md").write_text("# 交付报告\n\n全部通过\n", encoding="utf-8")
+        (tmp_path / "blob.bin").write_bytes(b"\x00\x01\x02binary")
+        supervisor = _DispatchSupervisor()
+        async with factory() as db:
+            created = await mobile_task_create(
+                body=MobileTaskCreateIn(
+                    goal="写一份交付报告",
+                    request_id="req-artifacts-1",
+                    deliverable_preset="report",
+                ),
+                ctx=ctx,
+                db=db,
+                supervisor=supervisor,
+            )
+            task_id = created["id"]
+            row = await db.get(PaTask, uuid.UUID(task_id))
+            report = Artifact(
+                session_id=row.build_session_id,
+                workspace_id=seed.workspace.id,
+                user_id=seed.user.id,
+                path="report.md",
+                title="交付报告",
+                kind="doc",
+                size=len("# 交付报告\n\n全部通过\n".encode()),
+                sha256="a" * 64,
+            )
+            blob = Artifact(
+                session_id=row.build_session_id,
+                workspace_id=seed.workspace.id,
+                user_id=seed.user.id,
+                path="blob.bin",
+                title="",
+                kind="file",
+                size=10,
+                sha256="b" * 64,
+            )
+            db.add_all([report, blob])
+            await db.commit()
+            report_id, blob_id = str(report.id), str(blob.id)
+
+        async with factory() as db:
+            listed = await mobile_task_artifacts(task_id=task_id, ctx=ctx, db=db)
+            assert listed["count"] == 2
+            by_id = {item["id"]: item for item in listed["items"]}
+            assert by_id[report_id]["title"] == "交付报告"
+            assert by_id[report_id]["previewable"] is True
+            assert by_id[report_id]["path"] == "report.md"
+            assert by_id[blob_id]["previewable"] is False
+            assert by_id[blob_id]["title"] == "blob.bin"
+            raw = json.dumps(listed, ensure_ascii=False)
+            assert str(tmp_path) not in raw
+            assert "sha256" not in raw and "a" * 64 not in raw
+
+            content = await mobile_task_artifact_content(
+                task_id=task_id, artifact_id=report_id, ctx=ctx, db=db
+            )
+            assert content["binary"] is False
+            assert "全部通过" in content["content"]
+            assert content["truncated"] is False
+
+            binary = await mobile_task_artifact_content(
+                task_id=task_id, artifact_id=blob_id, ctx=ctx, db=db
+            )
+            assert binary["binary"] is True
+            assert binary["content"] is None
+
+            with pytest.raises(HTTPException) as missing:
+                await mobile_task_artifact_content(
+                    task_id=task_id, artifact_id=str(uuid.uuid4()), ctx=ctx, db=db
+                )
+            assert missing.value.status_code == 404
+            with pytest.raises(HTTPException) as foreign:
+                await mobile_task_artifacts(task_id=task_id, ctx=other, db=db)
+            assert foreign.value.status_code == 404
+            with pytest.raises(HTTPException) as bad_id:
+                await mobile_task_artifact_content(
+                    task_id=task_id, artifact_id="not-a-uuid", ctx=ctx, db=db
+                )
+            assert bad_id.value.status_code == 404
 
     _with_db(monkeypatch, run)
 

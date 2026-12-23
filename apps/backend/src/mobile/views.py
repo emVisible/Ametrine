@@ -154,6 +154,32 @@ def project_task_detail(raw: Any) -> dict[str, Any]:
     return out
 
 
+def project_artifact(raw: Any) -> dict[str, Any]:
+    row = _as_dict(raw)
+    return {
+        "id": row.get("id"),
+        "title": str(row.get("title") or ""),
+        "path": str(row.get("path") or ""),
+        "kind": str(row.get("kind") or "file"),
+        "size": int(row.get("size") or 0),
+        "created_at": row.get("created_at"),
+        "previewable": bool(row.get("previewable")),
+    }
+
+
+def project_artifact_content(raw: Any) -> dict[str, Any]:
+    row = _as_dict(raw)
+    return {
+        "id": row.get("id"),
+        "title": str(row.get("title") or ""),
+        "path": str(row.get("path") or ""),
+        "size": int(row.get("size") or 0),
+        "binary": bool(row.get("binary")),
+        "truncated": bool(row.get("truncated")),
+        "content": row.get("content"),
+    }
+
+
 def project_task_list(raw: Any) -> dict[str, Any]:
     payload = _as_dict(raw)
     items = payload.get("items") if isinstance(payload.get("items"), list) else []

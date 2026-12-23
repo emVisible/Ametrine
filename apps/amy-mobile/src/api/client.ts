@@ -1,4 +1,6 @@
 import type {
+  MobileArtifact,
+  MobileArtifactContent,
   MobileAttentionRespondBody,
   MobileControlBody,
   MobileDispatchBody,
@@ -134,6 +136,14 @@ export function createAmyApi(baseUrl: string, token: string) {
       }),
     task: (taskId: string) =>
       authed<MobileTaskDetail>(`/api/mobile/tasks/${encodeURIComponent(taskId)}`),
+    taskArtifacts: (taskId: string) =>
+      authed<{ items: MobileArtifact[]; count: number }>(
+        `/api/mobile/tasks/${encodeURIComponent(taskId)}/artifacts`,
+      ),
+    artifactContent: (taskId: string, artifactId: string) =>
+      authed<MobileArtifactContent>(
+        `/api/mobile/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}/content`,
+      ),
     controlTask: (taskId: string, body: MobileControlBody) =>
       authed<MobileTaskDetail>(
         `/api/mobile/tasks/${encodeURIComponent(taskId)}/control`,

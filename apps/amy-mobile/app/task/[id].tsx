@@ -3,7 +3,9 @@ import { useState } from "react";
 import {
   Alert,
   KeyboardAvoidingView,
+  Modal,
   Platform,
+  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -36,6 +38,11 @@ import {
   SkeletonCard,
 } from "../../src/components/ui";
 import { AmyApiError } from "../../src/api/client";
+import type { MobileArtifact, MobileControlBody } from "../../src/api/contracts";
+import {
+  artifactTitle,
+  formatArtifactSize,
+} from "../../src/helpers/artifacts";
 import {
   formatLocalTime,
   isControlAction,
@@ -43,10 +50,11 @@ import {
   stageKey,
   stageTone,
 } from "../../src/helpers/pairing";
-import type { MobileControlBody } from "../../src/api/contracts";
 import {
+  useArtifactContentQuery,
   useControlTask,
   useRespondAttention,
+  useTaskArtifactsQuery,
   useTaskQuery,
 } from "../../src/hooks/queries";
 import { useI18n } from "../../src/i18n";
@@ -97,6 +105,14 @@ export default function TaskDetailScreen() {
   const taskId = typeof params.id === "string" ? params.id : undefined;
   const token = useSession((state) => state.token);
   const task = useTaskQuery(taskId);
+  const artifacts = useTaskArtifactsQuery(taskId);
+  const [viewingArtifact, setViewingArtifact] = useState<MobileArtifact | null>(
+    null,
+  );
+  const artifactContent = useArtifactContentQuery(
+    taskId,
+    viewingArtifact?.id ?? null,
+  );
   const control = useControlTask();
   const respond = useRespondAttention();
   const [steerText, setSteerText] = useState("");
@@ -115,7 +131,7 @@ export default function TaskDetailScreen() {
   const refresh = async () => {
     setRefreshing(true);
     try {
-      await task.refetch();
+      await Promise.all([task.refetch(), artifacts.refetch()]);
     } finally {
       setRefreshing(false);
     }
@@ -205,6 +221,7 @@ export default function TaskDetailScreen() {
   const pendingAttentions = detail.pending_attention
     ? [detail.pending_attention]
     : detail.attentions.filter((item) => item.status === "pending");
+  const artifactItems = artifacts.data?.items ?? [];
 
   return (
     <SafeAreaView
@@ -349,6 +366,80 @@ export default function TaskDetailScreen() {
                 {t("task.noReport")}
               </Text>
             )}
+          </Card>
+
+          <Card>
+            <View style={styles.titleRow}>
+              <FileIcon size={16} color={colors.accentInk} />
+              <Text style={[styles.cardTitle, { color: colors.ink }]}>
+                {t("task.artifactsTitle")}
+              </Text>
+              {artifactItems.length > 0 ? (
+                <Badge label={String(artifactItems.length)} />
+              ) : null}
+            </View>
+            {artifacts.isLoading && !artifacts.data ? (
+              <Text style={{ color: colors.inkSubtle, fontSize: 12 }}>
+                {t("loading")}
+              </Text>
+            ) : null}
+            {artifacts.isError && !artifacts.data ? (
+              <InlineError
+                message={t("task.artifactsLoadFailed", {
+                  msg: (artifacts.error as Error).message,
+                })}
+                onRetry={() => void artifacts.refetch()}
+                retryLabel={t("retry")}
+              />
+            ) : null}
+            {artifacts.data && artifactItems.length === 0 ? (
+              <Text style={{ color: colors.inkSubtle, fontSize: 12 }}>
+                {t("task.artifactsEmpty")}
+              </Text>
+            ) : null}
+            {artifactItems.map((artifact, index) => {
+              const title = artifactTitle(artifact);
+              return (
+                <Pressable
+                  key={artifact.id}
+                  accessibilityRole={artifact.previewable ? "button" : undefined}
+                  accessibilityLabel={title}
+                  disabled={!artifact.previewable}
+                  onPress={() => setViewingArtifact(artifact)}
+                  style={[
+                    styles.artifactRow,
+                    index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line },
+                  ]}
+                >
+                  <FileIcon size={14} color={colors.inkMuted} />
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text
+                      numberOfLines={1}
+                      style={{ color: colors.ink, fontSize: 13, fontWeight: "600" }}
+                    >
+                      {title}
+                    </Text>
+                    <Text
+                      numberOfLines={1}
+                      style={{ color: colors.inkSubtle, fontSize: 11 }}
+                    >
+                      {artifact.path} · {formatArtifactSize(artifact.size)}
+                    </Text>
+                  </View>
+                  <Text
+                    style={{
+                      color: artifact.previewable ? colors.accentInk : colors.inkSubtle,
+                      fontSize: 11,
+                      fontWeight: "600",
+                    }}
+                  >
+                    {artifact.previewable
+                      ? t("task.artifactPreview")
+                      : t("task.artifactUnavailable")}
+                  </Text>
+                </Pressable>
+              );
+            })}
           </Card>
 
           {preflightFailed && detail.preflight ? (
@@ -572,6 +663,82 @@ export default function TaskDetailScreen() {
           ) : null}
         </ScrollView>
       </KeyboardAvoidingView>
+      <Modal
+        visible={!!viewingArtifact}
+        animationType="slide"
+        onRequestClose={() => setViewingArtifact(null)}
+      >
+        <SafeAreaView
+          style={[styles.viewerSafe, { backgroundColor: colors.canvas }]}
+          edges={["top", "bottom"]}
+        >
+          <View style={[styles.viewerHeader, { borderBottomColor: colors.line }]}>
+            <Text
+              numberOfLines={2}
+              style={{ flex: 1, color: colors.ink, fontSize: 15, fontWeight: "700" }}
+            >
+              {viewingArtifact ? artifactTitle(viewingArtifact) : ""}
+            </Text>
+            <AppButton
+              label={t("close")}
+              variant="outline"
+              onPress={() => setViewingArtifact(null)}
+            />
+          </View>
+          {artifactContent.isLoading ? (
+            <Text style={{ color: colors.inkSubtle, padding: spacing.lg }}>
+              {t("task.artifactLoading")}
+            </Text>
+          ) : null}
+          {artifactContent.isError ? (
+            <View style={{ padding: spacing.lg }}>
+              <InlineError
+                message={t("task.artifactLoadFailed", {
+                  msg: (artifactContent.error as Error).message,
+                })}
+                onRetry={() => void artifactContent.refetch()}
+                retryLabel={t("retry")}
+              />
+            </View>
+          ) : null}
+          {artifactContent.data ? (
+            <ScrollView contentContainerStyle={{ padding: spacing.lg }}>
+              {artifactContent.data.truncated ? (
+                <Text
+                  style={{
+                    color: colors.warning,
+                    fontSize: 11,
+                    marginBottom: spacing.sm,
+                  }}
+                >
+                  {t("task.artifactTruncated")}
+                </Text>
+              ) : null}
+              {artifactContent.data.binary ? (
+                <Text style={{ color: colors.inkMuted, fontSize: 13 }}>
+                  {t("task.artifactBinary")}
+                </Text>
+              ) : (
+                <Text
+                  selectable
+                  style={{
+                    color: colors.ink,
+                    fontSize: 12,
+                    lineHeight: 18,
+                    fontFamily: Platform.select({
+                      ios: "Menlo",
+                      android: "monospace",
+                      default: "monospace",
+                    }),
+                  }}
+                >
+                  {artifactContent.data.content ?? ""}
+                </Text>
+              )}
+            </ScrollView>
+          ) : null}
+        </SafeAreaView>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -630,5 +797,20 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: spacing.sm,
     paddingVertical: 4,
+  },
+  artifactRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    paddingVertical: 8,
+  },
+  viewerSafe: { flex: 1 },
+  viewerHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
 });

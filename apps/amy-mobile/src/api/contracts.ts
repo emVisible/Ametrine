@@ -127,6 +127,26 @@ export interface MobileTaskList {
   offset: number;
 }
 
+export interface MobileArtifact {
+  id: string;
+  title: string;
+  path: string;
+  kind: string;
+  size: number;
+  created_at?: string | null;
+  previewable: boolean;
+}
+
+export interface MobileArtifactContent {
+  id: string;
+  title: string;
+  path: string;
+  size: number;
+  binary: boolean;
+  truncated: boolean;
+  content: string | null;
+}
+
 export interface MobileDispatchWorkspace {
   id: string;
   name: string;

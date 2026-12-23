@@ -15,7 +15,7 @@ from src.pa.dto import AttentionRespondIn, TaskControlIn
 from src.pa.service import PaTaskService
 from src.user.auth.service import get_current_user
 
-from . import dispatch, push, views
+from . import artifacts, dispatch, push, views
 from .auth import MobileContext, get_mobile_context
 from .dto import (
     MobileTaskCreateIn,
@@ -169,6 +169,30 @@ async def mobile_task_detail(
 ) -> dict[str, Any]:
     detail = await PaTaskService(db).get_task(ctx.user, task_id)
     return views.project_task_detail(detail)
+
+
+@route_mobile.get("/tasks/{task_id}/artifacts", summary="[Mobile] 任务产物列表")
+async def mobile_task_artifacts(
+    task_id: str,
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await artifacts.list_task_artifacts(db, ctx.user, task_id)
+
+
+@route_mobile.get(
+    "/tasks/{task_id}/artifacts/{artifact_id}/content",
+    summary="[Mobile] 任务文本产物内容预览",
+)
+async def mobile_task_artifact_content(
+    task_id: str,
+    artifact_id: str,
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await artifacts.task_artifact_content(
+        db, ctx.user, task_id, artifact_id
+    )
 
 
 @route_mobile.post("/tasks/{task_id}/control", summary="[Mobile] 任务控制（阶段性动作）")
