@@ -12,6 +12,7 @@ from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from src.build.context import kb_list, list_ref_candidates
 from src.config import postgre_addr
 from src.models import (
     AuthzRelation,
@@ -27,6 +28,7 @@ from src.models import (
 )
 from src.relation.collections.service import CollectionService
 from src.relation.databases.service import DatabaseService
+from src.relation.documents.controller import recall_test
 from src.relation.documents.service import DocumentService
 from src.relation.tenants.service import TenantService
 from src.user.permissions.authz import AuthzService
@@ -290,6 +292,78 @@ def test_source_prefilter_document_ids_follow_exceptions():
                 member.id, "wrong-db", collection.name
             ) == []
             assert grant.id
+
+    _with_db(run)
+
+
+def test_build_ref_candidates_and_recall_filter_restricted_content():
+    async def run(factory):
+        async with factory() as db:
+            tenant, owner, member, _admin = await _base_fixture(db)
+            database, collection, independent_doc, independent_chunk = await _kb_tree(
+                db, tenant
+            )
+            independent_doc.inherit_acl = False
+            independent_chunk.inherit_acl = False
+            normal_doc = Document(
+                id=uuid.uuid4(), title="public.md", uploader="owner",
+                collection_id=collection.id,
+            )
+            db.add(normal_doc)
+            await db.flush()
+            normal_chunk = DocumentChunk(
+                doc_id=normal_doc.id, content="visible chunk", enabled=True
+            )
+            db.add(normal_chunk)
+            await db.commit()
+
+            # 构建引用候选：独立文档不因集合可读而泄漏给成员
+            candidates = await list_ref_candidates(db, member)
+            assert [d["title"] for d in candidates["documents"]] == ["public.md"]
+            owner_candidates = await list_ref_candidates(db, owner)
+            assert {d["title"] for d in owner_candidates["documents"]} == {
+                "doc.md", "public.md",
+            }
+            listed = await kb_list(db, member, database_name=database.name)
+            assert [d["title"] for d in listed["documents"]] == ["public.md"]
+
+            # recall：只暴露 vector 返回的受限分块时，过滤后候选与结果都为 0
+            class FakeVector:
+                async def document_query_service(self, **kwargs):
+                    return [
+                        {
+                            "distance": 0.1,
+                            "entity": {
+                                "doc_id": str(independent_doc.id),
+                                "chunk_id": independent_chunk.id,
+                            },
+                        }
+                    ]
+
+            class FakeLLM:
+                def vector_rank(self, hits):
+                    return list(hits)
+
+                async def hydrate_texts(self, ranked):
+                    return list(ranked)
+
+                async def parse_references(self, ranked):
+                    return []
+
+            result = await recall_test(
+                collection_name=collection.name,
+                database_name=database.name,
+                query="secret",
+                top_k=5,
+                rerank=False,
+                current_user=member,
+                perm_service=PermissionService(db),
+                document_service=None,
+                vector_document_service=FakeVector(),
+                llm_service=FakeLLM(),
+            )
+            assert result["candidate_count"] == 0
+            assert result["results"] == []
 
     _with_db(run)
 
