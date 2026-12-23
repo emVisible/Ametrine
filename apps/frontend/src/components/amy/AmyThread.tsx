@@ -58,6 +58,14 @@ const INTENT_LABEL: Record<string, MsgKey> = {
   memory: "amy.thread.intentMemory",
 };
 
+const INTENT_CHOICES: { value: "auto" | AmyIntent; labelKey: MsgKey }[] = [
+  { value: "auto", labelKey: "amy.thread.intentAuto" },
+  { value: "answer", labelKey: "amy.thread.intentAnswer" },
+  { value: "research", labelKey: "amy.thread.intentResearch" },
+  { value: "task", labelKey: "amy.thread.intentTask" },
+  { value: "memory", labelKey: "amy.thread.intentMemory" },
+];
+
 const STARTERS: { key: "qa" | "task" | "memory"; labelKey: MsgKey }[] = [
   { key: "qa", labelKey: "amy.thread.starterQa" },
   { key: "task", labelKey: "amy.thread.starterTask" },
@@ -713,6 +721,8 @@ export function AmyThread() {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [intentChoice, setIntentChoice] = useState<"auto" | AmyIntent>("auto");
+  const [intentMenuOpen, setIntentMenuOpen] = useState(false);
+  const intentMenuRef = useRef<HTMLDivElement>(null);
   const [scopeChoice, setScopeChoice] = useState<ScopeChoice>({ mode: "auto", sources: [] });
   const [scopeDraft, setScopeDraft] = useState<ScopeChoice>({ mode: "auto", sources: [] });
   const [scopeOpen, setScopeOpen] = useState(false);
@@ -729,6 +739,17 @@ export function AmyThread() {
     if (!el) return;
     el.scrollTop = el.scrollHeight;
   }, [messages.length, sending, scopeOpen]);
+
+  useEffect(() => {
+    if (!intentMenuOpen) return;
+    const onDoc = (event: MouseEvent) => {
+      if (!intentMenuRef.current?.contains(event.target as Node)) {
+        setIntentMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, [intentMenuOpen]);
 
   useEffect(() => {
     if (!historyOpen) return;
@@ -1022,7 +1043,11 @@ export function AmyThread() {
 
   const submit = () => {
     if (!input.trim() || sending) return;
-    void send(input, intentChoice === "auto" ? undefined : intentChoice);
+    const chosen = intentChoice;
+    // 手动处理方式只作用于这一条消息，避免一次误选影响后续所有轮次。
+    setIntentChoice("auto");
+    setIntentMenuOpen(false);
+    void send(input, chosen === "auto" ? undefined : chosen);
   };
 
   const activeTitle =
@@ -1191,10 +1216,9 @@ export function AmyThread() {
                         {intentLabel && (
                           <span className="inline-flex items-center gap-1 text-[10px] text-ink-subtle">
                             <span aria-hidden>·</span>
-                            {t("amy.thread.intentLabel")} {intentLabel}
                             {turn.intent_source === "override"
-                              ? ` · ${t("amy.thread.intentOverride")}`
-                              : ""}
+                              ? t("amy.thread.intentAssigned", { intent: intentLabel })
+                              : t("amy.thread.intentDetected", { intent: intentLabel })}
                           </span>
                         )}
                       </header>
@@ -1294,8 +1318,11 @@ export function AmyThread() {
                                 : t("amy.thread.scopeOff")}
                             </button>
                           )}
-                          {!sending && priorPrompt && (
+                          {!sending && priorPrompt && index === messages.length - 1 && (
                             <>
+                              <span className="text-[10px] text-ink-subtle">
+                                {t("amy.thread.intentWrong")}
+                              </span>
                               {turn.intent !== "answer" && (
                                 <button
                                   type="button"
@@ -1303,6 +1330,15 @@ export function AmyThread() {
                                   className={MESSAGE_ACTION_CLASS}
                                 >
                                   {t("amy.thread.overrideAnswer")}
+                                </button>
+                              )}
+                              {turn.intent !== "research" && (
+                                <button
+                                  type="button"
+                                  onClick={() => void send(priorPrompt, "research")}
+                                  className={MESSAGE_ACTION_CLASS}
+                                >
+                                  {t("amy.thread.overrideResearch")}
                                 </button>
                               )}
                               {turn.intent !== "task" && (
@@ -1397,23 +1433,63 @@ export function AmyThread() {
                 <BookIcon className="h-3.5 w-3.5" />
                 {scopeLabel}
               </button>
-              <label className="relative inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] text-ink-muted transition-ui hover:border-line-strong">
-                <SparkIcon className="h-3.5 w-3.5" />
-                <span>{t("amy.thread.intentLabel")}</span>
-                <select
-                  aria-label={t("amy.thread.intentLabel")}
-                  value={intentChoice}
-                  onChange={(event) => setIntentChoice(event.target.value as "auto" | AmyIntent)}
-                  className="cursor-pointer appearance-none bg-transparent pr-4 text-[11px] font-medium text-ink-muted outline-none"
+              <div ref={intentMenuRef} className="relative">
+                <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={intentMenuOpen}
+                  onClick={() => setIntentMenuOpen((value) => !value)}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-ui ${
+                    intentChoice === "auto"
+                      ? "border-line-subtle bg-surface text-ink-muted hover:border-line-strong hover:bg-surface-hover hover:text-ink"
+                      : "border-accent-border bg-accent-soft text-accent-ink"
+                  }`}
                 >
-                  <option value="auto">{t("amy.thread.intentAuto")}</option>
-                  <option value="answer">{t("amy.thread.intentAnswer")}</option>
-                  <option value="research">{t("amy.thread.intentResearch")}</option>
-                  <option value="task">{t("amy.thread.intentTask")}</option>
-                  <option value="memory">{t("amy.thread.intentMemory")}</option>
-                </select>
-                <ChevronDownIcon className="pointer-events-none absolute right-2 h-3 w-3 text-ink-subtle" />
-              </label>
+                  <SparkIcon className="h-3.5 w-3.5" />
+                  <span>
+                    {intentChoice === "auto"
+                      ? t("amy.thread.intentAuto")
+                      : t("amy.thread.intentPicked", {
+                          intent: t(INTENT_LABEL[intentChoice] ?? "amy.thread.intentAnswer"),
+                        })}
+                  </span>
+                  <ChevronDownIcon className="h-3 w-3 text-ink-subtle" />
+                </button>
+                {intentMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label={t("amy.thread.intentPickTitle")}
+                    className="absolute bottom-full left-0 z-30 mb-1.5 w-60 rounded-[--radius-lg] border border-line bg-surface p-1.5 shadow-pop"
+                  >
+                    <p className="px-2 pb-1 pt-0.5 text-[10px] text-ink-subtle">
+                      {t("amy.thread.intentPickTitle")}
+                    </p>
+                    {INTENT_CHOICES.map((choice) => (
+                      <button
+                        key={choice.value}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={intentChoice === choice.value}
+                        onClick={() => {
+                          setIntentChoice(choice.value);
+                          setIntentMenuOpen(false);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-[--radius-sm] px-2 py-1.5 text-left text-[11px] transition-ui hover:bg-surface-hover ${
+                          intentChoice === choice.value
+                            ? "bg-accent-soft text-accent-ink"
+                            : "text-ink-muted"
+                        }`}
+                      >
+                        <span>{t(choice.labelKey)}</span>
+                        {intentChoice === choice.value && <span aria-hidden>✓</span>}
+                      </button>
+                    ))}
+                    <p className="px-2 pt-1 text-[10px] leading-relaxed text-ink-subtle">
+                      {t("amy.thread.intentPickHint")}
+                    </p>
+                  </div>
+                )}
+              </div>
               {lastScope?.excluded && lastScope.excluded.length > 0 && (
                 <span className="inline-flex items-center gap-1 text-[11px] text-warning">
                   <WarningIcon className="h-3.5 w-3.5" />
