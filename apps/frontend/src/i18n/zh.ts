@@ -575,6 +575,21 @@ export const zh = {
     projectHint:
       "切换项目会回到该项目的 Build 首页；选中的项目根会作为会话 cwd 挂载，其他项目与敏感路径继续被外层沙箱拒绝。",
     projectCancel: "取消",
+    projectArchived: "已归档",
+    projectArchivedSection: "已归档项目",
+    projectArchive: "归档项目",
+    projectRestore: "恢复项目",
+    projectArchiveTitle: "归档项目「{name}」？",
+    projectRestoreTitle: "恢复项目「{name}」？",
+    projectArchiveHint:
+      "归档后不会出现在项目选择/默认解析中，也不能新建会话；可随时恢复。",
+    projectRestoreHint: "恢复后重新出现在项目列表与默认解析中。",
+    projectDelete: "永久删除项目",
+    projectDeleteFiles: "同时删除托管目录文件",
+    projectDeleteTitle: "删除项目「{name}」？",
+    projectDeleteMessage:
+      "会永久删除项目记录及关联的会话/产物索引，操作不可撤销；托管项目仅在勾选时删除目录，绑定项目永不删除原目录。",
+    projectLifecycleTitle: "项目生命周期",
     capsProjectSettings: "能力设置",
     capsSession: "会话网络",
     capsSessionDesc: "仅覆盖本会话的网络能力；保存会重启该会话的 runtime。",

@@ -15,6 +15,9 @@ export interface BuildWorkspace {
   root_path: string;
   slug: string;
   status: string;
+  kind?: "project" | "worktree" | string;
+  archived?: boolean;
+  archived_at?: string | null;
   capabilities: BuildCapabilities;
   managed?: boolean;
   restarted_sessions?: number;
@@ -359,16 +362,28 @@ export const buildAPI = {
   bootstrap: () => apiClient<BuildStatus>("/build/bootstrap", { method: "POST" }),
   projectRoots: () => apiClient<BuildProjectRoots>("/build/project-roots"),
   workspaces: () => apiClient<BuildWorkspace[]>("/build/workspaces"),
+  allWorkspaces: () =>
+    apiClient<BuildWorkspace[]>("/build/workspaces?include_archived=true"),
   createWorkspace: (body: { name?: string; path?: string; slug?: string }) =>
     apiClient<BuildWorkspace>("/build/workspaces", { method: "POST", body }),
   patchWorkspace: (
     id: string,
-    body: { name?: string; capabilities?: Partial<BuildCapabilities>; confirm?: boolean },
+    body: {
+      name?: string;
+      capabilities?: Partial<BuildCapabilities>;
+      archived?: boolean;
+      confirm?: boolean;
+    },
   ) =>
     apiClient<BuildWorkspace>(`/build/workspaces/${id}`, {
       method: "PATCH",
       body,
     }),
+  deleteWorkspace: (id: string, deleteFiles = false) =>
+    apiClient<{ ok: boolean; id: string; deleted_files: boolean }>(
+      `/build/workspaces/${id}?confirm=true&delete_files=${deleteFiles ? "true" : "false"}`,
+      { method: "DELETE" },
+    ),
   patchSessionCapabilities: (
     sessionId: string,
     body: { capabilities: Partial<BuildCapabilities>; confirm?: boolean },

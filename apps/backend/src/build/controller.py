@@ -106,6 +106,7 @@ class WorkspaceCreateIn(BaseModel):
 class WorkspacePatchIn(BaseModel):
     name: Optional[str] = Field(None, max_length=120)
     capabilities: Optional[dict] = None
+    archived: Optional[bool] = None
     confirm: bool = False
 
 
@@ -242,11 +243,12 @@ async def build_local_root_entries(
 
 @route_build.get("/workspaces", summary="[Build] 我的构建项目")
 async def build_workspaces(
+    include_archived: bool = Query(False),
     user: User = Depends(get_current_user),
     service: BuildService = Depends(get_build_service),
 ):
     await service.ensure_workspace(user)
-    return await service.list_workspaces(user)
+    return await service.list_workspaces(user, include_archived=include_archived)
 
 
 @route_build.post("/workspaces", summary="[Build] 新建/绑定构建项目")
@@ -274,6 +276,7 @@ async def build_workspace_patch(
         workspace_id,
         name=body.name,
         capabilities_raw=body.capabilities,
+        archived=body.archived,
         confirm=body.confirm,
     )
     restarted = 0
@@ -282,6 +285,25 @@ async def build_workspace_patch(
     data = service.serialize_workspace(row)
     data["restarted_sessions"] = restarted
     return data
+
+
+@route_build.delete("/workspaces/{workspace_id}", summary="[Build] 永久删除项目（需二次确认）")
+async def build_workspace_delete(
+    workspace_id: str,
+    confirm: bool = Query(False),
+    delete_files: bool = Query(False),
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+):
+    if confirm is not True:
+        raise HTTPException(status_code=422, detail="删除项目需要 confirm=true 二次确认")
+    session_ids = await service.workspace_session_ids(user, workspace_id)
+    for sid in session_ids:
+        await supervisor.drop_session(user, sid)
+    return await service.delete_workspace(
+        user, workspace_id, confirm=confirm, delete_files=delete_files
+    )
 
 
 @route_build.get("/models", summary="[Build] 可选 Build 模型与推理强度（来自 build 绑定与 fallback）")

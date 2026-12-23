@@ -16,18 +16,29 @@ from src.models import BuildWorkspace, User
 
 def is_internal_workspace(row: Any) -> bool:
     meta = getattr(row, "meta", None) or {}
+    if getattr(row, "kind", None) == "worktree":
+        return True
     return isinstance(meta, dict) and bool(meta.get("worktree_of"))
 
 
-def pick_visible_workspace(rows: Iterable[Any]):
-    """按传入顺序取首个非内部 worktree 的项目。"""
+def is_archived_workspace(row: Any) -> bool:
+    return getattr(row, "archived_at", None) is not None
+
+
+def pick_visible_workspace(rows: Iterable[Any], *, include_archived: bool = False):
+    """按传入顺序取首个非内部 worktree（且未归档）的项目。"""
     for row in rows:
-        if not is_internal_workspace(row):
-            return row
+        if is_internal_workspace(row):
+            continue
+        if not include_archived and is_archived_workspace(row):
+            continue
+        return row
     return None
 
 
-async def list_projects(db, user: User) -> list[BuildWorkspace]:
+async def list_projects(
+    db, user: User, *, include_archived: bool = False
+) -> list[BuildWorkspace]:
     rows = (
         await db.execute(
             select(BuildWorkspace)
@@ -38,9 +49,14 @@ async def list_projects(db, user: User) -> list[BuildWorkspace]:
             )
         )
     ).scalars().all()
-    return [row for row in rows if not is_internal_workspace(row)]
+    return [
+        row
+        for row in rows
+        if not is_internal_workspace(row)
+        and (include_archived or not is_archived_workspace(row))
+    ]
 
 
 async def resolve_default_project(db, user: User) -> BuildWorkspace | None:
-    """最近使用的用户可见项目；绝不返回内部 worktree。"""
+    """最近使用的用户可见（未归档）项目；绝不返回内部 worktree。"""
     return pick_visible_workspace(await list_projects(db, user))

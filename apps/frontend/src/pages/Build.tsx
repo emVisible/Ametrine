@@ -552,6 +552,7 @@ export default function BuildPage() {
   const [newProjectName, setNewProjectName] = useState("");
   const [newProjectPath, setNewProjectPath] = useState("");
   const [settingsProject, setSettingsProject] = useState<BuildWorkspace | null>(null);
+  const [deleteProjectFiles, setDeleteProjectFiles] = useState(false);
   const [capForm, setCapForm] = useState<CapabilityForm>(() => capabilityFormFrom(undefined));
   const [sessionCapsOpen, setSessionCapsOpen] = useState(false);
   const [sessionCapForm, setSessionCapForm] = useState<CapabilityForm>(() =>
@@ -608,7 +609,7 @@ export default function BuildPage() {
   });
   const workspaces = useQuery({
     queryKey: ["build", "workspaces"],
-    queryFn: buildAPI.workspaces,
+    queryFn: buildAPI.allWorkspaces,
     refetchInterval: 30_000,
   });
   const buildModels = useQuery({
@@ -782,8 +783,16 @@ export default function BuildPage() {
     }
   };
 
+  const activeProjects = useMemo(
+    () => (workspaces.data ?? []).filter((item) => !item.archived),
+    [workspaces.data],
+  );
+  const archivedProjects = useMemo(
+    () => (workspaces.data ?? []).filter((item) => Boolean(item.archived)),
+    [workspaces.data],
+  );
   const activeWorkspace = chooseActiveWorkspace(
-    workspaces.data ?? [],
+    activeProjects,
     detail.data?.session.workspace_id,
     selectedProjectId,
   );
@@ -845,6 +854,30 @@ export default function BuildPage() {
       queryClient.invalidateQueries({ queryKey: ["build", "session", sessionId] });
       queryClient.invalidateQueries({ queryKey: ["build", "status"] });
       setSettingsProject(null);
+    },
+  });
+  const setProjectArchived = useMutation({
+    mutationFn: ({ id, archived }: { id: string; archived: boolean }) =>
+      buildAPI.patchWorkspace(id, { archived, confirm: true }),
+    onSuccess: (workspace) => {
+      queryClient.invalidateQueries({ queryKey: ["build", "workspaces"] });
+      queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
+      queryClient.invalidateQueries({ queryKey: ["build", "status"] });
+      setSettingsProject(workspace);
+      if (workspace.archived && detail.data?.session.workspace_id === workspace.id) {
+        navigate("/build");
+      }
+    },
+  });
+  const deleteProject = useMutation({
+    mutationFn: ({ id, deleteFiles }: { id: string; deleteFiles: boolean }) =>
+      buildAPI.deleteWorkspace(id, deleteFiles),
+    onSuccess: (_result, variables) => {
+      queryClient.invalidateQueries({ queryKey: ["build", "workspaces"] });
+      queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
+      queryClient.invalidateQueries({ queryKey: ["build", "status"] });
+      setSettingsProject(null);
+      if (activeWorkspace?.id === variables.id) navigate("/build");
     },
   });
   const saveSessionCaps = useMutation({
@@ -1024,8 +1057,9 @@ export default function BuildPage() {
     }
   }, [isPlugins, navigate, sessionId, sessions.data]);
 
-  const projectList: BuildWorkspace[] = workspaces.data ?? [];
+  const projectList: BuildWorkspace[] = activeProjects;
   const visibleProjects = filterWorkspaces(projectList, projectFilter);
+  const visibleArchivedProjects = filterWorkspaces(archivedProjects, projectFilter);
   const activeSession = detail.data?.session;
   const createInWorkspace = (kind: "build" | "creator", workspaceId?: string) =>
     create.mutate({ kind, workspace_id: workspaceId ?? activeWorkspace?.id });
@@ -1039,6 +1073,7 @@ export default function BuildPage() {
   const openProjectSettings = (project: BuildWorkspace) => {
     setSettingsProject(project);
     setEditProjectName(project.name);
+    setDeleteProjectFiles(false);
     renameProject.reset();
     setCapForm(capabilityFormFrom(project.capabilities));
     setProjectOpen(false);
@@ -1056,6 +1091,39 @@ export default function BuildPage() {
     }
     setSessionCapForm(base);
     setSessionCapsOpen(true);
+  };
+  const submitProjectArchive = async () => {
+    if (!settingsProject) return;
+    const nextArchived = !settingsProject.archived;
+    const ok = await confirm({
+      title: t(
+        nextArchived ? "build.projectArchiveTitle" : "build.projectRestoreTitle",
+        { name: settingsProject.name },
+      ),
+      message: t(
+        nextArchived ? "build.projectArchiveHint" : "build.projectRestoreHint",
+      ),
+      confirmLabel: t(nextArchived ? "build.projectArchive" : "build.projectRestore"),
+      tone: nextArchived ? "danger" : "accent",
+    });
+    if (ok) {
+      setProjectArchived.mutate({ id: settingsProject.id, archived: nextArchived });
+    }
+  };
+  const submitProjectDelete = async () => {
+    if (!settingsProject) return;
+    const ok = await confirm({
+      title: t("build.projectDeleteTitle", { name: settingsProject.name }),
+      message: t("build.projectDeleteMessage"),
+      confirmLabel: t("build.projectDelete"),
+      tone: "danger",
+    });
+    if (ok) {
+      deleteProject.mutate({
+        id: settingsProject.id,
+        deleteFiles: deleteProjectFiles,
+      });
+    }
   };
   const submitProjectCaps = async () => {
     if (!settingsProject) return;
@@ -2222,6 +2290,42 @@ export default function BuildPage() {
                 })}
               </ul>
             )}
+            {visibleArchivedProjects.length > 0 && (
+              <div className="mt-3">
+                <h3 className="a-section-title mb-1.5">
+                  {t("build.projectArchivedSection")}
+                </h3>
+                <ul className="divide-y divide-line-subtle rounded-[--radius-md] border border-line-subtle">
+                  {visibleArchivedProjects.map((project) => (
+                    <li key={project.id} className="flex items-center gap-2 px-3 py-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[--text-sm] text-ink-muted">
+                          {project.name}
+                          <span className="ml-2 inline-flex align-middle">
+                            <StatusBadge tone="neutral">
+                              {t("build.projectArchived")}
+                            </StatusBadge>
+                          </span>
+                        </p>
+                        <p
+                          className="mt-0.5 truncate font-mono text-[10px] text-ink-subtle"
+                          title={project.root_path}
+                        >
+                          {project.root_path}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        className="a-btn a-btn-ghost !py-1 text-[11px]"
+                        onClick={() => openProjectSettings(project)}
+                      >
+                        {t("build.capsProjectSettings")}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
           <div className="rounded-[--radius-md] border border-line-subtle p-3">
             <h3 className="a-section-title mb-2">{t("build.newProject")}</h3>
@@ -2290,7 +2394,7 @@ export default function BuildPage() {
             <button
               type="button"
               className="a-btn a-btn-primary"
-              disabled={saveProjectCaps.isPending}
+              disabled={saveProjectCaps.isPending || Boolean(settingsProject?.archived)}
               onClick={() => void submitProjectCaps()}
             >
               {saveProjectCaps.isPending ? t("build.capsSaving") : t("build.capsSave")}
@@ -2299,6 +2403,56 @@ export default function BuildPage() {
         }
       >
         <div className="flex flex-col gap-3">
+          {settingsProject && (
+            <div className="rounded-[--radius-md] border border-line-subtle p-3">
+              <p className="text-[--text-sm] font-medium text-ink">
+                {t("build.projectLifecycleTitle")}
+              </p>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-ink-subtle">
+                {settingsProject.archived
+                  ? t("build.projectRestoreHint")
+                  : t("build.projectArchiveHint")}
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  className="a-btn a-btn-outline !py-1 text-[11px]"
+                  disabled={setProjectArchived.isPending}
+                  onClick={() => void submitProjectArchive()}
+                >
+                  {setProjectArchived.isPending
+                    ? t("build.capsSaving")
+                    : settingsProject.archived
+                      ? t("build.projectRestore")
+                      : t("build.projectArchive")}
+                </button>
+                <label className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                  <input
+                    type="checkbox"
+                    checked={deleteProjectFiles}
+                    onChange={(event) => setDeleteProjectFiles(event.target.checked)}
+                  />
+                  {t("build.projectDeleteFiles")}
+                </label>
+                <button
+                  type="button"
+                  className="a-btn a-btn-ghost !py-1 text-[11px] text-danger"
+                  disabled={deleteProject.isPending}
+                  onClick={() => void submitProjectDelete()}
+                >
+                  {deleteProject.isPending
+                    ? t("build.capsSaving")
+                    : t("build.projectDelete")}
+                </button>
+              </div>
+              {setProjectArchived.isError && (
+                <ErrorNotice message={(setProjectArchived.error as Error).message} />
+              )}
+              {deleteProject.isError && (
+                <ErrorNotice message={(deleteProject.error as Error).message} />
+              )}
+            </div>
+          )}
           <div className="flex items-end gap-2">
             <label className="block flex-1 text-[11px] text-ink-subtle">
               {t("build.projectName")}

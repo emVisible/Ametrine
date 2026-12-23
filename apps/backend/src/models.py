@@ -602,12 +602,25 @@ class BuildWorkspace(Base):
     capabilities = Column(JSONB, nullable=False, default=dict,
                           server_default=text("'{}'::jsonb"))
     status = Column(String(16), nullable=False, default="active")
+    kind = Column(String(16), nullable=False, default="project",
+                  server_default="project")
+    parent_workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("build_workspace.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    archived_at = Column(DateTime(timezone=True), nullable=True, index=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
     meta = Column(JSONB, nullable=False, default=dict,
                   server_default=text("'{}'::jsonb"))
+
+    __table_args__ = (
+        UniqueConstraint("root_path", name="uq_build_workspace_root_path"),
+    )
 
 
 class LocalReferenceRoot(Base):

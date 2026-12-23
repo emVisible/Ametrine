@@ -585,6 +585,21 @@ export const en: Messages = {
     projectHint:
       "Switching projects returns to that project's Build home; the selected project root is mounted as the session cwd, while other projects and sensitive paths remain denied by the outer sandbox.",
     projectCancel: "Cancel",
+    projectArchived: "Archived",
+    projectArchivedSection: "Archived projects",
+    projectArchive: "Archive project",
+    projectRestore: "Restore project",
+    projectArchiveTitle: "Archive project \"{name}\"?",
+    projectRestoreTitle: "Restore project \"{name}\"?",
+    projectArchiveHint:
+      "Archived projects disappear from project pickers and default resolution, and cannot start new sessions; you can restore them anytime.",
+    projectRestoreHint: "Restored projects reappear in the picker and default resolution.",
+    projectDelete: "Delete project permanently",
+    projectDeleteFiles: "Also delete managed project files",
+    projectDeleteTitle: "Delete project \"{name}\"?",
+    projectDeleteMessage:
+      "This permanently deletes the project record and its session/artifact indexes. Managed files are removed only when checked; bound repository files are never deleted.",
+    projectLifecycleTitle: "Project lifecycle",
     capsProjectSettings: "Capabilities",
     capsSession: "Session network",
     capsSessionDesc:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import stat as stat_module
 from datetime import datetime, timezone
 from pathlib import Path
@@ -167,7 +168,12 @@ class BuildService:
             )
         ).scalars().all()
         # 内部 worktree 不能充当用户默认项目。
-        visible = [row for row in rows if not projects.is_internal_workspace(row)]
+        visible = [
+            row
+            for row in rows
+            if not projects.is_internal_workspace(row)
+            and not projects.is_archived_workspace(row)
+        ]
         if visible:
             return visible[0]
         path = lock.user_projects_root(user.id) / "default"
@@ -179,6 +185,7 @@ class BuildService:
             path=str(path),
             root_path=str(path),
             slug="default",
+            kind="project",
             capabilities=capabilities.default_capabilities(),
             meta={"created_by": "ametrine", "managed": True},
         )
@@ -187,8 +194,10 @@ class BuildService:
         await self.relation_db.refresh(row)
         return row
 
-    async def list_workspaces(self, user: User) -> list[dict]:
-        rows = await projects.list_projects(self.relation_db, user)
+    async def list_workspaces(self, user: User, *, include_archived: bool = False) -> list[dict]:
+        rows = await projects.list_projects(
+            self.relation_db, user, include_archived=include_archived
+        )
         return [self.serialize_workspace(row) for row in rows]
 
     async def get_workspace(self, user: User, workspace_id: str) -> BuildWorkspace:
@@ -262,6 +271,7 @@ class BuildService:
             path=str(root),
             root_path=str(root),
             slug=chosen_slug,
+            kind="project",
             capabilities=capabilities.default_capabilities(),
             meta={"created_by": "user", "managed": managed},
         )
@@ -292,6 +302,7 @@ class BuildService:
         *,
         name: Optional[str] = None,
         capabilities_raw: Optional[dict] = None,
+        archived: Optional[bool] = None,
         confirm: bool = False,
     ) -> BuildWorkspace:
         row = await self.get_workspace(user, workspace_id)
@@ -300,6 +311,49 @@ class BuildService:
             if not cleaned:
                 raise HTTPException(status_code=422, detail="项目名称不能为空")
             row.name = cleaned
+        if archived is not None:
+            if projects.is_internal_workspace(row):
+                raise HTTPException(status_code=422, detail="内部 worktree 不能归档/恢复")
+            if archived and not projects.is_archived_workspace(row):
+                row.archived_at = _now()
+                self.relation_db.add(
+                    PluginAudit(
+                        tenant_id=user.tenant_id,
+                        user_id=user.id,
+                        profile="build",
+                        action="project_archived",
+                        target=str(row.id),
+                        status="ok",
+                        detail={"confirm": bool(confirm)},
+                    )
+                )
+                await activity.record(
+                    user=user,
+                    kind="build",
+                    summary=f"归档构建项目：{row.name}",
+                    ref_id=str(row.id),
+                    payload={"action": "project_archived"},
+                )
+            elif not archived and projects.is_archived_workspace(row):
+                row.archived_at = None
+                self.relation_db.add(
+                    PluginAudit(
+                        tenant_id=user.tenant_id,
+                        user_id=user.id,
+                        profile="build",
+                        action="project_restored",
+                        target=str(row.id),
+                        status="ok",
+                        detail={"confirm": bool(confirm)},
+                    )
+                )
+                await activity.record(
+                    user=user,
+                    kind="build",
+                    summary=f"恢复构建项目：{row.name}",
+                    ref_id=str(row.id),
+                    payload={"action": "project_restored"},
+                )
         if capabilities_raw is not None:
             if confirm is not True:
                 raise HTTPException(
@@ -355,6 +409,72 @@ class BuildService:
         await self.relation_db.commit()
         await self.relation_db.refresh(row)
         return row
+
+    async def workspace_session_ids(self, user: User, workspace_id: str) -> list[str]:
+        row = await self.get_workspace(user, workspace_id)
+        ids = (
+            await self.relation_db.execute(
+                select(BuildSession.id).where(BuildSession.workspace_id == row.id)
+            )
+        ).scalars().all()
+        return [str(item) for item in ids]
+
+    async def delete_workspace(
+        self,
+        user: User,
+        workspace_id: str,
+        *,
+        confirm: bool = False,
+        delete_files: bool = False,
+    ) -> dict:
+        """永久删除用户项目（需二次确认）；绑定项目不动磁盘，托管项目可选删文件。"""
+        if confirm is not True:
+            raise HTTPException(status_code=422, detail="删除项目需要 confirm=true 二次确认")
+        row = await self.get_workspace(user, workspace_id)
+        if projects.is_internal_workspace(row):
+            raise HTTPException(status_code=422, detail="内部 worktree 不能作为项目删除")
+        running = await self.relation_db.scalar(
+            select(func.count())
+            .select_from(BuildRun)
+            .join(BuildSession, BuildSession.id == BuildRun.session_id)
+            .where(
+                BuildSession.workspace_id == row.id,
+                BuildRun.status == "running",
+            )
+        )
+        if int(running or 0) > 0:
+            raise HTTPException(status_code=409, detail="项目有运行中的构建会话，请先取消或等待结束")
+        deleted_files = False
+        if delete_files:
+            meta = row.meta or {}
+            if not meta.get("managed"):
+                raise HTTPException(
+                    status_code=422,
+                    detail="绑定项目不会删除原目录（只移除 Ametrine 项目记录）",
+                )
+            root = lock.user_projects_root(user.id).resolve()
+            path = Path(row.root_path or row.path).expanduser().resolve(strict=False)
+            if path == root or not path.is_relative_to(root):
+                raise HTTPException(
+                    status_code=422,
+                    detail="托管项目路径不在当前用户托管目录内，拒绝删除文件",
+                )
+            if path.exists():
+                if path.is_symlink() or not path.is_dir():
+                    raise HTTPException(status_code=422, detail="项目路径不是可安全删除的目录")
+                await anyio.to_thread.run_sync(shutil.rmtree, path)
+                deleted_files = True
+        title = row.name
+        await self.relation_db.delete(row)
+        await self.relation_db.commit()
+        await activity.record(
+            user=user,
+            kind="build",
+            summary=f"删除构建项目：{title}",
+            ref_id=str(workspace_id),
+            payload={"action": "project_deleted", "delete_files": deleted_files},
+        )
+        return {"ok": True, "id": str(workspace_id), "deleted_files": deleted_files}
 
     async def update_session_model(
         self,
@@ -474,6 +594,9 @@ class BuildService:
             "root_path": root_path,
             "slug": row.slug or "",
             "status": row.status,
+            "kind": getattr(row, "kind", "project") or "project",
+            "archived": projects.is_archived_workspace(row),
+            "archived_at": _iso(getattr(row, "archived_at", None)),
             "capabilities": caps,
             "managed": bool(meta.get("managed")),
             "created_at": _iso(row.created_at),
@@ -533,6 +656,8 @@ class BuildService:
             workspace = await self.get_workspace(user, workspace_id)
         else:
             workspace = await self.ensure_workspace(user)
+        if projects.is_archived_workspace(workspace):
+            raise HTTPException(status_code=409, detail="项目已归档，请先恢复后再新建会话")
         try:
             bound_model = bindings.current("build")
         except KeyError:

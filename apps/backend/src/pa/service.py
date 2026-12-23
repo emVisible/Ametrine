@@ -714,6 +714,8 @@ class PaTaskService:
             row = await self.db.get(BuildWorkspace, uid)
             if row is None or row.user_id != user.id:
                 raise HTTPException(status_code=404, detail="项目不存在")
+            if build_projects.is_archived_workspace(row):
+                raise HTTPException(status_code=409, detail="项目已归档，请先恢复后再派发")
             return row
         row = await build_projects.resolve_default_project(self.db, user)
         if row is not None:
@@ -759,6 +761,8 @@ class PaTaskService:
                     path=str(target),
                     root_path=str(target),
                     slug=f"wt-{short}-{base.slug or 'project'}"[:120],
+                    kind="worktree",
+                    parent_workspace_id=base.id,
                     capabilities=dict(base.capabilities or {}),
                     meta={
                         "managed": True,

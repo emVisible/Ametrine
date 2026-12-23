@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
@@ -132,5 +133,42 @@ def test_workspace_namespace_and_global_path_isolation(monkeypatch, tmp_path):
             resolved = await PaTaskService(db)._resolve_workspace(u3, {})
             assert resolved.id != worktree.id
             assert resolved.id == default.id
+
+            # 归档：默认列表/解析不再返回；禁止新建会话；恢复后可回到默认解析
+            archived = await svc.update_workspace(
+                u1, str(w1.id), archived=True, confirm=True
+            )
+            assert archived.archived_at is not None
+            assert svc.serialize_workspace(archived)["archived"] is True
+            assert [w["id"] for w in await svc.list_workspaces(u1)] == [str(bound.id)]
+            with pytest.raises(HTTPException) as archived_session:
+                await svc.create_session(u1, workspace_id=str(w1.id))
+            assert archived_session.value.status_code == 409
+            restored = await svc.update_workspace(u1, str(w1.id), archived=False, confirm=True)
+            assert restored.archived_at is None
+            assert str(w1.id) in [w["id"] for w in await svc.list_workspaces(u1)]
+
+            # 永久删除：必须确认；绑定项目不动原目录；托管项目可显式删除托管目录
+            with pytest.raises(HTTPException) as no_confirm:
+                await svc.delete_workspace(u1, str(bound.id), confirm=False)
+            assert no_confirm.value.status_code == 422
+            with pytest.raises(HTTPException) as bind_files:
+                await svc.delete_workspace(
+                    u1, str(bound.id), confirm=True, delete_files=True
+                )
+            assert bind_files.value.status_code == 422
+            deleted_bound = await svc.delete_workspace(u1, str(bound.id), confirm=True)
+            assert deleted_bound["ok"] is True and deleted_bound["deleted_files"] is False
+            assert shared_repo.is_dir()
+            assert await db.get(BuildWorkspace, bound.id) is None
+
+            temp = await svc.create_workspace(u1, name="Temp", slug="temp")
+            temp_path = Path(temp.path)
+            assert temp_path.is_dir()
+            deleted_managed = await svc.delete_workspace(
+                u1, str(temp.id), confirm=True, delete_files=True
+            )
+            assert deleted_managed["deleted_files"] is True
+            assert not temp_path.exists()
 
     _with_db(monkeypatch, run)
