@@ -292,7 +292,7 @@ async def broker_credential(
         effective = capabilities.effective_capabilities(
             workspace.capabilities,
             (session.meta or {}).get("capabilities"),
-            allowed_project_roots=[str(p) for p in lock.project_roots()],
+            allowed_project_roots=[str(p) for p in lock.allowed_roots_for_user(user.id)],
         )
     except ValueError as exc:
         raise HTTPException(status_code=403, detail=f"项目能力配置无效：{exc}") from exc

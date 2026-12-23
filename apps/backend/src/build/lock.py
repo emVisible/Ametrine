@@ -109,11 +109,64 @@ def project_roots() -> list[Path]:
     return deduped
 
 
+def user_projects_root(user_id: int) -> Path:
+    """每个用户的托管项目命名空间，避免不同账号同名 slug 落到同一目录。"""
+    root = projects_root() / f"u{int(user_id)}"
+    root.mkdir(parents=True, exist_ok=True)
+    return root.resolve()
+
+
+def allowed_roots_for_user(user_id: int) -> list[Path]:
+    """用户可挂载/引用的项目根：共享白名单 + 自己的托管命名空间。
+
+    共享 `projects_root()` 本身不直接作为允许根，只暴露当前用户的
+    `u{user_id}` 子目录，避免把别人的托管项目当作候选根。
+    """
+    managed = projects_root()
+    own = user_projects_root(user_id)
+    out: list[Path] = []
+    for root in project_roots():
+        candidate = own if root == managed else root
+        if candidate not in out:
+            out.append(candidate)
+    if own not in out:
+        out.append(own)
+    return out
+
+
 def describe_project_roots() -> str:
     return "、".join(str(root) for root in project_roots())
 
 
-def validate_project_root(raw: str | os.PathLike[str], *, must_exist: bool = True) -> Path:
+def is_foreign_managed_path(raw: str | os.PathLike[str], user_id: int) -> bool:
+    """路径落在托管项目根下、但不属于当前用户的命名空间。"""
+    try:
+        resolved = Path(os.path.expanduser(str(raw))).resolve(strict=False)
+        managed = projects_root()
+        own = (managed / f"u{int(user_id)}").resolve(strict=False)
+    except (OSError, ValueError):
+        return True
+    return resolved.is_relative_to(managed) and not resolved.is_relative_to(own)
+
+
+def validate_user_project_root(
+    raw: str | os.PathLike[str], *, user_id: int, must_exist: bool = True
+) -> Path:
+    """用户级项目根校验：允许根内 + 不能进入他人/共享托管命名空间。"""
+    resolved = validate_project_root(
+        raw, must_exist=must_exist, roots=allowed_roots_for_user(user_id)
+    )
+    if is_foreign_managed_path(resolved, user_id):
+        raise ValueError(f"不能使用其他用户或共享托管根下的项目路径：{resolved}")
+    return resolved
+
+
+def validate_project_root(
+    raw: str | os.PathLike[str],
+    *,
+    must_exist: bool = True,
+    roots: list[Path] | None = None,
+) -> Path:
     """校验项目根：必须绝对、位于白名单内且不能是白名单根本身。"""
     text = str(raw).strip()
     if not text:
@@ -127,17 +180,18 @@ def validate_project_root(raw: str | os.PathLike[str], *, must_exist: bool = Tru
             raise ValueError(f"项目路径不存在：{resolved}")
         if not resolved.is_dir():
             raise ValueError(f"项目路径不是目录：{resolved}")
-    roots = project_roots()
-    for root in roots:
+    allowed = [Path(root).expanduser().resolve() for root in (roots if roots is not None else project_roots())]
+    described = "、".join(str(root) for root in allowed)
+    for root in allowed:
         if resolved == root:
             raise ValueError(
                 "不能直接把白名单根目录本身作为项目（只挂选定项目子目录）："
-                f"{resolved}。允许根：{describe_project_roots()}"
+                f"{resolved}。允许根：{described}"
             )
         if resolved.is_relative_to(root):
             return resolved
     raise ValueError(
-        f"项目路径不在允许根白名单内：{resolved}。允许根：{describe_project_roots()}"
+        f"项目路径不在允许根白名单内：{resolved}。允许根：{described}"
     )
 
 

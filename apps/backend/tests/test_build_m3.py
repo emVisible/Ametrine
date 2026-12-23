@@ -688,7 +688,15 @@ def test_context_resolver_refs_permissions_budget_and_personal_quote(monkeypatch
             await db.flush()
             now = datetime.now(timezone.utc)
             ledger_id = f"ev-{uuid.uuid4().hex[:12]}"
-            payload = {"id": ledger_id, "text": "personal quote text", "hash": "h" * 64}
+            stamp = now.isoformat()
+            payload = {
+                "v": 1, "seq": 1, "id": ledger_id,
+                "occurred_at": stamp, "recorded_at": stamp,
+                "actor": "哥哥", "source": "live", "kind": "ask",
+                "text": "personal quote text", "valid_from": stamp,
+                "valid_until": None, "provenance": {},
+                "prev": "0" * 64, "hash": "h" * 64,
+            }
             db.add(
                 PersonalLedger(
                     tenant_id=tenant.id,
@@ -698,7 +706,7 @@ def test_context_resolver_refs_permissions_budget_and_personal_quote(monkeypatch
                     hash="h" * 64,
                     occurred_at=now,
                     recorded_at=now,
-                    actor="owner",
+                    actor="哥哥",
                     source="live",
                     kind="ask",
                     text="personal quote text",
@@ -717,6 +725,41 @@ def test_context_resolver_refs_permissions_budget_and_personal_quote(monkeypatch
             with pytest.raises(HTTPException) as missing:
                 await resolver.resolve(user, [{"type": "personal_quote", "event_id": "ev-nope"}])
             assert missing.value.status_code == 404
+
+            # 记忆门边界：被撤回的原话即使知道 event_id 也不能经解析器带入上下文
+            retract_stamp = stamp
+            retract_payload = {
+                "v": 1, "seq": 2, "id": f"ev-{uuid.uuid4().hex[:12]}",
+                "occurred_at": retract_stamp, "recorded_at": retract_stamp,
+                "actor": "amy", "source": "live", "kind": "retract",
+                "text": f"[retract] {ledger_id}", "valid_from": retract_stamp,
+                "valid_until": None,
+                "provenance": {"retract_of": ledger_id, "reason": "test"},
+                "prev": "h" * 64, "hash": "r" * 64,
+            }
+            db.add(
+                PersonalLedger(
+                    tenant_id=tenant.id,
+                    seq=2,
+                    id=retract_payload["id"],
+                    prev="h" * 64,
+                    hash="r" * 64,
+                    occurred_at=now,
+                    recorded_at=now,
+                    actor="amy",
+                    source="live",
+                    kind="retract",
+                    text=retract_payload["text"],
+                    valid_from=now,
+                    payload=retract_payload,
+                )
+            )
+            await db.commit()
+            with pytest.raises(HTTPException) as barred:
+                await resolver.resolve(
+                    user, [{"type": "personal_quote", "event_id": ledger_id}]
+                )
+            assert barred.value.status_code == 403
 
             # 引用候选只列可读 KB
             candidates = await list_ref_candidates(

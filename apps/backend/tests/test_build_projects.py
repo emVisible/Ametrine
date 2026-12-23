@@ -206,11 +206,23 @@ def test_create_workspace_managed_uses_projects_root(allowed_root, monkeypatch):
     row = asyncio.run(
         BuildService(db).create_workspace(_user(), name="My App", slug="my-app")
     )
-    expected = (allowed_root / "managed" / "my-app").resolve()
+    expected = (allowed_root / "managed" / "u7" / "my-app").resolve()
     assert row.path == str(expected)
     assert expected.is_dir()
     assert row.meta["managed"] is True
     assert row.slug == "my-app"
+    assert row.root_path == str(expected)
+
+
+def test_pick_visible_workspace_ignores_internal_worktrees():
+    from src.build.projects import pick_visible_workspace
+
+    worktree = SimpleNamespace(meta={"worktree_of": "parent-id"})
+    project = SimpleNamespace(meta={})
+    other = SimpleNamespace(meta={"managed": True})
+    assert pick_visible_workspace([worktree, project, other]) is project
+    assert pick_visible_workspace([worktree]) is None
+    assert pick_visible_workspace([]) is None
 
 
 def test_update_workspace_capabilities_requires_confirm_and_audits(allowed_root, monkeypatch):

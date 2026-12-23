@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.build.dsh import EngineSupervisor
+from src.build.projects import list_projects
 from src.models import BuildWorkspace, MobileDevice, PaTask, PluginAudit, User
 from src.pa.delivery import list_presets
 from src.pa.dto import TaskSpecIn
@@ -40,17 +41,7 @@ async def _dispatch_workspaces(
     db: AsyncSession, user: User
 ) -> list[BuildWorkspace]:
     """用户可派发的项目：顺序与默认解析一致，排除内部任务 worktree。"""
-    rows = (
-        await db.execute(
-            select(BuildWorkspace)
-            .where(BuildWorkspace.user_id == user.id)
-            .order_by(
-                BuildWorkspace.updated_at.desc(),
-                BuildWorkspace.created_at.desc(),
-            )
-        )
-    ).scalars().all()
-    return [row for row in rows if not (row.meta or {}).get("worktree_of")]
+    return await list_projects(db, user)
 
 
 async def memory_recall(

@@ -29,7 +29,7 @@ from src.models import (Artifact, ArtifactVersion, BuildEvent, BuildInput,
                         PluginAudit, User)
 from src.user.auth.service import is_admin
 
-from . import artifact_versions, build_models, capabilities, files, lock
+from . import artifact_versions, build_models, capabilities, files, lock, projects
 from .notify import interaction_timeout_seconds  # noqa: F401
 
 SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".dsh", ".plugin-manager"}
@@ -159,18 +159,18 @@ class BuildService:
     # ── 工作区 ──────────────────────────────────────────────────────────
 
     async def ensure_workspace(self, user: User) -> BuildWorkspace:
-        row = (
+        rows = (
             await self.relation_db.execute(
                 select(BuildWorkspace)
                 .where(BuildWorkspace.user_id == user.id, BuildWorkspace.status == "active")
                 .order_by(BuildWorkspace.created_at.asc())
-                .limit(1)
             )
-        ).scalar_one_or_none()
-        if row is not None:
-            return row
-        slug = f"u{user.id}-default"
-        path = lock.projects_root() / slug
+        ).scalars().all()
+        # 内部 worktree 不能充当用户默认项目。
+        visible = [row for row in rows if not projects.is_internal_workspace(row)]
+        if visible:
+            return visible[0]
+        path = lock.user_projects_root(user.id) / "default"
         path.mkdir(parents=True, exist_ok=True)
         row = BuildWorkspace(
             user_id=user.id,
@@ -178,7 +178,7 @@ class BuildService:
             name="Build",
             path=str(path),
             root_path=str(path),
-            slug=slug,
+            slug="default",
             capabilities=capabilities.default_capabilities(),
             meta={"created_by": "ametrine", "managed": True},
         )
@@ -188,18 +188,7 @@ class BuildService:
         return row
 
     async def list_workspaces(self, user: User) -> list[dict]:
-        rows = (
-            await self.relation_db.execute(
-                select(BuildWorkspace)
-                .where(BuildWorkspace.user_id == user.id)
-                .order_by(
-                    BuildWorkspace.updated_at.desc(),
-                    BuildWorkspace.created_at.desc(),
-                )
-            )
-        ).scalars().all()
-        # 每任务临时 worktree 是内部执行目录，不作为用户可选项目暴露。
-        rows = [row for row in rows if not (row.meta or {}).get("worktree_of")]
+        rows = await projects.list_projects(self.relation_db, user)
         return [self.serialize_workspace(row) for row in rows]
 
     async def get_workspace(self, user: User, workspace_id: str) -> BuildWorkspace:
@@ -226,7 +215,7 @@ class BuildService:
         managed = not raw_path
         if managed:
             chosen_slug = capabilities.normalize_slug(slug or display_name or "project")
-            candidate = lock.projects_root() / chosen_slug
+            candidate = lock.user_projects_root(user.id) / chosen_slug
             # 同一用户已有同名 slug 直接拒绝，避免把两个项目指向同一目录。
             existing_slug = (
                 await self.relation_db.execute(
@@ -242,22 +231,24 @@ class BuildService:
                 raise HTTPException(status_code=422, detail=f"托管项目路径不是目录：{candidate}")
             candidate.mkdir(parents=True, exist_ok=True)
             try:
-                root = lock.validate_project_root(candidate, must_exist=True)
+                root = lock.validate_user_project_root(
+                    candidate, user_id=user.id, must_exist=True
+                )
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc))
         else:
             try:
-                root = lock.validate_project_root(raw_path, must_exist=True)
+                root = lock.validate_user_project_root(
+                    raw_path, user_id=user.id, must_exist=True
+                )
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc))
             chosen_slug = capabilities.normalize_slug(slug or display_name or root.name)
 
+        # 路径全库唯一（不按用户折叠）：任何账号都不能绑定已被他人占用的目录。
         duplicate = (
             await self.relation_db.execute(
-                select(BuildWorkspace).where(
-                    BuildWorkspace.user_id == user.id,
-                    BuildWorkspace.path == str(root),
-                )
+                select(BuildWorkspace).where(BuildWorkspace.path == str(root))
             )
         ).scalar_one_or_none()
         if duplicate is not None:
@@ -314,7 +305,7 @@ class BuildService:
                 raise HTTPException(
                     status_code=422, detail="修改项目能力需要 confirm=true 二次确认"
                 )
-            allowed_roots = [str(p) for p in lock.project_roots()]
+            allowed_roots = [str(p) for p in lock.allowed_roots_for_user(user.id)]
             before = capabilities.normalize_capabilities(
                 row.capabilities, validate_paths=False
             )
@@ -326,6 +317,12 @@ class BuildService:
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc))
+            for extra_root in after.get("extra_read_roots") or []:
+                if lock.is_foreign_managed_path(extra_root, user.id):
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"extra_read_roots 不能指向其他用户托管项目：{extra_root}",
+                    )
             row.capabilities = after
             self.relation_db.add(
                 PluginAudit(
@@ -416,7 +413,7 @@ class BuildService:
             )
         meta = dict(session.meta or {})
         existing_override = meta.get("capabilities") or {}
-        allowed_roots = [str(p) for p in lock.project_roots()]
+        allowed_roots = [str(p) for p in lock.allowed_roots_for_user(user.id)]
         try:
             override = capabilities.normalize_capabilities(
                 capabilities_raw,
@@ -427,6 +424,12 @@ class BuildService:
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
+        for extra_root in override.get("extra_read_roots") or []:
+            if lock.is_foreign_managed_path(extra_root, user.id):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"extra_read_roots 不能指向其他用户托管项目：{extra_root}",
+                )
         meta["capabilities"] = override
         session.meta = meta
         self.relation_db.add(
@@ -457,7 +460,7 @@ class BuildService:
         try:
             caps = capabilities.normalize_capabilities(
                 row.capabilities,
-                allowed_project_roots=[str(p) for p in lock.project_roots()],
+                allowed_project_roots=[str(p) for p in lock.allowed_roots_for_user(row.user_id)],
                 validate_paths=False,
             )
         except Exception:  # noqa: BLE001 旧/损坏数据也要能显示

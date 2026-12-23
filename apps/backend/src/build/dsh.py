@@ -1142,7 +1142,7 @@ class EngineSupervisor:
                 effective_caps = capabilities.effective_capabilities(
                     workspace_caps,
                     session_caps,
-                    allowed_project_roots=[str(p) for p in lock.project_roots()],
+                    allowed_project_roots=[str(p) for p in lock.allowed_roots_for_user(user.id)],
                 )
             except ValueError as exc:
                 raise RuntimeError(f"项目能力配置无效：{exc}") from exc

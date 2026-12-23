@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.build import capabilities as build_capabilities
 from src.build import lock
+from src.build import projects as build_projects
 from src.inference import bindings as inference_bindings
 from src.models import (
     Artifact,
@@ -714,14 +715,7 @@ class PaTaskService:
             if row is None or row.user_id != user.id:
                 raise HTTPException(status_code=404, detail="项目不存在")
             return row
-        row = (
-            await self.db.execute(
-                select(BuildWorkspace)
-                .where(BuildWorkspace.user_id == user.id)
-                .order_by(BuildWorkspace.updated_at.desc(), BuildWorkspace.created_at.desc())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
+        row = await build_projects.resolve_default_project(self.db, user)
         if row is not None:
             return row
         from src.build.service import BuildService  # noqa: PLC0415

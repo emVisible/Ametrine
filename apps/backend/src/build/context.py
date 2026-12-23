@@ -432,6 +432,18 @@ class ContextResolver:
         row = await service.by_id(tenant_id, event_id)
         if row is None:
             raise HTTPException(status_code=404, detail="个人原话不存在")
+        # 解析边界复核记忆门：撤回/失效/barred/dormant 的原话即使知道 event_id 也不能引用。
+        from src.personal.memory import survey  # noqa: PLC0415
+
+        held = {
+            item["event_id"]
+            for item in survey(await service.payloads(tenant_id))["items"]
+        }
+        if event_id not in held:
+            raise HTTPException(
+                status_code=403,
+                detail="该记忆当前不成立或不在记忆门内，不能引用",
+            )
         text = str(row.get("text") or "")
         return f"个人原话 {event_id}", text, str(row.get("hash") or _hash_text(text))
 
