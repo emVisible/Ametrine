@@ -1,10 +1,13 @@
 # src/permissions/service.py
+from datetime import datetime, timezone
+
 from fastapi import Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.client import get_relation_db
 from src.user.auth.service import is_admin as is_admin_
 from src.models import (
+    BreakGlassRequest,
     User,
     Tenant,
     TenantMember,
@@ -15,25 +18,59 @@ from src.models import (
 )
 
 
-async def accessible_database_ids(relation_db: AsyncSession, user_id: int):
-    """这个用户能读哪些知识库。返回 None 表示「不受限制」（管理员）。
+async def _active_break_glass_database_ids(
+    relation_db: AsyncSession, user_id: int
+) -> set[int]:
+    now = datetime.now(timezone.utc)
+    rows = (
+        await relation_db.execute(
+            select(BreakGlassRequest).where(
+                BreakGlassRequest.operator_user_id == user_id,
+                BreakGlassRequest.status == "approved",
+                BreakGlassRequest.expires_at.is_not(None),
+                BreakGlassRequest.expires_at > now,
+            )
+        )
+    ).scalars().all()
+    ids: set[int] = set()
+    for row in rows:
+        if row.scope_type == "tenant":
+            bound = (
+                await relation_db.execute(
+                    select(Tenant.database_id).where(
+                        Tenant.id == row.tenant_id, Tenant.database_id.is_not(None)
+                    )
+                )
+            ).scalar_one_or_none()
+            if bound is not None:
+                ids.add(int(bound))
+        elif row.scope_type == "database" and row.scope_id:
+            try:
+                ids.add(int(row.scope_id))
+            except (TypeError, ValueError):
+                continue
+    return ids
 
-    这个口径原来写了三份且互不一致：can_read_database 承认租户间接授权，
-    /database/mine 只查直接授权行，概览又是另一套 —— 于是「列表里看不到、
-    但直接提问却能检索到」会同时发生。收敛成一个函数，三处共用。
+
+async def accessible_database_ids(relation_db: AsyncSession, user_id: int):
+    """这个用户能读哪些知识库；返回集合（不再是 admin → None 全放行）。
+
+    口径：直接授权（can_read）+ 租户成员绑定库 + legacy user.tenant_id 绑定库
+    + 有效 break-glass（限时/审计）+ 管理员对未绑定租户的遗留库的兼容可见；
+    租户绑定的知识库不再因全局管理员身份自动可见。
     """
     user_result = await relation_db.execute(select(User).where(User.id == user_id))
     user = user_result.scalar_one_or_none()
-    if is_admin_(user):
-        return None
+    if user is None:
+        return set()
 
     perm_result = await relation_db.execute(
         select(UserDatabasePermission.database_id).where(
             UserDatabasePermission.user_id == user_id,
-            UserDatabasePermission.can_read == True,
+            UserDatabasePermission.can_read == True,  # noqa: E712
         )
     )
-    ids = {row[0] for row in perm_result.all()}
+    ids = {int(row[0]) for row in perm_result.all()}
 
     member_result = await relation_db.execute(
         select(TenantMember.tenant_id).where(TenantMember.user_id == user_id)
@@ -46,17 +83,28 @@ async def accessible_database_ids(relation_db: AsyncSession, user_id: int):
                 Tenant.id.in_(tenant_ids), Tenant.database_id.is_not(None)
             )
         )
-        ids.update(row[0] for row in bound_result.all())
+        ids.update(int(row[0]) for row in bound_result.all())
 
     # 旧口径：只有 user.tenant_id、没有 TenantMember 行的历史数据也要算进来
-    if user and user.tenant_id is not None:
+    if user.tenant_id is not None:
         legacy_result = await relation_db.execute(
             select(Tenant.database_id).where(
                 Tenant.id == user.tenant_id, Tenant.database_id.is_not(None)
             )
         )
-        ids.update(row[0] for row in legacy_result.all())
+        ids.update(int(row[0]) for row in legacy_result.all())
 
+    ids.update(await _active_break_glass_database_ids(relation_db, user_id))
+
+    # 兼容迁移期：没有归属任何租户的遗留知识库仍由管理员维护；绑定租户的库需成员/授权/break-glass。
+    if is_admin_(user):
+        bound_subq = select(Tenant.database_id).where(Tenant.database_id.is_not(None))
+        unbound = (
+            await relation_db.execute(
+                select(Database.id).where(Database.id.not_in(bound_subq))
+            )
+        ).scalars().all()
+        ids.update(int(item) for item in unbound)
     return ids
 
 
@@ -153,11 +201,21 @@ class PermissionService:
         )
         return result.first()
 
+    async def _authz_check(
+        self, user_id: int, tenant_id: int, db_id: int, permission: str
+    ) -> bool:
+        from .authz import AuthzService  # noqa: PLC0415
+
+        return await AuthzService(self.relation_db).check(
+            user_id=user_id,
+            tenant_id=tenant_id,
+            resource_type="database",
+            resource_id=str(db_id),
+            permission=permission,
+        )
+
     # ═══ 数据库权限 ═══
     async def can_read_database(self, user_id: int, database_name: str) -> bool:
-        if await self.is_admin(user_id):
-            return True
-
         located = await self._locate_database(database_name)
         if not located:
             return False
@@ -168,7 +226,7 @@ class PermissionService:
             select(UserDatabasePermission).where(
                 UserDatabasePermission.user_id == user_id,
                 UserDatabasePermission.database_id == db_id,
-                UserDatabasePermission.can_read == True,
+                UserDatabasePermission.can_read == True,  # noqa: E712
             )
         )
         if perm_result.scalar_one_or_none():
@@ -176,14 +234,15 @@ class PermissionService:
 
         # 2. 通过租户间接授权
         if tenant_id:
-            return await self.is_tenant_member(user_id, tenant_id)
+            if await self.is_tenant_member(user_id, tenant_id):
+                return True
+            # 非成员（如平台管理员）只能靠显式 break-glass 读取
+            return await self._authz_check(user_id, int(tenant_id), int(db_id), "read")
 
-        return False
+        # 3. 未绑定租户的遗留库：管理员仍可维护（迁移期兼容）
+        return await self.is_admin(user_id)
 
     async def can_write_database(self, user_id: int, database_name: str) -> bool:
-        if await self.is_admin(user_id):
-            return True
-
         located = await self._locate_database(database_name)
         if not located:
             return False
@@ -194,22 +253,24 @@ class PermissionService:
             select(UserDatabasePermission).where(
                 UserDatabasePermission.user_id == user_id,
                 UserDatabasePermission.database_id == db_id,
-                UserDatabasePermission.can_write == True,
+                UserDatabasePermission.can_write == True,  # noqa: E712
             )
         )
         if perm_result.scalar_one_or_none():
             return True
 
-        # 租户 owner/admin 可以写
         if tenant_id:
-            return await self.is_tenant_admin(user_id, tenant_id)
+            # 租户 owner/admin 可以写；其余由租户内 relation/manage 决定
+            if await self.is_tenant_admin(user_id, tenant_id):
+                return True
+            return await self._authz_check(user_id, int(tenant_id), int(db_id), "write")
 
-        return False
+        # 未绑定租户的遗留库：管理员仍可维护
+        return await self.is_admin(user_id)
 
     async def can_manage_database(self, user_id: int, database_name: str) -> bool:
-        """数据库权限管理：全局管理员、租户 owner/admin、或持 can_manage 直授。"""
-        if await self.is_admin(user_id):
-            return True
+        """数据库权限管理：租户 owner/admin、持 can_manage 直授、或 relation manage；
+        未绑定租户的遗留库由管理员管理。平台管理员对租户绑定库没有默认旁路。"""
         located = await self._locate_database(database_name)
         if not located:
             return False
@@ -223,7 +284,21 @@ class PermissionService:
                 UserDatabasePermission.can_manage == True,  # noqa: E712
             )
         )
-        return result.scalar_one_or_none() is not None
+        if result.scalar_one_or_none() is not None:
+            return True
+        if tenant_id:
+            return await self._authz_check(user_id, int(tenant_id), int(db_id), "manage")
+        return await self.is_admin(user_id)
+
+    async def require_manage_database_by_id(self, user_id: int, database_id: int):
+        database = await self.relation_db.get(Database, database_id)
+        if database is None:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+        if not await self.can_manage_database(user_id, database.name):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"您无权管理知识库 {database.name} 的授权",
+            )
 
     async def require_manage_database(self, user_id: int, database_name: str):
         if not await self.can_manage_database(user_id, database_name):

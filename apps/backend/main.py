@@ -83,6 +83,7 @@ from src.system.arbor import route_arbor
 from src.system.controller import route_system
 from src.user.auth.controller import route_auth
 from src.user.controller import route_base
+from src.user.permissions.authz_controller import route_authz
 from src.user.permissions.controller import route_user_permission
 from src.vector.controller import route_vector_milvus
 
@@ -280,6 +281,7 @@ app.include_router(route_personal, prefix=route_prefix)
 app.include_router(route_pa, prefix=route_prefix)
 app.include_router(route_mobile, prefix=route_prefix)
 app.include_router(route_user_permission, prefix="/api")
+app.include_router(route_authz, prefix="/api")
 app.include_router(route_system, prefix=route_prefix)
 # 推理管理面：整面只允许管理员（闸门挂在 router 的 dependencies 上，新加路由不会漏判）
 app.include_router(route_inference, prefix=route_prefix)

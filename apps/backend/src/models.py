@@ -587,6 +587,100 @@ class ActivityEvent(Base):
     )
 
 
+class AuthzGroup(Base):
+    """租户内授权组（批量授权主体）。"""
+
+    __tablename__ = "authz_group"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name = Column(String(120), nullable=False)
+    created_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (UniqueConstraint("tenant_id", "name", name="uq_authz_group_name"),)
+
+
+class AuthzGroupMember(Base):
+    __tablename__ = "authz_group_member"
+    group_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("authz_group.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class AuthzRelation(Base):
+    """ReBAC-lite 授权关系：subject 通过 relation 对 resource 获得能力。"""
+
+    __tablename__ = "authz_relation"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    resource_type = Column(String(32), nullable=False, index=True)
+    resource_id = Column(String(128), nullable=False, index=True)
+    relation = Column(String(16), nullable=False)
+    subject_type = Column(String(16), nullable=False)
+    subject_id = Column(String(128), nullable=False)
+    condition = Column(JSONB, nullable=False, default=dict,
+                       server_default=text("'{}'::jsonb"))
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+    created_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "resource_type",
+            "resource_id",
+            "relation",
+            "subject_type",
+            "subject_id",
+            name="uq_authz_relation_grant",
+        ),
+        Index(
+            "ix_authz_relation_lookup",
+            "tenant_id",
+            "resource_type",
+            "resource_id",
+        ),
+    )
+
+
+class BreakGlassRequest(Base):
+    """平台管理员临时读取租户内容的申请/审批记录（默认拒绝，限时+审计）。"""
+
+    __tablename__ = "break_glass_request"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    operator_user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    scope_type = Column(String(32), nullable=False, server_default="tenant")
+    scope_id = Column(String(128), nullable=True)
+    reason = Column(String(1000), nullable=False)
+    status = Column(String(16), nullable=False, server_default="pending", index=True)
+    approved_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    approved_at = Column(DateTime(timezone=True), nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+    decision_note = Column(String(500), nullable=False, server_default="")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    meta = Column(JSONB, nullable=False, default=dict,
+                  server_default=text("'{}'::jsonb"))
+
+    __table_args__ = (
+        Index("ix_break_glass_operator_tenant", "operator_user_id", "tenant_id", "status"),
+    )
+
+
 class BuildWorkspace(Base):
     """一个构建项目：dsh runtime 的 cwd 与产物的根目录。
 
