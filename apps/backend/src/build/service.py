@@ -431,11 +431,13 @@ class BuildService:
                     status_code=422, detail="修改项目能力需要 confirm=true 二次确认"
                 )
             owner = await self.relation_db.get(User, row.user_id)
-            roots_user = owner or user
+            owner_id = owner.id if owner is not None else row.user_id
             allowed_roots = [
                 str(p)
-                for p in await root_policy.allowed_roots_for_db(
-                    self.relation_db, roots_user
+                for p in await root_policy.allowed_roots_for_user_tenant(
+                    self.relation_db,
+                    owner_id,
+                    row.tenant_id if row.tenant_id is not None else user.tenant_id,
                 )
             ]
             before = capabilities.normalize_capabilities(

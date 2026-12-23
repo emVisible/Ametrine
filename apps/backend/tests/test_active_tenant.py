@@ -17,11 +17,13 @@ from src.models import (
     Database,
     Document,
     DocumentChunk,
+    PaTask,
     Role,
     Tenant,
     TenantMember,
     User,
 )
+from src.pa.service import PaTaskService
 from src.relation.tenants.service import TenantService
 from src.relation.databases.service import DatabaseService
 from src.user.auth.controller import (
@@ -283,6 +285,59 @@ def test_active_tenant_scopes_acl_and_break_glass_remains_explicit():
             await authz.decide_break_glass(str(req.id), user, approve=True, ttl_minutes=15)
             assert await perm.can_read_database(admin.id, f["db_b"].name) is True
             assert await perm.can_read_database(admin.id, f["db_a"].name) is False
+
+    _with_db(run)
+
+
+def test_pa_task_scope_follows_active_tenant():
+    async def run(factory):
+        async with factory() as db:
+            f = await _seed(db)
+            user = await db.get(User, f["user"].id)
+            task_a = PaTask(
+                user_id=user.id, tenant_id=f["a"].id, title="A task", goal="a"
+            )
+            task_b = PaTask(
+                user_id=user.id, tenant_id=f["b"].id, title="B task", goal="b"
+            )
+            db.add_all([task_a, task_b])
+            await db.commit()
+            service = PaTaskService(db)
+            user.tenant_id = f["b"].id
+            await db.commit()
+            assert (await service._load_task(user, str(task_b.id))).id == task_b.id
+            with pytest.raises(HTTPException) as hidden:
+                await service._load_task(user, str(task_a.id))
+            assert hidden.value.status_code == 404
+            listed = await service.list_tasks(user, limit=20)
+            ids = {item["id"] for item in listed.get("items", listed.get("tasks", []))}
+            assert str(task_b.id) in ids and str(task_a.id) not in ids
+            user.tenant_id = f["a"].id
+            await db.commit()
+            listed_a = await service.list_tasks(user, limit=20)
+            ids_a = {
+                item["id"]
+                for item in listed_a.get("items", listed_a.get("tasks", []))
+            }
+            assert str(task_a.id) in ids_a and str(task_b.id) not in ids_a
+
+    _with_db(run)
+
+
+def test_build_grant_binds_session_tenant_and_rejects_revoked_member():
+    async def run(factory):
+        async with factory() as db:
+            f = await _seed(db)
+            user = await db.get(User, f["user"].id)
+            from src.user.auth.service import bind_grant_tenant
+
+            await bind_grant_tenant(db, user, f["b"].id)
+            assert user.tenant_id == f["b"].id
+            await db.refresh(user)
+            assert user.tenant_id == f["a"].id  # 只在当前会话对象生效，不写库
+            with pytest.raises(HTTPException) as denied:
+                await bind_grant_tenant(db, user, f["other"].id)
+            assert denied.value.status_code == 403
 
     _with_db(run)
 

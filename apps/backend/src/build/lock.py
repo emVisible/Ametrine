@@ -153,8 +153,14 @@ def allowed_roots_for_user(
             if candidate not in out:
                 out.append(candidate)
     else:
+        shared = server_shared_roots()
         for raw in tenant_roots:
             candidate = Path(raw).expanduser().resolve()
+            # 策略可能写在环境白名单变更之前：使用时再按当前服务端共享根收紧一次。
+            if not any(
+                candidate == root or candidate.is_relative_to(root) for root in shared
+            ):
+                continue
             if candidate not in out:
                 out.append(candidate)
     if own not in out:

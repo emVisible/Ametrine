@@ -456,7 +456,9 @@ function AclDialogInner({
                 label={t("admin.acl.relationLabel")}
                 value={relation}
                 onChange={(v) => setRelation(v as AclRelationLevel)}
-                options={RELATION_OPTIONS.map((o) => ({
+                options={RELATION_OPTIONS.filter(
+                  (o) => !(resourceType === "workspace" && o.value === "owner"),
+                ).map((o) => ({
                   value: o.value,
                   label: t(o.labelKey),
                 }))}

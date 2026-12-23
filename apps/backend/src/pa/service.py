@@ -334,6 +334,10 @@ class PaTaskService:
         row = (await self.db.execute(stmt)).scalar_one_or_none()
         if row is None or row.user_id != user.id:
             raise HTTPException(status_code=404, detail="任务不存在")
+        user_tid = getattr(user, "tenant_id", None)
+        task_tid = getattr(row, "tenant_id", None)
+        if user_tid is not None and task_tid is not None and int(task_tid) != int(user_tid):
+            raise HTTPException(status_code=404, detail="任务不存在")
         return row
 
     async def _session_for(self, task: PaTask) -> BuildSession | None:
@@ -1233,6 +1237,13 @@ class PaTaskService:
         limit = max(1, min(int(limit), 200))
         offset = max(0, int(offset))
         conds = [PaTask.user_id == user.id]
+        if getattr(user, "tenant_id", None) is not None:
+            conds.append(
+                or_(
+                    PaTask.tenant_id == user.tenant_id,
+                    PaTask.tenant_id.is_(None),
+                )
+            )
         if stage:
             conds.append(PaTask.stage == stage)
         if project_id:

@@ -23,6 +23,7 @@ import anyio
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from sqlalchemy import select
 from src.client import async_session
 from src.inference import auth as inference_auth
 from src.inference import bindings, crypto, providers
@@ -264,11 +265,30 @@ async def _upstream_headers(spec: bindings.BindingSpec, grant: GatewayGrant) -> 
     return base, headers
 
 
-async def _authorize_user(user_id: int) -> tuple[User | None, JSONResponse | None]:
+async def _authorize_user(
+    user_id: int, *, tenant_id: int | None = None
+) -> tuple[User | None, JSONResponse | None]:
     async with async_session() as session:
         user = await session.get(User, user_id)
         if user is None or not user.is_active:
             return None, _openai_error(403, "构建账号不可用", kind="permission_error")
+        if tenant_id is not None:
+            from src.models import TenantMember  # noqa: PLC0415
+            from src.user.auth.service import apply_active_tenant  # noqa: PLC0415
+
+            member = (
+                await session.execute(
+                    select(TenantMember.id).where(
+                        TenantMember.user_id == user.id,
+                        TenantMember.tenant_id == int(tenant_id),
+                    )
+                )
+            ).scalar_one_or_none()
+            if member is None:
+                return None, _openai_error(
+                    403, "构建会话所属租户的成员资格已失效", kind="permission_error"
+                )
+            apply_active_tenant(user, int(tenant_id))
         try:
             await enforce_user_quota(session, user)
         except HTTPException as exc:
@@ -750,7 +770,9 @@ async def chat_completions(request: Request):
     grant = grant_for(_bearer(request))
     if grant is None:
         return _openai_error(401, "Build gateway token 无效", kind="authentication_error")
-    user, quota_error = await _authorize_user(grant.user_id)
+    user, quota_error = await _authorize_user(
+        grant.user_id, tenant_id=grant.tenant_id
+    )
     if quota_error is not None:
         return quota_error
 

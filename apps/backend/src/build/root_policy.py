@@ -66,12 +66,18 @@ async def tenant_allowed_roots(
     return list(value) if isinstance(value, (list, tuple)) else None
 
 
-async def allowed_roots_for_db(db: AsyncSession, user) -> list[Path]:
-    tenant_roots = await tenant_allowed_roots(db, getattr(user, "tenant_id", None))
+async def allowed_roots_for_user_tenant(
+    db: AsyncSession, user_id: int, tenant_id: int | None
+) -> list[Path]:
+    tenant_roots = await tenant_allowed_roots(db, tenant_id)
     return lock.allowed_roots_for_user(
-        user.id,
-        tenant_id=getattr(user, "tenant_id", None),
-        tenant_roots=tenant_roots,
+        user_id, tenant_id=tenant_id, tenant_roots=tenant_roots
+    )
+
+
+async def allowed_roots_for_db(db: AsyncSession, user) -> list[Path]:
+    return await allowed_roots_for_user_tenant(
+        db, user.id, getattr(user, "tenant_id", None)
     )
 
 

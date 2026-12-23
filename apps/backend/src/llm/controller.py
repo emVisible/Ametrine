@@ -6,9 +6,10 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+from sqlalchemy.ext.asyncio import AsyncSession
 from src.activity import service as activity
 from src.attachments import chat_user_content, validate_attachment_budget
-from src.client import TaskType, get_llm_model, get_redis
+from src.client import TaskType, get_llm_model, get_redis, get_relation_db
 from src.config import max_model_len
 from src.inference import usage as inference_usage
 from src.llm.dto.chat import RAGChat
@@ -37,8 +38,14 @@ from .service import LLMService, get_llm_service
 route_llm = APIRouter(prefix="/llm", tags=[ControllerTag.llm])
 
 
-def ref_key(user_id: int, session_id: str) -> str:
-    return f"chat_ref:{user_id}:{session_id}"
+def ref_key(
+    user_id: int,
+    session_id: str,
+    *,
+    tenant_id: int | None = None,
+    acl_epoch: int = 0,
+) -> str:
+    return f"chat_ref:t{tenant_id if tenant_id is not None else '-'}:e{int(acl_epoch)}:u{user_id}:{session_id}"
 
 
 async def _activity_stream(
@@ -170,10 +177,14 @@ async def search(
     service: LLMService = Depends(get_llm_service),
     redis_client=Depends(get_redis),
     perm_service: PermissionService = Depends(get_permission_service),
+    relation_db: AsyncSession = Depends(get_relation_db),
 ):
     # 检索与重排发生在这个路由任务里（流式回复另有 _with_usage_scope），
     # 给它们挂上用户归属，用量台账才不是一片 null。
     inference_usage.enter(user_id=current_user.id)
+    from src.tenant_scope import current_scope  # noqa: PLC0415
+
+    cache_tenant, cache_epoch = await current_scope(relation_db, current_user)
     validate_attachment_budget(dto.attachments)
     raw_prompt, chat_history, database_name, collection_name = attrgetter(
         "prompt", "chat_history", "database_name", "collection_name"
@@ -261,13 +272,27 @@ async def search(
     references = await service.parse_references(output)
     session_id = str(uuid4())
     # 键里带 user_id：引用内容含知识库文档标题与来源，只有发起检索的人能取回。
-    redis_client.setex(ref_key(current_user.id, session_id), 600, dumps(references))
+    redis_client.setex(
+        ref_key(
+            current_user.id,
+            session_id,
+            tenant_id=cache_tenant,
+            acl_epoch=cache_epoch,
+        ),
+        600,
+        dumps(references),
+    )
     # 检索中间态与引用同生命周期但不同 TTL：引用给界面看，中间态给将来反查用。
     # 写失败只丢证据、不丢答案 —— 诊断数据不该有能力打断用户正在等的那句话。
     try:
         dump_telemetry(
             redis_client,
-            telemetry_key(current_user.id, session_id),
+            telemetry_key(
+                current_user.id,
+                session_id,
+                tenant_id=cache_tenant,
+                acl_epoch=cache_epoch,
+            ),
             build_retrieval_telemetry(
                 sources=sources,
                 top_k=dto.top_k,
@@ -329,11 +354,22 @@ async def get_references(
     session_id: str,
     current_user=Depends(get_current_user),
     redis_client=Depends(get_redis),
+    relation_db: AsyncSession = Depends(get_relation_db),
 ):
     # 引用只在 600 秒 TTL 内可取，过期是这条链路的正常结局，不是异常：
     # 原先 loads(None) 直接把过期/未知 session 炸成 500（实测踩过）。
     # 前端拿到非数组会把「无引用」判定弄错，所以这里始终返回数组。
-    ref_json = redis_client.get(ref_key(current_user.id, session_id))
+    from src.tenant_scope import current_scope  # noqa: PLC0415
+
+    cache_tenant, cache_epoch = await current_scope(relation_db, current_user)
+    ref_json = redis_client.get(
+        ref_key(
+            current_user.id,
+            session_id,
+            tenant_id=cache_tenant,
+            acl_epoch=cache_epoch,
+        )
+    )
     if not ref_json:
         return []
     return loads(ref_json)

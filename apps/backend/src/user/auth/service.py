@@ -67,6 +67,43 @@ def apply_active_tenant(user, tenant_id: int | None) -> None:
     set_committed_value(user, "tenant_id", tenant_id)
 
 
+async def bind_grant_tenant(relation_db: Session, user, tenant_id: int | None) -> None:
+    """把 runtime/mobile 委托令牌绑定的租户应用到当前请求的用户对象。
+
+    会话令牌或委托令牌属于哪个租户，请求就只能在那个租户上下文里执行；
+    成员资格被移除时立即拒绝（403），不随用户默认活动租户漂移。
+    """
+    if tenant_id is None:
+        return
+    member = (
+        await relation_db.execute(
+            select(TenantMember.id).where(
+                TenantMember.user_id == user.id,
+                TenantMember.tenant_id == int(tenant_id),
+            )
+        )
+    ).scalar_one_or_none()
+    if member is None:
+        # 未迁移遗留账号（无任何 TenantMember 行）且 grant 等于其 legacy 租户指针时兼容；
+        # 已迁移账号或成员已被移除时一律拒绝。
+        any_member = (
+            await relation_db.execute(
+                select(TenantMember.id).where(TenantMember.user_id == user.id).limit(1)
+            )
+        ).scalar_one_or_none()
+        legacy_ok = (
+            any_member is None
+            and getattr(user, "tenant_id", None) is not None
+            and int(user.tenant_id) == int(tenant_id)
+        )
+        if not legacy_ok:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="委托令牌所属租户的成员资格已失效",
+            )
+    apply_active_tenant(user, int(tenant_id))
+
+
 class AuthService:
     def __init__(self, client: Session, user_service: UserService):
         self.client = client

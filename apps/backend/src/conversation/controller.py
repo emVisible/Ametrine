@@ -1,7 +1,8 @@
 from json import loads
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
-from src.client import get_redis
+from sqlalchemy.ext.asyncio import AsyncSession
+from src.client import get_redis, get_relation_db
 from src.llm.telemetry import telemetry_key
 from src.middleware.logger import config_logger
 from src.middleware.tags import ControllerTag
@@ -158,6 +159,7 @@ async def add_message(
     current_user=Depends(get_current_user),
     service: ConversationService = Depends(get_conversation_service),
     redis_client=Depends(get_redis),
+    relation_db: AsyncSession = Depends(get_relation_db),
 ):
     await _require_conversation(service, conv_id, current_user)
 
@@ -168,7 +170,17 @@ async def add_message(
     meta.pop("retrieval", None)
     if dto.retrieval_session:
         try:
-            stored = redis_client.get(telemetry_key(current_user.id, dto.retrieval_session))
+            from src.tenant_scope import current_scope  # noqa: PLC0415
+
+            cache_tenant, cache_epoch = await current_scope(relation_db, current_user)
+            stored = redis_client.get(
+                telemetry_key(
+                    current_user.id,
+                    dto.retrieval_session,
+                    tenant_id=cache_tenant,
+                    acl_epoch=cache_epoch,
+                )
+            )
             if stored:
                 meta["retrieval"] = loads(stored)
         except Exception as exc:  # noqa: BLE001

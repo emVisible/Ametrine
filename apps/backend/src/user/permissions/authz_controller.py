@@ -479,6 +479,16 @@ async def create_relation(
     )
     if tenant_id is None:
         raise HTTPException(status_code=409, detail="该资源未绑定租户，不支持资源 ACL")
+    if body.resource_type == "workspace" and body.relation == "owner":
+        # 普通 manage 不能把任何人（包括自己）提升为 owner；只有所有者本人可授予。
+        from src.build.workspace_access import load_workspace  # noqa: PLC0415
+
+        try:
+            await load_workspace(db, current_user, body.resource_id, permission="owner")
+        except HTTPException as exc:
+            raise HTTPException(
+                status_code=403, detail="仅工作区所有者可授予 owner 权限"
+            ) from exc
     row = await service.grant(
         tenant_id=tenant_id,
         resource_type=body.resource_type,

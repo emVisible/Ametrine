@@ -18,9 +18,15 @@ from typing import Any, Iterable
 TELEMETRY_TTL_SECONDS = 1800
 
 
-def telemetry_key(user_id: int, session_id: str) -> str:
-    # 键里带 user_id：别人的会话号换不回别人的检索中间态（与 chat_ref 同一套边界）。
-    return f"chat_tel:{user_id}:{session_id}"
+def telemetry_key(
+    user_id: int,
+    session_id: str,
+    *,
+    tenant_id: int | None = None,
+    acl_epoch: int = 0,
+) -> str:
+    # 键绑定 tenant + acl_epoch + user：换租户/ACL 变更后旧证据自动不可取回（fail closed）。
+    return f"chat_tel:t{tenant_id if tenant_id is not None else '-'}:e{int(acl_epoch)}:u{user_id}:{session_id}"
 
 
 def score_span(items: Iterable[dict]) -> dict:

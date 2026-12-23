@@ -23,7 +23,12 @@ from src.models import (
     User,
 )
 from src.user.permissions.authz import AuthzService
-from src.user.permissions.authz_controller import get_resource_acl, list_relations
+from src.user.permissions.authz_controller import (
+    RelationIn,
+    create_relation,
+    get_resource_acl,
+    list_relations,
+)
 from src.user.permissions.service import PermissionService
 
 
@@ -200,6 +205,22 @@ def test_workspace_sharing_roles_and_acl_api(tmp_path, monkeypatch):
             assert renamed.name == "Shared Repo"
             with pytest.raises(HTTPException):
                 await svc.delete_workspace(member, str(ws.id), confirm=True)
+            # manage 不能通过 ACL API 把任何人/自己提升为 owner（避免越级删除）
+            with pytest.raises(HTTPException) as escalate:
+                await create_relation(
+                    RelationIn(
+                        resource_type="workspace",
+                        resource_id=str(ws.id),
+                        relation="owner",
+                        subject_type="user",
+                        subject_id=str(member.id),
+                    ),
+                    current_user=member,
+                    db=db,
+                    perm_service=PermissionService(db),
+                    service=AuthzService(db),
+                )
+            assert escalate.value.status_code == 403
 
             # 换活动租户后共享不可见
             member.tenant_id = t2.id

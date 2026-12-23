@@ -414,6 +414,9 @@ async def _agent_task(request: Request, db: AsyncSession) -> tuple[Any, User, Bu
     user = await db.get(User, grant.user_id)
     if user is None or not user.is_active:
         raise HTTPException(status_code=403, detail="构建账号不可用")
+    from src.user.auth.service import bind_grant_tenant  # noqa: PLC0415
+
+    await bind_grant_tenant(db, user, grant.tenant_id)
     try:
         sid = UUID(str(grant.session_id))
     except ValueError as exc:

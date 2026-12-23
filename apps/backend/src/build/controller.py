@@ -757,6 +757,9 @@ async def build_git_credential_broker(
     user = await relation_db.get(User, grant.user_id)
     if user is None or not user.is_active:
         raise HTTPException(status_code=403, detail="构建账号不可用")
+    from src.user.auth.service import bind_grant_tenant  # noqa: PLC0415
+
+    await bind_grant_tenant(relation_db, user, grant.tenant_id)
     result = await git_broker.broker_credential(
         relation_db,
         user,
@@ -893,7 +896,7 @@ async def build_workspace_file_reveal(
     user: User = Depends(get_current_user),
     service: BuildService = Depends(get_build_service),
 ):
-    workspace = await service.get_workspace(user, workspace_id)
+    workspace = await service.get_workspace(user, workspace_id, permission="manage")
     try:
         return await anyio.to_thread.run_sync(files.reveal_in_finder, workspace, path)
     except files.WorkspaceError as exc:
@@ -1016,6 +1019,9 @@ async def _grant_user(request: Request, relation_db: AsyncSession) -> tuple[Any,
     user = await relation_db.get(User, grant.user_id)
     if user is None or not user.is_active:
         raise HTTPException(status_code=403, detail="构建账号不可用")
+    from src.user.auth.service import bind_grant_tenant  # noqa: PLC0415
+
+    await bind_grant_tenant(relation_db, user, grant.tenant_id)
     return grant, user
 
 
