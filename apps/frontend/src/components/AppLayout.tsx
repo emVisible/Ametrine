@@ -5,7 +5,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import brandIcon from "../assets/icon.png";
 import amyLogo from "../assets/amy-logo.svg";
 import useAuthStore from "../stores/useAuthStore";
-import { useCurrentUser } from "../hooks/useAuth";
+import { useCurrentUser, useMyTenants, useSwitchTenant } from "../hooks/useAuth";
 import { useTheme } from "../hooks/useTheme";
 import { useI18n } from "../i18n/context";
 import { useConfirm } from "../hooks/useConfirm";
@@ -20,6 +20,7 @@ import {
   ChatIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  CheckIcon,
   CloseIcon,
   EditIcon,
   GaugeIcon,
@@ -222,6 +223,11 @@ function UserMenu({ name, email }: { name: string; email: string }) {
   const navigate = useNavigate();
   const { t } = useI18n();
   const logout = useAuthStore((s) => s.logout);
+  const { data: currentUser } = useCurrentUser();
+  const { data: tenants } = useMyTenants(open);
+  const switchTenant = useSwitchTenant();
+  const activeTenantId = currentUser?.active_tenant_id ?? currentUser?.tenant_id ?? null;
+  const onlyTenant = tenants?.length === 1 ? tenants[0] : null;
 
   useEffect(() => {
     if (!open) return;
@@ -265,12 +271,58 @@ function UserMenu({ name, email }: { name: string; email: string }) {
       {open && (
         <div
           role="menu"
-          className="a-card anim-pop absolute bottom-full left-0 z-20 mb-1.5 w-52 overflow-hidden py-1 shadow-pop"
+          className="a-card anim-pop absolute bottom-full left-0 z-20 mb-1.5 w-60 overflow-hidden py-1 shadow-pop"
         >
           <div className="border-b border-line-subtle px-3 py-2">
             <p className="truncate text-[--text-sm] font-medium text-ink">{name}</p>
             <p className="truncate text-[11px] text-ink-subtle">{email || t("nav.noEmail")}</p>
           </div>
+          {tenants && tenants.length > 0 && (
+            <div className="border-b border-line-subtle px-2 py-1.5">
+              <p className="px-1 pb-1 text-[10px] font-medium text-ink-subtle">
+                {t("nav.tenant")}
+              </p>
+              {onlyTenant ? (
+                <p className="flex items-center gap-1.5 px-1 py-1 text-[12px] text-ink-muted">
+                  <span className="min-w-0 flex-1 truncate">{onlyTenant.name}</span>
+                  <span className="shrink-0 text-[10px] text-ink-subtle">
+                    {t(onlyTenant.mode === "personal" ? "nav.personalTenant" : "nav.teamTenant")}
+                  </span>
+                </p>
+              ) : (
+                <div className="space-y-0.5">
+                  {tenants.map((tenant) => {
+                    const active = tenant.id === activeTenantId;
+                    return (
+                      <button
+                        key={tenant.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={active}
+                        disabled={active || switchTenant.isPending}
+                        onClick={() =>
+                          switchTenant.mutate(tenant.id, {
+                            onSuccess: () => setOpen(false),
+                          })
+                        }
+                        className={`flex w-full items-center gap-2 rounded-[--radius-sm] px-2 py-1 text-left text-[12px] transition-ui ${
+                          active
+                            ? "bg-accent-soft text-accent-ink"
+                            : "text-ink-muted hover:bg-surface-hover hover:text-ink"
+                        }`}
+                      >
+                        <span className="min-w-0 flex-1 truncate">{tenant.name}</span>
+                        <span className="shrink-0 text-[10px] text-ink-subtle">
+                          {t(tenant.mode === "personal" ? "nav.personalTenant" : "nav.teamTenant")}
+                        </span>
+                        {active && <CheckIcon className="h-3 w-3 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
           <button
             role="menuitem"
             onClick={() => go("/profile")}

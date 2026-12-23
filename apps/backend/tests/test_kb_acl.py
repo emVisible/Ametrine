@@ -178,8 +178,10 @@ def test_collection_document_chunk_acl_inheritance_and_epoch():
             )
             assert await perm.can_access_chunk(member.id, doc_id, chunk_id) is True
             assert await perm.can_access_chunk(member.id, doc_id, chunk_id, require_write=True) is False
-            # 组授权：把 outsider 加入租户并放到组，授予分块 write
+            # 组授权：把 outsider 加入租户（并切到该租户为活动租户）再放进组，授予分块 write
             db.add(TenantMember(tenant_id=tenant_id, user_id=outsider.id, role="member"))
+            outsider.tenant_id = tenant_id
+            await db.commit()
             group = await authz.create_group(tenant_id=tenant_id, name="editors", created_by=owner.id)
             await authz.add_group_member(tenant_id=tenant_id, group_id=group.id, user_id=outsider.id)
             await authz.grant(

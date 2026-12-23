@@ -96,6 +96,17 @@ class AuthzService:
         )
         return row is not None
 
+    async def _active_scope_matches(self, user_id: int, tenant_id: int) -> bool:
+        """数据面权限只在活动租户上下文中生效（活动租户来自会话 tid/当前上下文）。
+
+        成员事实仍可跨租户存在（用于租户列表/切换）；未切换过去时，其它租户资源
+        只有显式 break-glass（只读）或用户直接授权路径可达。
+        """
+        user = await self.db.get(User, user_id)
+        if user is None or user.tenant_id is None:
+            return False
+        return int(user.tenant_id) == int(tenant_id)
+
     async def group_ids_for(self, tenant_id: int, user_id: int) -> list[str]:
         rows = (
             await self.db.execute(
@@ -258,7 +269,10 @@ class AuthzService:
         permission: str = "read",
     ) -> bool:
         allowed_relations = relations_for(permission)
-        member = await self.is_tenant_member(user_id, tenant_id)
+        member = (
+            await self.is_tenant_member(user_id, tenant_id)
+            and await self._active_scope_matches(user_id, tenant_id)
+        )
         if not member:
             if permission == "read":
                 return await self.active_break_glass(
@@ -308,7 +322,10 @@ class AuthzService:
     ) -> set[str] | None:
         """返回可见资源 ID 集合；None 表示不受资源级过滤限制（如租户级 break-glass）。"""
         allowed_relations = relations_for(permission)
-        member = await self.is_tenant_member(user_id, tenant_id)
+        member = (
+            await self.is_tenant_member(user_id, tenant_id)
+            and await self._active_scope_matches(user_id, tenant_id)
+        )
         granted: set[str] = set()
         if member:
             subjects = await self._subjects(tenant_id, user_id)

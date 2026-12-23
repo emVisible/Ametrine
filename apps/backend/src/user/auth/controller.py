@@ -3,6 +3,7 @@ from datetime import timedelta
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordRequestForm
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.client import get_redis
@@ -10,11 +11,18 @@ from src.client import get_relation_db
 from src.config import access_token_expire_minutes
 from src.middleware.logger import config_logger
 from src.middleware.tags import ControllerTag
-from src.models import Tenant, TenantMember
+from src.models import Tenant, TenantMember, User
 from src.utils.security import hash as hash_password, verify
 from ..quota import usage_snapshot
 from ..service import UserService, get_user_service
-from .service import AuthService, get_auth_service, get_current_user, permission_map
+from .service import (
+    AuthService,
+    apply_active_tenant,
+    get_auth_service,
+    get_current_user,
+    permission_map,
+    resolve_active_tenant_id,
+)
 
 route_auth = APIRouter(tags=[ControllerTag.auth])
 
@@ -93,12 +101,21 @@ async def login(
             status_code=status.HTTP_403_FORBIDDEN, detail="账号已停用，请联系管理员"
         )
     access_token_expires = timedelta(minutes=access_token_expire_minutes)
+    active_tenant = await resolve_active_tenant_id(auth_service.client, user)
+    claims = {"sub": str(user.id), "tv": user.token_version}
+    if active_tenant is not None:
+        claims["tid"] = int(active_tenant)
     # `tv` 是会话代号（见 models.User.token_version）：不带它就没有「单独吊销某人」的手段。
+    # `tid` 是活动租户：会话切换只换声明，不把成员事实塞回 user.tenant_id 列。
     access_token = auth_service.create_access_token(
-        {"sub": str(user.id), "tv": user.token_version},
+        claims,
         expires_delta=access_token_expires,
     )
-    return {"access_token": access_token, "token_type": "bearer"}
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "tenant_id": active_tenant,
+    }
 
 
 @route_auth.get("/current")
@@ -132,6 +149,7 @@ async def current_user(
         "name": current_user.name,
         "email": current_user.email,
         "tenant_id": current_user.tenant_id,
+        "active_tenant_id": current_user.tenant_id,
         "personal_tenant_id": current_user.personal_tenant_id,
         "tenant_mode": tenant.mode if tenant else None,
         "tenant_roles": tenant_roles,
@@ -147,4 +165,79 @@ async def current_user(
             for item in (snap.get("roles") or [])
         },
         **(await usage_snapshot(quota_db, current_user)),
+    }
+
+
+class SwitchTenantIn(BaseModel):
+    tenant_id: int = Field(..., ge=1)
+
+
+@route_auth.get("/tenants", summary="[Auth] 我加入的租户与角色（租户切换）")
+async def list_my_tenants(
+    current_user=Depends(get_current_user),
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    rows = (
+        await relation_db.execute(
+            select(TenantMember, Tenant)
+            .join(Tenant, Tenant.id == TenantMember.tenant_id)
+            .where(TenantMember.user_id == current_user.id)
+            .order_by(Tenant.name)
+        )
+    ).all()
+    return [
+        {
+            "id": int(tenant.id),
+            "name": tenant.name,
+            "mode": tenant.mode,
+            "role": member.role,
+            "is_active": int(tenant.id) == int(current_user.tenant_id)
+            if current_user.tenant_id is not None
+            else False,
+        }
+        for member, tenant in rows
+    ]
+
+
+@route_auth.post("/switch-tenant", summary="[Auth] 切换活动租户并签发新会话令牌")
+async def switch_tenant(
+    body: SwitchTenantIn,
+    current_user=Depends(get_current_user),
+    relation_db: AsyncSession = Depends(get_relation_db),
+    auth_service: AuthService = Depends(get_auth_service),
+):
+    member = (
+        await relation_db.execute(
+            select(TenantMember).where(
+                TenantMember.user_id == current_user.id,
+                TenantMember.tenant_id == body.tenant_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if member is None:
+        raise HTTPException(status_code=403, detail="你不是该租户的成员")
+    tenant = await relation_db.get(Tenant, body.tenant_id)
+    if tenant is None:
+        raise HTTPException(status_code=404, detail="租户不存在")
+    # 持久化最后使用的租户作为下次登录默认；本会话由新令牌 tid 声明固定。
+    user_row = await relation_db.get(User, current_user.id)
+    if user_row is None:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    user_row.tenant_id = body.tenant_id
+    await relation_db.commit()
+    apply_active_tenant(current_user, body.tenant_id)
+    token = auth_service.create_access_token(
+        {
+            "sub": str(current_user.id),
+            "tv": current_user.token_version,
+            "tid": int(body.tenant_id),
+        },
+        expires_delta=timedelta(minutes=access_token_expire_minutes),
+    )
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "tenant_id": int(tenant.id),
+        "tenant_name": tenant.name,
+        "tenant_mode": tenant.mode,
     }

@@ -1,6 +1,8 @@
 // src/hooks/useAuth.ts
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { authAPI } from '../api/auth'
+import { useToast } from './useToast'
+import { t as translate } from '../i18n'
 import useAuthStore from '../stores/useAuthStore'
 import type { CurrentUser } from '../types/user'
 
@@ -44,4 +46,32 @@ export function useCurrentUser() {
 export function useIsAdmin(): boolean {
   const { data } = useCurrentUser()
   return !!data?.permissions?.includes('admin')
+}
+
+/** 我加入的租户列表（活动租户切换器）。 */
+export function useMyTenants(enabled = true) {
+  const token = useAuthStore((s) => s.token)
+  return useQuery({
+    queryKey: ['auth', 'tenants'],
+    queryFn: () => authAPI.getMyTenants(),
+    enabled: enabled && !!token,
+    staleTime: 30_000,
+  })
+}
+
+/** 切换活动租户：服务端签发带 tid 的新令牌；随后清标记让全部查询按新租户重取。 */
+export function useSwitchTenant() {
+  const login = useAuthStore((s) => s.login)
+  const queryClient = useQueryClient()
+  const { toast } = useToast()
+  return useMutation({
+    mutationFn: (tenantId: number) => authAPI.switchTenant(tenantId),
+    onSuccess: (data) => {
+      login({ token: data.access_token })
+      queryClient.invalidateQueries()
+    },
+    onError: (error: Error) => {
+      toast(translate('nav.tenantSwitchFailed', { msg: error.message }), 'error')
+    },
+  })
 }

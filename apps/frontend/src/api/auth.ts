@@ -12,6 +12,23 @@ interface LoginRequest {
 interface LoginResponse {
   access_token: string
   token_type: string
+  tenant_id?: number | null
+}
+
+export interface AuthTenant {
+  id: number
+  name: string
+  mode: string
+  role: "owner" | "admin" | "member" | string
+  is_active: boolean
+}
+
+export interface SwitchTenantResponse {
+  access_token: string
+  token_type: string
+  tenant_id: number
+  tenant_name: string
+  tenant_mode: string
 }
 
 export const authAPI = {
@@ -47,4 +64,10 @@ export const authAPI = {
   },
 
   getCurrentUser: () => apiClient<CurrentUser>('/current'),
+  getMyTenants: () => apiClient<AuthTenant[]>('/tenants'),
+  switchTenant: (tenantId: number) =>
+    apiClient<SwitchTenantResponse>('/switch-tenant', {
+      method: 'POST',
+      body: { tenant_id: tenantId },
+    }),
 }

@@ -387,9 +387,9 @@ class TenantService:
             raise HTTPException(status_code=400, detail="用户已在该租户中")
 
         self.relation_db.add(TenantMember(user_id=user_id, tenant_id=tenant_id, role=role))
-        # 双轨成员制：另一套归属记在 user.tenant_id 上。只写 TenantMember 的话，
-        # 走旧口径的界面仍显示这个人「无租户」。写入时对齐，读侧才能收敛成一个口径。
-        if user.tenant_id is None:
+        # 活动租户只做展示/默认上下文，不写成员关系；只有完全无活动指向的遗留账号
+        # 首次入租户时补一个默认活动指针（新账号由个人租户负责默认 active）。
+        if user.tenant_id is None and user.personal_tenant_id is None:
             user.tenant_id = tenant_id
         await self.relation_db.commit()
         return {"message": "已加入租户"}
@@ -417,14 +417,24 @@ class TenantService:
 
         user = await self.relation_db.get(User, user_id)
         if user and user.tenant_id == tenant_id:
-            # 旧口径的归属指向的正是这个被退出的租户：改指向他剩下的任一租户，否则清空。
-            remaining = await self.relation_db.execute(
-                select(TenantMember.tenant_id)
-                .where(TenantMember.user_id == user_id)
-                .limit(1)
-            )
-            row = remaining.first()
-            user.tenant_id = row[0] if row else None
+            # 活动租户随成员资格一并失效：优先回落个人租户，其次剩余任一有效成员租户。
+            remaining = [
+                int(row[0])
+                for row in (
+                    await self.relation_db.execute(
+                        select(TenantMember.tenant_id).where(
+                            TenantMember.user_id == user_id,
+                            TenantMember.tenant_id != tenant_id,
+                        )
+                    )
+                ).all()
+            ]
+            if user.personal_tenant_id is not None and int(user.personal_tenant_id) in remaining:
+                user.tenant_id = int(user.personal_tenant_id)
+            elif remaining:
+                user.tenant_id = sorted(remaining)[0]
+            else:
+                user.tenant_id = None
         await self.relation_db.commit()
         return {"message": "已移出租户"}
 

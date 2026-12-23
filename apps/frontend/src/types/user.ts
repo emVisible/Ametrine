@@ -27,6 +27,7 @@ export interface CurrentUser {
   name: string
   email: string
   tenant_id?: number | null
+  active_tenant_id?: number | null
   personal_tenant_id?: number | null
   tenant_mode?: string | null
   /** 租户 ID → 租户内角色（owner/admin/member）；个人租户等也可能在列 */

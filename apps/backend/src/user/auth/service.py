@@ -2,13 +2,69 @@ from datetime import datetime, timedelta, timezone
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import jwt, JWTError
+from sqlalchemy import select
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 from src.client import get_relation_db
 from src.config import algorithm, secret_key
+from src.models import TenantMember
 from src.utils.security import verify
 from src.user.service import UserService, get_user_service
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth", scheme_name="data")
+
+
+async def resolve_active_tenant_id(
+    relation_db: Session,
+    user,
+    *,
+    requested: int | None = None,
+) -> int | None:
+    """解析请求的活动租户：显式 tid 必须仍是有效成员；否则回落到默认有效成员。
+
+    没有任何 TenantMember 行的未迁移遗留账号保留 user.tenant_id 兼容（旧测试/旧数据）；
+    新账号与已迁移账号只以 TenantMember 为成员事实，不再用 user.tenant_id 兼任成员表。
+    """
+    rows = (
+        await relation_db.execute(
+            select(TenantMember.tenant_id).where(TenantMember.user_id == user.id)
+        )
+    ).scalars().all()
+    memberships = {int(tid) for tid in rows}
+    if requested is not None:
+        if requested in memberships:
+            return int(requested)
+        if not memberships:
+            # 未迁移遗留账号：登录时按 user.tenant_id 签发了 tid，必须允许继续使用
+            if user.tenant_id is not None and int(user.tenant_id) == int(requested):
+                return int(requested)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="租户成员资格已失效，请重新选择租户",
+            )
+        # 显式 tid 已被移除/不可用：回落到仍有效的默认租户，避免把账号锁死在旧令牌上
+    candidates = [user.tenant_id, user.personal_tenant_id]
+    for candidate in candidates:
+        if candidate is not None and int(candidate) in memberships:
+            return int(candidate)
+    if memberships:
+        return sorted(memberships)[0]
+    if requested is not None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="租户成员资格已失效，请重新选择租户",
+        )
+    # 未迁移遗留账号：没有成员行时沿用 user.tenant_id
+    if user.tenant_id is not None:
+        return int(user.tenant_id)
+    if user.personal_tenant_id is not None:
+        return int(user.personal_tenant_id)
+    return None
+
+
+def apply_active_tenant(user, tenant_id: int | None) -> None:
+    """把活动租户写进当前会话对象（不标脏，不落库）。"""
+    set_committed_value(user, "tenant_id", tenant_id)
 
 
 class AuthService:
@@ -75,6 +131,21 @@ async def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="会话已失效，请重新登录"
         )
+    # 活动租户随会话令牌（tid）走；旧令牌无 tid 时按默认有效成员回退。
+    requested_raw = payload.get("tid")
+    requested: int | None = None
+    if requested_raw is not None:
+        try:
+            requested = int(requested_raw)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="活动租户声明不合法",
+            ) from exc
+    active_tenant = await resolve_active_tenant_id(
+        user_service.relation_db, user, requested=requested
+    )
+    apply_active_tenant(user, active_tenant)
     return user
 
 
