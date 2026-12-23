@@ -66,6 +66,7 @@ import {
   capabilityFormFrom,
   capabilitySummary,
   chooseActiveWorkspace,
+  filterWorkspaces,
   formatProjectRoots,
   toNetworkMode,
   type CapabilityForm,
@@ -539,7 +540,15 @@ export default function BuildPage() {
   const [respondingId, setRespondingId] = useState<string | null>(null);
   const [artifactsOpen, setArtifactsOpen] = useState(false);
   const [projectOpen, setProjectOpen] = useState(false);
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [projectFilter, setProjectFilter] = useState("");
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(() => {
+    try {
+      return window.localStorage.getItem("ametrine.build.selectedProjectId");
+    } catch {
+      return null;
+    }
+  });
+  const [editProjectName, setEditProjectName] = useState("");
   const [newProjectName, setNewProjectName] = useState("");
   const [newProjectPath, setNewProjectPath] = useState("");
   const [settingsProject, setSettingsProject] = useState<BuildWorkspace | null>(null);
@@ -787,6 +796,14 @@ export default function BuildPage() {
       navigate(`/build/${session.id}`);
     },
   });
+  const rememberProject = (id: string) => {
+    setSelectedProjectId(id);
+    try {
+      window.localStorage.setItem("ametrine.build.selectedProjectId", id);
+    } catch {
+      /* 隐私模式等无法写 localStorage 时仍保留本次选择 */
+    }
+  };
   const createProject = useMutation({
     mutationFn: (body: { name: string; path: string }) =>
       buildAPI.createWorkspace({
@@ -795,10 +812,22 @@ export default function BuildPage() {
       }),
     onSuccess: (workspace) => {
       queryClient.invalidateQueries({ queryKey: ["build", "workspaces"] });
-      setSelectedProjectId(workspace.id);
+      rememberProject(workspace.id);
       setNewProjectName("");
       setNewProjectPath("");
+      setProjectFilter("");
       setProjectOpen(false);
+      navigate("/build");
+    },
+  });
+  const renameProject = useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) =>
+      buildAPI.patchWorkspace(id, { name: name.trim() }),
+    onSuccess: (workspace) => {
+      queryClient.invalidateQueries({ queryKey: ["build", "workspaces"] });
+      queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
+      setSettingsProject(workspace);
+      setEditProjectName(workspace.name);
     },
   });
   const saveProjectCaps = useMutation({
@@ -996,12 +1025,21 @@ export default function BuildPage() {
   }, [isPlugins, navigate, sessionId, sessions.data]);
 
   const projectList: BuildWorkspace[] = workspaces.data ?? [];
+  const visibleProjects = filterWorkspaces(projectList, projectFilter);
   const activeSession = detail.data?.session;
   const createInWorkspace = (kind: "build" | "creator", workspaceId?: string) =>
     create.mutate({ kind, workspace_id: workspaceId ?? activeWorkspace?.id });
+  const switchProject = (project: BuildWorkspace) => {
+    rememberProject(project.id);
+    setProjectFilter("");
+    setProjectOpen(false);
+    navigate("/build");
+  };
 
   const openProjectSettings = (project: BuildWorkspace) => {
     setSettingsProject(project);
+    setEditProjectName(project.name);
+    renameProject.reset();
     setCapForm(capabilityFormFrom(project.capabilities));
     setProjectOpen(false);
   };
@@ -2104,12 +2142,25 @@ export default function BuildPage() {
       >
         <div className="max-h-[60vh] space-y-4 overflow-y-auto">
           <div>
-            <h3 className="a-section-title mb-1.5">{t("build.projects")}</h3>
+            <div className="mb-1.5 flex flex-wrap items-center gap-2">
+              <h3 className="a-section-title">{t("build.projects")}</h3>
+              {projectList.length > 0 && (
+                <input
+                  className="a-input min-w-[10rem] flex-1 !py-1 text-[11px]"
+                  aria-label={t("build.projectSearch")}
+                  placeholder={t("build.projectSearch")}
+                  value={projectFilter}
+                  onChange={(event) => setProjectFilter(event.target.value)}
+                />
+              )}
+            </div>
             {projectList.length === 0 ? (
               <p className="text-[11px] text-ink-subtle">{t("build.projectEmpty")}</p>
+            ) : visibleProjects.length === 0 ? (
+              <p className="text-[11px] text-ink-subtle">{t("build.projectNoMatch")}</p>
             ) : (
               <ul className="divide-y divide-line-subtle rounded-[--radius-md] border border-line-subtle">
-                {projectList.map((project) => {
+                {visibleProjects.map((project) => {
                   const active = project.id === activeWorkspace?.id;
                   return (
                     <li key={project.id} className="px-3 py-2">
@@ -2152,7 +2203,7 @@ export default function BuildPage() {
                         <button
                           type="button"
                           className="a-btn a-btn-outline !py-1 text-[11px]"
-                          onClick={() => setSelectedProjectId(project.id)}
+                          onClick={() => switchProject(project)}
                           disabled={active}
                         >
                           {t("build.projectSelect")}
@@ -2248,6 +2299,39 @@ export default function BuildPage() {
         }
       >
         <div className="flex flex-col gap-3">
+          <div className="flex items-end gap-2">
+            <label className="block flex-1 text-[11px] text-ink-subtle">
+              {t("build.projectName")}
+              <input
+                className="a-input mt-1"
+                aria-label={t("build.projectName")}
+                value={editProjectName}
+                maxLength={120}
+                onChange={(event) => setEditProjectName(event.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              className="a-btn a-btn-outline !py-1 text-[11px]"
+              disabled={
+                renameProject.isPending ||
+                !editProjectName.trim() ||
+                editProjectName.trim() === settingsProject?.name
+              }
+              onClick={() => {
+                if (!settingsProject) return;
+                renameProject.mutate({
+                  id: settingsProject.id,
+                  name: editProjectName,
+                });
+              }}
+            >
+              {renameProject.isPending ? t("build.capsSaving") : t("build.projectRename")}
+            </button>
+          </div>
+          {renameProject.isError && (
+            <ErrorNotice message={(renameProject.error as Error).message} />
+          )}
           <label className="block text-[11px] text-ink-subtle">
             {t("build.capsNetworkMode")}
             <select

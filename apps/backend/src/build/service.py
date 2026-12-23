@@ -192,7 +192,10 @@ class BuildService:
             await self.relation_db.execute(
                 select(BuildWorkspace)
                 .where(BuildWorkspace.user_id == user.id)
-                .order_by(BuildWorkspace.created_at.desc())
+                .order_by(
+                    BuildWorkspace.updated_at.desc(),
+                    BuildWorkspace.created_at.desc(),
+                )
             )
         ).scalars().all()
         # 每任务临时 worktree 是内部执行目录，不作为用户可选项目暴露。
@@ -560,6 +563,8 @@ class BuildService:
                 meta=meta,
             )
             self.relation_db.add(row)
+            # 最近使用的项目排在前面：与 PA/移动端默认工作区顺序保持一致。
+            workspace.updated_at = _now()
             await self.relation_db.commit()
             await self.relation_db.refresh(row)
         except Exception:

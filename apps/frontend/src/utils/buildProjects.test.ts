@@ -5,6 +5,7 @@ import {
   capabilityFormFrom,
   capabilitySummary,
   chooseActiveWorkspace,
+  filterWorkspaces,
   formatProjectRoots,
   isPathWithinRoot,
   normalizePath,
@@ -53,6 +54,17 @@ describe("workspace selection", () => {
     expect(chooseActiveWorkspace(rows, "missing", "b")?.id).toBe("b");
     expect(chooseActiveWorkspace(rows, null, null)?.id).toBe("a");
     expect(chooseActiveWorkspace([], "a", "b")).toBeUndefined();
+  });
+
+  it("filters projects by name or path and keeps all rows for a blank query", () => {
+    const rows = [
+      { ...workspace("a"), name: "Ametrine", root_path: "/Users/me/Self/Ametrine" },
+      { ...workspace("b"), name: "Docs", root_path: "/Users/me/Self/Stoa/docs" },
+    ];
+    expect(filterWorkspaces(rows, "").map((row) => row.id)).toEqual(["a", "b"]);
+    expect(filterWorkspaces(rows, "  ametrine ").map((row) => row.id)).toEqual(["a"]);
+    expect(filterWorkspaces(rows, "stoa").map((row) => row.id)).toEqual(["b"]);
+    expect(filterWorkspaces(rows, "missing")).toEqual([]);
   });
 
   it("formats roots and capability summaries for the header", () => {

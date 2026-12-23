@@ -31,6 +31,17 @@ export function normalizePath(value: string): string {
   return `${absolute ? "/" : ""}${parts.join("/")}`;
 }
 
+export function filterWorkspaces(
+  workspaces: BuildWorkspace[],
+  query: string,
+): BuildWorkspace[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return workspaces;
+  return workspaces.filter((item) =>
+    `${item.name} ${item.root_path || item.path}`.toLowerCase().includes(needle),
+  );
+}
+
 export function chooseActiveWorkspace(
   workspaces: BuildWorkspace[],
   activeWorkspaceId?: string | null,
