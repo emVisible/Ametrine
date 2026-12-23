@@ -786,6 +786,126 @@ class PermissionService:
             return None
         return allowed
 
+    async def chunk_filter_for_source(
+        self, user_id: int, database_name: str, collection_name: str
+    ) -> str | None:
+        """向量检索前的文档+分块级 ACL 下推表达式；None=不过滤，""=无结果。
+
+        复用 Milvus 既有标量字段 doc_id/chunk_id（无需重建集合 schema）：
+        - 文档级独立/不可见文档不进入 doc_id 列表；
+        - 可读文档内 inherit_acl=False 的分块若没有显式分块授权，用 chunk_id not in 排除；
+        - 显式授权的分块即使所属文档不可读，也用 chunk_id in 额外放行。
+        """
+        info = await self._collection_info_by_name(collection_name)
+        if info is None or info["database_name"] != database_name:
+            return ""
+        if not await self._collection_allowed_info(user_id, info, "read"):
+            return ""
+        rows = (
+            await self.relation_db.execute(
+                select(Document.id, Document.inherit_acl).where(
+                    Document.collection_id == info["collection_id"]
+                )
+            )
+        ).all()
+        if not rows:
+            return ""
+        tenant_id = info["tenant_id"]
+        from src.vector.documents.acl import chunk_filter_expr  # noqa: PLC0415
+
+        if tenant_id is None:
+            if await self.is_admin(user_id):
+                return None
+            return ""
+        if await self.is_tenant_admin(user_id, tenant_id):
+            return None
+        from .authz import AuthzService  # noqa: PLC0415
+
+        svc = AuthzService(self.relation_db)
+        if await svc.active_break_glass(
+            user_id=user_id,
+            tenant_id=tenant_id,
+            resource_type="database",
+            resource_id=str(info["db_pk"]),
+        ):
+            return None
+        visible_docs = await svc.visible_resource_ids(
+            user_id=user_id,
+            tenant_id=tenant_id,
+            resource_type="document",
+            permission="read",
+        )
+        if visible_docs is None:
+            return None
+        allowed_docs = {
+            str(doc_id)
+            for doc_id, inherit in rows
+            if bool(inherit) or str(doc_id) in visible_docs
+        }
+        doc_arg: list[str] | None
+        if len(allowed_docs) == len(rows):
+            doc_arg = None
+        else:
+            doc_arg = sorted(allowed_docs)
+
+        # 收集集合内独立分块（inherit_acl=False）：需显式分块授权才可读
+        independent_rows = (
+            await self.relation_db.execute(
+                select(DocumentChunk.id, DocumentChunk.doc_id)
+                .join(Document, Document.id == DocumentChunk.doc_id)
+                .where(
+                    Document.collection_id == info["collection_id"],
+                    DocumentChunk.inherit_acl.is_(False),
+                )
+            )
+        ).all()
+        visible_chunks = await svc.visible_resource_ids(
+            user_id=user_id,
+            tenant_id=tenant_id,
+            resource_type="chunk",
+            permission="read",
+        )
+        if visible_chunks is None:
+            return None
+        visible_keys = {str(item) for item in visible_chunks}
+        denied: list[int] = []
+        for chunk_id, doc_id in independent_rows:
+            key = self.chunk_resource_id(str(doc_id), int(chunk_id))
+            if key not in visible_keys:
+                denied.append(int(chunk_id))
+
+        extra: list[int] = []
+        if doc_arg is not None and visible_keys:
+            candidate_ids: set[int] = set()
+            for key in visible_keys:
+                try:
+                    candidate_ids.add(int(key.rsplit(":", 1)[1]))
+                except (IndexError, ValueError):
+                    continue
+            if candidate_ids:
+                matched = (
+                    await self.relation_db.execute(
+                        select(DocumentChunk.id, DocumentChunk.doc_id)
+                        .join(Document, Document.id == DocumentChunk.doc_id)
+                        .where(
+                            Document.collection_id == info["collection_id"],
+                            DocumentChunk.id.in_(candidate_ids),
+                        )
+                    )
+                ).all()
+                allowed_set = set(doc_arg)
+                for chunk_id, doc_id in matched:
+                    key = self.chunk_resource_id(str(doc_id), int(chunk_id))
+                    if key in visible_keys and str(doc_id) not in allowed_set:
+                        extra.append(int(chunk_id))
+        if doc_arg is None and not denied:
+            return None
+        if doc_arg is not None and len(doc_arg) == len(rows) and not denied and not extra:
+            return None
+        return chunk_filter_expr(
+            doc_arg, denied_chunk_ids=denied, extra_chunk_ids=extra
+        )
+
     async def filter_documents(self, user_id: int, documents: list) -> list:
         """文档列表的权限过滤：独立文档（inherit_acl=False）不在可读集合里随之暴露。"""
         out = []
