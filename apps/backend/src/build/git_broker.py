@@ -23,7 +23,7 @@ from src.models import (BuildGitCredential, BuildSession, BuildWorkspace,
                         PluginAudit, User)
 from src.activity import service as activity
 
-from . import capabilities, lock, proxy
+from . import capabilities, lock, proxy, root_policy, workspace_access
 
 PROVIDER_GITHUB = "github"
 PROVIDERS = (PROVIDER_GITHUB,)
@@ -285,14 +285,30 @@ async def broker_credential(
     session = await db.get(BuildSession, sid)
     if session is None or session.user_id != user.id:
         raise HTTPException(status_code=404, detail="构建会话不存在")
-    workspace = await db.get(BuildWorkspace, session.workspace_id)
-    if workspace is None:
+    row = await db.get(BuildWorkspace, session.workspace_id)
+    if row is None or not await workspace_access.workspace_allowed(
+        db, user, row, "write"
+    ):
         raise HTTPException(status_code=404, detail="项目不存在")
+    workspace = row
     try:
+        allowed_roots = await root_policy.allowed_roots_for_db(db, user)
+        if getattr(workspace, "user_id", user.id) != user.id:
+            from types import SimpleNamespace  # noqa: PLC0415
+
+            owner_ctx = SimpleNamespace(
+                id=workspace.user_id,
+                tenant_id=getattr(workspace, "tenant_id", None),
+            )
+            allowed_roots = list(
+                dict.fromkeys(
+                    [*allowed_roots, *await root_policy.allowed_roots_for_db(db, owner_ctx)]
+                )
+            )
         effective = capabilities.effective_capabilities(
             workspace.capabilities,
             (session.meta or {}).get("capabilities"),
-            allowed_project_roots=[str(p) for p in lock.allowed_roots_for_user(user.id)],
+            allowed_project_roots=[str(p) for p in allowed_roots],
         )
     except ValueError as exc:
         raise HTTPException(status_code=403, detail=f"项目能力配置无效：{exc}") from exc

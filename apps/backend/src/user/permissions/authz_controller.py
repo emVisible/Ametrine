@@ -303,7 +303,7 @@ async def get_resource_acl(
         anchor = dict(row.acl_anchor or {})
         pending_review = bool(anchor.get("pending_review"))
     elif resource_type == "workspace":
-        inherit_acl = False
+        inherit_acl = None
     return {
         "resource_type": resource_type,
         "resource_id": resource_id,
@@ -438,6 +438,13 @@ async def _resolve_acl_target(
         elif not await perm.can_access_chunk(user.id, doc_id, chunk_id):
             raise HTTPException(status_code=403, detail="无权访问该分块")
         return info["document"]["collection"]["tenant_id"]
+    if resource_type == "workspace":
+        from src.build.workspace_access import load_workspace  # noqa: PLC0415
+
+        row = await load_workspace(
+            db, user, resource_id, permission=permission or "manage"
+        )
+        return int(row.tenant_id) if row.tenant_id is not None else None
     raise HTTPException(status_code=422, detail=f"不支持的资源类型：{resource_type}")
 
 

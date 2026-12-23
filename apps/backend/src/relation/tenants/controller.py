@@ -1,4 +1,7 @@
 from fastapi import APIRouter, Body, Depends, HTTPException
+from pydantic import BaseModel
+from typing import Optional
+from src.build import root_policy
 from src.middleware.tags import ControllerTag
 from src.user.auth.service import get_admin_user, get_current_user, is_admin
 from src.user.permissions.service import PermissionService, get_permission_service
@@ -77,6 +80,45 @@ async def delete_tenant(
     service: TenantService = Depends(get_tenant_service),
 ):
     return await service.delete_tenant(tenant_id)
+
+
+class RootPolicyIn(BaseModel):
+    allowed_roots: Optional[list[str]] = None
+
+
+@route_tenant.get(
+    "/{tenant_id}/root-policy", summary="获取租户工作区允许根策略"
+)
+async def get_root_policy(
+    tenant_id: int,
+    current_user=Depends(get_current_user),
+    service: TenantService = Depends(get_tenant_service),
+    perm_service: PermissionService = Depends(get_permission_service),
+):
+    await _require_tenant_manager(tenant_id, current_user, perm_service)
+    tenant = await service.get_tenant_by_id(tenant_id)
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    return root_policy.policy_payload(tenant)
+
+
+@route_tenant.put(
+    "/{tenant_id}/root-policy", summary="设置租户工作区允许根策略（服务端白名单内）"
+)
+async def set_root_policy(
+    tenant_id: int,
+    body: RootPolicyIn,
+    current_user=Depends(get_current_user),
+    service: TenantService = Depends(get_tenant_service),
+    perm_service: PermissionService = Depends(get_permission_service),
+):
+    await _require_tenant_manager(tenant_id, current_user, perm_service)
+    tenant = await service.get_tenant_by_id(tenant_id)
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    return await root_policy.set_tenant_policy(
+        service.relation_db, tenant, body.allowed_roots, current_user
+    )
 
 
 @route_tenant.get("/{tenant_id}/members", summary="获取租户成员")

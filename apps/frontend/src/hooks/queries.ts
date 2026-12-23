@@ -63,6 +63,8 @@ export const qk = {
   aclPendingReview: (docId: string) => ["authz", "pending", docId] as const,
   breakGlass: (tenantId: number | null) =>
     ["authz", "break-glass", tenantId ?? "all"] as const,
+  tenantRootPolicy: (tenantId: number) =>
+    ["tenant", "root-policy", tenantId] as const,
   tenants: ["access", "tenants"] as const,
   tenantOverview: ["access", "tenant-overview"] as const,
   unresolved: ["conversation", "unresolved"] as const,
@@ -584,6 +586,35 @@ export function useDecideBreakGlass() {
     },
     onError: (error: Error) =>
       toast(t("admin.breakGlass.actionFailed", { msg: error.message }), "error"),
+  });
+}
+
+export function useTenantRootPolicy(tenantId: number | null, enabled = true) {
+  return useQuery({
+    queryKey: qk.tenantRootPolicy(tenantId ?? 0),
+    queryFn: () => tenantAPI.getRootPolicy(tenantId as number),
+    enabled: enabled && tenantId != null,
+    retry: false,
+  });
+}
+
+export function useSetTenantRootPolicy() {
+  const queryClient = useQueryClient();
+  const { t } = useI18n();
+  const { toast } = useToast();
+  return useMutation({
+    mutationFn: (vars: { tenantId: number; allowedRoots: string[] | null }) =>
+      tenantAPI.setRootPolicy(vars.tenantId, vars.allowedRoots),
+    onSuccess: (data) => {
+      queryClient.invalidateQueries({
+        queryKey: qk.tenantRootPolicy(data.tenant_id),
+      });
+      queryClient.invalidateQueries({ queryKey: ["build", "project-roots"] });
+      queryClient.invalidateQueries({ queryKey: ["build", "workspaces"] });
+      toast(t("admin.rootPolicy.saved"), "success");
+    },
+    onError: (error: Error) =>
+      toast(t("admin.rootPolicy.saveFailed", { msg: error.message }), "error"),
   });
 }
 

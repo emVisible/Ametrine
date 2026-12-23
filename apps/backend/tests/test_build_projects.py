@@ -188,9 +188,9 @@ def test_create_workspace_binds_existing_repo_and_rejects_outside(allowed_root, 
         )
     assert exc.value.status_code == 422
 
-    # 重复路径 409
+    # 重复路径 409（第一次 execute 是租户允许根策略查询）
     dup_db = _WorkspaceDb()
-    dup_db.execute_results = [SimpleNamespace()]
+    dup_db.execute_results = [None, SimpleNamespace()]
     with pytest.raises(HTTPException) as exc2:
         asyncio.run(
             BuildService(dup_db).create_workspace(_user(), name="dup", path=str(repo))
@@ -206,7 +206,7 @@ def test_create_workspace_managed_uses_projects_root(allowed_root, monkeypatch):
     row = asyncio.run(
         BuildService(db).create_workspace(_user(), name="My App", slug="my-app")
     )
-    expected = (allowed_root / "managed" / "u7" / "my-app").resolve()
+    expected = (allowed_root / "managed" / "u7" / "t1" / "my-app").resolve()
     assert row.path == str(expected)
     assert expected.is_dir()
     assert row.meta["managed"] is True
@@ -282,9 +282,9 @@ def test_create_session_binds_selected_workspace(monkeypatch):
         async def scalar(self, stmt):
             return 0
 
-    async def fake_get_workspace(self, user, workspace_id):
+    async def fake_get_workspace(self, user, workspace_id, **kwargs):
         captured["workspace_id"] = workspace_id
-        return SimpleNamespace(id=uuid.uuid4(), path="/tmp/project")
+        return SimpleNamespace(id=uuid.uuid4(), path="/tmp/project", tenant_id=1, user_id=7)
 
     monkeypatch.setattr(BuildService, "get_workspace", fake_get_workspace)
     monkeypatch.setattr(service_module.bindings, "current", lambda role: "bound")
@@ -369,8 +369,8 @@ def test_m1_migrations_single_head_and_revises_previous_head():
         spec.loader.exec_module(module)
         revisions[module.revision] = module.down_revision
     heads = [rev for rev in revisions if rev not in set(revisions.values())]
-    assert heads == ["r4a5b6c7d8e9"]
-    assert revisions["r4a5b6c7d8e9"] == "q3f4a5b6c7d8"
+    assert heads == ["s5b6c7d8e9f0"]
+    assert revisions["s5b6c7d8e9f0"] == "r4a5b6c7d8e9"
     assert revisions["m9b0c1d2e3f4"] == "l8a9b0c1d2e3"
     assert revisions["l8a9b0c1d2e3"] == "k7f8a9b0c1d2"
     assert revisions["k7f8a9b0c1d2"] == "j6e7f8a9b0c1"

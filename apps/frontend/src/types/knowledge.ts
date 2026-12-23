@@ -143,6 +143,15 @@ export interface PendingReviewChunk {
   acl_anchor: Record<string, unknown>;
 }
 
+export interface TenantRootPolicy {
+  tenant_id: number;
+  allowed_roots: string[] | null;
+  inherit_server_roots: boolean;
+  server_roots: string[];
+  managed_root: string;
+  max_roots: number;
+}
+
 export interface BreakGlassRequest {
   id: string;
   tenant_id: number;

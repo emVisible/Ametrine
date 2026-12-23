@@ -188,14 +188,17 @@ async def build_bootstrap(
     return await supervisor.status()
 
 
-@route_build.get("/project-roots", summary="[Build] 允许的项目根白名单")
+@route_build.get("/project-roots", summary="[Build] 当前租户下我允许的项目根")
 async def build_project_roots(
     user: User = Depends(get_current_user),
+    relation_db: AsyncSession = Depends(get_relation_db),
 ):
-    from . import lock  # noqa: PLC0415
+    from . import lock, root_policy  # noqa: PLC0415
 
+    roots = await root_policy.allowed_roots_for_db(relation_db, user)
     return {
-        "roots": [str(p) for p in lock.project_roots()],
+        "roots": [str(p) for p in roots],
+        "server_roots": [str(p) for p in lock.server_shared_roots()],
         "assets": [str(p) for p in lock.asset_roots()],
     }
 
@@ -941,7 +944,7 @@ async def build_workspace_git_commit(
     user: User = Depends(get_current_user),
     service: BuildService = Depends(get_build_service),
 ):
-    workspace = await service.get_workspace(user, workspace_id)
+    workspace = await service.get_workspace(user, workspace_id, permission="write")
     try:
         result = await anyio.to_thread.run_sync(
             files.git_commit, workspace, body.message, confirm=body.confirm

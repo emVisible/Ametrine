@@ -30,7 +30,17 @@ from src.models import (Artifact, ArtifactVersion, BuildEvent, BuildInput,
                         PluginAudit, User)
 from src.user.auth.service import is_admin
 
-from . import artifact_versions, build_models, capabilities, files, lock, projects
+from . import (
+    artifact_versions,
+    build_models,
+    capabilities,
+    files,
+    lock,
+    projects,
+    root_policy,
+    workspace_access,
+)
+from src.user.permissions.authz import AuthzService
 from .notify import interaction_timeout_seconds  # noqa: F401
 
 SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".dsh", ".plugin-manager"}
@@ -160,11 +170,14 @@ class BuildService:
     # ── 工作区 ──────────────────────────────────────────────────────────
 
     async def ensure_workspace(self, user: User) -> BuildWorkspace:
+        stmt = select(BuildWorkspace).where(
+            BuildWorkspace.user_id == user.id, BuildWorkspace.status == "active"
+        )
+        if user.tenant_id is not None:
+            stmt = stmt.where(BuildWorkspace.tenant_id == user.tenant_id)
         rows = (
             await self.relation_db.execute(
-                select(BuildWorkspace)
-                .where(BuildWorkspace.user_id == user.id, BuildWorkspace.status == "active")
-                .order_by(BuildWorkspace.created_at.asc())
+                stmt.order_by(BuildWorkspace.created_at.asc())
             )
         ).scalars().all()
         # 内部 worktree 不能充当用户默认项目。
@@ -176,7 +189,7 @@ class BuildService:
         ]
         if visible:
             return visible[0]
-        path = lock.user_projects_root(user.id) / "default"
+        path = lock.user_projects_root(user.id, user.tenant_id) / "default"
         path.mkdir(parents=True, exist_ok=True)
         row = BuildWorkspace(
             user_id=user.id,
@@ -198,17 +211,59 @@ class BuildService:
         rows = await projects.list_projects(
             self.relation_db, user, include_archived=include_archived
         )
-        return [self.serialize_workspace(row) for row in rows]
+        out = [
+            self.serialize_workspace(row, access="owner", shared=False)
+            for row in rows
+        ]
+        # 共享给我的工作区（活动租户内的显式 workspace relation）
+        if user.tenant_id is not None:
+            visible = await AuthzService(self.relation_db).visible_resource_ids(
+                user_id=user.id,
+                tenant_id=int(user.tenant_id),
+                resource_type="workspace",
+                permission="read",
+            )
+            if visible:
+                ids: list[UUID] = []
+                for rid in visible:
+                    try:
+                        ids.append(UUID(str(rid)))
+                    except (TypeError, ValueError):
+                        continue
+                if ids:
+                    shared_rows = (
+                        await self.relation_db.execute(
+                            select(BuildWorkspace).where(
+                                BuildWorkspace.id.in_(ids),
+                                BuildWorkspace.tenant_id == int(user.tenant_id),
+                                BuildWorkspace.user_id != user.id,
+                            )
+                        )
+                    ).scalars().all()
+                    own_ids = {str(row.id) for row in rows}
+                    for row in shared_rows:
+                        if str(row.id) in own_ids or projects.is_internal_workspace(row):
+                            continue
+                        if not include_archived and projects.is_archived_workspace(row):
+                            continue
+                        role = await workspace_access.workspace_role(
+                            self.relation_db, user, row
+                        )
+                        if role is None:
+                            continue
+                        out.append(
+                            self.serialize_workspace(
+                                row, access=role, shared=True
+                            )
+                        )
+        return out
 
-    async def get_workspace(self, user: User, workspace_id: str) -> BuildWorkspace:
-        try:
-            parsed = UUID(str(workspace_id))
-        except ValueError:
-            raise HTTPException(status_code=404, detail="项目不存在")
-        row = await self.relation_db.get(BuildWorkspace, parsed)
-        if row is None or row.user_id != user.id:
-            raise HTTPException(status_code=404, detail="项目不存在")
-        return row
+    async def get_workspace(
+        self, user: User, workspace_id: str, *, permission: str = "read"
+    ) -> BuildWorkspace:
+        return await workspace_access.load_workspace(
+            self.relation_db, user, workspace_id, permission
+        )
 
     async def create_workspace(
         self,
@@ -222,17 +277,25 @@ class BuildService:
         display_name = (name or "").strip()[:120]
         raw_path = (path or "").strip()
         managed = not raw_path
+        tenant_roots = await root_policy.tenant_allowed_roots(
+            self.relation_db, user.tenant_id
+        )
         if managed:
             chosen_slug = capabilities.normalize_slug(slug or display_name or "project")
-            candidate = lock.user_projects_root(user.id) / chosen_slug
-            # 同一用户已有同名 slug 直接拒绝，避免把两个项目指向同一目录。
+            candidate = lock.user_projects_root(user.id, user.tenant_id) / chosen_slug
+            # 同一用户同租户已有同名 slug 直接拒绝，避免把两个项目指向同一目录；
+            # 不同租户各有独立托管命名空间，可复用 slug。
+            slug_stmt = select(BuildWorkspace).where(
+                BuildWorkspace.user_id == user.id,
+                BuildWorkspace.slug == chosen_slug,
+            )
+            slug_stmt = (
+                slug_stmt.where(BuildWorkspace.tenant_id == user.tenant_id)
+                if user.tenant_id is not None
+                else slug_stmt.where(BuildWorkspace.tenant_id.is_(None))
+            )
             existing_slug = (
-                await self.relation_db.execute(
-                    select(BuildWorkspace).where(
-                        BuildWorkspace.user_id == user.id,
-                        BuildWorkspace.slug == chosen_slug,
-                    )
-                )
+                await self.relation_db.execute(slug_stmt)
             ).scalar_one_or_none()
             if existing_slug is not None:
                 raise HTTPException(status_code=409, detail=f"项目 slug 已存在：{chosen_slug}")
@@ -241,14 +304,22 @@ class BuildService:
             candidate.mkdir(parents=True, exist_ok=True)
             try:
                 root = lock.validate_user_project_root(
-                    candidate, user_id=user.id, must_exist=True
+                    candidate,
+                    user_id=user.id,
+                    must_exist=True,
+                    tenant_id=user.tenant_id,
+                    tenant_roots=tenant_roots,
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc))
         else:
             try:
                 root = lock.validate_user_project_root(
-                    raw_path, user_id=user.id, must_exist=True
+                    raw_path,
+                    user_id=user.id,
+                    must_exist=True,
+                    tenant_id=user.tenant_id,
+                    tenant_roots=tenant_roots,
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc))
@@ -305,7 +376,7 @@ class BuildService:
         archived: Optional[bool] = None,
         confirm: bool = False,
     ) -> BuildWorkspace:
-        row = await self.get_workspace(user, workspace_id)
+        row = await self.get_workspace(user, workspace_id, permission="manage")
         if name is not None:
             cleaned = name.strip()[:120]
             if not cleaned:
@@ -359,7 +430,14 @@ class BuildService:
                 raise HTTPException(
                     status_code=422, detail="修改项目能力需要 confirm=true 二次确认"
                 )
-            allowed_roots = [str(p) for p in lock.allowed_roots_for_user(user.id)]
+            owner = await self.relation_db.get(User, row.user_id)
+            roots_user = owner or user
+            allowed_roots = [
+                str(p)
+                for p in await root_policy.allowed_roots_for_db(
+                    self.relation_db, roots_user
+                )
+            ]
             before = capabilities.normalize_capabilities(
                 row.capabilities, validate_paths=False
             )
@@ -372,7 +450,7 @@ class BuildService:
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc))
             for extra_root in after.get("extra_read_roots") or []:
-                if lock.is_foreign_managed_path(extra_root, user.id):
+                if lock.is_foreign_managed_path(extra_root, row.user_id):
                     raise HTTPException(
                         status_code=422,
                         detail=f"extra_read_roots 不能指向其他用户托管项目：{extra_root}",
@@ -411,7 +489,7 @@ class BuildService:
         return row
 
     async def workspace_session_ids(self, user: User, workspace_id: str) -> list[str]:
-        row = await self.get_workspace(user, workspace_id)
+        row = await self.get_workspace(user, workspace_id, permission="owner")
         ids = (
             await self.relation_db.execute(
                 select(BuildSession.id).where(BuildSession.workspace_id == row.id)
@@ -430,7 +508,7 @@ class BuildService:
         """永久删除用户项目（需二次确认）；绑定项目不动磁盘，托管项目可选删文件。"""
         if confirm is not True:
             raise HTTPException(status_code=422, detail="删除项目需要 confirm=true 二次确认")
-        row = await self.get_workspace(user, workspace_id)
+        row = await self.get_workspace(user, workspace_id, permission="owner")
         if projects.is_internal_workspace(row):
             raise HTTPException(status_code=422, detail="内部 worktree 不能作为项目删除")
         running = await self.relation_db.scalar(
@@ -452,7 +530,7 @@ class BuildService:
                     status_code=422,
                     detail="绑定项目不会删除原目录（只移除 Ametrine 项目记录）",
                 )
-            root = lock.user_projects_root(user.id).resolve()
+            root = lock.user_projects_root(row.user_id).resolve()
             path = Path(row.root_path or row.path).expanduser().resolve(strict=False)
             if path == root or not path.is_relative_to(root):
                 raise HTTPException(
@@ -533,7 +611,9 @@ class BuildService:
             )
         meta = dict(session.meta or {})
         existing_override = meta.get("capabilities") or {}
-        allowed_roots = [str(p) for p in lock.allowed_roots_for_user(user.id)]
+        allowed_roots = [
+            str(p) for p in await root_policy.allowed_roots_for_db(self.relation_db, user)
+        ]
         try:
             override = capabilities.normalize_capabilities(
                 capabilities_raw,
@@ -576,11 +656,18 @@ class BuildService:
         return session
 
     @staticmethod
-    def serialize_workspace(row: BuildWorkspace) -> dict:
+    def serialize_workspace(
+        row: BuildWorkspace, *, access: str = "owner", shared: bool = False
+    ) -> dict:
         try:
             caps = capabilities.normalize_capabilities(
                 row.capabilities,
-                allowed_project_roots=[str(p) for p in lock.allowed_roots_for_user(row.user_id)],
+                allowed_project_roots=[
+                    str(p)
+                    for p in lock.allowed_roots_for_user(
+                        row.user_id, tenant_id=getattr(row, "tenant_id", None)
+                    )
+                ],
                 validate_paths=False,
             )
         except Exception:  # noqa: BLE001 旧/损坏数据也要能显示
@@ -594,11 +681,17 @@ class BuildService:
             "root_path": root_path,
             "slug": row.slug or "",
             "status": row.status,
+            "tenant_id": row.tenant_id,
             "kind": getattr(row, "kind", "project") or "project",
             "archived": projects.is_archived_workspace(row),
             "archived_at": _iso(getattr(row, "archived_at", None)),
             "capabilities": caps,
             "managed": bool(meta.get("managed")),
+            "access": access,
+            "shared": bool(shared),
+            "can_write": access in ("owner", "manage", "write"),
+            "can_manage": access in ("owner", "manage"),
+            "can_delete": access == "owner",
             "created_at": _iso(row.created_at),
             "updated_at": _iso(row.updated_at),
         }
@@ -653,7 +746,7 @@ class BuildService:
         if kind == "creator" and not is_admin(user):
             raise HTTPException(status_code=403, detail="Creator 会话仅管理员可用")
         if workspace_id:
-            workspace = await self.get_workspace(user, workspace_id)
+            workspace = await self.get_workspace(user, workspace_id, permission="write")
         else:
             workspace = await self.ensure_workspace(user)
         if projects.is_archived_workspace(workspace):
@@ -732,7 +825,7 @@ class BuildService:
             BuildSession.archived == bool(archived),
         ]
         if workspace_id:
-            workspace = await self.get_workspace(user, workspace_id)
+            workspace = await self.get_workspace(user, workspace_id, permission="read")
             conds.append(BuildSession.workspace_id == workspace.id)
         if pinned is not None:
             conds.append(BuildSession.pinned.is_(bool(pinned)))

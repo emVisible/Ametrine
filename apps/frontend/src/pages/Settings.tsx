@@ -13,6 +13,7 @@ import { intlLocale, type MsgKey } from "../i18n";
 import { Select, Tabs } from "../components/ui";
 import { MobileDevicesPanel } from "../components/mobile/MobileDevicesPanel";
 import { BreakGlassPanel } from "../components/BreakGlassPanel";
+import { TenantRootPolicyPanel } from "../components/TenantRootPolicyPanel";
 import { useCurrentUser, useIsAdmin } from "../hooks/useAuth";
 import { CheckIcon, InfoIcon, MoonIcon, SunIcon, WarningIcon } from "../components/icons";
 import type { User } from "../types/user";
@@ -302,7 +303,10 @@ export default function SettingsPage() {
       ) : activeTab === "mobile" ? (
         <MobileDevicesPanel key={user.id} />
       ) : (
-        <BreakGlassPanel />
+        <div className="space-y-4">
+          <TenantRootPolicyPanel />
+          <BreakGlassPanel />
+        </div>
       )}
     </div>
   );

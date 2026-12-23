@@ -101,6 +101,8 @@ class Tenant(Base):
     )
     users = relationship("User", back_populates="tenant", foreign_keys="User.tenant_id")
     acl_epoch = Column(Integer, nullable=False, default=0, server_default="0")
+    # 租户工作区允许根策略：null = 继承服务端共享根；[] = 仅各用户自己的托管命名空间。
+    allowed_roots = Column(JSONB, nullable=True)
 
 
 class Database(Base):

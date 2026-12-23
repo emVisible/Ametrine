@@ -30,7 +30,7 @@ from src.middleware.logger import config_logger
 from src.models import BuildSession, BuildWorkspace, User
 
 from . import (build_models, capabilities, git_broker, jobs_bridge, live, lock,
-               notify, proxy as proxy_module, runtime_sandbox)
+               notify, proxy as proxy_module, root_policy, runtime_sandbox)
 from .gateway import GatewayGrant, issue_grant, revoke_grant
 from .preset_guard import guarded_preset_block
 from .service import BuildService, reason_of
@@ -1133,16 +1133,37 @@ class EngineSupervisor:
             workspace_row = await db.get(BuildWorkspace, session.workspace_id)
             if workspace_row is None:
                 raise RuntimeError("项目不存在")
+            from . import workspace_access  # noqa: PLC0415
+
+            if not await workspace_access.workspace_allowed(
+                db, user, workspace_row, "write"
+            ):
+                raise RuntimeError("项目不存在")
             workspace_path = Path(
                 getattr(workspace_row, "root_path", "") or workspace_row.path
             )
             workspace_caps = getattr(workspace_row, "capabilities", None)
             session_caps = (session.meta or {}).get("capabilities")
+            allowed_roots = await root_policy.allowed_roots_for_db(db, user)
+            if getattr(workspace_row, "user_id", user.id) != user.id:
+                from src.models import User as _User  # noqa: PLC0415
+                from types import SimpleNamespace  # noqa: PLC0415
+
+                owner = await db.get(_User, workspace_row.user_id)
+                owner_ctx = owner or SimpleNamespace(
+                    id=workspace_row.user_id,
+                    tenant_id=getattr(workspace_row, "tenant_id", None),
+                )
+                allowed_roots = list(
+                    dict.fromkeys(
+                        [*allowed_roots, *await root_policy.allowed_roots_for_db(db, owner_ctx)]
+                    )
+                )
             try:
                 effective_caps = capabilities.effective_capabilities(
                     workspace_caps,
                     session_caps,
-                    allowed_project_roots=[str(p) for p in lock.allowed_roots_for_user(user.id)],
+                    allowed_project_roots=[str(p) for p in allowed_roots],
                 )
             except ValueError as exc:
                 raise RuntimeError(f"项目能力配置无效：{exc}") from exc

@@ -39,11 +39,13 @@ def pick_visible_workspace(rows: Iterable[Any], *, include_archived: bool = Fals
 async def list_projects(
     db, user: User, *, include_archived: bool = False
 ) -> list[BuildWorkspace]:
+    stmt = select(BuildWorkspace).where(BuildWorkspace.user_id == user.id)
+    tenant_id = getattr(user, "tenant_id", None)
+    if tenant_id is not None:
+        stmt = stmt.where(BuildWorkspace.tenant_id == tenant_id)
     rows = (
         await db.execute(
-            select(BuildWorkspace)
-            .where(BuildWorkspace.user_id == user.id)
-            .order_by(
+            stmt.order_by(
                 BuildWorkspace.updated_at.desc(),
                 BuildWorkspace.created_at.desc(),
             )

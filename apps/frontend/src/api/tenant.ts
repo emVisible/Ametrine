@@ -1,6 +1,6 @@
 // src/api/tenant.ts
 import { apiClient } from "./client";
-import type { Tenant, TenantOverview } from "../types/knowledge";
+import type { Tenant, TenantOverview, TenantRootPolicy } from "../types/knowledge";
 
 export const tenantAPI = {
   getAll: () => apiClient<Tenant[]>("/relation/tenant/all"),
@@ -18,5 +18,12 @@ export const tenantAPI = {
   removeMember: (tenantId: number, userId: number) =>
     apiClient(`/relation/tenant/${tenantId}/members/${userId}`, {
       method: "DELETE",
+    }),
+  getRootPolicy: (tenantId: number) =>
+    apiClient<TenantRootPolicy>(`/relation/tenant/${tenantId}/root-policy`),
+  setRootPolicy: (tenantId: number, allowedRoots: string[] | null) =>
+    apiClient<TenantRootPolicy>(`/relation/tenant/${tenantId}/root-policy`, {
+      method: "PUT",
+      body: { allowed_roots: allowedRoots },
     }),
 };

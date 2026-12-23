@@ -109,26 +109,54 @@ def project_roots() -> list[Path]:
     return deduped
 
 
-def user_projects_root(user_id: int) -> Path:
-    """每个用户的托管项目命名空间，避免不同账号同名 slug 落到同一目录。"""
-    root = projects_root() / f"u{int(user_id)}"
-    root.mkdir(parents=True, exist_ok=True)
-    return root.resolve()
+def user_projects_root(user_id: int, tenant_id: int | None = None) -> Path:
+    """用户托管项目命名空间：有活动租户时按 `u{user}/t{tenant}` 隔离。"""
+    base = projects_root() / f"u{int(user_id)}"
+    if tenant_id is not None:
+        base = base / f"t{int(tenant_id)}"
+    base.mkdir(parents=True, exist_ok=True)
+    return base.resolve()
 
 
-def allowed_roots_for_user(user_id: int) -> list[Path]:
-    """用户可挂载/引用的项目根：共享白名单 + 自己的托管命名空间。
-
-    共享 `projects_root()` 本身不直接作为允许根，只暴露当前用户的
-    `u{user_id}` 子目录，避免把别人的托管项目当作候选根。
-    """
+def server_shared_roots() -> list[Path]:
+    """服务端白名单里可绑定/共享的宿主根（排除自动托管项目根本身）。"""
     managed = projects_root()
-    own = user_projects_root(user_id)
     out: list[Path] = []
     for root in project_roots():
-        candidate = own if root == managed else root
-        if candidate not in out:
-            out.append(candidate)
+        resolved = root.resolve()
+        if resolved == managed:
+            continue
+        if resolved not in out:
+            out.append(resolved)
+    return out
+
+
+def allowed_roots_for_user(
+    user_id: int,
+    *,
+    tenant_id: int | None = None,
+    tenant_roots: list[str] | None = None,
+) -> list[Path]:
+    """用户可挂载/引用的项目根：共享根策略 + 自己的（租户）托管命名空间。
+
+    tenant_roots:
+      - None = 继承服务端全部共享根（旧行为）；
+      - [] = 仅允许自己的托管命名空间；
+      - 列表 = 仅这些共享根（调用方已校验在服务端上限内）+ 自己的托管命名空间。
+    共享 `projects_root()` 本身不直接作为允许根，只暴露当前用户命名空间。
+    """
+    own = user_projects_root(user_id, tenant_id)
+    out: list[Path] = []
+    if tenant_roots is None:
+        for root in project_roots():
+            candidate = own if root == projects_root() else root
+            if candidate not in out:
+                out.append(candidate)
+    else:
+        for raw in tenant_roots:
+            candidate = Path(raw).expanduser().resolve()
+            if candidate not in out:
+                out.append(candidate)
     if own not in out:
         out.append(own)
     return out
@@ -150,11 +178,20 @@ def is_foreign_managed_path(raw: str | os.PathLike[str], user_id: int) -> bool:
 
 
 def validate_user_project_root(
-    raw: str | os.PathLike[str], *, user_id: int, must_exist: bool = True
+    raw: str | os.PathLike[str],
+    *,
+    user_id: int,
+    must_exist: bool = True,
+    tenant_id: int | None = None,
+    tenant_roots: list[str] | None = None,
 ) -> Path:
     """用户级项目根校验：允许根内 + 不能进入他人/共享托管命名空间。"""
     resolved = validate_project_root(
-        raw, must_exist=must_exist, roots=allowed_roots_for_user(user_id)
+        raw,
+        must_exist=must_exist,
+        roots=allowed_roots_for_user(
+            user_id, tenant_id=tenant_id, tenant_roots=tenant_roots
+        ),
     )
     if is_foreign_managed_path(resolved, user_id):
         raise ValueError(f"不能使用其他用户或共享托管根下的项目路径：{resolved}")

@@ -21,6 +21,7 @@ import { ErrorState, Loading, Modal, StatusBadge } from "../components/ui";
 import PluginStudio from "../components/build/PluginStudio";
 import { ArtifactFinderButton } from "../components/build/ArtifactFinderButton";
 import { WorkspaceFilesModal } from "../components/build/WorkspaceFilesModal";
+import { AclButton } from "../components/AclDialog";
 import { ArtifactTrash, ArtifactVersions } from "../components/build/ArtifactVersions";
 import { LocalRefsPicker } from "../components/build/LocalRefsPicker";
 import { ApprovalDetails } from "../components/build/ApprovalDetails";
@@ -109,6 +110,13 @@ const EFFORT_LABEL_KEY: Record<string, MsgKey> = {
   low: "build.effortLow",
   medium: "build.effortMedium",
   high: "build.effortHigh",
+};
+
+const WORKSPACE_ACCESS_KEY: Record<string, MsgKey> = {
+  read: "admin.acl.relation.read",
+  write: "admin.acl.relation.write",
+  manage: "admin.acl.relation.manage",
+  owner: "admin.acl.relation.owner",
 };
 
 function statusLabelKey(
@@ -2250,6 +2258,14 @@ export default function BuildPage() {
                                 </StatusBadge>
                               </span>
                             )}
+                            {project.shared && (
+                              <span className="ml-1 inline-flex align-middle">
+                                <StatusBadge tone="accent">
+                                  {t("build.projectShared")} ·{" "}
+                                  {t(WORKSPACE_ACCESS_KEY[project.access ?? "read"] ?? "admin.acl.relation.read")}
+                                </StatusBadge>
+                              </span>
+                            )}
                           </p>
                           <p
                             className="mt-0.5 truncate font-mono text-[10px] text-ink-subtle"
@@ -2261,13 +2277,15 @@ export default function BuildPage() {
                             {capabilitySummary(project.capabilities)}
                           </p>
                         </div>
-                        <button
-                          type="button"
-                          className="a-btn a-btn-ghost !py-1 text-[11px]"
-                          onClick={() => openProjectSettings(project)}
-                        >
-                          {t("build.capsProjectSettings")}
-                        </button>
+                        {project.can_manage !== false && (
+                          <button
+                            type="button"
+                            className="a-btn a-btn-ghost !py-1 text-[11px]"
+                            onClick={() => openProjectSettings(project)}
+                          >
+                            {t("build.capsProjectSettings")}
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="a-btn a-btn-outline !py-1 text-[11px]"
@@ -2279,7 +2297,7 @@ export default function BuildPage() {
                         <button
                           type="button"
                           className="a-btn a-btn-primary !py-1 text-[11px]"
-                          disabled={create.isPending}
+                          disabled={create.isPending || project.can_write === false}
                           onClick={() => createInWorkspace("build", project.id)}
                         >
                           {t("build.projectUseNewSession")}
@@ -2314,13 +2332,15 @@ export default function BuildPage() {
                           {project.root_path}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        className="a-btn a-btn-ghost !py-1 text-[11px]"
-                        onClick={() => openProjectSettings(project)}
-                      >
-                        {t("build.capsProjectSettings")}
-                      </button>
+                      {project.can_manage !== false && (
+                        <button
+                          type="button"
+                          className="a-btn a-btn-ghost !py-1 text-[11px]"
+                          onClick={() => openProjectSettings(project)}
+                        >
+                          {t("build.capsProjectSettings")}
+                        </button>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -2426,24 +2446,28 @@ export default function BuildPage() {
                       ? t("build.projectRestore")
                       : t("build.projectArchive")}
                 </button>
-                <label className="flex items-center gap-1.5 text-[11px] text-ink-muted">
-                  <input
-                    type="checkbox"
-                    checked={deleteProjectFiles}
-                    onChange={(event) => setDeleteProjectFiles(event.target.checked)}
-                  />
-                  {t("build.projectDeleteFiles")}
-                </label>
-                <button
-                  type="button"
-                  className="a-btn a-btn-ghost !py-1 text-[11px] text-danger"
-                  disabled={deleteProject.isPending}
-                  onClick={() => void submitProjectDelete()}
-                >
-                  {deleteProject.isPending
-                    ? t("build.capsSaving")
-                    : t("build.projectDelete")}
-                </button>
+                {settingsProject.can_delete !== false && (
+                  <>
+                    <label className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                      <input
+                        type="checkbox"
+                        checked={deleteProjectFiles}
+                        onChange={(event) => setDeleteProjectFiles(event.target.checked)}
+                      />
+                      {t("build.projectDeleteFiles")}
+                    </label>
+                    <button
+                      type="button"
+                      className="a-btn a-btn-ghost !py-1 text-[11px] text-danger"
+                      disabled={deleteProject.isPending}
+                      onClick={() => void submitProjectDelete()}
+                    >
+                      {deleteProject.isPending
+                        ? t("build.capsSaving")
+                        : t("build.projectDelete")}
+                    </button>
+                  </>
+                )}
               </div>
               {setProjectArchived.isError && (
                 <ErrorNotice message={(setProjectArchived.error as Error).message} />
@@ -2453,6 +2477,26 @@ export default function BuildPage() {
               )}
             </div>
           )}
+          {settingsProject &&
+            settingsProject.tenant_id != null &&
+            settingsProject.can_manage !== false && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[--radius-md] border border-line-subtle p-3">
+                <div className="min-w-0">
+                  <p className="text-[--text-sm] font-medium text-ink">
+                    {t("build.projectAccessTitle")}
+                  </p>
+                  <p className="mt-0.5 text-[11px] leading-relaxed text-ink-subtle">
+                    {t("build.projectAccessHint")}
+                  </p>
+                </div>
+                <AclButton
+                  resourceType="workspace"
+                  resourceId={settingsProject.id}
+                  title={settingsProject.name}
+                  className="a-btn a-btn-outline !py-1 text-[11px]"
+                />
+              </div>
+            )}
           <div className="flex items-end gap-2">
             <label className="block flex-1 text-[11px] text-ink-subtle">
               {t("build.projectName")}

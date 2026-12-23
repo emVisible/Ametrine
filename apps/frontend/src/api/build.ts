@@ -15,18 +15,25 @@ export interface BuildWorkspace {
   root_path: string;
   slug: string;
   status: string;
+  tenant_id?: number | null;
   kind?: "project" | "worktree" | string;
   archived?: boolean;
   archived_at?: string | null;
   capabilities: BuildCapabilities;
   managed?: boolean;
   restarted_sessions?: number;
+  access?: "read" | "write" | "manage" | "owner" | string;
+  shared?: boolean;
+  can_write?: boolean;
+  can_manage?: boolean;
+  can_delete?: boolean;
   created_at: string;
   updated_at: string;
 }
 
 export interface BuildProjectRoots {
   roots: string[];
+  server_roots?: string[];
   assets: string[];
 }
 
