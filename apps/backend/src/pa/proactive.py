@@ -841,8 +841,13 @@ async def poll_all_sources(supervisor: Any = None) -> dict[str, Any]:
                 user = await db.get(User, user_id)
                 if user is None:
                     continue
-                service = PaSourceService(db)
-                result = await service.poll_source(user, str(source_id), supervisor=supervisor)
+                from src.rls import rls_scope  # noqa: PLC0415
+
+                async with rls_scope(db, getattr(user, "tenant_id", None)):
+                    service = PaSourceService(db)
+                    result = await service.poll_source(
+                        user, str(source_id), supervisor=supervisor
+                    )
                 polled += 1
                 created += len(result.get("created") or [])
                 if result.get("error"):

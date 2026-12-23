@@ -93,6 +93,9 @@ class Settings(BaseSettings):
     chunk_overlap: int = Field(..., alias="CHUNK_OVERLAP")
     max_model_len: int = Field(..., alias="MAX_MODEL_LEN")
     postgre_addr: str = Field(..., alias="POSTGRE_ADDR")
+    # 可选：应用运行态使用受限角色连接（RLS 生效角色）；迁移/运维/测试继续用 POSTGRE_ADDR 管理员或建表角色。
+    # 留空时与 POSTGRE_ADDR 相同，兼容开发与测试。
+    app_postgre_addr: str = Field(default="", alias="APP_POSTGRE_ADDR")
     postgre_log: bool = Field(..., alias="POSTGRE_LOG")
 
     semantic_splitter: bool = Field(..., alias="SEMANTIC_SPLITTER")

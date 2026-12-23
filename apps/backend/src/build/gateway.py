@@ -454,6 +454,11 @@ async def _authorize_user(
                     403, "构建会话所属租户的成员资格已失效", kind="permission_error"
                 )
             apply_active_tenant(user, int(tenant_id))
+        from src.rls import activate_rls_tenant  # noqa: PLC0415
+
+        await activate_rls_tenant(
+            session, int(tenant_id) if tenant_id is not None else None
+        )
         try:
             await enforce_user_quota(session, user)
         except HTTPException as exc:

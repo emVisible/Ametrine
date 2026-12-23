@@ -72,6 +72,9 @@ async def get_mobile_context(
         raise unauthorized("账号已停用或不存在")
     if int(device.token_version or 0) != int(user.token_version or 0):
         raise unauthorized("移动设备已失效，请重新配对")
+    from src.rls import activate_rls_tenant  # noqa: PLC0415
+
+    await activate_rls_tenant(db, getattr(user, "tenant_id", None))
 
     now = datetime.now(timezone.utc)
     last = device.last_seen_at

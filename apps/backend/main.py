@@ -77,6 +77,7 @@ from src.production import (
     serve_frontend,
 )
 from src.middleware.response import IResponse
+from src.rls import RLSContextMiddleware
 from src.models import Base
 from src.vector.errors import MilvusServiceUnavailable
 from src.relation.controller import route_relation
@@ -172,9 +173,12 @@ async def lifespan(app: FastAPI):
         # 上一进程留下的 running/waiting 构建会话没有活 runtime 了；先收尾再对外服务，
         # 否则界面会永久停在「运行中」，输入框也一直不可用。
         try:
-            fixed = await reconcile_orphaned_build_state(
-                "Ametrine 服务重启，构建运行已中断；可以重新发送任务"
-            )
+            from src.rls import rls_bypass  # noqa: PLC0415
+
+            with rls_bypass():
+                fixed = await reconcile_orphaned_build_state(
+                    "Ametrine 服务重启，构建运行已中断；可以重新发送任务"
+                )
             if fixed:
                 config_logger.warning("reconciled %s interrupted build session(s)", fixed)
         except Exception as exc:  # noqa: BLE001
@@ -296,6 +300,7 @@ app.include_router(route_inference, prefix=route_prefix)
 app.include_router(route_arbor, prefix=route_prefix)
 
 
+app.add_middleware(RLSContextMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=white_list,

@@ -102,6 +102,9 @@ async def bind_grant_tenant(relation_db: Session, user, tenant_id: int | None) -
                 detail="委托令牌所属租户的成员资格已失效",
             )
     apply_active_tenant(user, int(tenant_id))
+    from src.rls import activate_rls_tenant  # noqa: PLC0415
+
+    await activate_rls_tenant(relation_db, int(tenant_id))
 
 
 class AuthService:
@@ -183,6 +186,9 @@ async def get_current_user(
         user_service.relation_db, user, requested=requested
     )
     apply_active_tenant(user, active_tenant)
+    from src.rls import activate_rls_tenant  # noqa: PLC0415
+
+    await activate_rls_tenant(user_service.relation_db, active_tenant)
     return user
 
 

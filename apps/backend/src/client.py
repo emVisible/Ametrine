@@ -17,6 +17,7 @@ from transformers import AutoTokenizer
 from xinference_client import RESTfulClient
 
 from .config import (
+    app_postgre_addr,
     chunk_overlap,
     chunk_size,
     milvus_host,
@@ -40,11 +41,14 @@ from .vector.documents.splitter import BoundedChunker
 from .vector.errors import MilvusServiceUnavailable
 
 engine = create_async_engine(
-    postgre_addr,
+    app_postgre_addr or postgre_addr,
     echo=bool(postgre_log),
     pool_pre_ping=True,
     pool_recycle=1800,
 )
+from src.rls import install_rls_listeners  # noqa: E402
+
+install_rls_listeners()
 async_session = async_sessionmaker(engine, expire_on_commit=False)
 Base = declarative_base()
 
