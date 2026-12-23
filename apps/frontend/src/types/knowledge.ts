@@ -111,7 +111,7 @@ export interface AclPrincipalUser {
   id: number;
   name: string;
   role: string;
-  source: "member" | "legacy";
+  source: "member";
   is_active: boolean;
 }
 

@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sqlalchemy import select
 
 from src.client import async_session
-from src.models import User
+from src.models import TenantMember, User
 from src.personal.canonical import FIELDS, ZERO, line_hash
 from src.personal.service import PersonalService
 
@@ -118,7 +118,18 @@ async def run(args) -> dict:
                     "reason": "该租户已有账本；不重复导入"}
         imported = await service.append_payloads(tenant.id, rows)
         if user is not None:
-            user.tenant_id = tenant.id
+            user.personal_tenant_id = tenant.id
+            member = (await session.execute(
+                select(TenantMember).where(
+                    TenantMember.tenant_id == tenant.id,
+                    TenantMember.user_id == user.id,
+                )
+            )).scalar_one_or_none()
+            if member is None:
+                session.add(TenantMember(
+                    tenant_id=tenant.id, user_id=user.id, role="owner"))
+            elif member.role != "owner":
+                member.role = "owner"
             await session.commit()
         verify = await service.verify(tenant.id)
         return {"ok": verify["verdict"] == "ledger_ok", "tenant_id": tenant.id,

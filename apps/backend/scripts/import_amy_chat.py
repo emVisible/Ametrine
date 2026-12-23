@@ -24,7 +24,9 @@ from sqlalchemy import select
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.client import async_session  # noqa: E402
-from src.models import Conversation, Message, Tenant, User  # noqa: E402
+from src.models import (  # noqa: E402
+    Conversation, Message, Tenant, TenantMember, User,
+)
 
 
 def _rows(db_path: Path) -> list[dict]:
@@ -53,7 +55,13 @@ async def run(args) -> dict:
             select(Tenant).where(Tenant.name == args.tenant))).scalar_one_or_none()
         if user is None or tenant is None:
             raise SystemExit("user or tenant not found")
-        if user.tenant_id != tenant.id:
+        member = (await db.execute(
+            select(TenantMember).where(
+                TenantMember.tenant_id == tenant.id,
+                TenantMember.user_id == user.id,
+            )
+        )).scalar_one_or_none()
+        if member is None:
             raise SystemExit("user is not bound to this tenant")
 
         existing = (await db.execute(select(Conversation))).scalars().all()
