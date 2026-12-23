@@ -36,15 +36,22 @@ async def _active_break_glass_database_ids(
     ids: set[int] = set()
     for row in rows:
         if row.scope_type == "tenant":
+            # 多知识库归属 Database.tenant_id + 旧单库绑定 Tenant.database_id
             bound = (
+                await relation_db.execute(
+                    select(Database.id).where(Database.tenant_id == row.tenant_id)
+                )
+            ).scalars().all()
+            ids.update(int(db_id) for db_id in bound)
+            legacy = (
                 await relation_db.execute(
                     select(Tenant.database_id).where(
                         Tenant.id == row.tenant_id, Tenant.database_id.is_not(None)
                     )
                 )
             ).scalar_one_or_none()
-            if bound is not None:
-                ids.add(int(bound))
+            if legacy is not None:
+                ids.add(int(legacy))
         elif row.scope_type == "database" and row.scope_id:
             try:
                 ids.add(int(row.scope_id))
@@ -98,6 +105,11 @@ async def accessible_database_ids(relation_db: AsyncSession, user_id: int):
             )
         )
         ids.update(int(row[0]) for row in legacy_result.all())
+        # 单租户多知识库：Database.tenant_id 是主归属，旧指针只为兼容存在
+        legacy_multi = await relation_db.execute(
+            select(Database.id).where(Database.tenant_id == user.tenant_id)
+        )
+        ids.update(int(row[0]) for row in legacy_multi.all())
 
     ids.update(await _active_break_glass_database_ids(relation_db, user_id))
 
@@ -618,6 +630,67 @@ class PermissionService:
             parent_allowed=parent,
         )
 
+    async def can_access_source(
+        self,
+        user_id: int,
+        database_name: str,
+        collection_name: str,
+        require_write: bool = False,
+        *,
+        permission: str | None = None,
+    ) -> bool:
+        """集合来源 (database_name, collection_name) 的严格校验：拒绝跨库同名冒充。"""
+        info = await self._collection_info_by_name(collection_name)
+        if info is None or info["database_name"] != database_name:
+            return False
+        perm = self._permission_of(require_write, permission)
+        return await self._collection_allowed_info(user_id, info, perm)
+
+    async def require_read_source(
+        self, user_id: int, database_name: str, collection_name: str
+    ):
+        if not await self.can_access_source(
+            user_id, database_name, collection_name, permission="read"
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail=f"您无权访问知识库集合 {database_name}/{collection_name}",
+            )
+
+    async def require_write_source(
+        self, user_id: int, database_name: str, collection_name: str
+    ):
+        if not await self.can_access_source(
+            user_id, database_name, collection_name, require_write=True
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail=f"您无权写入知识库集合 {database_name}/{collection_name}",
+            )
+
+    async def filter_documents(self, user_id: int, documents: list) -> list:
+        """文档列表的权限过滤：独立文档（inherit_acl=False）不在可读集合里随之暴露。"""
+        out = []
+        for document in documents or []:
+            doc_id = getattr(document, "id", None)
+            if doc_id is not None and await self.can_access_document(user_id, doc_id):
+                out.append(document)
+        return out
+
+    async def filter_chunks(self, user_id: int, chunks: list) -> list:
+        """分块列表的权限过滤：独立/受限分块不随文档可读而暴露。"""
+        out = []
+        for chunk in chunks or []:
+            doc_id = getattr(chunk, "doc_id", None)
+            chunk_id = getattr(chunk, "id", None)
+            if (
+                doc_id is not None
+                and chunk_id is not None
+                and await self.can_access_chunk(user_id, doc_id, chunk_id)
+            ):
+                out.append(chunk)
+        return out
+
     async def filter_chunk_hits(
         self, user_id: int, hits: list[dict], *, nested_entity: bool = False
     ) -> list[dict]:
@@ -718,6 +791,18 @@ class PermissionService:
         from .authz import AuthzService  # noqa: PLC0415
 
         svc = AuthzService(self.relation_db)
+        # 库级/租户级 break-glass：库里全部集合（含独立集合）都只读可见。
+        # 直接以数据库范围判定，避免「can_access_collection 为真但列表里没有」。
+        break_glass_collections: set[int] = set()
+        if columns:
+            for dbid in {int(row[1]) for row in columns}:
+                if await svc.active_break_glass(
+                    user_id=user_id,
+                    tenant_id=db_tenant.get(dbid) or -1,
+                    resource_type="database",
+                    resource_id=str(dbid),
+                ):
+                    break_glass_collections.add(dbid)
         all_tenants = set(member_tenants) | {tid for tid in db_tenant.values() if tid is not None}
         admin_tenants: set[int] = set()
         granted: dict[int, set[str]] = {}
@@ -740,6 +825,9 @@ class PermissionService:
             cid = int(cid)
             dbid = int(dbid)
             tid = db_tenant.get(dbid)
+            if dbid in break_glass_collections:
+                result.add(cid)
+                continue
             if tid is None:
                 if (inherit and dbid in accessible_dbs) or is_admin_user:
                     result.add(cid)

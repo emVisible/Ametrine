@@ -211,6 +211,12 @@ def test_break_glass_request_approve_expire_and_scope():
             tenant, _other, users = await _fixture(db)
             svc = AuthzService(db)
             admin, owner, member = users["admin"], users["owner"], users["member"]
+            kb = Database(
+                name=f"kb-{uuid.uuid4().hex[:6]}", description="", tenant_id=tenant.id
+            )
+            db.add(kb)
+            await db.commit()
+            kb1, kb2 = str(kb.id), "999999"
 
             # 普通用户不能申请
             with pytest.raises(HTTPException) as non_admin:
@@ -227,7 +233,7 @@ def test_break_glass_request_approve_expire_and_scope():
             # 默认没有内容读权限（管理员无自动旁路）
             assert await svc.check(
                 user_id=admin.id, tenant_id=tenant.id,
-                resource_type="database", resource_id="kb1", permission="read",
+                resource_type="database", resource_id=kb1, permission="read",
             ) is False
 
             request = await svc.request_break_glass(
@@ -235,19 +241,22 @@ def test_break_glass_request_approve_expire_and_scope():
                 tenant_id=tenant.id,
                 reason="investigate reported ingestion bug",
                 scope_type="database",
-                scope_id="kb1",
+                scope_id=kb1,
                 duration_minutes=30,
             )
             assert request.status == "pending"
             # 未审批不生效
             assert await svc.active_break_glass(
                 user_id=admin.id, tenant_id=tenant.id,
-                resource_type="database", resource_id="kb1",
+                resource_type="database", resource_id=kb1,
             ) is False
-            # 普通成员不能审批；租户 owner 可以
+            # 普通成员不能审批；平台管理员身份本身也不能审批该租户的 break-glass
             with pytest.raises(HTTPException) as forbidden:
                 await svc.decide_break_glass(str(request.id), member, approve=True)
             assert forbidden.value.status_code == 403
+            with pytest.raises(HTTPException) as admin_forbidden:
+                await svc.decide_break_glass(str(request.id), admin, approve=True)
+            assert admin_forbidden.value.status_code == 403
             approved = await svc.decide_break_glass(
                 str(request.id), owner, approve=True, note="ok for 15 min", ttl_minutes=15
             )
@@ -256,20 +265,20 @@ def test_break_glass_request_approve_expire_and_scope():
             # 仅批准的范围/读操作生效；write 不生效；其他库不生效
             assert await svc.check(
                 user_id=admin.id, tenant_id=tenant.id,
-                resource_type="database", resource_id="kb1", permission="read",
+                resource_type="database", resource_id=kb1, permission="read",
             ) is True
             assert await svc.check(
                 user_id=admin.id, tenant_id=tenant.id,
-                resource_type="database", resource_id="kb1", permission="write",
+                resource_type="database", resource_id=kb1, permission="write",
             ) is False
             assert await svc.check(
                 user_id=admin.id, tenant_id=tenant.id,
-                resource_type="database", resource_id="kb2", permission="read",
+                resource_type="database", resource_id=kb2, permission="read",
             ) is False
             assert await svc.visible_resource_ids(
                 user_id=admin.id, tenant_id=tenant.id,
                 resource_type="database", permission="read",
-            ) == {"kb1"}
+            ) == {kb1}
             # 重复审批被拒
             with pytest.raises(HTTPException) as twice:
                 await svc.decide_break_glass(str(request.id), owner, approve=False)
@@ -279,7 +288,7 @@ def test_break_glass_request_approve_expire_and_scope():
             await db.commit()
             assert await svc.check(
                 user_id=admin.id, tenant_id=tenant.id,
-                resource_type="database", resource_id="kb1", permission="read",
+                resource_type="database", resource_id=kb1, permission="read",
             ) is False
 
             # 租户级批准后 visible 返回 None（不受资源级过滤）

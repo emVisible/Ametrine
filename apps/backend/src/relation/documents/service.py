@@ -112,7 +112,7 @@ class DocumentService:
         return {"collection_name": row[0], "database_name": row[1]}
 
     async def document_delete_service(self, document_id: UUID, stored_path=None):
-        """删 PG 文档（分块由 ORM 级联带走）并清掉落盘文件。"""
+        """删 PG 文档（分块由 ORM 级联带走）、清资源 ACL 并清掉落盘文件。"""
         result = await self.relation_db.execute(
             select(Document).where(Document.id == document_id)
         )
@@ -120,6 +120,32 @@ class DocumentService:
         if not doc:
             raise HTTPException(status_code=404, detail="文档不存在")
         doc_title = doc.title
+        chunk_result = await self.relation_db.execute(
+            select(DocumentChunk.id).where(DocumentChunk.doc_id == document_id)
+        )
+        chunk_ids = [int(row[0]) for row in chunk_result.all()]
+        from src.user.permissions.authz import purge_resource_relations  # noqa: PLC0415
+        from src.user.permissions.service import PermissionService  # noqa: PLC0415
+
+        info = await PermissionService(self.relation_db)._document_info(document_id)
+        tenant_id = info["collection"]["tenant_id"] if info else None
+        if tenant_id is not None:
+            await purge_resource_relations(
+                self.relation_db,
+                tenant_id=tenant_id,
+                resource_type="document",
+                resource_ids=[str(document_id)],
+            )
+            if chunk_ids:
+                await purge_resource_relations(
+                    self.relation_db,
+                    tenant_id=tenant_id,
+                    resource_type="chunk",
+                    resource_ids=[
+                        PermissionService.chunk_resource_id(str(document_id), cid)
+                        for cid in chunk_ids
+                    ],
+                )
         await self.relation_db.delete(doc)
         await self.relation_db.commit()
         removed_file = False
@@ -348,21 +374,66 @@ class DocumentService:
         return {"document_id": str(doc_id), "enabled": enabled, "changed": result.rowcount}
 
     async def chunk_touch_service(self, doc_id: UUID, content: str, chunk_id: int):
-        """只改正文；向量的替换由路由层负责（顺序：先向量成功再落 PG）。"""
+        """只改正文与内容锚点；向量的替换由路由层负责（顺序：先向量成功再落 PG）。"""
+        from src.relation.chunk_acl import content_anchor  # noqa: PLC0415
+
         await self.relation_db.execute(
             update(DocumentChunk)
             .where(DocumentChunk.doc_id == doc_id, DocumentChunk.id == chunk_id)
-            .values(content=content)
+            .values(content=content, acl_anchor=content_anchor(content))
         )
         await self.relation_db.commit()
 
     async def chunk_delete_row_service(self, doc_id: UUID, chunk_id: int):
+        from src.user.permissions.authz import purge_resource_relations  # noqa: PLC0415
+        from src.user.permissions.service import PermissionService  # noqa: PLC0415
+
+        perm = PermissionService(self.relation_db)
+        info = await perm._chunk_info(doc_id, chunk_id)
+        tenant_id = (
+            info["document"]["collection"]["tenant_id"] if info is not None else None
+        )
+        if tenant_id is not None:
+            await purge_resource_relations(
+                self.relation_db,
+                tenant_id=tenant_id,
+                resource_type="chunk",
+                resource_ids=[PermissionService.chunk_resource_id(str(doc_id), chunk_id)],
+            )
         await self.relation_db.execute(
             delete(DocumentChunk).where(
                 DocumentChunk.doc_id == doc_id, DocumentChunk.id == chunk_id
             )
         )
         await self.relation_db.commit()
+
+    async def pending_review_count_by_document(self, doc_ids) -> dict[str, int]:
+        ids = [doc_id for doc_id in doc_ids if doc_id is not None]
+        if not ids:
+            return {}
+        result = await self.relation_db.execute(
+            select(DocumentChunk.doc_id, func.count())
+            .where(
+                DocumentChunk.doc_id.in_(ids),
+                DocumentChunk.acl_anchor["pending_review"].astext == "true",
+            )
+            .group_by(DocumentChunk.doc_id)
+        )
+        return {str(doc_id): int(count) for doc_id, count in result.all()}
+
+    async def chunk_acl_rows_by_collection_service(self, collection_id: int):
+        """集合内分块级 ACL 摘要（只取需要判断独立分块的字段）。"""
+        result = await self.relation_db.execute(
+            select(
+                DocumentChunk.doc_id,
+                DocumentChunk.id,
+                DocumentChunk.enabled,
+                DocumentChunk.inherit_acl,
+            )
+            .join(Document, Document.id == DocumentChunk.doc_id)
+            .where(Document.collection_id == collection_id)
+        )
+        return result.all()
 
     async def chunk_stats_by_collection_service(self, collection_id: int):
         """每个文档 (总块数, 参与检索的块数)，一次查询。

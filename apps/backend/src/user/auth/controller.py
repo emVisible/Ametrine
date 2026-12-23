@@ -3,13 +3,14 @@ from datetime import timedelta
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordRequestForm
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.client import get_redis
 from src.client import get_relation_db
 from src.config import access_token_expire_minutes
 from src.middleware.logger import config_logger
 from src.middleware.tags import ControllerTag
-from src.models import Tenant
+from src.models import Tenant, TenantMember
 from src.utils.security import hash as hash_password, verify
 from ..quota import usage_snapshot
 from ..service import UserService, get_user_service
@@ -113,6 +114,19 @@ async def current_user(
     from src.inference import bindings as inference_bindings
 
     snap = inference_bindings.snapshot()
+    tenant_roles = {
+        int(tid): role
+        for tid, role in (
+            await quota_db.execute(
+                select(TenantMember.tenant_id, TenantMember.role).where(
+                    TenantMember.user_id == current_user.id
+                )
+            )
+        ).all()
+    }
+    if current_user.tenant_id is not None and int(current_user.tenant_id) not in tenant_roles:
+        # legacy 归属（尚未回填 TenantMember）按普通成员暴露
+        tenant_roles[int(current_user.tenant_id)] = "member"
     return {
         "id": current_user.id,
         "name": current_user.name,
@@ -120,6 +134,7 @@ async def current_user(
         "tenant_id": current_user.tenant_id,
         "personal_tenant_id": current_user.personal_tenant_id,
         "tenant_mode": tenant.mode if tenant else None,
+        "tenant_roles": tenant_roles,
         "permissions": permission_map(current_user.role_id),
         # 聊天页顶部要显示「本地 / 远端」标识：直接带上当前模式与角色模型摘要（同步快照，零 IO）。
         "inference_mode": snap.get("mode", "local"),

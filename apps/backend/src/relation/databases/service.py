@@ -68,7 +68,10 @@ class DatabaseService:
         判定口径来自 accessible_database_ids —— 与 can_read_database、概览统计共用一个函数，
         否则就会出现「列表里看不到、但提问时却能检索到」的分裂。
         """
-        from src.user.permissions.service import accessible_database_ids
+        from src.user.permissions.service import (  # noqa: PLC0415
+            PermissionService,
+            accessible_database_ids,
+        )
 
         ids = await accessible_database_ids(self.relation_db, user_id)
         query = select(Database)
@@ -77,8 +80,14 @@ class DatabaseService:
                 return []
             query = query.where(Database.id.in_(ids))
         result = await self.relation_db.execute(query.order_by(Database.name))
+        databases = list(result.scalars().all())
         tenants_by_db = await self._tenant_names_by_database_id()
-        return await self._rows(result.scalars().all(), tenants_by_db)
+        perm = PermissionService(self.relation_db)
+        rows = await self._rows(databases, tenants_by_db)
+        for row, db in zip(rows, databases):
+            row["can_write"] = await perm.can_write_database(user_id, db.name)
+            row["can_manage"] = await perm.can_manage_database(user_id, db.name)
+        return rows
 
     async def database_get_service(self, name: str):
         result = await self.relation_db.execute(
@@ -122,10 +131,75 @@ class DatabaseService:
         tenant_result = await self.relation_db.execute(
             select(Tenant).where(Tenant.database_id == db.id)
         )
-        for tenant in tenant_result.scalars().all():
+        bound_tenants = list(tenant_result.scalars().all())
+        tenant_ids = {int(t.id) for t in bound_tenants}
+        if db.tenant_id is not None:
+            tenant_ids.add(int(db.tenant_id))
+        await self._purge_database_acl(db, tenant_ids)
+        for tenant in bound_tenants:
             tenant.database_id = None
         await self.relation_db.delete(db)
         await self.relation_db.commit()
+
+    async def _purge_database_acl(self, db, tenant_ids: set[int]) -> None:
+        """删除知识库前清理其子树（库/集合/文档/分块）的 ACL relation 并递增 epoch。"""
+        from src.models import Collection, Document, DocumentChunk  # noqa: PLC0415
+        from src.user.permissions.authz import purge_resource_relations  # noqa: PLC0415
+        from src.user.permissions.service import PermissionService  # noqa: PLC0415
+
+        if not tenant_ids:
+            return
+        col_ids = (
+            await self.relation_db.execute(
+                select(Collection.id).where(Collection.database_id == db.id)
+            )
+        ).scalars().all()
+        doc_rows = (
+            await self.relation_db.execute(
+                select(Document.id)
+                .join(Collection, Collection.id == Document.collection_id)
+                .where(Collection.database_id == db.id)
+            )
+        ).scalars().all()
+        chunk_rows = (
+            await self.relation_db.execute(
+                select(DocumentChunk.doc_id, DocumentChunk.id)
+                .join(Document, Document.id == DocumentChunk.doc_id)
+                .join(Collection, Collection.id == Document.collection_id)
+                .where(Collection.database_id == db.id)
+            )
+        ).all()
+        for tenant_id in tenant_ids:
+            await purge_resource_relations(
+                self.relation_db,
+                tenant_id=tenant_id,
+                resource_type="database",
+                resource_ids=[str(db.id)],
+            )
+            if col_ids:
+                await purge_resource_relations(
+                    self.relation_db,
+                    tenant_id=tenant_id,
+                    resource_type="collection",
+                    resource_ids=[str(cid) for cid in col_ids],
+                )
+            if doc_rows:
+                await purge_resource_relations(
+                    self.relation_db,
+                    tenant_id=tenant_id,
+                    resource_type="document",
+                    resource_ids=[str(doc_id) for doc_id in doc_rows],
+                )
+            if chunk_rows:
+                await purge_resource_relations(
+                    self.relation_db,
+                    tenant_id=tenant_id,
+                    resource_type="chunk",
+                    resource_ids=[
+                        PermissionService.chunk_resource_id(str(doc_id), int(chunk_id))
+                        for doc_id, chunk_id in chunk_rows
+                    ],
+                )
 
 
 def get_database_service(relation_db: AsyncSession = Depends(get_relation_db)):

@@ -363,8 +363,10 @@ async def chat(
     # 并且被拒时连会话与用户消息都已经落库了。
     if dto.mode == "rag":
         rag = dto.rag
-        await perm_service.require_read_database(
-            current_user.id, rag.database_name if rag else "default"
+        await perm_service.require_read_source(
+            current_user.id,
+            rag.database_name if rag else "default",
+            rag.collection_name if rag else "default",
         )
 
     # Amy 统一入口：单一 composer/Turn 编排（意图/范围/引用/提案），旧 mode 分支保持兼容。

@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.client import get_relation_db
 from src.middleware.tags import ControllerTag
+from src.relation.chunk_acl import content_anchor
 from src.models import (
     AuthzGroup,
     AuthzRelation,
@@ -33,6 +34,33 @@ route_authz = APIRouter(prefix="/authz", tags=[ControllerTag.user])
 
 def get_authz_service(db: AsyncSession = Depends(get_relation_db)) -> AuthzService:
     return AuthzService(db)
+
+
+@route_authz.get("/groups", summary="[Authz] 租户授权组列表（含成员）")
+async def list_groups(
+    tenant_id: Optional[int] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+    service: AuthzService = Depends(get_authz_service),
+):
+    tid = tenant_id or current_user.tenant_id
+    if tid is None:
+        raise HTTPException(status_code=422, detail="缺少租户")
+    await _require_tenant_manager(db, current_user, tid)
+    return await service.list_groups(tid)
+
+
+@route_authz.delete("/groups/{group_id}", summary="[Authz] 删除授权组并清理其授权")
+async def delete_group(
+    group_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+    service: AuthzService = Depends(get_authz_service),
+):
+    group = await _load_group(db, group_id)
+    await _require_tenant_manager(db, current_user, group.tenant_id)
+    await service.delete_group(tenant_id=group.tenant_id, group_id=group.id)
+    return {"ok": True}
 
 
 class GroupCreateIn(BaseModel):
@@ -179,6 +207,156 @@ async def list_break_glass(
 ):
     rows = await service.list_break_glass(user=current_user, tenant_id=tenant_id)
     return [service.serialize_break_glass(row) for row in rows]
+
+
+@route_authz.get("/principals", summary="[Authz] 可授权主体（租户成员与授权组）")
+async def list_principals(
+    tenant_id: Optional[int] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+    service: AuthzService = Depends(get_authz_service),
+):
+    tid = tenant_id or current_user.tenant_id
+    if tid is None:
+        raise HTTPException(status_code=422, detail="缺少租户")
+    await _require_tenant_manager(db, current_user, tid)
+    members = (
+        await db.execute(
+            select(TenantMember.user_id, TenantMember.role, User.name, User.is_active)
+            .join(User, User.id == TenantMember.user_id)
+            .where(TenantMember.tenant_id == tid)
+            .order_by(User.name)
+        )
+    ).all()
+    users: dict[int, dict] = {}
+    for uid, role, name, active in members:
+        users[int(uid)] = {
+            "id": int(uid),
+            "name": name,
+            "role": role,
+            "source": "member",
+            "is_active": bool(active),
+        }
+    # legacy 归属（仅 user.tenant_id、尚无 TenantMember 行）也列出，避免管理员看不到旧成员
+    legacy = (
+        await db.execute(
+            select(User.id, User.name, User.is_active).where(
+                User.tenant_id == tid
+            )
+        )
+    ).all()
+    for uid, name, active in legacy:
+        if int(uid) not in users:
+            users[int(uid)] = {
+                "id": int(uid),
+                "name": name,
+                "role": "member",
+                "source": "legacy",
+                "is_active": bool(active),
+            }
+    return {
+        "tenant_id": tid,
+        "users": sorted(users.values(), key=lambda item: item["name"]),
+        "groups": await service.list_groups(tid),
+    }
+
+
+@route_authz.get("/resource", summary="[Authz] 资源 ACL 元数据（需 manage 权限）")
+async def get_resource_acl(
+    resource_type: str = Query(..., pattern="^(database|collection|document|chunk|workspace)$"),
+    resource_id: str = Query(..., min_length=1, max_length=128),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+    perm_service: PermissionService = Depends(get_permission_service),
+):
+    tenant_id = await _resolve_acl_target(
+        db, perm_service, current_user, resource_type, resource_id, permission="manage"
+    )
+    inherit_acl: bool | None = True
+    anchor: dict = {}
+    pending_review = False
+    if resource_type == "collection":
+        row = await db.get(Collection, int(resource_id))
+        if row is None:
+            raise HTTPException(status_code=404, detail="集合不存在")
+        inherit_acl = bool(row.inherit_acl)
+    elif resource_type == "document":
+        row = await db.get(Document, UUID(resource_id))
+        if row is None:
+            raise HTTPException(status_code=404, detail="文档不存在")
+        inherit_acl = bool(row.inherit_acl)
+    elif resource_type == "chunk":
+        doc_id, chunk_id = resource_id.split(":", 1)
+        row = (
+            await db.execute(
+                select(DocumentChunk).where(
+                    DocumentChunk.doc_id == UUID(doc_id),
+                    DocumentChunk.id == int(chunk_id),
+                )
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            raise HTTPException(status_code=404, detail="分块不存在")
+        inherit_acl = bool(row.inherit_acl)
+        anchor = dict(row.acl_anchor or {})
+        pending_review = bool(anchor.get("pending_review"))
+    elif resource_type == "workspace":
+        inherit_acl = False
+    return {
+        "resource_type": resource_type,
+        "resource_id": resource_id,
+        "tenant_id": tenant_id,
+        "inherit_acl": inherit_acl,
+        "acl_anchor": anchor,
+        "pending_review": pending_review,
+        "can_read": True,
+        "can_write": True,
+        "can_manage": True,
+    }
+
+
+@route_authz.get("/pending-review", summary="[Authz] 重分块后待复核的分块（租户管理员）")
+async def list_pending_review(
+    document_id: str = Query(..., min_length=1, max_length=64),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+    perm_service: PermissionService = Depends(get_permission_service),
+):
+    info = await perm_service._document_info(document_id)
+    if info is None:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    tenant_id = info["collection"]["tenant_id"]
+    if tenant_id is None:
+        if not is_admin(current_user):
+            raise HTTPException(status_code=403, detail="仅租户管理员可复核")
+    elif not await perm_service.is_tenant_admin(current_user.id, tenant_id):
+        raise HTTPException(status_code=403, detail="仅该租户所有者/管理员可复核待处理分块")
+    try:
+        doc_uuid = UUID(str(document_id))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="文档 ID 不合法") from exc
+    rows = (
+        await db.execute(
+            select(DocumentChunk)
+            .where(
+                DocumentChunk.doc_id == doc_uuid,
+                DocumentChunk.acl_anchor["pending_review"].astext == "true",
+            )
+            .order_by(DocumentChunk.id)
+        )
+    ).scalars().all()
+    return [
+        {
+            "document_id": str(document_id),
+            "chunk_id": int(row.id),
+            "resource_id": PermissionService.chunk_resource_id(str(document_id), int(row.id)),
+            "content": row.content,
+            "enabled": bool(row.enabled),
+            "inherit_acl": bool(row.inherit_acl),
+            "acl_anchor": dict(row.acl_anchor or {}),
+        }
+        for row in rows
+    ]
 
 
 class RelationIn(BaseModel):

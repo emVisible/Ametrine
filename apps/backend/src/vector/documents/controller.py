@@ -20,7 +20,9 @@ async def document_search(
     perm_service: PermissionService = Depends(get_permission_service),
     vector_service: VectorService = Depends(get_vector_service),
 ):
-    await perm_service.require_read_collection(current_user.id, dto.collection_name)
+    await perm_service.require_read_source(
+        current_user.id, dto.database_name, dto.collection_name
+    )
     hits = await vector_service.document_service.document_query_service(
         database_name=dto.database_name,
         collection_name=dto.collection_name,

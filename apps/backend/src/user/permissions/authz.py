@@ -20,6 +20,7 @@ from src.models import (
     AuthzGroupMember,
     AuthzRelation,
     BreakGlassRequest,
+    Database,
     Tenant,
     TenantMember,
     User,
@@ -40,6 +41,34 @@ def relations_for(permission: str) -> tuple[str, ...]:
         raise ValueError(f"未知权限：{permission}")
     floor = RELATION_RANK[permission]
     return tuple(rel for rel, rank in RELATION_RANK.items() if rank >= floor)
+
+
+async def purge_resource_relations(
+    db: AsyncSession,
+    *,
+    tenant_id: int | None,
+    resource_type: str,
+    resource_ids: list[str],
+) -> int:
+    """资源被删除时清理其 relation 行并递增 acl_epoch（不 commit，由调用方事务提交）。"""
+    ids = [str(item) for item in resource_ids if item is not None]
+    if tenant_id is None or not ids:
+        return 0
+    result = await db.execute(
+        delete(AuthzRelation).where(
+            AuthzRelation.tenant_id == int(tenant_id),
+            AuthzRelation.resource_type == resource_type,
+            AuthzRelation.resource_id.in_(ids),
+        )
+    )
+    count = int(result.rowcount or 0)
+    if count > 0:
+        await db.execute(
+            update(Tenant)
+            .where(Tenant.id == int(tenant_id))
+            .values(acl_epoch=func.coalesce(Tenant.acl_epoch, 0) + 1)
+        )
+    return count
 
 
 class AuthzService:
@@ -375,6 +404,60 @@ class AuthzService:
         await self.db.commit()
         return bool(result.rowcount)
 
+    async def list_groups(self, tenant_id: int) -> list[dict[str, Any]]:
+        groups = (
+            await self.db.execute(
+                select(AuthzGroup)
+                .where(AuthzGroup.tenant_id == tenant_id)
+                .order_by(AuthzGroup.name)
+            )
+        ).scalars().all()
+        if not groups:
+            return []
+        gids = [g.id for g in groups]
+        rows = (
+            await self.db.execute(
+                select(AuthzGroupMember.group_id, User.id, User.name)
+                .join(User, User.id == AuthzGroupMember.user_id)
+                .where(AuthzGroupMember.group_id.in_(gids))
+                .order_by(User.name)
+            )
+        ).all()
+        members_by_group: dict[Any, list[dict[str, Any]]] = {}
+        for gid, uid, name in rows:
+            members_by_group.setdefault(gid, []).append({"user_id": int(uid), "name": name})
+        return [
+            {
+                "id": str(g.id),
+                "tenant_id": int(g.tenant_id),
+                "name": g.name,
+                "members": members_by_group.get(g.id, []),
+                "created_by": g.created_by,
+                "created_at": g.created_at.isoformat() if g.created_at else None,
+            }
+            for g in groups
+        ]
+
+    async def delete_group(self, *, tenant_id: int, group_id: str | UUID) -> bool:
+        gid = group_id if isinstance(group_id, UUID) else UUID(str(group_id))
+        group = await self.db.get(AuthzGroup, gid)
+        if group is None or group.tenant_id != tenant_id:
+            raise HTTPException(status_code=404, detail="组不存在")
+        await self.db.execute(
+            delete(AuthzGroupMember).where(AuthzGroupMember.group_id == gid)
+        )
+        rel_result = await self.db.execute(
+            delete(AuthzRelation).where(
+                AuthzRelation.tenant_id == tenant_id,
+                AuthzRelation.subject_type == "group",
+                AuthzRelation.subject_id == str(gid),
+            )
+        )
+        await self.db.delete(group)
+        await self._touch_acl_epoch(tenant_id)
+        await self.db.commit()
+        return True
+
     # ── break-glass ────────────────────────────────────────────────────
     @staticmethod
     def serialize_break_glass(row: BreakGlassRequest) -> dict[str, Any]:
@@ -417,6 +500,24 @@ class AuthzService:
         minutes = max(5, min(int(duration_minutes or 60), 240))
         if scope_type == "tenant":
             scope_id = None
+        elif scope_type == "database":
+            raw_scope = (scope_id or "").strip()
+            if not raw_scope:
+                raise HTTPException(status_code=422, detail="该范围必须指定 scope_id")
+            try:
+                db_id = int(raw_scope)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail="知识库范围 scope_id 必须是知识库 ID") from exc
+            database = await self.db.get(Database, db_id)
+            if database is None:
+                raise HTTPException(status_code=404, detail="知识库不存在")
+            legacy_tenant = await self.db.get(Tenant, tenant_id)
+            belongs = database.tenant_id == tenant_id or (
+                legacy_tenant is not None and legacy_tenant.database_id == db_id
+            )
+            if not belongs:
+                raise HTTPException(status_code=422, detail="知识库不属于该租户")
+            scope_id = str(db_id)
         elif not (scope_id or "").strip():
             raise HTTPException(status_code=422, detail="该范围必须指定 scope_id")
         row = BreakGlassRequest(
@@ -451,10 +552,10 @@ class AuthzService:
             raise HTTPException(status_code=404, detail="申请不存在")
         if row.status != "pending":
             raise HTTPException(status_code=409, detail=f"申请已处理：{row.status}")
-        if not is_admin(approver) and not await self._is_tenant_admin(
-            approver.id, row.tenant_id
-        ):
-            raise HTTPException(status_code=403, detail="仅平台管理员或该租户所有者/管理员可审批")
+        if not await self._is_tenant_admin(approver.id, row.tenant_id):
+            # 平台管理员身份本身不构成对租户内容的审批权：只有该租户 owner/admin 可审批
+            # （含申请人本人同时是该租户管理员的情形；已确认「不强制职责分离」，全程留痕）。
+            raise HTTPException(status_code=403, detail="仅该租户所有者/管理员可审批 break-glass")
         now = _now()
         row.status = "approved" if approve else "denied"
         row.approved_by = approver.id

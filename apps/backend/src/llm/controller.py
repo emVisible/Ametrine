@@ -183,10 +183,12 @@ async def search(
         sources = [(database_name, collection_name)]
     # 检索中间态的耗时从「开始检索」算起，不含鉴权与配额（那是另一段成本，也不属于「为什么没答对」）。
     retrieval_started = monotonic()
-    # 权限逐库判定，任一被拒就整条请求 403：静默少召回一个库，
-    # 用户看到的答案看起来完全正常，但依据少了一半。
-    for source_db, _source_col in sources:
-        await perm_service.require_read_database(current_user.id, source_db)
+    # 权限逐集合判定（并校验集合确实属于该库），任一被拒就整条请求 403：
+    # 静默少召回一个库，用户看到的答案看起来完全正常，但依据少了一半。
+    for source_db, source_col in sources:
+        await perm_service.require_read_source(
+            current_user.id, source_db, source_col
+        )
 
     fetch_limit = min(max(dto.top_k * 3, dto.top_k), 80)
     if len(sources) == 1:

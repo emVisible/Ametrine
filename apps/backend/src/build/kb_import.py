@@ -55,7 +55,8 @@ async def import_artifact_to_kb(
     collection_name = (collection_name or "").strip()
     if not database_name or not collection_name:
         raise HTTPException(status_code=422, detail="需要指定知识库与集合")
-    await PermissionService(db).require_write_database(user.id, database_name)
+    perm = PermissionService(db)
+    await perm.require_write_database(user.id, database_name)
     row = (
         await db.execute(
             select(Collection, Database.name)
@@ -71,6 +72,7 @@ async def import_artifact_to_kb(
             status_code=409,
             detail=f"集合 {collection_name} 属于知识库 {owner_db}",
         )
+    await perm.require_write_source(user.id, database_name, collection_name)
     try:
         source = files.resolve_workspace_file(workspace, artifact.path)
     except files.WorkspaceError as exc:

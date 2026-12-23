@@ -110,10 +110,46 @@ def _doc_readmodel(document) -> dict:
         "uploader": document.uploader,
         "created_at": document.created_at,
         "collection_id": document.collection_id,
+        "inherit_acl": bool(document.inherit_acl),
         "meta": meta,
         # 原文丢了就意味着这篇永远无法重新切分或换模型重索引，
         # 界面必须能看出来，而不是等用户点「重建」才发现。
         "source_available": resolved is not None,
+    }
+
+
+async def _document_payload(
+    document, user_id: int, perm_service: PermissionService, *, pending: int = 0
+) -> dict:
+    data = _doc_readmodel(document)
+    can_write = await perm_service.can_access_document(
+        user_id, document.id, require_write=True
+    )
+    can_manage = await perm_service.can_access_document(
+        user_id, document.id, permission="manage"
+    )
+    data["can_write"] = can_write
+    data["can_manage"] = can_manage
+    data["acl_pending_review"] = pending if can_manage else 0
+    return data
+
+
+async def _chunk_payload(chunk, user_id: int, perm_service: PermissionService) -> dict:
+    doc_id = chunk.doc_id
+    chunk_id = int(chunk.id)
+    return {
+        "id": chunk_id,
+        "doc_id": str(doc_id),
+        "content": chunk.content,
+        "enabled": bool(chunk.enabled),
+        "inherit_acl": bool(chunk.inherit_acl),
+        "acl_anchor": dict(chunk.acl_anchor or {}),
+        "can_write": await perm_service.can_access_chunk(
+            user_id, doc_id, chunk_id, require_write=True
+        ),
+        "can_manage": await perm_service.can_access_chunk(
+            user_id, doc_id, chunk_id, permission="manage"
+        ),
     }
 
 
@@ -195,7 +231,19 @@ async def all_documents(
     if not visible_collections:
         return []
     documents = await service.document_get_all_by_collections_service(visible_collections)
-    return [_doc_readmodel(document) for document in documents]
+    visible = await perm_service.filter_documents(current_user.id, documents)
+    pending = await service.pending_review_count_by_document([doc.id for doc in visible])
+    payload = []
+    for document in visible:
+        payload.append(
+            await _document_payload(
+                document,
+                current_user.id,
+                perm_service,
+                pending=pending.get(str(document.id), 0),
+            )
+        )
+    return payload
 
 
 @route_document.get("/collection", summary="获取指定Collection下的Documents（限可读库）")
@@ -210,7 +258,19 @@ async def get_specific(
     documents = await service.document_get_by_collection_service(
         collection_id=collection_id, database_ids=None
     )
-    return [_doc_readmodel(document) for document in documents]
+    visible = await perm_service.filter_documents(current_user.id, documents)
+    pending = await service.pending_review_count_by_document([doc.id for doc in visible])
+    payload = []
+    for document in visible:
+        payload.append(
+            await _document_payload(
+                document,
+                current_user.id,
+                perm_service,
+                pending=pending.get(str(document.id), 0),
+            )
+        )
+    return payload
 
 
 @route_document.get("/chunk/stats", summary="集合内每个文档的分块计数")
@@ -229,7 +289,27 @@ async def chunk_stats(
     await perm_service.require_read_collection(
         current_user.id, located["collection_name"]
     )
-    return await service.chunk_stats_by_collection_service(collection_id=collection_id)
+    docs = await service.document_get_by_collection_service(
+        collection_id=collection_id, database_ids=None
+    )
+    visible_docs = await perm_service.filter_documents(current_user.id, docs)
+    visible_ids = {str(doc.id) for doc in visible_docs}
+    stats = await service.chunk_stats_by_collection_service(collection_id=collection_id)
+    stats = {doc_id: dict(counts) for doc_id, counts in stats.items() if doc_id in visible_ids}
+    # 独立分块不随文档可读而暴露计数：只从可见文档的统计里扣掉不可读的独立分块
+    acl_rows = await service.chunk_acl_rows_by_collection_service(collection_id)
+    for doc_id, chunk_id, enabled, inherit in acl_rows:
+        if bool(inherit) or str(doc_id) not in visible_ids:
+            continue
+        if await perm_service.can_access_chunk(current_user.id, doc_id, int(chunk_id)):
+            continue
+        entry = stats.get(str(doc_id))
+        if entry is None:
+            continue
+        entry["total"] = max(0, int(entry.get("total") or 0) - 1)
+        if enabled:
+            entry["enabled"] = max(0, int(entry.get("enabled") or 0) - 1)
+    return stats
 
 
 @route_document.get("/get", summary="获取Document详情")
@@ -242,7 +322,15 @@ async def get(
     if not await perm_service.can_access_document(current_user.id, document_id):
         raise HTTPException(status_code=403, detail="您无权访问该文档所属知识库")
     document = await service.document_get_service(document_id=document_id)
-    return None if document is None else _doc_readmodel(document)
+    if document is None:
+        return None
+    pending = await service.pending_review_count_by_document([document.id])
+    return await _document_payload(
+        document,
+        current_user.id,
+        perm_service,
+        pending=pending.get(str(document.id), 0),
+    )
 
 
 @route_document.get("/chunk", summary="获取Document的所有Chunks")
@@ -253,9 +341,15 @@ async def get_chunks(
     service: DocumentService = Depends(get_document_service),
 ):
     # 返回的行带 enabled 字段：停用中的分块也要能列出来，否则没法再把它打开。
+    # 独立/受限分块（inherit_acl=False）不随文档可读而暴露；租户管理员可见全部。
     if not await perm_service.can_access_document(current_user.id, doc_id):
         raise HTTPException(status_code=403, detail="您无权访问该文档所属知识库")
-    return await service.chunk_get_by_document_service(doc_id=doc_id)
+    chunks = await service.chunk_get_by_document_service(doc_id=doc_id)
+    visible = await perm_service.filter_chunks(current_user.id, chunks)
+    return [
+        await _chunk_payload(chunk, current_user.id, perm_service)
+        for chunk in visible
+    ]
 
 
 # ═══════════════════════════════════════════
@@ -603,7 +697,7 @@ async def reindex_document(
     old_ids = [chunk.id for chunk in old_chunks]
 
     from sqlalchemy import delete, select as sa_select  # noqa: PLC0415
-    from src.models import AuthzRelation  # noqa: PLC0415
+    from src.models import AuthzRelation, DocumentChunk  # noqa: PLC0415
     from src.relation import chunk_acl  # noqa: PLC0415
     from src.user.permissions.authz import AuthzService  # noqa: PLC0415
 
@@ -652,6 +746,46 @@ async def reindex_document(
 
     # ── 先写新的 ──
     new_rows = []
+    created_chunks: list = []
+    created_rids: list[str] = []
+
+    async def _cleanup_new_rows():
+        if not created_chunks and not created_rids:
+            return
+        chunk_ids = [int(c.id) for c in created_chunks]
+        if chunk_ids:
+            try:
+                milvus.delete(
+                    collection_name=located["collection_name"],
+                    filter='doc_id == "%s" and chunk_id in %s'
+                    % (document_id, chunk_ids),
+                )
+            except Exception:  # noqa: BLE001 向量侧可能本来就不可用，尽力清理
+                config_logger.warning(
+                    "reindex cleanup of new vectors failed for %s", document_id
+                )
+        try:
+            if created_rids:
+                await pg_service.relation_db.execute(
+                    delete(AuthzRelation).where(
+                        AuthzRelation.resource_type == "chunk",
+                        AuthzRelation.resource_id.in_(created_rids),
+                    )
+                )
+            if chunk_ids:
+                await pg_service.relation_db.execute(
+                    delete(DocumentChunk).where(
+                        DocumentChunk.doc_id == document_id,
+                        DocumentChunk.id.in_(chunk_ids),
+                    )
+                )
+            await pg_service.relation_db.commit()
+        except Exception:  # noqa: BLE001
+            await pg_service.relation_db.rollback()
+            config_logger.exception(
+                "reindex cleanup of new chunks failed for %s", document_id
+            )
+
     try:
         for index, (chunk, embedding) in enumerate(zip(chunks, embeddings)):
             plan = acl_plan["plans"][index]
@@ -674,8 +808,10 @@ async def reindex_document(
                 inherit_acl=inherit,
                 acl_anchor=anchor,
             )
+            created_chunks.append(row)
             if plan["relations"] and acl_tenant_id is not None:
                 new_rid = PermissionService.chunk_resource_id(str(document_id), row.id)
+                created_rids.append(new_rid)
                 copied: set[tuple[str, str, str]] = set()
                 for old_rel in plan["relations"]:
                     key = (
@@ -719,8 +855,10 @@ async def reindex_document(
         )
         milvus.flush(collection_name=located["collection_name"])
     except HTTPException:
+        await _cleanup_new_rows()
         raise
     except Exception as exc:  # noqa: BLE001
+        await _cleanup_new_rows()
         config_logger.error(
             "reindex write failed for %s (%s): %s",
             document_id,
@@ -731,8 +869,8 @@ async def reindex_document(
         raise HTTPException(
             status_code=502,
             detail=(
-                f"新向量写入失败：{type(exc).__name__}。旧分块与旧向量**保持原样**未动，"
-                "检索结果不受影响；修好依赖后重试本接口即可收敛。"
+                f"新向量写入失败：{type(exc).__name__}。新分块已回滚，"
+                "旧分块与旧向量保持原样未动；修好依赖后重试本接口即可收敛。"
             ),
         )
 
@@ -1055,9 +1193,19 @@ async def recall_test(
     没有这个面板就只能靠改 .env 重启再猜。
     刻意不调用大模型：既快又省，也不会把预览算进用量配额。
     """
-    await perm_service.require_read_collection(current_user.id, collection_name)
+    await perm_service.require_read_source(
+        current_user.id, database_name, collection_name
+    )
+    page = max(1, int(top_k or 10))
+    fetch_limit = min(max(page * 3, page), 80)
     hits = await vector_document_service.document_query_service(
-        database_name=database_name, collection_name=collection_name, data=query, limit=top_k
+        database_name=database_name,
+        collection_name=collection_name,
+        data=query,
+        limit=fetch_limit,
+    )
+    hits = await perm_service.filter_chunk_hits(
+        current_user.id, hits, nested_entity=True
     )
 
     if rerank:

@@ -28,9 +28,12 @@ async def create_tenant(
     return await service.create_tenant(name=name)
 
 
-@route_tenant.get("/all", summary="获取所有Tenant")
-async def get_all_tenants(service: TenantService = Depends(get_tenant_service)):
-    return await service.get_all_tenants()
+@route_tenant.get("/all", summary="获取当前用户可见的 Tenant")
+async def get_all_tenants(
+    current_user=Depends(get_current_user),
+    service: TenantService = Depends(get_tenant_service),
+):
+    return await service.get_all_tenants(viewer=current_user)
 
 
 @route_tenant.get(
@@ -45,8 +48,12 @@ async def get_tenant_overview(service: TenantService = Depends(get_tenant_servic
 @route_tenant.get("/{tenant_id}", summary="获取指定Tenant")
 async def get_tenant(
     tenant_id: int,
+    current_user=Depends(get_current_user),
     service: TenantService = Depends(get_tenant_service),
 ):
+    visible = await service.visible_tenant_ids(current_user)
+    if visible is not None and tenant_id not in visible:
+        raise HTTPException(status_code=404, detail="Tenant not found")
     tenant = await service.get_tenant_by_id(tenant_id)
     if not tenant:
         raise HTTPException(status_code=404, detail="Tenant not found")
@@ -56,9 +63,10 @@ async def get_tenant(
 @route_tenant.post("/search", summary="搜索Tenant")
 async def search_tenant(
     value: str = Body(..., embed=True),
+    current_user=Depends(get_current_user),
     service: TenantService = Depends(get_tenant_service),
 ):
-    return await service.search_tenants(value)
+    return await service.search_tenants(value, viewer=current_user)
 
 
 @route_tenant.delete(
@@ -74,9 +82,10 @@ async def delete_tenant(
 @route_tenant.get("/{tenant_id}/members", summary="获取租户成员")
 async def get_members(
     tenant_id: int,
+    current_user=Depends(get_current_user),
     service: TenantService = Depends(get_tenant_service),
 ):
-    return await service.get_members(tenant_id)
+    return await service.get_members(tenant_id, viewer=current_user)
 
 
 @route_tenant.post("/{tenant_id}/members/{user_id}", summary="添加成员")

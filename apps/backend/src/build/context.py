@@ -551,11 +551,14 @@ async def list_ref_candidates(
         rows = (
             await db.execute(doc_q.order_by(Document.created_at.desc()).limit(50))
         ).all()
-        documents = [
-            (doc_id, title, col_name, db_name)
-            for doc_id, title, col_name, db_name, cid in rows
-            if cid in visible_collections
-        ]
+        perm = PermissionService(db)
+        documents = []
+        for doc_id, title, col_name, db_name, cid in rows:
+            if cid not in visible_collections:
+                continue
+            if not await perm.can_access_document(user.id, doc_id):
+                continue
+            documents.append((doc_id, title, col_name, db_name))
     art_q = select(Artifact).where(
         Artifact.user_id == user.id,
         Artifact.deleted_at.is_(None),
@@ -708,13 +711,13 @@ async def kb_search(
     col, owner_db = row
     if owner_db != database_name:
         raise HTTPException(status_code=409, detail=f"集合 {collection_name} 属于知识库 {owner_db}")
-    await perm.require_read_collection(user.id, collection_name)
+    await perm.require_read_source(user.id, database_name, collection_name)
     if vector_document_service is not None:
         hits = await vector_document_service.document_query_service(
             database_name=database_name,
             collection_name=collection_name,
             data=text,
-            limit=limit,
+            limit=min(max(limit * 3, limit), 80),
         )
         pairs: list[tuple[UUID, int]] = []
         for hit in hits:

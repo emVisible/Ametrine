@@ -70,6 +70,50 @@ class CollectionService:
         collection = await self.collection_get_service(name)
         if not collection:
             raise HTTPException(status_code=404, detail="Collection not found")
+        from src.models import Document, DocumentChunk  # noqa: PLC0415
+        from src.user.permissions.authz import purge_resource_relations  # noqa: PLC0415
+        from src.user.permissions.service import PermissionService  # noqa: PLC0415
+
+        perm = PermissionService(self.relation_db)
+        info = await perm._collection_info_by_name(name)
+        tenant_id = info["tenant_id"] if info else None
+        if tenant_id is not None:
+            doc_rows = (
+                await self.relation_db.execute(
+                    select(Document.id).where(Document.collection_id == collection.id)
+                )
+            ).scalars().all()
+            doc_ids = [str(doc_id) for doc_id in doc_rows]
+            chunk_rows = (
+                await self.relation_db.execute(
+                    select(DocumentChunk.doc_id, DocumentChunk.id)
+                    .join(Document, Document.id == DocumentChunk.doc_id)
+                    .where(Document.collection_id == collection.id)
+                )
+            ).all()
+            await purge_resource_relations(
+                self.relation_db,
+                tenant_id=tenant_id,
+                resource_type="collection",
+                resource_ids=[str(collection.id)],
+            )
+            if doc_ids:
+                await purge_resource_relations(
+                    self.relation_db,
+                    tenant_id=tenant_id,
+                    resource_type="document",
+                    resource_ids=doc_ids,
+                )
+            if chunk_rows:
+                await purge_resource_relations(
+                    self.relation_db,
+                    tenant_id=tenant_id,
+                    resource_type="chunk",
+                    resource_ids=[
+                        PermissionService.chunk_resource_id(str(doc_id), int(chunk_id))
+                        for doc_id, chunk_id in chunk_rows
+                    ],
+                )
         await self.relation_db.delete(collection)
         await self.relation_db.commit()
 

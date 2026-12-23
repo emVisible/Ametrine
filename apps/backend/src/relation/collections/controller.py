@@ -13,6 +13,22 @@ from .service import CollectionService, get_collection_service
 route_collection = APIRouter(prefix="/collection", tags=[ControllerTag.relation_db])
 
 
+async def _collection_payload(col, user_id: int, perm_service: PermissionService) -> dict:
+    return {
+        "id": col.id,
+        "name": col.name,
+        "description": col.description,
+        "inherit_acl": bool(col.inherit_acl),
+        "database_id": col.database_id,
+        "can_write": await perm_service.can_access_collection_by_id(
+            user_id, col.id, require_write=True
+        ),
+        "can_manage": await perm_service.can_access_collection_by_id(
+            user_id, col.id, permission="manage"
+        ),
+    }
+
+
 @route_collection.post("/create", summary="创建Collection（PG → Milvus 同步）")
 async def create_collection(
     name: str = Body(..., embed=True),
@@ -119,7 +135,11 @@ async def all(
     ids = [db["id"] for db in await perm_service.get_accessible_databases(current_user.id)]
     visible = await perm_service.accessible_collection_ids(current_user.id)
     rows = await service.collection_get_all_service(database_ids=ids)
-    return [row for row in rows if row.id in visible]
+    return [
+        await _collection_payload(row, current_user.id, perm_service)
+        for row in rows
+        if row.id in visible
+    ]
 
 
 @route_collection.get("/all/specific", summary="获取指定数据库的Collection名称列表")
@@ -134,7 +154,11 @@ async def all_specific(
         raise HTTPException(status_code=403, detail="您无权访问该知识库")
     visible = await perm_service.accessible_collection_ids(current_user.id)
     rows = await service.collection_get_all_specific_service(database_id=database_id)
-    return [row for row in rows if row.id in visible]
+    return [
+        await _collection_payload(row, current_user.id, perm_service)
+        for row in rows
+        if row.id in visible
+    ]
 
 
 @route_collection.get("/get", summary="获取Collection详细信息")
@@ -150,4 +174,7 @@ async def get(
     if database_name is None:
         raise HTTPException(status_code=404, detail="集合不存在")
     await perm_service.require_read_collection(current_user.id, collection_name)
-    return await service.collection_get_service(name=collection_name)
+    row = await service.collection_get_service(name=collection_name)
+    return None if row is None else await _collection_payload(
+        row, current_user.id, perm_service
+    )
