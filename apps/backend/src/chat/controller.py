@@ -211,11 +211,20 @@ async def _stream_rag(
         rag = dto.rag
         database_name = rag.database_name if rag else "default"
         collection_name = rag.collection_name if rag else "default"
+        filter_expr = None
+        if perm_service is not None and user_id is not None:
+            from src.vector.documents.acl import build_source_filters  # noqa: PLC0415
+
+            filters = await build_source_filters(
+                perm_service, user_id, [(database_name, collection_name)]
+            )
+            filter_expr = filters.get((database_name, collection_name))
         context = await document_service.document_query_service(
             database_name=database_name,
             collection_name=collection_name,
             data=dto.message,
             limit=30,
+            filter_expr=filter_expr,
         )
         if perm_service is not None and user_id is not None:
             context = await perm_service.filter_chunk_hits(

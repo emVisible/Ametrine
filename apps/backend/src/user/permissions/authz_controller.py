@@ -272,7 +272,7 @@ async def get_resource_acl(
     tenant_id = await _resolve_acl_target(
         db, perm_service, current_user, resource_type, resource_id, permission="manage"
     )
-    inherit_acl: bool | None = True
+    inherit_acl: bool | None = None
     anchor: dict = {}
     pending_review = False
     if resource_type == "collection":
@@ -280,6 +280,8 @@ async def get_resource_acl(
         if row is None:
             raise HTTPException(status_code=404, detail="集合不存在")
         inherit_acl = bool(row.inherit_acl)
+    elif resource_type == "database":
+        inherit_acl = None
     elif resource_type == "document":
         row = await db.get(Document, UUID(resource_id))
         if row is None:

@@ -1196,13 +1196,19 @@ async def recall_test(
     await perm_service.require_read_source(
         current_user.id, database_name, collection_name
     )
+    from src.vector.documents.acl import build_source_filters  # noqa: PLC0415
+
     page = max(1, int(top_k or 10))
     fetch_limit = min(max(page * 3, page), 80)
+    filters = await build_source_filters(
+        perm_service, current_user.id, [(database_name, collection_name)]
+    )
     hits = await vector_document_service.document_query_service(
         database_name=database_name,
         collection_name=collection_name,
         data=query,
         limit=fetch_limit,
+        filter_expr=filters.get((database_name, collection_name)),
     )
     hits = await perm_service.filter_chunk_hits(
         current_user.id, hits, nested_entity=True

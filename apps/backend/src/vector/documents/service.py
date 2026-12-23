@@ -49,7 +49,11 @@ class DocumentService:
             ) from exc
 
     def _search_with_vector(
-        self, collection_name: str, vector: list[float], limit: int
+        self,
+        collection_name: str,
+        vector: list[float],
+        limit: int,
+        filter_expr: str | None = None,
     ) -> list[dict]:
         """对一个集合发一次向量检索。命中的每条是 {id, distance, entity{doc_id, chunk_id}}：
         distance 一直在结果里（它不是 output_field，是检索器附带的），
@@ -67,18 +71,27 @@ class DocumentService:
         """
         if not self._probe_collection(collection_name):
             raise HTTPException(status_code=404, detail="Collection not found")
+        if filter_expr == "":
+            return []
         self.milvus_service.load_collection(collection_name=collection_name)
-        res = self.milvus_service.search(
-            collection_name=collection_name,
-            data=[vector],
-            output_fields=["doc_id", "chunk_id"],
-            timeout=30,
-            limit=limit,
-        )
+        search_kwargs: dict = {
+            "collection_name": collection_name,
+            "data": [vector],
+            "output_fields": ["doc_id", "chunk_id"],
+            "timeout": 30,
+            "limit": limit,
+        }
+        if filter_expr is not None:
+            search_kwargs["filter"] = filter_expr
+        res = self.milvus_service.search(**search_kwargs)
         return list(res[0])
 
     def _search_block(
-        self, sources: list[tuple[str, str]], vector: list[float], limit: int
+        self,
+        sources: list[tuple[str, str]],
+        vector: list[float],
+        limit: int,
+        filters: dict[tuple[str, str], str] | None = None,
     ) -> list[list[dict]]:
         """一整段「切库 + 检索」，同步、跑在一个线程里。
 
@@ -90,7 +103,10 @@ class DocumentService:
         runs: list[list[dict]] = []
         for database_name, collection_name in sources:
             self.milvus_service.use_database(database_name)
-            hits = self._search_with_vector(collection_name, vector, limit)
+            expr = filters.get((database_name, collection_name)) if filters else None
+            hits = self._search_with_vector(
+                collection_name, vector, limit, filter_expr=expr
+            )
             for hit in hits:
                 hit["database_name"] = database_name
                 hit["collection_name"] = collection_name
@@ -160,22 +176,46 @@ class DocumentService:
             self.llm_service.embedding_model.embed_query, text
         )
 
-    async def _search(self, sources: list[tuple[str, str]], vector: list[float], limit: int):
+    async def _search(
+        self,
+        sources: list[tuple[str, str]],
+        vector: list[float],
+        limit: int,
+        filters: dict[tuple[str, str], str] | None = None,
+    ):
         async with _milvus_lock:
-            return await anyio.to_thread.run_sync(self._search_block, sources, vector, limit)
+            return await anyio.to_thread.run_sync(
+                self._search_block, sources, vector, limit, filters
+            )
 
     async def document_query_service(
-        self, database_name: str, collection_name: str, data: str, limit: int = 10
+        self,
+        database_name: str,
+        collection_name: str,
+        data: str,
+        limit: int = 10,
+        filter_expr: str | None = None,
     ):
         # 这里原来挂着 `@use_vector_database()`：它在事件循环上同步调 `use_database()`，
         # 而 `_search_block` 已经在线程里、锁内切过一次库。留两份等于「同一个动作两个地方做」，
         # 并且多出来那次仍然是阻塞的 —— 拆掉之后切库点只剩一处。
         await self._check_embedding_identity([(database_name, collection_name)])
+        if filter_expr == "":
+            return []
         vector = await self._embedded(data)
-        return (await self._search([(database_name, collection_name)], vector, limit))[0]
+        filters = (
+            {(database_name, collection_name): filter_expr}
+            if filter_expr is not None
+            else None
+        )
+        return (await self._search([(database_name, collection_name)], vector, limit, filters))[0]
 
     async def documents_query_multi_service(
-        self, data: str, sources: list[tuple[str, str]], limit: int = 10
+        self,
+        data: str,
+        sources: list[tuple[str, str]],
+        limit: int = 10,
+        filter_exprs: dict[tuple[str, str], str] | None = None,
     ):
         """多库 / 多集合检索：一次提问打到若干 (database, collection)。
 
@@ -192,7 +232,7 @@ class DocumentService:
             raise HTTPException(status_code=422, detail="至少要指定一个检索来源")
         await self._check_embedding_identity(list(sources))
         vector = await self._embedded(data)
-        return rrf_merge(await self._search(sources, vector, limit))
+        return rrf_merge(await self._search(sources, vector, limit, filter_exprs))
 
     def _collection_fields(self, collection_name: str) -> set[str]:
         collection = self.milvus_service.describe_collection(

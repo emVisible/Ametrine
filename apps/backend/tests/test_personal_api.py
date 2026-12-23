@@ -268,7 +268,7 @@ async def test_admin_can_write_personal_quota(api):
 @pytest.mark.anyio
 async def test_vector_search_uses_hits_and_returns_passages(api, monkeypatch):
     client, ids = api
-    async def fake_search(self, data, sources, limit=10):
+    async def fake_search(self, data, sources, limit=10, **kwargs):
         return [{"doc_id": str(ids["document"]), "chunk_id": ids["chunk"],
                  "relevance_score": 0.5, "score_kind": "rrf",
                  "sources": [{"database_name": "kb", "collection_name": "col"}]}]

@@ -23,11 +23,17 @@ async def document_search(
     await perm_service.require_read_source(
         current_user.id, dto.database_name, dto.collection_name
     )
+    from src.vector.documents.acl import build_source_filters  # noqa: PLC0415
+
+    filters = await build_source_filters(
+        perm_service, current_user.id, [(dto.database_name, dto.collection_name)]
+    )
     hits = await vector_service.document_service.document_query_service(
         database_name=dto.database_name,
         collection_name=dto.collection_name,
         data=dto.data,
         limit=min(max(int(dto.limit or 10) * 3, 10), 80),
+        filter_expr=filters.get((dto.database_name, dto.collection_name)),
     )
     return await perm_service.filter_chunk_hits(
         current_user.id, hits, nested_entity=True

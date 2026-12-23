@@ -32,7 +32,9 @@ from src.relation.tenants.service import TenantService
 from src.user.permissions.authz import AuthzService
 from src.user.permissions.authz_controller import (
     InheritIn,
+    get_resource_acl,
     list_pending_review,
+    list_principals,
     set_inherit_acl,
 )
 from src.user.permissions.service import PermissionService, accessible_database_ids
@@ -245,6 +247,53 @@ def test_source_pair_validation_and_filters():
     _with_db(run)
 
 
+def test_source_prefilter_document_ids_follow_exceptions():
+    async def run(factory):
+        async with factory() as db:
+            tenant, owner, member, _admin = await _base_fixture(db)
+            database, collection, normal_doc, _chunk = await _kb_tree(db, tenant)
+            independent = Document(
+                id=uuid.uuid4(), title="private.md", uploader="owner",
+                collection_id=collection.id, inherit_acl=False,
+            )
+            db.add(independent)
+            await db.commit()
+            perm = PermissionService(db)
+            # 成员：文档级下推只保留继承文档，独立文档不进 Milvus 候选
+            allowed = await perm.allowed_document_ids_for_source(
+                member.id, database.name, collection.name
+            )
+            assert allowed == [str(normal_doc.id)]
+            # 租户管理员无需过滤
+            assert await perm.allowed_document_ids_for_source(
+                owner.id, database.name, collection.name
+            ) is None
+            # 给成员补授独立文档读权限后，全部可见 → 无需过滤
+            grant = await AuthzService(db).grant(
+                tenant_id=tenant.id, resource_type="document",
+                resource_id=str(independent.id), relation="read",
+                subject_type="user", subject_id=member.id, created_by=owner.id,
+            )
+            assert await perm.allowed_document_ids_for_source(
+                member.id, database.name, collection.name
+            ) is None
+            await AuthzService(db).revoke(
+                tenant_id=tenant.id, resource_type="document",
+                resource_id=str(independent.id), relation="read",
+                subject_type="user", subject_id=member.id,
+            )
+            assert await perm.allowed_document_ids_for_source(
+                member.id, database.name, collection.name
+            ) == [str(normal_doc.id)]
+            # 错配来源不返回任何文档
+            assert await perm.allowed_document_ids_for_source(
+                member.id, "wrong-db", collection.name
+            ) == []
+            assert grant.id
+
+    _with_db(run)
+
+
 def test_resource_delete_purges_relations_and_bumps_epoch():
     async def run(factory):
         async with factory() as db:
@@ -368,6 +417,87 @@ def test_pending_review_and_inherit_resolution():
                 document_id=str(document.id), current_user=owner, db=db,
                 perm_service=perm,
             ) == []
+
+    _with_db(run)
+
+
+def test_acl_metadata_principals_and_group_delete():
+    async def run(factory):
+        async with factory() as db:
+            tenant, owner, member, _admin = await _base_fixture(db)
+            database, collection, document, chunk = await _kb_tree(db, tenant)
+            perm = PermissionService(db)
+            authz = AuthzService(db)
+            meta = await get_resource_acl(
+                resource_type="collection",
+                resource_id=str(collection.id),
+                current_user=owner,
+                db=db,
+                perm_service=perm,
+            )
+            assert meta["tenant_id"] == tenant.id
+            assert meta["inherit_acl"] is True
+            assert meta["can_manage"] is True
+            chunk_id = PermissionService.chunk_resource_id(str(document.id), chunk.id)
+            chunk_meta = await get_resource_acl(
+                resource_type="chunk",
+                resource_id=chunk_id,
+                current_user=owner,
+                db=db,
+                perm_service=perm,
+            )
+            assert chunk_meta["inherit_acl"] is True
+            with pytest.raises(HTTPException) as denied_meta:
+                await get_resource_acl(
+                    resource_type="document",
+                    resource_id=str(document.id),
+                    current_user=member,
+                    db=db,
+                    perm_service=perm,
+                )
+            assert denied_meta.value.status_code == 403
+
+            group = await authz.create_group(
+                tenant_id=tenant.id, name="reviewers", created_by=owner.id
+            )
+            await authz.add_group_member(
+                tenant_id=tenant.id, group_id=group.id, user_id=member.id
+            )
+            principals = await list_principals(
+                tenant_id=tenant.id,
+                current_user=owner,
+                db=db,
+                service=authz,
+            )
+            assert {u["id"] for u in principals["users"]} >= {owner.id, member.id}
+            assert [g["name"] for g in principals["groups"]] == ["reviewers"]
+            assert principals["groups"][0]["members"][0]["user_id"] == member.id
+            with pytest.raises(HTTPException) as denied_principals:
+                await list_principals(
+                    tenant_id=tenant.id,
+                    current_user=member,
+                    db=db,
+                    service=authz,
+                )
+            assert denied_principals.value.status_code == 403
+
+            # 删除组会清理组主体授权并递增 epoch
+            grant = await authz.grant(
+                tenant_id=tenant.id,
+                resource_type="collection",
+                resource_id=str(collection.id),
+                relation="read",
+                subject_type="group",
+                subject_id=group.id,
+                created_by=owner.id,
+            )
+            await db.refresh(tenant)
+            epoch0 = tenant.acl_epoch
+            await authz.delete_group(tenant_id=tenant.id, group_id=group.id)
+            assert await db.get(AuthzRelation, grant.id) is None
+            await db.refresh(tenant)
+            assert tenant.acl_epoch > epoch0
+            assert await authz.list_groups(tenant.id) == []
 
     _with_db(run)
 

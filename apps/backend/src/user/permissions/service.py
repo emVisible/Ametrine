@@ -668,6 +668,62 @@ class PermissionService:
                 detail=f"您无权写入知识库集合 {database_name}/{collection_name}",
             )
 
+    async def allowed_document_ids_for_source(
+        self, user_id: int, database_name: str, collection_name: str
+    ) -> list[str] | None:
+        """向量检索前的文档级 ACL 下推：返回可见 doc_id；None = 无需文档过滤。
+
+        独立文档（inherit_acl=False）不进向量召回候选，避免 HNSW 名额被权限外文档占掉；
+        分块级独立 ACL 仍由 filter_chunk_hits 在送模型前复核。
+        """
+        info = await self._collection_info_by_name(collection_name)
+        if info is None or info["database_name"] != database_name:
+            return []
+        if not await self._collection_allowed_info(user_id, info, "read"):
+            return []
+        rows = (
+            await self.relation_db.execute(
+                select(Document.id, Document.inherit_acl).where(
+                    Document.collection_id == info["collection_id"]
+                )
+            )
+        ).all()
+        if not rows:
+            return []
+        tenant_id = info["tenant_id"]
+        if tenant_id is None:
+            return None if await self.is_admin(user_id) else []
+        if await self.is_tenant_admin(user_id, tenant_id):
+            return None
+        from .authz import AuthzService  # noqa: PLC0415
+
+        svc = AuthzService(self.relation_db)
+        if await svc.active_break_glass(
+            user_id=user_id,
+            tenant_id=tenant_id,
+            resource_type="database",
+            resource_id=str(info["db_pk"]),
+        ):
+            return None
+        if all(bool(inherit) for _doc_id, inherit in rows):
+            return None
+        visible_docs = await svc.visible_resource_ids(
+            user_id=user_id,
+            tenant_id=tenant_id,
+            resource_type="document",
+            permission="read",
+        )
+        if visible_docs is None:
+            return None
+        allowed = sorted(
+            str(doc_id)
+            for doc_id, inherit in rows
+            if bool(inherit) or str(doc_id) in visible_docs
+        )
+        if len(allowed) == len(rows):
+            return None
+        return allowed
+
     async def filter_documents(self, user_id: int, documents: list) -> list:
         """文档列表的权限过滤：独立文档（inherit_acl=False）不在可读集合里随之暴露。"""
         out = []

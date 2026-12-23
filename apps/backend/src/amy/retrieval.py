@@ -147,6 +147,7 @@ async def _vector_run(
     query: str,
     *,
     limit: int = DEFAULT_LIMIT,
+    filters: dict[tuple[str, str], str] | None = None,
 ) -> list[dict[str, Any]]:
     if len(sources) == 1:
         database_name, collection_name = sources[0]
@@ -155,6 +156,7 @@ async def _vector_run(
             collection_name=collection_name,
             data=query,
             limit=limit,
+            filter_expr=(filters or {}).get((database_name, collection_name)),
         )
         out = []
         for hit in raw:
@@ -172,7 +174,7 @@ async def _vector_run(
             )
         return out
     return await document_service.documents_query_multi_service(
-        data=query, sources=sources, limit=limit
+        data=query, sources=sources, limit=limit, filter_exprs=filters
     )
 
 
@@ -192,7 +194,14 @@ async def retrieve_once(
     started = perf_counter()
     pairs = [(item["database_name"], item["collection_name"]) for item in sources]
     degraded: str | None = None
-    vector_run = await _vector_run(document_service, pairs, query, limit=limit)
+    filters: dict[tuple[str, str], str] | None = None
+    if permission_service is not None and user_id is not None:
+        from src.vector.documents.acl import build_source_filters  # noqa: PLC0415
+
+        filters = await build_source_filters(permission_service, user_id, pairs)
+    vector_run = await _vector_run(
+        document_service, pairs, query, limit=limit, filters=filters
+    )
     lexical_run: list[dict[str, Any]] = []
     try:
         lexical_run = await lexical_search(relation_db, pairs, query, limit=limit)

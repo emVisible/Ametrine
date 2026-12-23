@@ -713,11 +713,17 @@ async def kb_search(
         raise HTTPException(status_code=409, detail=f"集合 {collection_name} 属于知识库 {owner_db}")
     await perm.require_read_source(user.id, database_name, collection_name)
     if vector_document_service is not None:
+        from src.vector.documents.acl import build_source_filters  # noqa: PLC0415
+
+        filters = await build_source_filters(
+            perm, user.id, [(database_name, collection_name)]
+        )
         hits = await vector_document_service.document_query_service(
             database_name=database_name,
             collection_name=collection_name,
             data=text,
             limit=min(max(limit * 3, limit), 80),
+            filter_expr=filters.get((database_name, collection_name)),
         )
         pairs: list[tuple[UUID, int]] = []
         for hit in hits:

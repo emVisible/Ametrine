@@ -66,6 +66,7 @@ async def search(db: AsyncSession, user_id: int, query: str,
         return {"documents": [], "degraded": False, "reason": "no_documents"}
     try:
         from src.client import get_embedding_model, get_milvus_service
+        from src.vector.documents.acl import build_source_filters  # noqa: PLC0415
         from src.vector.documents.service import DocumentService
 
         service = DocumentService(
@@ -73,9 +74,18 @@ async def search(db: AsyncSession, user_id: int, query: str,
             relation_service=None,
             llm_service=_EmbeddingHost(get_embedding_model()),
         )
+        from src.user.permissions.service import PermissionService  # noqa: PLC0415
+
+        filters = await build_source_filters(
+            PermissionService(db), user_id, sources
+        )
         with anyio.fail_after(TIMEOUT_SECONDS):
             hits = await service.documents_query_multi_service(
-                data=query, sources=sources, limit=limit)
+                data=query,
+                sources=sources,
+                limit=limit,
+                filter_exprs=filters,
+            )
     except TimeoutError:
         return {"documents": [], "degraded": True, "reason": "timeout"}
     except Exception as exc:  # noqa: BLE001

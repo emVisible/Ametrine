@@ -191,6 +191,9 @@ async def search(
         )
 
     fetch_limit = min(max(dto.top_k * 3, dto.top_k), 80)
+    from src.vector.documents.acl import build_source_filters  # noqa: PLC0415
+
+    filters = await build_source_filters(perm_service, current_user.id, sources)
     if len(sources) == 1:
         single_db, single_col = sources[0]
         context = await document_service.document_query_service(
@@ -198,6 +201,7 @@ async def search(
             collection_name=single_col,
             data=raw_prompt,
             limit=fetch_limit,
+            filter_expr=filters.get((single_db, single_col)),
         )
         context = await perm_service.filter_chunk_hits(
             current_user.id, context, nested_entity=True
@@ -229,7 +233,10 @@ async def search(
                 ),
             )
         fused = await document_service.documents_query_multi_service(
-            data=raw_prompt, sources=sources, limit=fetch_limit
+            data=raw_prompt,
+            sources=sources,
+            limit=fetch_limit,
+            filter_exprs=filters,
         )
         fused = await perm_service.filter_chunk_hits(current_user.id, fused)
         candidates = len(fused)
