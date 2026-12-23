@@ -249,7 +249,7 @@ def test_gateway_five_step_native_tool_loop_preserves_history(monkeypatch):
     async def fake_headers(spec_arg, grant):
         return f"http://127.0.0.1:{upstream.port}/v1", {"Authorization": "Bearer upstream"}
 
-    async def fake_authorize(user_id):
+    async def fake_authorize(user_id, **_kw):
         return SimpleNamespace(id=user_id, role_id=3, is_active=True), None
 
     monkeypatch.setattr(gateway, "grant_for", lambda token: GatewayGrant(token=token, user_id=7, tenant_id=1, session_id="s1"))
@@ -328,7 +328,7 @@ def test_gateway_five_step_native_tool_loop_preserves_history(monkeypatch):
 
 def test_gateway_chat_returns_503_when_build_unbound(monkeypatch):
     monkeypatch.setattr(gateway, "grant_for", lambda token: GatewayGrant(token=token, user_id=7, tenant_id=1, session_id="s1"))
-    monkeypatch.setattr(gateway, "_authorize_user", lambda uid: _async_pair(SimpleNamespace(id=uid, role_id=3, is_active=True), None))
+    monkeypatch.setattr(gateway, "_authorize_user", lambda uid, **_kw: _async_pair(SimpleNamespace(id=uid, role_id=3, is_active=True), None))
     monkeypatch.setattr(bindings, "current_spec", lambda role: None)
 
     response = asyncio.run(

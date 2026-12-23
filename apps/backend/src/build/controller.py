@@ -474,7 +474,9 @@ async def build_stream(
 ):
     raw = request.headers.get("authorization") or ""
     token = raw[7:].strip() if raw.lower().startswith("bearer ") else None
-    grant = gateway.grant_for(token)
+    grant = await gateway.authorize_grant(
+        token, audience="build.runtime", required_scopes=("build:stream",)
+    )
     if grant is None or not grant.session_id:
         raise HTTPException(status_code=401, detail="构建流 token 无效")
     if grant.session_id != body.session_id:
@@ -751,7 +753,12 @@ async def build_git_credential_broker(
 ):
     raw = request.headers.get("authorization") or ""
     token = raw[7:].strip() if raw.lower().startswith("bearer ") else None
-    grant = gateway.grant_for(token)
+    grant = await gateway.authorize_grant(
+        token,
+        audience="build.runtime",
+        required_scopes=("build:git",),
+        db=relation_db,
+    )
     if grant is None or not grant.session_id:
         raise HTTPException(status_code=401, detail="构建会话 token 无效")
     user = await relation_db.get(User, grant.user_id)
@@ -817,7 +824,9 @@ async def build_jobs_control(
 ):
     raw = request.headers.get("authorization") or ""
     token = raw[7:].strip() if raw.lower().startswith("bearer ") else None
-    grant = gateway.grant_for(token)
+    grant = await gateway.authorize_grant(
+        token, audience="build.runtime", required_scopes=("build:jobs",)
+    )
     if grant is None or not grant.session_id:
         raise HTTPException(status_code=401, detail="构建会话 token 无效")
     if grant.session_id != session_id:
@@ -1013,7 +1022,12 @@ def _grant_token(request: Request) -> Optional[str]:
 
 
 async def _grant_user(request: Request, relation_db: AsyncSession) -> tuple[Any, User]:
-    grant = gateway.grant_for(_grant_token(request))
+    grant = await gateway.authorize_grant(
+        _grant_token(request),
+        audience="build.runtime",
+        required_scopes=("build:tools",),
+        db=relation_db,
+    )
     if grant is None or not grant.user_id:
         raise HTTPException(status_code=401, detail="构建 token 无效")
     user = await relation_db.get(User, grant.user_id)
@@ -1101,7 +1115,9 @@ async def build_context(
     """给 dsh 里的 `ametrine-context` 工具用：用构建 runtime 的短期 token 取当前用户上下文。"""
     raw = request.headers.get("authorization") or ""
     token = raw[7:].strip() if raw.lower().startswith("bearer ") else None
-    grant = gateway.grant_for(token)
+    grant = await gateway.authorize_grant(
+        token, audience="build.runtime", required_scopes=("build:context",), db=relation_db
+    )
     if grant is None:
         raise HTTPException(status_code=401, detail="构建 token 无效")
     user = await relation_db.get(User, grant.user_id)

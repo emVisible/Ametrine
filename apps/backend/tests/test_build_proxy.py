@@ -448,7 +448,7 @@ def test_workspace_capability_patch_requires_confirm_and_restarts(monkeypatch):
         def __init__(self):
             self.called = None
 
-        async def update_workspace(self, user, workspace_id, *, name=None, capabilities_raw=None, confirm=False):
+        async def update_workspace(self, user, workspace_id, *, name=None, capabilities_raw=None, archived=None, confirm=False):
             self.called = (workspace_id, capabilities_raw, confirm)
             return SimpleNamespace(id=workspace_id)
 

@@ -1435,6 +1435,79 @@ class ProfileSnapshot(Base):
                   server_default=text("'{}'::jsonb"))
 
 
+class Device(Base):
+    """统一设备身份：移动端/桌面端/运行时宿主设备的密钥与吊销事实。"""
+
+    __tablename__ = "device"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name = Column(String(120), nullable=False, default="")
+    kind = Column(String(24), nullable=False, default="desktop",
+                  server_default="desktop")
+    public_key = Column(Text, nullable=True)
+    key_version = Column(Integer, nullable=False, default=0, server_default="0")
+    status = Column(String(16), nullable=False, default="active",
+                    server_default="active", index=True)
+    trust_level = Column(String(16), nullable=False, default="trusted",
+                         server_default="trusted")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    last_seen_at = Column(DateTime(timezone=True), nullable=True)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+    meta = Column(JSONB, nullable=False, default=dict,
+                  server_default=text("'{}'::jsonb"))
+
+
+class CapabilityGrant(Base):
+    """短期委托能力令牌账本：jti 可吊销，带 act 委托链/受众/scope/acl_epoch。"""
+
+    __tablename__ = "capability_grant"
+    __table_args__ = (
+        Index("ix_capability_grant_user_exp", "user_id", "expires_at"),
+        Index("ix_capability_grant_device", "device_id", "revoked_at"),
+    )
+
+    jti = Column(String(64), primary_key=True)
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    device_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("device.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    workspace_id = Column(UUID(as_uuid=True), nullable=True)
+    session_id = Column(String(128), nullable=True, index=True)
+    parent_jti = Column(String(64), nullable=True, index=True)
+    audience = Column(String(128), nullable=False)
+    scopes = Column(JSONB, nullable=False, default=list,
+                    server_default=text("'[]'::jsonb"))
+    act = Column(JSONB, nullable=False, default=list,
+                 server_default=text("'[]'::jsonb"))
+    acl_epoch = Column(Integer, nullable=False, default=0, server_default="0")
+    user_token_version = Column(Integer, nullable=False, default=0,
+                                server_default="0")
+    device_key_version = Column(Integer, nullable=True)
+    issued_at = Column(DateTime(timezone=True), server_default=func.now())
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+    revoke_reason = Column(String(200), nullable=True)
+    created_by = Column(
+        Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
+    meta = Column(JSONB, nullable=False, default=dict,
+                  server_default=text("'{}'::jsonb"))
+
+
 class MobileDevice(Base):
     """移动端配对设备：桌面一次性配对码换取的不透明令牌，只存 SHA-256 哈希。"""
 
@@ -1443,6 +1516,13 @@ class MobileDevice(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
     user_id = Column(
         Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    device_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("device.id", ondelete="CASCADE"),
+        nullable=True,
+        unique=True,
+        index=True,
     )
     name = Column(String(80), nullable=False, default="")
     token_hash = Column(String(64), nullable=False, unique=True, index=True)

@@ -470,7 +470,7 @@ def _patch_gateway(monkeypatch, chain, servers):
         server = servers[int(spec.provider_id)]
         return f"http://127.0.0.1:{server.port}/v1", {"Authorization": "Bearer upstream"}
 
-    async def fake_authorize(user_id):
+    async def fake_authorize(user_id, **_kw):
         return SimpleNamespace(id=user_id, role_id=3, is_active=True), None
 
     async def fake_chain(spec, grant):

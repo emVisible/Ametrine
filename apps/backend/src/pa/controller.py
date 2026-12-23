@@ -408,7 +408,12 @@ def _grant_token(request: Request) -> Optional[str]:
 
 async def _agent_task(request: Request, db: AsyncSession) -> tuple[Any, User, BuildSession, PaTask]:
     token = _grant_token(request)
-    grant = gateway.grant_for(token)
+    grant = await gateway.authorize_grant(
+        token,
+        audience="build.runtime",
+        required_scopes=("pa:agent",),
+        db=db,
+    )
     if grant is None or not grant.user_id or not grant.session_id:
         raise HTTPException(status_code=401, detail="构建 token 无效或不属于 PA 任务")
     user = await db.get(User, grant.user_id)

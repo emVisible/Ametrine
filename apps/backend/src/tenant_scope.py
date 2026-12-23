@@ -7,12 +7,20 @@ from sqlalchemy import select, text
 from src.models import Tenant
 
 
+async def acl_epoch_for_tenant(db, tenant_id: int | None) -> int:
+    if tenant_id is None:
+        return 0
+    value = await db.scalar(
+        select(Tenant.acl_epoch).where(Tenant.id == int(tenant_id))
+    )
+    return int(value or 0)
+
+
 async def acl_epoch_for_user(db, user) -> int:
     tenant_id = getattr(user, "tenant_id", None)
     if tenant_id is None:
         return 0
-    value = await db.scalar(select(Tenant.acl_epoch).where(Tenant.id == int(tenant_id)))
-    return int(value or 0)
+    return await acl_epoch_for_tenant(db, int(tenant_id))
 
 
 async def current_scope(db, user) -> tuple[int | None, int]:

@@ -17,7 +17,9 @@ import secrets
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
+from uuid import uuid4
 
 import anyio
 import httpx
@@ -39,12 +41,26 @@ from . import build_models
 route_gateway = APIRouter(prefix="/build/gateway/v1")
 
 
+RUNTIME_GRANT_TTL_SECONDS = 2 * 60 * 60
+
+
 @dataclass(frozen=True)
 class GatewayGrant:
     token: str
     user_id: int
     tenant_id: Optional[int]
     session_id: Optional[str]
+    jti: Optional[str] = None
+    workspace_id: Optional[str] = None
+    device_id: Optional[str] = None
+    device_key_version: Optional[int] = None
+    audience: str = ""
+    scopes: tuple[str, ...] = ()
+    act: tuple[dict[str, Any], ...] = ()
+    acl_epoch: int = 0
+    user_token_version: int = 0
+    parent_jti: Optional[str] = None
+    expires_at: Optional[datetime] = None
 
 
 _GRANTS: dict[str, GatewayGrant] = {}
@@ -52,16 +68,98 @@ _GRANTS_LOCK = threading.Lock()
 
 
 def issue_grant(
-    *, user_id: int, tenant_id: Optional[int] = None, session_id: Optional[str] = None
+    *,
+    user_id: int,
+    tenant_id: Optional[int] = None,
+    session_id: Optional[str] = None,
+    workspace_id: Optional[str] = None,
+    scopes: Optional[tuple[str, ...] | list[str]] = None,
+    audience: str = "build.runtime",
+    ttl_seconds: int = RUNTIME_GRANT_TTL_SECONDS,
+    acl_epoch: int = 0,
+    user_token_version: int = 0,
+    device_id: Optional[str] = None,
+    device_key_version: Optional[int] = None,
+    act: Optional[tuple[dict[str, Any], ...] | list[dict[str, Any]]] = None,
+    parent_jti: Optional[str] = None,
 ) -> GatewayGrant:
+    from src.capability.service import (  # noqa: PLC0415
+        RUNTIME_BASE_SCOPES,
+        encode_capability_token,
+    )
+
+    now = datetime.now(timezone.utc)
+    expires_at = now + timedelta(seconds=max(1, int(ttl_seconds)))
+    jti = str(uuid4())
+    scope_tuple = tuple(scopes) if scopes is not None else tuple(RUNTIME_BASE_SCOPES)
+    act_tuple = tuple(dict(item) for item in (act or ()))
+    aud = audience or "build.runtime"
+    claims = {
+        "typ": "capability",
+        "jti": jti,
+        "sub": str(int(user_id)),
+        "tid": int(tenant_id) if tenant_id is not None else None,
+        "dev": str(device_id) if device_id is not None else None,
+        "wid": str(workspace_id) if workspace_id is not None else None,
+        "sid": str(session_id) if session_id is not None else None,
+        "pjti": parent_jti,
+        "aud": aud,
+        "scope": list(scope_tuple),
+        "act": list(act_tuple),
+        "acl_epoch": int(acl_epoch or 0),
+        "utv": int(user_token_version or 0),
+        "iat": int(now.timestamp()),
+        "exp": int(expires_at.timestamp()),
+    }
+    token = encode_capability_token(claims)
     grant = GatewayGrant(
-        token="ametrine-build-" + secrets.token_urlsafe(32),
+        token=token,
         user_id=int(user_id),
         tenant_id=tenant_id,
         session_id=session_id,
+        jti=jti,
+        workspace_id=str(workspace_id) if workspace_id is not None else None,
+        device_id=str(device_id) if device_id is not None else None,
+        device_key_version=device_key_version,
+        audience=aud,
+        scopes=scope_tuple,
+        act=act_tuple,
+        acl_epoch=int(acl_epoch or 0),
+        user_token_version=int(user_token_version or 0),
+        parent_jti=parent_jti,
+        expires_at=expires_at,
     )
     with _GRANTS_LOCK:
         _GRANTS[grant.token] = grant
+    return grant
+
+
+async def issue_runtime_grant(
+    db,
+    user,
+    *,
+    session_id: str,
+    workspace_id: Optional[str] = None,
+    extra_scopes: tuple[str, ...] | list[str] = (),
+) -> GatewayGrant:
+    """签发并登记 runtime 能力令牌（带 act 链/scope/audience/acl_epoch）。"""
+    from src.capability.service import RUNTIME_BASE_SCOPES, CapabilityService  # noqa: PLC0415
+    from src.tenant_scope import acl_epoch_for_tenant  # noqa: PLC0415
+
+    scopes = tuple(RUNTIME_BASE_SCOPES) + tuple(extra_scopes or ())
+    epoch = await acl_epoch_for_tenant(db, getattr(user, "tenant_id", None))
+    grant = issue_grant(
+        user_id=user.id,
+        tenant_id=getattr(user, "tenant_id", None),
+        session_id=session_id,
+        workspace_id=workspace_id,
+        scopes=scopes,
+        audience="build.runtime",
+        acl_epoch=epoch,
+        user_token_version=int(getattr(user, "token_version", 0) or 0),
+        act=({"type": "runtime", "id": str(session_id)},),
+    )
+    await CapabilityService(db).register_gateway_grant(grant)
     return grant
 
 
@@ -77,6 +175,73 @@ def grant_for(token: str | None) -> GatewayGrant | None:
         return None
     with _GRANTS_LOCK:
         return _GRANTS.get(token)
+
+
+async def authorize_grant(
+    token: str | None,
+    *,
+    audience: str = "build.runtime",
+    required_scopes: tuple[str, ...] | list[str] = (),
+    required_session_id: Optional[str] = None,
+    db=None,
+) -> GatewayGrant | None:
+    """统一校验 runtime/委托能力令牌；非 capability 的旧式/测试 grant 走内存兼容。"""
+    if not token:
+        return None
+    from src.capability.service import CAP_TOKEN_PREFIX, CapabilityService  # noqa: PLC0415
+
+    if token.startswith(CAP_TOKEN_PREFIX):
+        try:
+            if db is None:
+                async with async_session() as session:
+                    ctx = await CapabilityService(session).verify(
+                        token,
+                        audience=audience,
+                        required_scopes=required_scopes,
+                        required_session_id=required_session_id,
+                    )
+            else:
+                ctx = await CapabilityService(db).verify(
+                    token,
+                    audience=audience,
+                    required_scopes=required_scopes,
+                    required_session_id=required_session_id,
+                )
+        except HTTPException as exc:
+            config_logger.warning("capability token rejected: %s", exc.detail)
+            return None
+        return GatewayGrant(
+            token=token,
+            user_id=ctx.user_id,
+            tenant_id=ctx.tenant_id,
+            session_id=ctx.session_id,
+            jti=ctx.jti,
+            workspace_id=ctx.workspace_id,
+            device_id=ctx.device_id,
+            audience=ctx.audience,
+            scopes=ctx.scopes,
+            act=ctx.act,
+            acl_epoch=ctx.acl_epoch,
+            parent_jti=ctx.parent_jti,
+            expires_at=ctx.expires_at,
+        )
+    grant = grant_for(token)
+    if grant is None:
+        return None
+    if grant.expires_at is not None:
+        exp = grant.expires_at
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        if exp <= datetime.now(timezone.utc):
+            return None
+    if grant.audience and audience and grant.audience != audience and grant.audience != "*":
+        return None
+    if grant.scopes:
+        from src.capability.service import scope_allowed  # noqa: PLC0415
+
+        if any(not scope_allowed(grant.scopes, item) for item in required_scopes):
+            return None
+    return grant
 
 
 def _bearer(request: Request) -> str | None:
@@ -723,7 +888,11 @@ async def _usage_record(
 
 @route_gateway.get("/models")
 async def models(request: Request):
-    grant = grant_for(_bearer(request))
+    grant = await authorize_grant(
+        _bearer(request),
+        audience="build.runtime",
+        required_scopes=("build:gateway",),
+    )
     if grant is None:
         return _openai_error(401, "Build gateway token 无效", kind="authentication_error")
     spec = bindings.current_spec("build")
@@ -767,7 +936,11 @@ async def models(request: Request):
 
 @route_gateway.post("/chat/completions")
 async def chat_completions(request: Request):
-    grant = grant_for(_bearer(request))
+    grant = await authorize_grant(
+        _bearer(request),
+        audience="build.runtime",
+        required_scopes=("build:gateway",),
+    )
     if grant is None:
         return _openai_error(401, "Build gateway token 无效", kind="authentication_error")
     user, quota_error = await _authorize_user(

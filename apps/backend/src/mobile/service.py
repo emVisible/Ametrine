@@ -11,7 +11,7 @@ from urllib.parse import quote, urlparse
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import segno
@@ -19,10 +19,13 @@ import segno
 from src.config import settings
 from src.middleware.logger import config_logger
 from src.models import (
+    CapabilityGrant,
+    Device,
     MobileDevice,
     MobilePushSubscription,
     MobilePushToken,
     PluginAudit,
+    TenantMember,
     User,
 )
 
@@ -323,9 +326,20 @@ class MobileDeviceService:
             raise HTTPException(status_code=400, detail=PAIR_INVALID_DETAIL)
 
         token = f"{MOBILE_TOKEN_PREFIX}{secrets.token_urlsafe(48)}"
+        device_name = clean_device_name(device_name)
+        canonical = Device(
+            user_id=user.id,
+            name=device_name,
+            kind="mobile",
+            trust_level="trusted",
+            meta={"via": "mobile_pair"},
+        )
+        self.db.add(canonical)
+        await self.db.flush()
         device = MobileDevice(
             user_id=user.id,
-            name=clean_device_name(device_name),
+            device_id=canonical.id,
+            name=device_name,
             token_hash=hash_mobile_token(token),
             token_version=int(user.token_version or 0),
         )
@@ -404,7 +418,21 @@ class MobileDeviceService:
         ]
 
     async def _revoke_row(self, row: MobileDevice, actor: User) -> dict[str, Any]:
-        row.revoked_at = _now()
+        now = _now()
+        row.revoked_at = now
+        if row.device_id is not None:
+            canonical = await self.db.get(Device, row.device_id)
+            if canonical is not None:
+                canonical.status = "revoked"
+                canonical.revoked_at = canonical.revoked_at or now
+            await self.db.execute(
+                update(CapabilityGrant)
+                .where(
+                    CapabilityGrant.device_id == row.device_id,
+                    CapabilityGrant.revoked_at.is_(None),
+                )
+                .values(revoked_at=now, revoke_reason="mobile_device_revoked")
+            )
         await self.db.execute(
             delete(MobilePushSubscription).where(
                 MobilePushSubscription.device_id == row.id

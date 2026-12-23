@@ -779,7 +779,12 @@ def test_pa_amy_memory_gate_and_agent_tool_auth(monkeypatch, tmp_path):
 
             # agent token 鉴权：grant 绑定 BuildSession -> task；无效 token 拒绝
             sid = uuid.UUID(detail["build_session_id"])
-            grant = gateway.issue_grant(user_id=user.id, tenant_id=user.tenant_id, session_id=str(sid))
+            grant = await gateway.issue_runtime_grant(
+                db,
+                user,
+                session_id=str(sid),
+                extra_scopes=("pa:agent",),
+            )
 
             def _req(token: str) -> Request:
                 headers = [(b"authorization", f"Bearer {token}".encode())]
@@ -794,12 +799,19 @@ def test_pa_amy_memory_gate_and_agent_tool_auth(monkeypatch, tmp_path):
             plain = await BuildService(db).create_session(
                 user, title="plain", kind="build", workspace_id=str(seed.workspace.id)
             )
-            plain_grant = gateway.issue_grant(
-                user_id=user.id, tenant_id=user.tenant_id, session_id=str(plain.id)
+            plain_grant = await gateway.issue_runtime_grant(
+                db,
+                user,
+                session_id=str(plain.id),
+                extra_scopes=("pa:agent",),
             )
             with pytest.raises(HTTPException) as not_task:
                 await _agent_task(_req(plain_grant.token), db)
             assert not_task.value.status_code == 404
+            from src.capability.service import CapabilityService
+
+            await CapabilityService(db).revoke_jti(grant.jti, reason="test_done")
+            await CapabilityService(db).revoke_jti(plain_grant.jti, reason="test_done")
             gateway.revoke_grant(grant.token)
             gateway.revoke_grant(plain_grant.token)
 

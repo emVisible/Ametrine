@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.client import get_relation_db
-from src.models import MobileDevice, User
+from src.models import Device, MobileDevice, User
 
 MOBILE_TOKEN_PREFIX = "amtm_"
 MOBILE_LAST_SEEN_SECONDS = 300
@@ -58,6 +58,15 @@ async def get_mobile_context(
     ).scalar_one_or_none()
     if device is None:
         raise unauthorized()
+    if device.device_id is not None:
+        canonical = await db.get(Device, device.device_id)
+        if (
+            canonical is None
+            or int(canonical.user_id) != int(device.user_id)
+            or canonical.status != "active"
+            or canonical.revoked_at is not None
+        ):
+            raise unauthorized("设备已撤销")
     user = await db.get(User, device.user_id)
     if user is None or user.is_active is False:
         raise unauthorized("账号已停用或不存在")

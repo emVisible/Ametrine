@@ -21,6 +21,7 @@ from uuid import UUID
 
 import httpx
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.activity import service as activity
 from src.attachments import attachment_context, attachment_metadata
@@ -78,6 +79,35 @@ def wait_timeout_seconds() -> float:
 
 def _session_uuid(value: UUID | str) -> UUID:
     return value if isinstance(value, UUID) else UUID(str(value))
+
+
+async def _register_runtime_grant(grant: GatewayGrant, db: Any) -> None:
+    """把 runtime 的签名能力令牌登记到可吊销账本；测试假库/旧式 grant 跳过。"""
+    if not getattr(grant, "jti", None) or not str(getattr(grant, "token", "")).startswith("cap_"):
+        return
+    if not isinstance(db, AsyncSession):
+        return
+    from src.capability.service import CapabilityService  # noqa: PLC0415
+
+    await CapabilityService(db).register_gateway_grant(grant)
+
+
+async def _revoke_runtime_grant(grant: GatewayGrant | None) -> None:
+    """内存 grant 立即摘除；capability 令牌同时吊销账本行。"""
+    token = getattr(grant, "token", None)
+    revoke_grant(token)
+    jti = getattr(grant, "jti", None)
+    if not token or not str(token).startswith("cap_") or not jti:
+        return
+    try:
+        async with async_session() as db:
+            if not isinstance(db, AsyncSession):
+                return
+            from src.capability.service import CapabilityService  # noqa: PLC0415
+
+            await CapabilityService(db).revoke_jti(str(jti), reason="runtime_closed")
+    except Exception as exc:  # noqa: BLE001
+        config_logger.warning("revoke runtime capability failed for %s: %s", jti, exc)
 
 
 def _descendant_pids(root_pid: int) -> set[int]:
@@ -505,7 +535,7 @@ class DshRuntime:
                     pass
         finally:
             self._cancel_tasks()
-            revoke_grant(self.grant.token)
+            await _revoke_runtime_grant(getattr(self, "grant", None))
 
     async def kill(self) -> None:
         self._closed = True
@@ -526,7 +556,7 @@ class DshRuntime:
         finally:
             await terminate_process_group(proc, grace=2.0, descendants=descendants)
             self._cancel_tasks()
-            revoke_grant(self.grant.token)
+            await _revoke_runtime_grant(getattr(self, "grant", None))
 
     def _cancel_tasks(self) -> None:
         self._fail_pending(RuntimeError("dsh runtime 已关闭"))
@@ -1246,7 +1276,34 @@ class EngineSupervisor:
 
         profile = lock.profile_dev() if kind == "creator" else lock.profile_active()
         lock.migrate_legacy_sessions(user.id)
-        grant = issue_grant(user_id=user.id, tenant_id=user.tenant_id, session_id=sid)
+        workspace_id = str(getattr(session, "workspace_id", "") or "") or None
+        has_task = bool(getattr(session, "task_id", None))
+        async with async_session() as grant_db:
+            from src.capability.service import (  # noqa: PLC0415
+                PA_AGENT_SCOPE,
+                RUNTIME_BASE_SCOPES,
+            )
+            from src.tenant_scope import acl_epoch_for_tenant  # noqa: PLC0415
+
+            tenant_id = getattr(user, "tenant_id", None)
+            acl_epoch = 0
+            if isinstance(grant_db, AsyncSession) and tenant_id is not None:
+                acl_epoch = await acl_epoch_for_tenant(grant_db, int(tenant_id))
+            scopes = tuple(RUNTIME_BASE_SCOPES) + (
+                (PA_AGENT_SCOPE,) if has_task else ()
+            )
+            grant = issue_grant(
+                user_id=user.id,
+                tenant_id=tenant_id,
+                session_id=sid,
+                workspace_id=workspace_id,
+                scopes=scopes,
+                audience="build.runtime",
+                acl_epoch=acl_epoch,
+                user_token_version=int(getattr(user, "token_version", 0) or 0),
+                act=({"type": "runtime", "id": sid},),
+            )
+            await _register_runtime_grant(grant, grant_db)
         overlay = self._session_overlay(sid, kind, overlay_model)
         control_token = secrets.token_urlsafe(24)
         control_info = lock.runtimes_root() / f"session-{sid}" / "control.json"
