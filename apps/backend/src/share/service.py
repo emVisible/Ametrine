@@ -999,4 +999,3 @@ class ShareContractService:
             "recall_notice": caps["recall_notice"],
             "synced_plaintext_recallable": False,
         }
-

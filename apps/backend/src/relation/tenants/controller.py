@@ -188,6 +188,7 @@ async def add_member(
         role,
         clearance=clearance,
         custom_role_id=custom_role_id,
+        actor=current_user,
     )
 
 
@@ -211,7 +212,9 @@ async def update_member(
         kwargs["clearance"] = changes["clearance"]
     if "custom_role_id" in changes:
         kwargs["custom_role_id"] = changes["custom_role_id"]
-    return await service.update_member(tenant_id, user_id, **kwargs)
+    return await service.update_member(
+        tenant_id, user_id, actor=current_user, **kwargs
+    )
 
 
 @route_tenant.delete("/{tenant_id}/members/{user_id}", summary="移除成员")
@@ -225,7 +228,7 @@ async def remove_member(
     await _require_tenant_capability(
         tenant_id, current_user, perm_service, CAP_MEMBERS_MANAGE
     )
-    return await service.remove_member(tenant_id, user_id)
+    return await service.remove_member(tenant_id, user_id, actor=current_user)
 
 
 @route_tenant.get("/{tenant_id}/roles", summary="租户角色列表（内置 + 自定义能力包）")
@@ -261,6 +264,7 @@ async def create_tenant_role(
         body.name,
         body.permissions,
         created_by=current_user.id,
+        actor=current_user,
     )
 
 
@@ -284,6 +288,7 @@ async def update_tenant_role(
         role_id,
         name=changes.get("name"),
         permissions=changes.get("permissions"),
+        actor=current_user,
     )
 
 
@@ -301,4 +306,4 @@ async def delete_tenant_role(
     row = await service.relation_db.get(TenantRole, role_id)
     if row is None or int(row.tenant_id) != int(tenant_id):
         raise HTTPException(status_code=404, detail="自定义角色不存在")
-    return await service.delete_tenant_role(role_id)
+    return await service.delete_tenant_role(role_id, actor=current_user)

@@ -16,6 +16,8 @@ from ..databases.service import DatabaseService, get_database_service
 from src.authz_policy import (
     BUILTIN_ROLE_CAPABILITIES,
     CAP_MEMBERS_MANAGE,
+    classification_rank,
+    load_tenant_actor,
     normalize_capabilities,
     normalize_classification,
     policy_engine,
@@ -411,6 +413,90 @@ class TenantService:
             raise HTTPException(status_code=404, detail="自定义角色不属于该租户")
         return int(role_row.id)
 
+    async def _custom_permissions(self, custom_role_id: int | None) -> tuple[str, ...]:
+        if custom_role_id is None:
+            return ()
+        row = await self.relation_db.get(TenantRole, int(custom_role_id))
+        return tuple(row.permissions or ()) if row is not None else ()
+
+    @staticmethod
+    def _role_caps(role: str | None, extra) -> frozenset[str]:
+        return policy_engine.capabilities_for(role or "member", extra)
+
+    async def _actor_authority(
+        self, tenant_id: int, actor: User | None
+    ):
+        """委派成员的可授上限：平台管理员与内置 owner/admin 不受上限约束（返回 None）。"""
+        if actor is None:
+            return None
+        from src.user.auth.service import is_admin  # noqa: PLC0415
+
+        if is_admin(actor):
+            return None
+        actor_ctx = await load_tenant_actor(
+            self.relation_db, actor.id, int(tenant_id)
+        )
+        if actor_ctx is None:
+            raise HTTPException(status_code=403, detail="不是该租户成员")
+        if actor_ctx.role in ("owner", "admin"):
+            return None
+        return actor_ctx
+
+    async def _enforce_role_grant(
+        self,
+        tenant_id: int,
+        actor: User | None,
+        *,
+        role: str | None,
+        clearance: str | None,
+        custom_role_id: int | None,
+    ) -> None:
+        """非内置管理员不能授予超出自身能力/clearance 的角色或成员许可。"""
+        authority = await self._actor_authority(tenant_id, actor)
+        if authority is None:
+            return
+        caps = self._role_caps(
+            role, await self._custom_permissions(custom_role_id)
+        )
+        if not caps <= authority.capabilities:
+            raise HTTPException(
+                status_code=403, detail="不能授予超出自身能力范围的角色"
+            )
+        if classification_rank(clearance) > classification_rank(
+            authority.clearance
+        ):
+            raise HTTPException(
+                status_code=403, detail="不能授予高于自身 clearance 的许可"
+            )
+
+    async def _enforce_member_authority(
+        self, tenant_id: int, actor: User | None, member: TenantMember
+    ) -> None:
+        """非内置管理员不能操作权限/clearance 高于自身的成员。"""
+        authority = await self._actor_authority(tenant_id, actor)
+        if authority is None:
+            return
+        caps = self._role_caps(
+            member.role, await self._custom_permissions(member.custom_role_id)
+        )
+        if not caps <= authority.capabilities or classification_rank(
+            member.clearance
+        ) > classification_rank(authority.clearance):
+            raise HTTPException(
+                status_code=403, detail="不能操作权限或许可高于自身的成员"
+            )
+
+    async def _enforce_role_manage(
+        self, tenant_id: int, actor: User | None, permissions
+    ) -> None:
+        authority = await self._actor_authority(tenant_id, actor)
+        if authority is None:
+            return
+        if not frozenset(permissions or ()) <= authority.capabilities:
+            raise HTTPException(
+                status_code=403, detail="不能创建或修改超出自身能力范围的角色"
+            )
+
     async def add_member(
         self,
         tenant_id: int,
@@ -419,6 +505,7 @@ class TenantService:
         *,
         clearance: str | None = None,
         custom_role_id: int | None = None,
+        actor: User | None = None,
     ):
         tenant = await self.get_tenant_by_id(tenant_id)
         if not tenant:
@@ -434,6 +521,13 @@ class TenantService:
         else:
             clearance_value = self._validated_clearance(clearance)
         custom_id = await self._validated_custom_role(tenant_id, custom_role_id)
+        await self._enforce_role_grant(
+            tenant_id,
+            actor,
+            role=role,
+            clearance=clearance_value,
+            custom_role_id=custom_id,
+        )
 
         existing = await self.relation_db.execute(
             select(TenantMember).where(
@@ -465,6 +559,7 @@ class TenantService:
         role: str | None = None,
         clearance: str | None = None,
         custom_role_id: int | None | object = _UNSET,
+        actor: User | None = None,
     ):
         result = await self.relation_db.execute(
             select(TenantMember).where(
@@ -475,37 +570,50 @@ class TenantService:
         member = result.scalar_one_or_none()
         if not member:
             raise HTTPException(status_code=404, detail="用户不在此租户中")
-        changed = False
+        current_role = member.role or "member"
+        next_role = current_role
         if role is not None:
             next_role = (role or "").strip().lower()
             if next_role not in self.VALID_TENANT_ROLES:
                 raise HTTPException(
                     status_code=422, detail="租户角色只能是 owner / admin / member"
                 )
-            if member.role == "owner" and next_role != "owner":
-                count = await self.relation_db.scalar(
-                    select(func.count(TenantMember.id)).where(
-                        TenantMember.tenant_id == tenant_id,
-                        TenantMember.role == "owner",
-                    )
-                )
-                if int(count or 0) <= 1:
-                    raise HTTPException(status_code=400, detail="至少保留一名租户所有者")
-            if member.role != next_role:
-                member.role = next_role
-                changed = True
+        next_clearance = member.clearance
         if clearance is not None:
             next_clearance = self._validated_clearance(clearance)
-            if member.clearance != next_clearance:
-                member.clearance = next_clearance
-                changed = True
+        next_custom = member.custom_role_id
         if custom_role_id is not _UNSET:
             next_custom = await self._validated_custom_role(
                 tenant_id, custom_role_id  # type: ignore[arg-type]
             )
-            if member.custom_role_id != next_custom:
-                member.custom_role_id = next_custom
-                changed = True
+        # 先校验不可越级授予/操作更高权限成员，再做任何写入。
+        await self._enforce_member_authority(tenant_id, actor, member)
+        await self._enforce_role_grant(
+            tenant_id,
+            actor,
+            role=next_role,
+            clearance=next_clearance,
+            custom_role_id=next_custom,
+        )
+        changed = False
+        if current_role == "owner" and next_role != "owner":
+            count = await self.relation_db.scalar(
+                select(func.count(TenantMember.id)).where(
+                    TenantMember.tenant_id == tenant_id,
+                    TenantMember.role == "owner",
+                )
+            )
+            if int(count or 0) <= 1:
+                raise HTTPException(status_code=400, detail="至少保留一名租户所有者")
+        if member.role != next_role:
+            member.role = next_role
+            changed = True
+        if next_clearance is not None and member.clearance != next_clearance:
+            member.clearance = next_clearance
+            changed = True
+        if custom_role_id is not _UNSET and member.custom_role_id != next_custom:
+            member.custom_role_id = next_custom
+            changed = True
         if changed:
             await self._bump_acl_epoch(tenant_id)
         await self.relation_db.commit()
@@ -567,6 +675,7 @@ class TenantService:
         permissions,
         *,
         created_by: int | None = None,
+        actor: User | None = None,
     ) -> dict:
         tenant = await self.get_tenant_by_id(tenant_id)
         if not tenant:
@@ -577,6 +686,7 @@ class TenantService:
         if cleaned.lower() in self.VALID_TENANT_ROLES:
             raise HTTPException(status_code=422, detail="内置角色名不可用作自定义角色")
         perms = self._validated_permissions(permissions)
+        await self._enforce_role_manage(tenant_id, actor, perms)
         existing = await self.relation_db.scalar(
             select(TenantRole.id).where(
                 TenantRole.tenant_id == tenant_id,
@@ -602,37 +712,49 @@ class TenantService:
         *,
         name: str | None = None,
         permissions=None,
+        actor: User | None = None,
     ) -> dict:
         row = await self.relation_db.get(TenantRole, int(role_id))
         if row is None:
             raise HTTPException(status_code=404, detail="自定义角色不存在")
+        cleaned_name: str | None = None
         if name is not None:
-            cleaned = name.strip()
-            if not cleaned or len(cleaned) > 64:
+            cleaned_name = name.strip()
+            if not cleaned_name or len(cleaned_name) > 64:
                 raise HTTPException(status_code=422, detail="角色名需为 1..64 个字符")
-            if cleaned.lower() in self.VALID_TENANT_ROLES:
+            if cleaned_name.lower() in self.VALID_TENANT_ROLES:
                 raise HTTPException(status_code=422, detail="内置角色名不可用作自定义角色")
             duplicate = await self.relation_db.scalar(
                 select(TenantRole.id).where(
                     TenantRole.tenant_id == row.tenant_id,
-                    TenantRole.name == cleaned,
+                    TenantRole.name == cleaned_name,
                     TenantRole.id != row.id,
                 )
             )
             if duplicate is not None:
                 raise HTTPException(status_code=409, detail="同名自定义角色已存在")
-            row.name = cleaned
+        next_perms: list[str] | None = None
         if permissions is not None:
-            row.permissions = self._validated_permissions(permissions)
+            next_perms = self._validated_permissions(permissions)
+        await self._enforce_role_manage(row.tenant_id, actor, row.permissions)
+        if next_perms is not None:
+            await self._enforce_role_manage(row.tenant_id, actor, next_perms)
+        if cleaned_name is not None:
+            row.name = cleaned_name
+        if next_perms is not None:
+            row.permissions = next_perms
         await self._bump_acl_epoch(row.tenant_id)
         await self.relation_db.commit()
         await self.relation_db.refresh(row)
         return self._role_payload(row)
 
-    async def delete_tenant_role(self, role_id: int) -> dict:
+    async def delete_tenant_role(
+        self, role_id: int, *, actor: User | None = None
+    ) -> dict:
         row = await self.relation_db.get(TenantRole, int(role_id))
         if row is None:
             raise HTTPException(status_code=404, detail="自定义角色不存在")
+        await self._enforce_role_manage(row.tenant_id, actor, row.permissions)
         assigned = await self.relation_db.scalar(
             select(func.count(TenantMember.id)).where(
                 TenantMember.custom_role_id == row.id
@@ -647,7 +769,9 @@ class TenantService:
         await self.relation_db.commit()
         return {"message": "自定义角色已删除"}
 
-    async def remove_member(self, tenant_id: int, user_id: int):
+    async def remove_member(
+        self, tenant_id: int, user_id: int, *, actor: User | None = None
+    ):
         result = await self.relation_db.execute(
             select(TenantMember).where(
                 TenantMember.user_id == user_id,
@@ -657,6 +781,7 @@ class TenantService:
         member = result.scalar_one_or_none()
         if not member:
             raise HTTPException(status_code=404, detail="用户不在此租户中")
+        await self._enforce_member_authority(tenant_id, actor, member)
         if member.role == "owner":
             count = await self.relation_db.scalar(
                 select(func.count(TenantMember.id)).where(
