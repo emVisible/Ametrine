@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 
 from fastapi import Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.client import get_relation_db
 from src.user.auth.service import is_admin as is_admin_
@@ -14,6 +14,7 @@ from src.models import (
     Database,
     Collection,
     Document,
+    DocumentChunk,
     UserDatabasePermission,
 )
 
@@ -77,7 +78,11 @@ async def accessible_database_ids(relation_db: AsyncSession, user_id: int):
     )
     tenant_ids = [row[0] for row in member_result.all()]
     if tenant_ids:
-        # 归属列在 Tenant.database_id 上，Database 侧没有 tenant_id
+        direct_bound = await relation_db.execute(
+            select(Database.id).where(Database.tenant_id.in_(tenant_ids))
+        )
+        ids.update(int(row[0]) for row in direct_bound.all())
+        # 旧单库绑定仍兼容
         bound_result = await relation_db.execute(
             select(Tenant.database_id).where(
                 Tenant.id.in_(tenant_ids), Tenant.database_id.is_not(None)
@@ -101,7 +106,10 @@ async def accessible_database_ids(relation_db: AsyncSession, user_id: int):
         bound_subq = select(Tenant.database_id).where(Tenant.database_id.is_not(None))
         unbound = (
             await relation_db.execute(
-                select(Database.id).where(Database.id.not_in(bound_subq))
+                select(Database.id).where(
+                    Database.tenant_id.is_(None),
+                    Database.id.not_in(bound_subq),
+                )
             )
         ).scalars().all()
         ids.update(int(item) for item in unbound)
@@ -195,7 +203,10 @@ class PermissionService:
         而 db.tenant 这类关系属性在 AsyncSession 里未预加载就访问会抛 MissingGreenlet。
         """
         result = await self.relation_db.execute(
-            select(Database.id, Tenant.id)
+            select(
+                Database.id,
+                func.coalesce(Database.tenant_id, Tenant.id),
+            )
             .outerjoin(Tenant, Tenant.database_id == Database.id)
             .where(Database.name == database_name)
         )
@@ -307,41 +318,411 @@ class PermissionService:
                 detail=f"您无权管理知识库 {database_name} 的授权",
             )
 
-    # ═══ 集合权限（继承数据库） ═══
-    async def can_access_collection(
-        self, user_id: int, collection_name: str, require_write: bool = False
-    ) -> bool:
-        from sqlalchemy.orm import joinedload
+    # ═══ 知识库资源层级权限（KB → Collection → Document → Chunk） ═══
+    @staticmethod
+    def chunk_resource_id(doc_id, chunk_id: int) -> str:
+        return f"{doc_id}:{chunk_id}"
 
-        result = await self.relation_db.execute(
-            select(Collection)
-            .where(Collection.name == collection_name)
-            .options(joinedload(Collection.database))
-        )
-        col = result.scalar_one_or_none()
-        if not col:
+    @staticmethod
+    def _permission_of(require_write: bool, permission: str | None) -> str:
+        perm = permission or ("write" if require_write else "read")
+        if perm not in ("read", "write", "manage", "owner"):
+            raise HTTPException(status_code=422, detail=f"未知权限：{perm}")
+        return perm
+
+    async def _database_allowed(self, user_id: int, database_name: str, permission: str) -> bool:
+        if permission == "read":
+            return await self.can_read_database(user_id, database_name)
+        if permission == "write":
+            return await self.can_write_database(user_id, database_name)
+        return await self.can_manage_database(user_id, database_name)
+
+    async def _resource_allowed(
+        self,
+        user_id: int,
+        *,
+        permission: str,
+        tenant_id: int | None,
+        db_id: int | None,
+        db_name: str,
+        resource_type: str,
+        resource_id: str,
+        inherit_acl: bool,
+        parent_allowed,
+    ) -> bool:
+        if tenant_id is not None:
+            if await self.is_tenant_admin(user_id, tenant_id):
+                return True
+            from .authz import AuthzService  # noqa: PLC0415
+
+            svc = AuthzService(self.relation_db)
+            # 记忆/内容读取：具备有效 break-glass 可跨租户读（仅 read）
+            if permission == "read" and await svc.active_break_glass(
+                user_id=user_id,
+                tenant_id=tenant_id,
+                resource_type="database",
+                resource_id=str(db_id),
+            ):
+                return True
+            if await svc.check(
+                user_id=user_id,
+                tenant_id=tenant_id,
+                resource_type=resource_type,
+                resource_id=resource_id,
+                permission=permission,
+            ):
+                return True
+        elif await self.is_admin(user_id):
+            # 未绑定租户的遗留库/集合迁移期兼容
+            return True
+
+        if not inherit_acl:
+            # 独立权限：只认自身显式 relation（已检查）、租户管理员（已检查）、break-glass（已检查）
             return False
-        if require_write:
-            return await self.can_write_database(user_id, col.database.name)
-        return await self.can_read_database(user_id, col.database.name)
+        return bool(await parent_allowed(permission))
 
-    # ═══ 文档权限（继承集合 → 数据库） ═══
-    async def can_access_document(
-        self, user_id: int, document_id: str, require_write: bool = False
-    ) -> bool:
-        # 原来文档 → 集合 → 库 三次往返才拿到一个 db.name，这里一条 join 取回。
+    async def _collection_info_by_name(self, name: str):
         result = await self.relation_db.execute(
-            select(Database.name)
-            .join(Collection, Collection.database_id == Database.id)
-            .join(Document, Document.collection_id == Collection.id)
-            .where(Document.id == document_id)
+            select(
+                Collection.id,
+                Collection.name,
+                Collection.inherit_acl,
+                Collection.database_id,
+                Database.name,
+                Database.id,
+                func.coalesce(Database.tenant_id, Tenant.id),
+            )
+            .join(Database, Database.id == Collection.database_id)
+            .outerjoin(Tenant, Tenant.database_id == Database.id)
+            .where(Collection.name == name)
         )
         row = result.first()
         if not row:
+            return None
+        cid, cname, inherit, dbid, dbname, db_pk, tenant_id = row
+        return {
+            "collection_id": int(cid),
+            "collection_name": cname,
+            "inherit_acl": bool(inherit),
+            "database_id": int(dbid),
+            "database_name": dbname,
+            "db_pk": int(db_pk) if db_pk is not None else None,
+            "tenant_id": int(tenant_id) if tenant_id is not None else None,
+        }
+
+    async def _collection_info_by_id(self, collection_id: int):
+        result = await self.relation_db.execute(
+            select(
+                Collection.id,
+                Collection.name,
+                Collection.inherit_acl,
+                Collection.database_id,
+                Database.name,
+                Database.id,
+                func.coalesce(Database.tenant_id, Tenant.id),
+            )
+            .join(Database, Database.id == Collection.database_id)
+            .outerjoin(Tenant, Tenant.database_id == Database.id)
+            .where(Collection.id == collection_id)
+        )
+        row = result.first()
+        if not row:
+            return None
+        cid, cname, inherit, dbid, dbname, db_pk, tenant_id = row
+        return {
+            "collection_id": int(cid),
+            "collection_name": cname,
+            "inherit_acl": bool(inherit),
+            "database_id": int(dbid),
+            "database_name": dbname,
+            "db_pk": int(db_pk) if db_pk is not None else None,
+            "tenant_id": int(tenant_id) if tenant_id is not None else None,
+        }
+
+    async def _document_info(self, document_id):
+        from uuid import UUID  # noqa: PLC0415
+
+        try:
+            uid = document_id if isinstance(document_id, UUID) else UUID(str(document_id))
+        except (TypeError, ValueError):
+            return None
+        result = await self.relation_db.execute(
+            select(
+                Document.id,
+                Document.inherit_acl,
+                Collection.id,
+                Collection.name,
+                Collection.inherit_acl,
+                Collection.database_id,
+                Database.name,
+                Database.id,
+                func.coalesce(Database.tenant_id, Tenant.id),
+            )
+            .join(Collection, Collection.id == Document.collection_id)
+            .join(Database, Database.id == Collection.database_id)
+            .outerjoin(Tenant, Tenant.database_id == Database.id)
+            .where(Document.id == uid)
+        )
+        row = result.first()
+        if not row:
+            return None
+        doc_id, doc_inherit, cid, cname, c_inherit, dbid, dbname, db_pk, tenant_id = row
+        return {
+            "document_id": str(doc_id),
+            "inherit_acl": bool(doc_inherit),
+            "collection": {
+                "collection_id": int(cid),
+                "collection_name": cname,
+                "inherit_acl": bool(c_inherit),
+                "database_id": int(dbid),
+                "database_name": dbname,
+                "db_pk": int(db_pk) if db_pk is not None else None,
+                "tenant_id": int(tenant_id) if tenant_id is not None else None,
+            },
+        }
+
+    async def _chunk_info(self, doc_id, chunk_id: int):
+        from uuid import UUID  # noqa: PLC0415
+
+        try:
+            uid = doc_id if isinstance(doc_id, UUID) else UUID(str(doc_id))
+        except (TypeError, ValueError):
+            return None
+        doc_info = await self._document_info(uid)
+        if doc_info is None:
+            return None
+        row = (
+            await self.relation_db.execute(
+                select(DocumentChunk.inherit_acl).where(
+                    DocumentChunk.doc_id == uid,
+                    DocumentChunk.id == chunk_id,
+                )
+            )
+        ).first()
+        if row is None:
+            return None
+        return {
+            "inherit_acl": bool(row[0]),
+            "document": doc_info,
+            "resource_id": self.chunk_resource_id(str(uid), chunk_id),
+        }
+
+    async def _collection_allowed_info(self, user_id: int, info: dict, permission: str) -> bool:
+        async def parent(perm: str) -> bool:
+            return await self._database_allowed(user_id, info["database_name"], perm)
+
+        return await self._resource_allowed(
+            user_id,
+            permission=permission,
+            tenant_id=info["tenant_id"],
+            db_id=info["db_pk"],
+            db_name=info["database_name"],
+            resource_type="collection",
+            resource_id=str(info["collection_id"]),
+            inherit_acl=info["inherit_acl"],
+            parent_allowed=parent,
+        )
+
+    async def _document_allowed_info(self, user_id: int, info: dict, permission: str) -> bool:
+        col = info["collection"]
+
+        async def parent(perm: str) -> bool:
+            return await self._collection_allowed_info(user_id, col, perm)
+
+        return await self._resource_allowed(
+            user_id,
+            permission=permission,
+            tenant_id=col["tenant_id"],
+            db_id=col["db_pk"],
+            db_name=col["database_name"],
+            resource_type="document",
+            resource_id=info["document_id"],
+            inherit_acl=info["inherit_acl"],
+            parent_allowed=parent,
+        )
+
+    async def can_access_collection(
+        self,
+        user_id: int,
+        collection_name: str,
+        require_write: bool = False,
+        *,
+        permission: str | None = None,
+    ) -> bool:
+        info = await self._collection_info_by_name(collection_name)
+        if info is None:
             return False
-        if require_write:
-            return await self.can_write_database(user_id, row[0])
-        return await self.can_read_database(user_id, row[0])
+        perm = self._permission_of(require_write, permission)
+        return await self._collection_allowed_info(user_id, info, perm)
+
+    async def can_access_collection_by_id(
+        self,
+        user_id: int,
+        collection_id: int,
+        require_write: bool = False,
+        *,
+        permission: str | None = None,
+    ) -> bool:
+        info = await self._collection_info_by_id(collection_id)
+        if info is None:
+            return False
+        perm = self._permission_of(require_write, permission)
+        return await self._collection_allowed_info(user_id, info, perm)
+
+    async def can_access_document(
+        self,
+        user_id: int,
+        document_id: str,
+        require_write: bool = False,
+        *,
+        permission: str | None = None,
+    ) -> bool:
+        info = await self._document_info(document_id)
+        if info is None:
+            return False
+        perm = self._permission_of(require_write, permission)
+        return await self._document_allowed_info(user_id, info, perm)
+
+    async def can_access_chunk(
+        self,
+        user_id: int,
+        doc_id,
+        chunk_id: int,
+        require_write: bool = False,
+        *,
+        permission: str | None = None,
+    ) -> bool:
+        info = await self._chunk_info(doc_id, chunk_id)
+        if info is None:
+            return False
+        perm = self._permission_of(require_write, permission)
+        doc_info = info["document"]
+        col = doc_info["collection"]
+
+        async def parent(next_perm: str) -> bool:
+            return await self._document_allowed_info(user_id, doc_info, next_perm)
+
+        return await self._resource_allowed(
+            user_id,
+            permission=perm,
+            tenant_id=col["tenant_id"],
+            db_id=col["db_pk"],
+            db_name=col["database_name"],
+            resource_type="chunk",
+            resource_id=info["resource_id"],
+            inherit_acl=info["inherit_acl"],
+            parent_allowed=parent,
+        )
+
+    async def require_read_collection(self, user_id: int, collection_name: str):
+        if not await self.can_access_collection(user_id, collection_name):
+            raise HTTPException(status_code=403, detail=f"您无权访问集合 {collection_name}")
+
+    async def require_write_collection(self, user_id: int, collection_name: str):
+        if not await self.can_access_collection(user_id, collection_name, require_write=True):
+            raise HTTPException(status_code=403, detail=f"您无权写入集合 {collection_name}")
+
+    async def require_manage_collection(self, user_id: int, collection_name: str):
+        if not await self.can_access_collection(
+            user_id, collection_name, permission="manage"
+        ):
+            raise HTTPException(status_code=403, detail=f"您无权管理集合 {collection_name} 的权限")
+
+    async def require_write_document(self, user_id: int, document_id: str):
+        if not await self.can_access_document(user_id, document_id, require_write=True):
+            raise HTTPException(status_code=403, detail="您无权写入该文档")
+
+    async def require_manage_document(self, user_id: int, document_id: str):
+        if not await self.can_access_document(user_id, document_id, permission="manage"):
+            raise HTTPException(status_code=403, detail="您无权管理该文档的权限")
+
+    async def require_write_chunk(self, user_id: int, doc_id, chunk_id: int):
+        if not await self.can_access_chunk(user_id, doc_id, chunk_id, require_write=True):
+            raise HTTPException(status_code=403, detail=f"您无权写入分块 {chunk_id}")
+
+    async def require_manage_chunk(self, user_id: int, doc_id, chunk_id: int):
+        if not await self.can_access_chunk(user_id, doc_id, chunk_id, permission="manage"):
+            raise HTTPException(status_code=403, detail=f"您无权管理分块 {chunk_id} 的权限")
+
+    async def accessible_collection_ids(self, user_id: int) -> set[int]:
+        """当前用户可读的集合 id 集合：继承集合走库权限，独立集合走显式 relation/租户管理员/break-glass。"""
+        accessible_dbs = await accessible_database_ids(self.relation_db, user_id)
+        member_tenants = set(
+            (await self.relation_db.execute(
+                select(TenantMember.tenant_id).where(TenantMember.user_id == user_id)
+            )).scalars().all()
+        )
+        tenant_db_ids: set[int] = set()
+        if member_tenants:
+            rows = await self.relation_db.execute(
+                select(Database.id).where(Database.tenant_id.in_(member_tenants))
+            )
+            tenant_db_ids.update(int(r[0]) for r in rows.all())
+            legacy = await self.relation_db.execute(
+                select(Tenant.database_id).where(
+                    Tenant.id.in_(member_tenants), Tenant.database_id.is_not(None)
+                )
+            )
+            tenant_db_ids.update(int(r[0]) for r in legacy.all())
+        target_db_ids = set(accessible_dbs) | tenant_db_ids
+        if not target_db_ids:
+            return set()
+        db_rows = await self.relation_db.execute(
+            select(
+                Database.id,
+                func.coalesce(Database.tenant_id, Tenant.id),
+            )
+            .outerjoin(Tenant, Tenant.database_id == Database.id)
+            .where(Database.id.in_(target_db_ids))
+        )
+        db_tenant = {
+            int(db_id): (int(tid) if tid is not None else None)
+            for db_id, tid in db_rows.all()
+        }
+        col_rows = await self.relation_db.execute(
+            select(Collection.id, Collection.database_id, Collection.inherit_acl).where(
+                Collection.database_id.in_(target_db_ids)
+            )
+        )
+        columns = col_rows.all()
+        from .authz import AuthzService  # noqa: PLC0415
+
+        svc = AuthzService(self.relation_db)
+        all_tenants = set(member_tenants) | {tid for tid in db_tenant.values() if tid is not None}
+        admin_tenants: set[int] = set()
+        granted: dict[int, set[str]] = {}
+        unrestricted: set[int] = set()
+        for tid in all_tenants:
+            if await self.is_tenant_admin(user_id, tid):
+                admin_tenants.add(tid)
+                continue
+            visible = await svc.visible_resource_ids(
+                user_id=user_id, tenant_id=tid,
+                resource_type="collection", permission="read",
+            )
+            if visible is None:
+                unrestricted.add(tid)
+            else:
+                granted[tid] = visible
+        is_admin_user = await self.is_admin(user_id)
+        result: set[int] = set()
+        for cid, dbid, inherit in columns:
+            cid = int(cid)
+            dbid = int(dbid)
+            tid = db_tenant.get(dbid)
+            if tid is None:
+                if (inherit and dbid in accessible_dbs) or is_admin_user:
+                    result.add(cid)
+                continue
+            if tid in admin_tenants or tid in unrestricted:
+                result.add(cid)
+                continue
+            if str(cid) in granted.get(tid, set()):
+                result.add(cid)
+                continue
+            if inherit and dbid in accessible_dbs:
+                result.add(cid)
+        return result
 
     # ═══ 资源过滤 ═══
     async def get_accessible_databases(self, user_id: int):
@@ -368,6 +749,24 @@ class PermissionService:
             }
             for db, tenant_name in pairs
         ]
+
+    async def _database_tenant_id(self, database_id: int) -> int | None:
+        row = await self.relation_db.execute(
+            select(func.coalesce(Database.tenant_id, Tenant.id))
+            .outerjoin(Tenant, Tenant.database_id == Database.id)
+            .where(Database.id == database_id)
+        )
+        val = row.scalar_one_or_none()
+        return int(val) if val is not None else None
+
+    async def _bump_acl_epoch(self, tenant_id: int | None) -> None:
+        if tenant_id is None:
+            return
+        await self.relation_db.execute(
+            update(Tenant)
+            .where(Tenant.id == tenant_id)
+            .values(acl_epoch=func.coalesce(Tenant.acl_epoch, 0) + 1)
+        )
 
     async def set_database_permission(
         self,
@@ -410,6 +809,7 @@ class PermissionService:
                 can_manage=can_manage,
             )
             self.relation_db.add(perm)
+        await self._bump_acl_epoch(await self._database_tenant_id(database_id))
         await self.relation_db.commit()
         return perm
 
@@ -422,7 +822,9 @@ class PermissionService:
         )
         perm = result.scalar_one_or_none()
         if perm:
+            tenant_id = await self._database_tenant_id(database_id)
             await self.relation_db.delete(perm)
+            await self._bump_acl_epoch(tenant_id)
             await self.relation_db.commit()
         return True
 

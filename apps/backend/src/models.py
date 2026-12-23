@@ -93,8 +93,14 @@ class Tenant(Base):
                   default="knowledge")
 
     database_id = Column(Integer, ForeignKey("database.id"), unique=True, nullable=True)
-    database = relationship("Database", back_populates="tenant", cascade="all, delete")
+    database = relationship(
+        "Database",
+        back_populates="tenant",
+        cascade="all, delete",
+        foreign_keys=[database_id],
+    )
     users = relationship("User", back_populates="tenant", foreign_keys="User.tenant_id")
+    acl_epoch = Column(Integer, nullable=False, default=0, server_default="0")
 
 
 class Database(Base):
@@ -105,8 +111,17 @@ class Database(Base):
     description = Column(String, default="")
     created_at = Column(DateTime, default=datetime.utcnow)
     is_active = Column(Boolean, default=True)
+    # 知识库归属租户（新模型：一个租户可拥有多个库）；Tenant.database_id 保留为旧单库绑定兼容。
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="SET NULL"), nullable=True, index=True
+    )
 
-    tenant = relationship("Tenant", back_populates="database", uselist=False)
+    tenant = relationship(
+        "Tenant",
+        back_populates="database",
+        uselist=False,
+        foreign_keys="Tenant.database_id",
+    )
     collections = relationship(
         "Collection", back_populates="database", cascade="all, delete"
     )
@@ -118,6 +133,8 @@ class Collection(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, unique=True, index=True)
     description = Column(String, nullable=True)
+    # False = 独立权限（不继承知识库级授权，只认本集合/文档显式授权与租户管理员）
+    inherit_acl = Column(Boolean, nullable=False, default=True, server_default=text("true"))
 
     documents = relationship(
         "Document", back_populates="collection", cascade="all, delete"
@@ -134,6 +151,7 @@ class Document(Base):
     uploader = Column(String, index=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     meta = Column(JSONB, nullable=True)
+    inherit_acl = Column(Boolean, nullable=False, default=True, server_default=text("true"))
 
     collection_id = Column(Integer, ForeignKey("collection.id"), index=True)
     collection = relationship("Collection", back_populates="documents")
@@ -157,6 +175,11 @@ class DocumentChunk(Base):
     # 检索召回的 (doc_id, chunk_id) 到那里查不到行就等于不存在。
     # 用 server_default 是为了让已有的 9 条历史分块默认参与检索，而不是全部消失。
     enabled = Column(Boolean, nullable=False, server_default=text("true"))
+    # False = 分块级独立/受限 ACL；默认继承文档权限。
+    inherit_acl = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    # 分块 ACL 的内容锚点（重分块时迁移权限；待映射的进 fail-closed 待复核）
+    acl_anchor = Column(JSONB, nullable=False, default=dict,
+                        server_default=text("'{}'::jsonb"))
 
     doc_id = Column(UUID(as_uuid=True), ForeignKey("document.id"))
     document = relationship("Document", back_populates="chunks")

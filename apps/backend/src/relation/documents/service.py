@@ -148,6 +148,15 @@ class DocumentService:
         result = await self.relation_db.execute(query)
         return result.scalars().all()
 
+    async def document_get_all_by_collections_service(self, collection_ids):
+        ids = list(collection_ids or [])
+        if not ids:
+            return []
+        result = await self.relation_db.execute(
+            select(Document).where(Document.collection_id.in_(ids))
+        )
+        return result.scalars().all()
+
     async def document_get_by_collection_service(self, collection_id: int, database_ids=None):
         query = select(Document).where(Document.collection_id == collection_id)
         if database_ids is not None:

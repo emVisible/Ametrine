@@ -307,6 +307,10 @@ def test_authz_routes_registered():
     assert "post" in paths["/api/authz/break-glass"]
     assert "post" in paths["/api/authz/break-glass/{request_id}/decide"]
     assert "get" in paths["/api/authz/break-glass"]
+    assert "get" in paths["/api/authz/relations"]
+    assert "post" in paths["/api/authz/relations"]
+    assert "delete" in paths["/api/authz/relations/{relation_id}"]
+    assert "patch" in paths["/api/authz/inherit"]
 
 
 def test_permission_service_admin_no_default_tenant_content_and_break_glass():

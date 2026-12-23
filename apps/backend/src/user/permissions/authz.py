@@ -12,7 +12,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import delete, or_, select, tuple_
+from sqlalchemy import delete, func, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models import (
@@ -45,6 +45,17 @@ def relations_for(permission: str) -> tuple[str, ...]:
 class AuthzService:
     def __init__(self, db: AsyncSession):
         self.db = db
+
+    async def _touch_acl_epoch(self, tenant_id: int) -> None:
+        await self.db.execute(
+            update(Tenant)
+            .where(Tenant.id == tenant_id)
+            .values(acl_epoch=func.coalesce(Tenant.acl_epoch, 0) + 1)
+        )
+
+    async def bump_acl_epoch(self, tenant_id: int) -> None:
+        await self._touch_acl_epoch(tenant_id)
+        await self.db.commit()
 
     # ── 主体解析 ────────────────────────────────────────────────────────
     async def is_tenant_member(self, user_id: int, tenant_id: int) -> bool:
@@ -158,6 +169,7 @@ class AuthzService:
         row.expires_at = expires_at
         if created_by is not None:
             row.created_by = created_by
+        await self._touch_acl_epoch(tenant_id)
         await self.db.commit()
         await self.db.refresh(row)
         return row
@@ -184,6 +196,8 @@ class AuthzService:
         if subject_id is not None:
             conds.append(AuthzRelation.subject_id == str(subject_id))
         result = await self.db.execute(delete(AuthzRelation).where(*conds))
+        if int(result.rowcount or 0) > 0:
+            await self._touch_acl_epoch(tenant_id)
         await self.db.commit()
         return int(result.rowcount or 0)
 
@@ -339,6 +353,7 @@ class AuthzService:
         if existing is not None:
             return False
         self.db.add(AuthzGroupMember(group_id=gid, user_id=user_id))
+        await self._touch_acl_epoch(tenant_id)
         await self.db.commit()
         return True
 
@@ -355,6 +370,8 @@ class AuthzService:
                 AuthzGroupMember.user_id == user_id,
             )
         )
+        if result.rowcount:
+            await self._touch_acl_epoch(tenant_id)
         await self.db.commit()
         return bool(result.rowcount)
 
@@ -447,6 +464,7 @@ class AuthzService:
             minutes = max(5, min(int(ttl_minutes or 60), 240))
             row.expires_at = now + timedelta(minutes=minutes)
             row.meta = {**(row.meta or {}), "granted_minutes": minutes}
+            await self._touch_acl_epoch(row.tenant_id)
         await self.db.commit()
         await self.db.refresh(row)
         return row

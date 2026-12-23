@@ -220,11 +220,13 @@ class ContextResolver:
         ).scalar_one_or_none()
         if row is None:
             raise HTTPException(status_code=404, detail=f"知识库不存在：{name}")
+        visible_collections = await self.permissions.accessible_collection_ids(user.id)
         collections = (
             await self.relation_db.execute(
                 select(Collection).where(Collection.database_id == row.id).order_by(Collection.name)
             )
         ).scalars().all()
+        collections = [col for col in collections if col.id in visible_collections]
         lines = [f"知识库：{row.name}"]
         if row.description:
             lines.append(f"描述：{row.description}")
@@ -238,8 +240,12 @@ class ContextResolver:
                     .limit(12)
                 )
             ).all()
-            if docs:
-                lines.append(f"- {col.name} 的文档：" + "；".join(f"{title} ({doc_id})" for title, doc_id in docs))
+            visible_docs = []
+            for title, doc_id in docs:
+                if await self.permissions.can_access_document(user.id, doc_id):
+                    visible_docs.append(f"{title} ({doc_id})")
+            if visible_docs:
+                lines.append(f"- {col.name} 的文档：" + "；".join(visible_docs))
         text = "\n".join(lines)
         return f"知识库 {row.name}", text, _hash_text(text)
 
@@ -260,7 +266,7 @@ class ContextResolver:
         col, owner_db = row
         if database_name and database_name != owner_db:
             raise HTTPException(status_code=409, detail=f"集合 {collection_name} 不属于知识库 {database_name}")
-        await self.permissions.require_read_database(user.id, owner_db)
+        await self.permissions.require_read_collection(user.id, collection_name)
         docs = (
             await self.relation_db.execute(
                 select(Document.title, Document.id)
@@ -269,10 +275,14 @@ class ContextResolver:
                 .limit(30)
             )
         ).all()
+        visible_docs = []
+        for title, doc_id in docs:
+            if await self.permissions.can_access_document(user.id, doc_id):
+                visible_docs.append(f"{title} ({doc_id})")
         lines = [f"知识库：{owner_db}", f"集合：{collection_name}"]
         if col.description:
             lines.append(f"描述：{col.description}")
-        lines.append("文档：" + ("；".join(f"{title} ({doc_id})" for title, doc_id in docs) or "（无）"))
+        lines.append("文档：" + ("；".join(visible_docs) or "（无）"))
         text = "\n".join(lines)
         return f"集合 {owner_db}/{collection_name}", text, _hash_text(text)
 
@@ -289,14 +299,18 @@ class ContextResolver:
         doc = await self.relation_db.get(Document, uid)
         if doc is None:
             raise HTTPException(status_code=404, detail="文档不存在")
-        chunks = (
+        chunk_rows = (
             await self.relation_db.execute(
-                select(DocumentChunk.content)
+                select(DocumentChunk.id, DocumentChunk.content)
                 .where(DocumentChunk.doc_id == uid, DocumentChunk.enabled.is_(True))
                 .order_by(DocumentChunk.id.asc())
             )
-        ).scalars().all()
-        text = f"文档：{doc.title}\n" + "\n\n".join(str(c) for c in chunks)
+        ).all()
+        chunks = []
+        for chunk_id, content in chunk_rows:
+            if await self.permissions.can_access_chunk(user.id, uid, int(chunk_id)):
+                chunks.append(str(content))
+        text = f"文档：{doc.title}\n" + "\n\n".join(chunks)
         digest = str((doc.meta or {}).get("sha256") or _hash_text(text))
         return f"文档 {doc.title}", text, digest
 
@@ -309,8 +323,8 @@ class ContextResolver:
             uid = UUID(str(document_id))
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="文档 ID 不合法") from exc
-        if not await self.permissions.can_access_document(user.id, uid):
-            raise HTTPException(status_code=403, detail="您无权访问该文档所属知识库")
+        if not await self.permissions.can_access_chunk(user.id, uid, int(chunk_id)):
+            raise HTTPException(status_code=403, detail="您无权访问该文档分块")
         doc = await self.relation_db.get(Document, uid)
         if doc is None:
             raise HTTPException(status_code=404, detail="文档不存在")
@@ -513,17 +527,35 @@ async def list_ref_candidates(
     col_q = select(Collection, Database.name).join(Database, Database.id == Collection.database_id)
     if ids is not None:
         col_q = col_q.where(Collection.database_id.in_(ids)) if ids else col_q.where(False)
-    collections = (await db.execute(col_q.order_by(Database.name, Collection.name))).all()
-    doc_q = (
-        select(Document.id, Document.title, Collection.name, Database.name)
-        .join(Collection, Collection.id == Document.collection_id)
-        .join(Database, Database.id == Collection.database_id)
-    )
-    if ids is not None:
-        doc_q = doc_q.where(Collection.database_id.in_(ids)) if ids else doc_q.where(False)
-    if needle:
-        doc_q = doc_q.where(Document.title.ilike(f"%{_escape_like(needle)}%", escape="\\"))
-    documents = (await db.execute(doc_q.order_by(Document.created_at.desc()).limit(50))).all()
+    visible_collections = await PermissionService(db).accessible_collection_ids(user.id)
+    collections = [
+        row for row in (await db.execute(col_q.order_by(Database.name, Collection.name))).all()
+        if row[0].id in visible_collections
+    ]
+    documents = []
+    if visible_collections:
+        doc_q = (
+            select(
+                Document.id,
+                Document.title,
+                Collection.name,
+                Database.name,
+                Collection.id,
+            )
+            .join(Collection, Collection.id == Document.collection_id)
+            .join(Database, Database.id == Collection.database_id)
+            .where(Collection.id.in_(visible_collections))
+        )
+        if needle:
+            doc_q = doc_q.where(Document.title.ilike(f"%{_escape_like(needle)}%", escape="\\"))
+        rows = (
+            await db.execute(doc_q.order_by(Document.created_at.desc()).limit(50))
+        ).all()
+        documents = [
+            (doc_id, title, col_name, db_name)
+            for doc_id, title, col_name, db_name, cid in rows
+            if cid in visible_collections
+        ]
     art_q = select(Artifact).where(
         Artifact.user_id == user.id,
         Artifact.deleted_at.is_(None),
@@ -603,7 +635,7 @@ async def kb_list(
         col, owner_db = row
         if database_name and database_name != owner_db:
             raise HTTPException(status_code=409, detail="集合不属于指定知识库")
-        await perm.require_read_database(user.id, owner_db)
+        await perm.require_read_collection(user.id, collection_name)
         docs = (
             await db.execute(
                 select(Document.id, Document.title)
@@ -612,6 +644,7 @@ async def kb_list(
                 .limit(100)
             )
         ).all()
+        docs = [row for row in docs if await perm.can_access_document(user.id, row[0])]
         return {
             "database_name": owner_db,
             "collection_name": collection_name,
@@ -622,9 +655,11 @@ async def kb_list(
         row = (await db.execute(select(Database).where(Database.name == database_name))).scalar_one_or_none()
         if row is None:
             raise HTTPException(status_code=404, detail="Database not found")
+        visible_collections = await perm.accessible_collection_ids(user.id)
         cols = (
             await db.execute(select(Collection).where(Collection.database_id == row.id).order_by(Collection.name))
         ).scalars().all()
+        cols = [col for col in cols if col.id in visible_collections]
         docs = (
             await db.execute(
                 select(Document.id, Document.title, Collection.name)
@@ -634,12 +669,14 @@ async def kb_list(
                 .limit(100)
             )
         ).all()
+        filtered_docs = []
+        for i, t, c in docs:
+            if await perm.can_access_document(user.id, i):
+                filtered_docs.append({"document_id": str(i), "title": t, "collection_name": c})
         return {
             "database_name": database_name,
             "collections": [col.name for col in cols],
-            "documents": [
-                {"document_id": str(i), "title": t, "collection_name": c} for i, t, c in docs
-            ],
+            "documents": filtered_docs,
         }
     return await list_ref_candidates(db, user)
 
@@ -659,7 +696,6 @@ async def kb_search(
         raise HTTPException(status_code=422, detail="检索词不能为空")
     limit = max(1, min(int(limit or 5), 20))
     perm = PermissionService(db)
-    await perm.require_read_database(user.id, database_name)
     row = (
         await db.execute(
             select(Collection, Database.name)
@@ -672,6 +708,7 @@ async def kb_search(
     col, owner_db = row
     if owner_db != database_name:
         raise HTTPException(status_code=409, detail=f"集合 {collection_name} 属于知识库 {owner_db}")
+    await perm.require_read_collection(user.id, collection_name)
     if vector_document_service is not None:
         hits = await vector_document_service.document_query_service(
             database_name=database_name,
@@ -705,6 +742,16 @@ async def kb_search(
         for hit in hits:
             key = f"{hit.get('doc_id')}:{hit.get('chunk_id')}"
             content, title = texts.get(key, (None, None))
+            if content is None:
+                continue
+            try:
+                allowed = await perm.can_access_chunk(
+                    user.id, UUID(str(hit.get("doc_id"))), int(hit.get("chunk_id"))
+                )
+            except (ValueError, TypeError):
+                allowed = False
+            if not allowed:
+                continue
             results.append(
                 {
                     "database_name": database_name,
@@ -745,18 +792,20 @@ async def kb_search(
             .limit(limit)
         )
     ).all()
-    results = [
-        {
-            "database_name": database_name,
-            "collection_name": collection_name,
-            "doc_id": str(doc_id),
-            "title": title,
-            "chunk_id": chunk_id,
-            "text": content,
-            "score": None,
-        }
-        for doc_id, chunk_id, content, title in rows
-    ]
+    results = []
+    for doc_id, chunk_id, content, title in rows:
+        if await perm.can_access_chunk(user.id, doc_id, int(chunk_id)):
+            results.append(
+                {
+                    "database_name": database_name,
+                    "collection_name": collection_name,
+                    "doc_id": str(doc_id),
+                    "title": title,
+                    "chunk_id": chunk_id,
+                    "text": content,
+                    "score": None,
+                }
+            )
     return {
         "database_name": database_name,
         "collection_name": collection_name,

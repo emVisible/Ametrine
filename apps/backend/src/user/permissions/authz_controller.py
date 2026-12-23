@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Optional
 from uuid import UUID
 
@@ -12,10 +13,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.client import get_relation_db
 from src.middleware.tags import ControllerTag
-from src.models import AuthzGroup, TenantMember, User
+from src.models import (
+    AuthzGroup,
+    AuthzRelation,
+    Collection,
+    Database,
+    Document,
+    DocumentChunk,
+    TenantMember,
+    User,
+)
 from src.user.auth.service import get_current_user, is_admin
 
 from .authz import AuthzService
+from .service import PermissionService, get_permission_service
 
 route_authz = APIRouter(prefix="/authz", tags=[ControllerTag.user])
 
@@ -168,3 +179,217 @@ async def list_break_glass(
 ):
     rows = await service.list_break_glass(user=current_user, tenant_id=tenant_id)
     return [service.serialize_break_glass(row) for row in rows]
+
+
+class RelationIn(BaseModel):
+    resource_type: str = Field(..., pattern="^(database|collection|document|chunk|workspace)$")
+    resource_id: str = Field(..., min_length=1, max_length=128)
+    relation: str = Field(..., pattern="^(read|write|manage|owner)$")
+    subject_type: str = Field(..., pattern="^(user|group)$")
+    subject_id: str = Field(..., min_length=1, max_length=128)
+    expires_at: Optional[datetime] = None
+
+
+class InheritIn(BaseModel):
+    resource_type: str = Field(..., pattern="^(collection|document|chunk)$")
+    resource_id: str = Field(..., min_length=1, max_length=128)
+    inherit_acl: bool
+
+
+async def _resolve_acl_target(
+    db: AsyncSession,
+    perm: PermissionService,
+    user: User,
+    resource_type: str,
+    resource_id: str,
+    *,
+    permission: str = "manage",
+) -> int | None:
+    """校验调用方对资源的 manage 权限并返回其 tenant_id（供 grant/继承设置）。"""
+    if resource_type == "database":
+        try:
+            db_id = int(resource_id)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="知识库 ID 不合法") from exc
+        database = await db.get(Database, db_id)
+        if database is None:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+        if permission == "manage":
+            await perm.require_manage_database(user.id, database.name)
+        elif not await perm.can_read_database(user.id, database.name):
+            raise HTTPException(status_code=403, detail="无权访问该知识库")
+        located = await perm._locate_database(database.name)
+        return int(located[1]) if located and located[1] is not None else None
+    if resource_type == "collection":
+        try:
+            collection_id = int(resource_id)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="集合 ID 不合法") from exc
+        info = await perm._collection_info_by_id(collection_id)
+        if info is None:
+            raise HTTPException(status_code=404, detail="集合不存在")
+        if permission == "manage":
+            await perm.require_manage_collection(user.id, info["collection_name"])
+        elif not await perm.can_access_collection_by_id(user.id, collection_id):
+            raise HTTPException(status_code=403, detail="无权访问该集合")
+        return info["tenant_id"]
+    if resource_type == "document":
+        info = await perm._document_info(resource_id)
+        if info is None:
+            raise HTTPException(status_code=404, detail="文档不存在")
+        if permission == "manage":
+            await perm.require_manage_document(user.id, info["document_id"])
+        elif not await perm.can_access_document(user.id, info["document_id"]):
+            raise HTTPException(status_code=403, detail="无权访问该文档")
+        return info["collection"]["tenant_id"]
+    if resource_type == "chunk":
+        if ":" not in resource_id:
+            raise HTTPException(status_code=422, detail="分块资源 ID 需为 doc_id:chunk_id")
+        doc_id, raw_chunk = resource_id.split(":", 1)
+        try:
+            chunk_id = int(raw_chunk)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="分块 ID 不合法") from exc
+        info = await perm._chunk_info(doc_id, chunk_id)
+        if info is None:
+            raise HTTPException(status_code=404, detail="分块不存在")
+        if permission == "manage":
+            await perm.require_manage_chunk(user.id, doc_id, chunk_id)
+        elif not await perm.can_access_chunk(user.id, doc_id, chunk_id):
+            raise HTTPException(status_code=403, detail="无权访问该分块")
+        return info["document"]["collection"]["tenant_id"]
+    raise HTTPException(status_code=422, detail=f"不支持的资源类型：{resource_type}")
+
+
+@route_authz.get("/relations", summary="[Authz] 查看资源授权列表")
+async def list_relations(
+    resource_type: str = Query(..., pattern="^(database|collection|document|chunk|workspace)$"),
+    resource_id: str = Query(..., min_length=1, max_length=128),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+    perm_service: PermissionService = Depends(get_permission_service),
+    service: AuthzService = Depends(get_authz_service),
+):
+    tenant_id = await _resolve_acl_target(
+        db, perm_service, current_user, resource_type, resource_id, permission="manage"
+    )
+    if tenant_id is None:
+        raise HTTPException(status_code=409, detail="该资源未绑定租户，不支持资源 ACL")
+    rows = await service.list_grants(tenant_id, resource_type, resource_id)
+    return [service.serialize_relation(row) for row in rows]
+
+
+@route_authz.post("/relations", summary="[Authz] 授予资源权限（需资源 manage 权限）")
+async def create_relation(
+    body: RelationIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+    perm_service: PermissionService = Depends(get_permission_service),
+    service: AuthzService = Depends(get_authz_service),
+):
+    tenant_id = await _resolve_acl_target(
+        db, perm_service, current_user, body.resource_type, body.resource_id
+    )
+    if tenant_id is None:
+        raise HTTPException(status_code=409, detail="该资源未绑定租户，不支持资源 ACL")
+    row = await service.grant(
+        tenant_id=tenant_id,
+        resource_type=body.resource_type,
+        resource_id=body.resource_id,
+        relation=body.relation,
+        subject_type=body.subject_type,
+        subject_id=body.subject_id,
+        created_by=current_user.id,
+        expires_at=body.expires_at,
+    )
+    return service.serialize_relation(row)
+
+
+@route_authz.delete("/relations/{relation_id}", summary="[Authz] 撤销资源授权")
+async def delete_relation(
+    relation_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+    perm_service: PermissionService = Depends(get_permission_service),
+    service: AuthzService = Depends(get_authz_service),
+):
+    try:
+        rid = UUID(relation_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="授权不存在") from exc
+    row = await db.get(AuthzRelation, rid)
+    if row is None:
+        raise HTTPException(status_code=404, detail="授权不存在")
+    await _resolve_acl_target(
+        db, perm_service, current_user, row.resource_type, row.resource_id
+    )
+    await service.revoke(
+        tenant_id=row.tenant_id,
+        resource_type=row.resource_type,
+        resource_id=row.resource_id,
+        relation=row.relation,
+        subject_type=row.subject_type,
+        subject_id=row.subject_id,
+    )
+    return {"ok": True}
+
+
+@route_authz.patch("/inherit", summary="[Authz] 设置集合/文档/分块是否继承父级权限")
+async def set_inherit_acl(
+    body: InheritIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+    perm_service: PermissionService = Depends(get_permission_service),
+    service: AuthzService = Depends(get_authz_service),
+):
+    if body.resource_type == "collection":
+        try:
+            cid = int(body.resource_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="集合 ID 不合法") from exc
+        info = await perm_service._collection_info_by_id(cid)
+        if info is None:
+            raise HTTPException(status_code=404, detail="集合不存在")
+        await perm_service.require_manage_collection(current_user.id, info["collection_name"])
+        tenant_id = info["tenant_id"]
+        row = await db.get(Collection, cid)
+        row.inherit_acl = body.inherit_acl
+    elif body.resource_type == "document":
+        info = await perm_service._document_info(body.resource_id)
+        if info is None:
+            raise HTTPException(status_code=404, detail="文档不存在")
+        await perm_service.require_manage_document(current_user.id, info["document_id"])
+        tenant_id = info["collection"]["tenant_id"]
+        row = await db.get(Document, UUID(info["document_id"]))
+        row.inherit_acl = body.inherit_acl
+    else:
+        if ":" not in body.resource_id:
+            raise HTTPException(status_code=422, detail="分块资源 ID 需为 doc_id:chunk_id")
+        doc_id, raw_chunk = body.resource_id.split(":", 1)
+        try:
+            chunk_id = int(raw_chunk)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="分块 ID 不合法") from exc
+        info = await perm_service._chunk_info(doc_id, chunk_id)
+        if info is None:
+            raise HTTPException(status_code=404, detail="分块不存在")
+        await perm_service.require_manage_chunk(current_user.id, doc_id, chunk_id)
+        tenant_id = info["document"]["collection"]["tenant_id"]
+        row = (
+            await db.execute(
+                select(DocumentChunk).where(
+                    DocumentChunk.doc_id == UUID(doc_id),
+                    DocumentChunk.id == chunk_id,
+                )
+            )
+        ).scalar_one()
+        row.inherit_acl = body.inherit_acl
+    if tenant_id is not None:
+        await service.bump_acl_epoch(tenant_id)
+    await db.commit()
+    return {
+        "ok": True,
+        "resource_type": body.resource_type,
+        "resource_id": body.resource_id,
+        "inherit_acl": body.inherit_acl,
+    }

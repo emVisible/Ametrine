@@ -13,15 +13,13 @@ from .service import CollectionService, get_collection_service
 route_collection = APIRouter(prefix="/collection", tags=[ControllerTag.relation_db])
 
 
-@route_collection.post(
-    "/create",
-    summary="创建Collection（PG → Milvus 同步）",
-    dependencies=[Depends(get_admin_user)],
-)
+@route_collection.post("/create", summary="创建Collection（PG → Milvus 同步）")
 async def create_collection(
     name: str = Body(..., embed=True),
     database_id: int = Body(..., embed=True),
     description: str = Body(..., embed=True),
+    current_user=Depends(get_current_user),
+    perm_service: PermissionService = Depends(get_permission_service),
     service: CollectionService = Depends(get_collection_service),
     db_service: DatabaseService = Depends(get_database_service),
     vector_collection_service: VectorCollectionService = Depends(get_vector_collection_service),
@@ -30,6 +28,7 @@ async def create_collection(
     db_name = await db_service.database_get_by_id_service(db_id=database_id)
     if not db_name:
         raise HTTPException(status_code=404, detail="Database not found")
+    await perm_service.require_manage_database(current_user.id, db_name)
 
     # 0. 名字先过向量库的规则，再谈写库。
     #    这一步不能省：`collection_create_service` 里是 `commit()`，PG 先落地、Milvus 后同步，
@@ -81,17 +80,16 @@ async def create_collection(
     return result
 
 
-@route_collection.delete(
-    "/delete",
-    summary="删除Collection（PG → Milvus 同步）",
-    dependencies=[Depends(get_admin_user)],
-)
+@route_collection.delete("/delete", summary="删除Collection（PG → Milvus 同步）")
 async def delete_collection(
     collection_name: str = Body(..., embed=True),
     database_name: str = Body(..., embed=True),
+    current_user=Depends(get_current_user),
+    perm_service: PermissionService = Depends(get_permission_service),
     service: CollectionService = Depends(get_collection_service),
     vector_collection_service: VectorCollectionService = Depends(get_vector_collection_service),
 ):
+    await perm_service.require_manage_collection(current_user.id, collection_name)
     # 顺序和删除文档一致：先删向量、后删关系行。
     # 原来先删 PG 再用 `except: pass` 吞掉 Milvus 的失败 ——
     # 于是 Milvus 里留下一堆 PG 已经不再引用的孤儿集合，
@@ -118,9 +116,10 @@ async def all(
     perm_service: PermissionService = Depends(get_permission_service),
     service: CollectionService = Depends(get_collection_service),
 ):
-    # 管理员拿到的是全量 id，所以这条路对两种身份只有一份语义（不是两个分支两套规则）
     ids = [db["id"] for db in await perm_service.get_accessible_databases(current_user.id)]
-    return await service.collection_get_all_service(database_ids=ids)
+    visible = await perm_service.accessible_collection_ids(current_user.id)
+    rows = await service.collection_get_all_service(database_ids=ids)
+    return [row for row in rows if row.id in visible]
 
 
 @route_collection.get("/all/specific", summary="获取指定数据库的Collection名称列表")
@@ -133,7 +132,9 @@ async def all_specific(
     ids = [db["id"] for db in await perm_service.get_accessible_databases(current_user.id)]
     if database_id not in ids:
         raise HTTPException(status_code=403, detail="您无权访问该知识库")
-    return await service.collection_get_all_specific_service(database_id=database_id)
+    visible = await perm_service.accessible_collection_ids(current_user.id)
+    rows = await service.collection_get_all_specific_service(database_id=database_id)
+    return [row for row in rows if row.id in visible]
 
 
 @route_collection.get("/get", summary="获取Collection详细信息")
@@ -148,5 +149,5 @@ async def get(
     database_name = await service.collection_database_name_service(name=collection_name)
     if database_name is None:
         raise HTTPException(status_code=404, detail="集合不存在")
-    await perm_service.require_read_database(current_user.id, database_name)
+    await perm_service.require_read_collection(current_user.id, collection_name)
     return await service.collection_get_service(name=collection_name)

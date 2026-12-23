@@ -191,8 +191,10 @@ async def all_documents(
     # 换一个大一点的 document_id / doc_id 就能读到别人知识库的清单和全文，
     # 而 /relation/document/all 直接把全租户的文档一次性倒给任何人。
     # 知识库控制台对所有登录用户开放，所以按可读库过滤，而不是整条只留给管理员。
-    ids = await _readable_database_ids(current_user, perm_service)
-    documents = await service.document_get_all_service(database_ids=ids)
+    visible_collections = await perm_service.accessible_collection_ids(current_user.id)
+    if not visible_collections:
+        return []
+    documents = await service.document_get_all_by_collections_service(visible_collections)
     return [_doc_readmodel(document) for document in documents]
 
 
@@ -203,9 +205,10 @@ async def get_specific(
     perm_service: PermissionService = Depends(get_permission_service),
     service: DocumentService = Depends(get_document_service),
 ):
-    ids = await _readable_database_ids(current_user, perm_service)
+    if not await perm_service.can_access_collection_by_id(current_user.id, collection_id):
+        raise HTTPException(status_code=403, detail="您无权访问该集合")
     documents = await service.document_get_by_collection_service(
-        collection_id=collection_id, database_ids=ids
+        collection_id=collection_id, database_ids=None
     )
     return [_doc_readmodel(document) for document in documents]
 
@@ -223,8 +226,8 @@ async def chunk_stats(
     界面要是信它，就会长期显示一个没人核对过的计数。
     """
     located = await service.collection_locate_service(collection_id=collection_id)
-    await perm_service.require_read_database(
-        current_user.id, located["database_name"]
+    await perm_service.require_read_collection(
+        current_user.id, located["collection_name"]
     )
     return await service.chunk_stats_by_collection_service(collection_id=collection_id)
 
@@ -289,7 +292,7 @@ async def upload_document(
     # 而每个请求都要重新付一次下载重试。切分与向量化本就与聊天分词器无关（同 707 行的召回测试）。
     embedding_model=Depends(get_embedding_model),
 ):
-    await perm_service.require_write_database(current_user.id, database_name)
+    await perm_service.require_write_collection(current_user.id, collection_name)
     inference_usage.enter(user_id=current_user.id)
 
     # ── 1. 类型白名单：先拒了再说，别把任意字节交给解析器 ──
@@ -529,9 +532,7 @@ async def reindex_document(
     而那正是重建最不该造成的后果 —— 让库比重建前更空。
     """
     located = await pg_service.document_locate_service(document_id=document_id)
-    await perm_service.require_write_database(
-        current_user.id, located["database_name"]
-    )
+    await perm_service.require_write_document(current_user.id, str(document_id))
     inference_usage.enter(user_id=current_user.id)
 
     stored = _resolve_stored_path(located["stored_path"])
@@ -711,7 +712,7 @@ async def delete_document(
     milvus: MilvusClient = Depends(get_milvus_service),
 ):
     doc = await pg_service.document_locate_service(document_id=document_id)
-    await perm_service.require_write_database(current_user.id, doc["database_name"])
+    await perm_service.require_write_document(current_user.id, str(document_id))
 
     # 先删向量、后删关系行：反过来一旦 Milvus 失败，PG 已经没了，
     # 那批向量就变成谁也查不到的孤儿。这个顺序下 Milvus 失败时 PG 保持完整，可重试。
@@ -760,7 +761,7 @@ async def _require_chunk_write(doc_id: UUID, chunk_id: int, current_user, perm_s
     跨集合、跨租户都命中得了。
     """
     owner = await pg_service.chunk_ownership_service(doc_id=doc_id, chunk_id=chunk_id)
-    await perm_service.require_write_database(current_user.id, owner["database_name"])
+    await perm_service.require_write_chunk(current_user.id, doc_id, chunk_id)
     return owner
 
 
@@ -810,7 +811,7 @@ async def set_document_enabled(
     pg_service: DocumentService = Depends(get_document_service),
 ):
     doc = await pg_service.document_locate_service(document_id=document_id)
-    await perm_service.require_write_database(current_user.id, doc["database_name"])
+    await perm_service.require_write_document(current_user.id, str(document_id))
     return await pg_service.document_set_enabled_service(
         doc_id=document_id, enabled=enabled
     )
@@ -951,7 +952,7 @@ async def recall_test(
     没有这个面板就只能靠改 .env 重启再猜。
     刻意不调用大模型：既快又省，也不会把预览算进用量配额。
     """
-    await perm_service.require_read_database(current_user.id, database_name)
+    await perm_service.require_read_collection(current_user.id, collection_name)
     hits = await vector_document_service.document_query_service(
         database_name=database_name, collection_name=collection_name, data=query, limit=top_k
     )

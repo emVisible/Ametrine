@@ -27,7 +27,10 @@ class DatabaseService:
             )
             tenant = result.scalar_one_or_none()
             if tenant:
-                tenant.database_id = database.id
+                database.tenant_id = tenant.id
+                # 旧单库绑定仅用于兼容读取；已有库时不覆盖，允许多个库归属同一租户。
+                if tenant.database_id is None:
+                    tenant.database_id = database.id
 
         await self.relation_db.commit()
         await self.relation_db.refresh(database)
@@ -79,19 +82,20 @@ class DatabaseService:
 
     async def database_get_service(self, name: str):
         result = await self.relation_db.execute(
-            select(Database)
+            select(Database, Tenant.name)
+            .outerjoin(Tenant, (Tenant.database_id == Database.id) | (Tenant.id == Database.tenant_id))
             .where(Database.name == name)
-            .options(joinedload(Database.tenant))
         )
-        db = result.scalar_one_or_none()
-        if not db:
+        row = result.first()
+        if not row:
             return None
+        db, tenant_name = row
         return {
             "id": db.id,
             "name": db.name,
             "description": db.description,
             "is_active": db.is_active,
-            "tenant_name": db.tenant.name if db.tenant else None,
+            "tenant_name": tenant_name,
         }
 
     async def database_get_by_id_service(self, db_id: int):
