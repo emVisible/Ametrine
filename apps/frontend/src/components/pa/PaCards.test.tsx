@@ -135,6 +135,21 @@ describe("PA cards", () => {
     expect(html).toContain("取消");
   });
 
+  it("TaskSpecCard exposes deep research as a task template", () => {
+    const html = wrap(
+      <TaskSpecCard
+        spec={{ ...spec, task_profile: "deep_research" }}
+        projects={[]}
+        onConfirm={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+    expect(html).toContain("任务模板");
+    expect(html).toContain("深度研究");
+    expect(html).toContain("标准任务");
+    expect(html).toContain("多来源检索");
+  });
+
   it("TaskSpecCard shows unknown project network when capabilities are unavailable", () => {
     const html = wrap(
       <TaskSpecCard

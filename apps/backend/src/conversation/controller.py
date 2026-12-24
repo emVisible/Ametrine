@@ -140,6 +140,21 @@ async def update_title(
     return {"message": "ok"}
 
 
+@route_conversation.patch("/{conv_id}/memory-mode")
+async def update_memory_mode(
+    conv_id: UUID,
+    memory_mode: str,
+    current_user=Depends(get_current_user),
+    service: ConversationService = Depends(get_conversation_service),
+):
+    if memory_mode not in ("auto", "inject_only", "off"):
+        raise HTTPException(status_code=422, detail="invalid memory_mode")
+    conv = await _require_conversation(service, conv_id, current_user)
+    conv.meta = {**(conv.meta or {}), "memory_mode": memory_mode}
+    await service.relation_db.commit()
+    return {"memory_mode": memory_mode}
+
+
 @route_conversation.delete("/{conv_id}")
 async def delete_conversation(
     conv_id: UUID,

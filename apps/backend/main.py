@@ -69,6 +69,8 @@ from src.mobile import push as mobile_push
 from src.mobile.controller import route_mobile
 from src.offline.controller import route_offline
 from src.personal.controller import route_personal
+from src.personal.memory_controller import route_memory
+from src.personal.worker import memory_worker_loop
 from src.pa.controller import route_pa
 from src.pa.proactive import source_poll_loop
 from src.production import (
@@ -187,6 +189,7 @@ async def lifespan(app: FastAPI):
         refresher = asyncio.create_task(keep_bindings_fresh())
         usage_flusher = asyncio.create_task(inference_usage.flush_loop())
         pa_source_poller = asyncio.create_task(source_poll_loop())
+        memory_worker = asyncio.create_task(memory_worker_loop())
         # 未配置 VAPID / 间隔 <=0 时循环自行快速返回，不伪造送达。
         mobile_pusher = asyncio.create_task(mobile_push.mobile_push_loop())
 
@@ -205,6 +208,7 @@ async def lifespan(app: FastAPI):
             refresher.cancel()
             usage_flusher.cancel()
             pa_source_poller.cancel()
+            memory_worker.cancel()
             mobile_pusher.cancel()
             build_warmer.cancel()
             # 先收掉 dsh runtime 与控制桥，再关数据库/GPU 资源；它们是子进程，不能随 uvicorn 一起失控。
@@ -285,6 +289,7 @@ app.include_router(route_gateway, prefix=route_prefix)
 app.include_router(route_llm, prefix=route_prefix)
 app.include_router(route_conversation, prefix=route_prefix)
 app.include_router(route_personal, prefix=route_prefix)
+app.include_router(route_memory, prefix=route_prefix)
 app.include_router(route_pa, prefix=route_prefix)
 app.include_router(route_mobile, prefix=route_prefix)
 app.include_router(route_offline, prefix=route_prefix)

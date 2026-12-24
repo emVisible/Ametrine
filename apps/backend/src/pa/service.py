@@ -144,11 +144,16 @@ def _task_prompt(task: PaTask, extra_prompt: str = "") -> str:
     if task.acceptance:
         lines.append("验收标准：")
         lines.extend(f"- {item}" for item in task.acceptance)
-    contract = (task.meta or {}).get("deliverable_contract")
-    contract_lines = contract_prompt_lines(contract if isinstance(contract, dict) else None)
-    if contract_lines:
-        lines.append("")
-        lines.extend(contract_lines)
+    if task_meta_contract := (task.meta or {}).get("deliverable_contract"):
+        contract_lines = contract_prompt_lines(task_meta_contract if isinstance(task_meta_contract, dict) else None)
+        if contract_lines:
+            lines.append("")
+            lines.extend(contract_lines)
+    if (task.meta or {}).get("task_profile") == "deep_research":
+        lines.append(
+            "任务模板：深度研究。请多来源检索、对比与事实核验，区分已证实/推断/未知，"
+            "输出带来源链接或引用编号的结构化研究报告与可执行结论。"
+        )
     lines.append(
         "完成后请通过 pa_task_report 提交结构化报告（state=ready/failed/blocked/waiting，"
         "附 summary/evidence）；需要用户决定时通过 pa_task_attention 创建注意力，"
@@ -570,6 +575,7 @@ class PaTaskService:
                     "agents_files",
                     "preflight_waived",
                     "memory_snapshot",
+                    "task_profile",
                 )
             },
         }
@@ -1002,6 +1008,7 @@ class PaTaskService:
                 "workspace_id": str(workspace.id),
                 "workspace_mode": project_ref["workspace_mode"],
                 "deliverable_contract": delivery_contract,
+                "task_profile": spec.task_profile,
                 **(
                     {"memory_snapshot": memory_snapshot}
                     if memory_snapshot else {}
@@ -1052,6 +1059,7 @@ class PaTaskService:
                 "network": network,
                 "approval_policy": task.approval_policy,
                 "deliverable_contract": delivery_contract,
+                "task_profile": spec.task_profile,
                 "prompt_revision": active_prompt.version if active_prompt else None,
                 "skill_roots": task.meta.get("skill_roots") or [],
                 "agents_files": task.meta.get("agents_files") or [],
@@ -1424,6 +1432,36 @@ class PaTaskService:
         await self._refresh_stage(task, reason="attention_created")
         return row
 
+    async def _enqueue_memory_reflect(
+        self,
+        task: PaTask,
+        *,
+        report_id: str | None = None,
+        attention_id: str | None = None,
+        source_kind: str = "task_report",
+    ) -> None:
+        """Queue AAR-lite memory extraction; task facts stay in PA, never block or fake delete."""
+        try:
+            user = await self.db.get(User, task.user_id)
+            if user is None:
+                return
+            from src.personal.worker import enqueue_task_reflect  # noqa: PLC0415
+
+            await enqueue_task_reflect(
+                self.db,
+                user=user,
+                task_id=str(task.id),
+                report_id=report_id,
+                attention_id=attention_id,
+                source_kind=source_kind,
+                source_id=report_id or attention_id or str(task.id),
+                commit=True,
+            )
+        except Exception as exc:  # noqa: BLE001 memory extraction must not break task flow
+            from src.middleware.logger import config_logger  # noqa: PLC0415
+
+            config_logger.warning("task memory reflect enqueue failed: %s", type(exc).__name__)
+
     async def submit_report(
         self,
         task: PaTask,
@@ -1519,6 +1557,10 @@ class PaTaskService:
             )
             await self.db.commit()
         await self._refresh_stage(task, reason=f"report:{payload.state}")
+        if payload.state in ("ready", "failed", "blocked"):
+            await self._enqueue_memory_reflect(
+                task, report_id=str(row.id), source_kind="task_report"
+            )
         return serialize_report(row)
 
     async def record_run_finished(
@@ -1631,6 +1673,9 @@ class PaTaskService:
         )
         await self.db.commit()
         await self._refresh_stage(task, reason=f"run_finished:{status}")
+        await self._enqueue_memory_reflect(
+            task, report_id=str(report.id), source_kind="task_report"
+        )
         return serialize_report(report)
 
     async def create_attention(
@@ -1714,6 +1759,9 @@ class PaTaskService:
         task = await self.db.get(PaTask, row.task_id)
         if task is not None:
             await self._refresh_stage(task, reason="attention_answered")
+            await self._enqueue_memory_reflect(
+                task, attention_id=str(row.id), source_kind="attention"
+            )
         else:
             await self.db.commit()
         return serialize_attention(row)
@@ -1986,6 +2034,7 @@ class PaTaskService:
                 )
             await self.db.commit()
             await self._refresh_stage(task, reason="control:done")
+            await self._enqueue_memory_reflect(task, source_kind="task_control")
             await self.db.refresh(task)
             if supervisor is not None:
                 await self.drain_queued_tasks(user, supervisor=supervisor)
@@ -3028,6 +3077,7 @@ class PaTaskService:
             origin={"source": "amy", "message_excerpt": message[:200]},
             project_ref={"project_id": str(workspace.id), "workspace_mode": "existing"},
             context_refs=context_refs,
+            task_profile=body.task_profile,
         )
         from src.build.service import BuildService  # noqa: PLC0415
 

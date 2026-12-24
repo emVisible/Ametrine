@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta
 
 from . import decisions as decision_mod
 from .canonical import GMT8, to_gmt8
-from .memory import corrections, speech
+from .memory import corrections, memory_eligible
 
 SPANS = (
     ("这周", "week", 0), ("本周", "week", 0), ("这个星期", "week", 0),
@@ -82,7 +82,7 @@ def parse_span(text: str, rows: list[dict], today: date | None = None) -> dict |
     today = today or datetime.now(GMT8).date()
     last = None
     for row in reversed(rows):
-        if speech(row):
+        if memory_eligible(row):
             last = _day(row.get("occurred_at"))
             if last:
                 break
@@ -109,7 +109,7 @@ def of_range(rows: list[dict], start: str, end: str, *, key: str,
     first, last = date.fromisoformat(start), date.fromisoformat(end)
     spoken = []
     for row in rows:
-        if not speech(row):
+        if not memory_eligible(row):
             continue
         day = _day(row.get("occurred_at"))
         if day and first <= day <= last:

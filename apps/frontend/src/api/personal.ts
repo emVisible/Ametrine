@@ -1,6 +1,7 @@
 import { API_BASE } from "./base";
 import { apiClient } from "./client";
 import useAuthStore from "../stores/useAuthStore";
+import type { MemoryPreferences } from "./amy";
 
 export interface PersonalMemoryItem {
   event_id: string;
@@ -287,6 +288,90 @@ export interface PersonalLedgerRow {
   provenance: Record<string, unknown>;
 }
 
+export interface MemoryCard {
+  id: string;
+  space: string;
+  memory_type: string;
+  status: string;
+  review_status: string;
+  origin: string;
+  title: string;
+  text: string;
+  summary: string;
+  entity_key?: string | null;
+  evidence: Array<{
+    source_kind: string;
+    source_id: string;
+    quote: string;
+    quote_hash?: string;
+    task_id?: string;
+    report_id?: string;
+    message_id?: string;
+    conversation_id?: string;
+  }>;
+  valid_from?: string | null;
+  valid_until?: string | null;
+  observed_at?: string | null;
+  recorded_at?: string | null;
+  confidence: number;
+  importance: number;
+  decay_class: string;
+  use_count: number;
+  cited_count: number;
+  last_used_at?: string | null;
+  pinned: boolean;
+  certified: boolean;
+  certified_at?: string | null;
+  supersedes_id?: string | null;
+  superseded_by_id?: string | null;
+  conflict_group?: string | null;
+  conflict_note?: string | null;
+  due_at?: string | null;
+  review_due_at?: string | null;
+  auto_accept_at?: string | null;
+  version: number;
+  created_at?: string | null;
+  updated_at?: string | null;
+  feedback?: Array<{ id: number; signal: string; note: string; source_kind: string; source_id: string; created_at?: string | null }>;
+}
+
+export interface MemoryDigest {
+  items: MemoryCard[];
+  prompt: string;
+  references: Array<Record<string, unknown>>;
+  event_ids: string[];
+  version: string;
+  chars: number;
+}
+
+export interface MemoryHealth {
+  status: string;
+  counts: Record<string, number>;
+  total: number;
+  candidate_due: number;
+  jobs: Record<string, number>;
+  last_job?: Record<string, unknown> | null;
+}
+
+export interface MemoryJob {
+  id: string;
+  job_type: string;
+  source_kind: string;
+  source_id: string;
+  status: string;
+  attempts: number;
+  run_after?: string | null;
+  created_at?: string | null;
+  finished_at?: string | null;
+  last_error?: string | null;
+  result_summary: Record<string, unknown>;
+}
+
+export interface MemoryConflict {
+  id: string;
+  items: MemoryCard[];
+}
+
 export const personalAPI = {
   bootstrap: () =>
     apiClient<{ created: boolean; tenant_id: number; mode: string }>(
@@ -393,5 +478,113 @@ export const personalAPI = {
     apiClient<{ kept: boolean; event_id: string; trace?: string }>(
       "/personal/keep",
       { method: "POST", body: { event_id: eventId } },
+    ),
+  memoryDigest: () => apiClient<MemoryDigest>("/personal/memory/digest"),
+  memoryItems: (params: {
+    status?: string;
+    space?: string;
+    memory_type?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  } = {}) => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== "") query.set(key, String(value));
+    }
+    const suffix = query.toString();
+    return apiClient<{ items: MemoryCard[]; total: number }>(
+      `/personal/memory/items${suffix ? `?${suffix}` : ""}`,
+    );
+  },
+  memoryItem: (id: string) =>
+    apiClient<MemoryCard>(`/personal/memory/items/${encodeURIComponent(id)}`),
+  rememberMemory: (body: {
+    text: string;
+    memory_type?: string;
+    space?: string;
+    title?: string;
+    summary?: string;
+    pinned?: boolean;
+  }) =>
+    apiClient<{ item: MemoryCard; message: string }>("/personal/memory/items", {
+      method: "POST",
+      body,
+    }),
+  updateMemory: (
+    id: string,
+    body: {
+      text?: string;
+      title?: string;
+      summary?: string;
+      memory_type?: string;
+      space?: string;
+      importance?: number;
+      pinned?: boolean;
+      certified?: boolean;
+      status?: string;
+      conflict_note?: string;
+    },
+  ) =>
+    apiClient<{ item: MemoryCard; message: string }>(
+      `/personal/memory/items/${encodeURIComponent(id)}`,
+      { method: "PATCH", body },
+    ),
+  forgetMemory: (id: string, reason = "用户忘记") =>
+    apiClient<{ item: MemoryCard; message: string }>(
+      `/personal/memory/items/${encodeURIComponent(id)}?reason=${encodeURIComponent(reason)}`,
+      { method: "DELETE" },
+    ),
+  withholdMemory: (id: string) =>
+    apiClient<{ item: MemoryCard; message: string }>(
+      `/personal/memory/items/${encodeURIComponent(id)}/withhold`,
+      { method: "POST" },
+    ),
+  restoreWithheldMemory: (id: string) =>
+    apiClient<{ item: MemoryCard; message: string }>(
+      `/personal/memory/items/${encodeURIComponent(id)}/restore-withheld`,
+      { method: "POST" },
+    ),
+  memoryFeedback: (id: string, signal: "helpful" | "stale" | "wrong" | "corrected", note = "") =>
+    apiClient<{ item: MemoryCard; ok: boolean }>(
+      `/personal/memory/items/${encodeURIComponent(id)}/feedback`,
+      { method: "POST", body: { signal, note } },
+    ),
+  acceptMemoryCandidate: (id: string, text?: string) =>
+    apiClient<{ item: MemoryCard; message: string }>(
+      `/personal/memory/candidates/${encodeURIComponent(id)}/accept`,
+      { method: "POST", body: text ? { text } : {} },
+    ),
+  rejectMemoryCandidate: (id: string) =>
+    apiClient<{ item: MemoryCard; message: string }>(
+      `/personal/memory/candidates/${encodeURIComponent(id)}/reject`,
+      { method: "POST" },
+    ),
+  memoryConflicts: () =>
+    apiClient<{ conflicts: MemoryConflict[] }>("/personal/memory/conflicts"),
+  resolveMemoryConflict: (conflictId: string, action: string, note = "") =>
+    apiClient<{ ok: boolean; active_ids: string[] }>(
+      `/personal/memory/conflicts/${encodeURIComponent(conflictId)}/resolve`,
+      { method: "POST", body: { action, note } },
+    ),
+  memoryRecall: (q: string, limit = 4) =>
+    apiClient<{ items: Array<Record<string, unknown>>; count: number; chars: number }>(
+      `/personal/memory/recall?q=${encodeURIComponent(q)}&limit=${limit}`,
+    ),
+  maintainMemory: () =>
+    apiClient<{ job: MemoryJob }>("/personal/memory/maintain", { method: "POST" }),
+  memoryHealth: () => apiClient<MemoryHealth>("/personal/memory/health"),
+  memoryJobs: (limit = 20) =>
+    apiClient<{ items: MemoryJob[] }>(`/personal/memory/jobs?limit=${limit}`),
+  memorySettings: () => apiClient<MemoryPreferences>("/personal/memory/settings"),
+  updateMemorySettings: (body: MemoryPreferences) =>
+    apiClient<MemoryPreferences>("/personal/memory/settings", {
+      method: "PATCH",
+      body,
+    }),
+  rebuildMemory: () =>
+    apiClient<{ items: number; traces: number; removed: number }>(
+      "/personal/memory/rebuild",
+      { method: "POST" },
     ),
 };

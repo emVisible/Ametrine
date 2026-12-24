@@ -9,7 +9,8 @@ import {
   streamAmyTurn,
   type AmyCitation,
   type AmyEvent,
-  type AmyIntent,
+  type AmyMemoryChange,
+  type AmyMemoryMode,
   type AmyMemoryContext,
   type AmyScope,
   type AmySourceRef,
@@ -17,6 +18,7 @@ import {
   type AmyTurnMeta,
 } from "../../api/amy";
 import { paAPI, type PaTaskSpec } from "../../api/pa";
+import { useCurrentUser } from "../../hooks/useAuth";
 import amyLogo from "../../assets/amy-logo.svg";
 import { documentAPI } from "../../api/rag";
 import { useI18n } from "../../i18n/context";
@@ -36,7 +38,6 @@ import {
   LayersIcon,
   PlusIcon,
   QuoteIcon,
-  SparkIcon,
   WarningIcon,
 } from "../icons";
 
@@ -51,32 +52,34 @@ export interface ThreadMessage {
 
 type ScopeChoice = { mode: "auto" | "explicit" | "off"; sources: AmySourceRef[] };
 
-const INTENT_LABEL: Record<string, MsgKey> = {
-  answer: "amy.thread.intentAnswer",
-  research: "amy.thread.intentResearch",
-  task: "amy.thread.intentTask",
-  memory: "amy.thread.intentMemory",
-};
-
-const INTENT_CHOICES: { value: "auto" | AmyIntent; labelKey: MsgKey }[] = [
-  { value: "auto", labelKey: "amy.thread.intentAuto" },
-  { value: "answer", labelKey: "amy.thread.intentAnswer" },
-  { value: "research", labelKey: "amy.thread.intentResearch" },
-  { value: "task", labelKey: "amy.thread.intentTask" },
-  { value: "memory", labelKey: "amy.thread.intentMemory" },
-];
-
 const STARTERS: { key: "qa" | "task" | "memory"; labelKey: MsgKey }[] = [
   { key: "qa", labelKey: "amy.thread.starterQa" },
   { key: "task", labelKey: "amy.thread.starterTask" },
   { key: "memory", labelKey: "amy.thread.starterMemory" },
 ];
 const STARTER_ICONS = { qa: BookIcon, task: LayersIcon, memory: EditIcon } as const;
+const MEMORY_MODES: { value: AmyMemoryMode; labelKey: MsgKey }[] = [
+  { value: "auto", labelKey: "amy.thread.memoryModeAuto" },
+  { value: "inject_only", labelKey: "amy.thread.memoryModeInjectOnly" },
+  { value: "off", labelKey: "amy.thread.memoryModeOff" },
+];
 const MESSAGE_ACTION_CLASS =
   "text-[11px] text-ink-subtle underline-offset-2 transition-ui hover:text-accent-ink hover:underline";
 
 function pairKey(source: AmySourceRef) {
   return `${source.database_name}/${source.collection_name}`;
+}
+
+function defaultScopeFromUser(user: { preferences?: Record<string, unknown> | null } | undefined): ScopeChoice {
+  const raw = (user?.preferences as Record<string, unknown> | null | undefined)?.amy_defaults as
+    | { knowledge_default_enabled?: boolean; knowledge_default_scope?: { mode?: string; sources?: AmySourceRef[] } }
+    | undefined;
+  if (!raw?.knowledge_default_enabled) return { mode: "off", sources: [] };
+  const scope = raw.knowledge_default_scope;
+  if (scope?.mode === "explicit" && (scope.sources?.length ?? 0) > 0) {
+    return { mode: "explicit", sources: scope.sources ?? [] };
+  }
+  return { mode: "auto", sources: [] };
 }
 
 function mapStoredMessage(message: StoredMessage): ThreadMessage | null {
@@ -591,15 +594,6 @@ function ScopePanel({
           {draft.mode === "auto" && <CheckIcon className="h-3 w-3" />}
           {t("amy.thread.scopeAuto", { n: available.length })}
         </button>
-        <button
-          type="button"
-          aria-pressed={draft.mode === "off"}
-          className={choiceClass(draft.mode === "off")}
-          onClick={() => setDraft({ mode: "off", sources: [] })}
-        >
-          {draft.mode === "off" && <CheckIcon className="h-3 w-3" />}
-          {t("amy.thread.scopeOff")}
-        </button>
       </div>
       {available.length > 0 && (
         <div className="mt-3 rounded-[--radius-lg] border border-line-subtle bg-surface-sunken/70 px-3 py-2.5">
@@ -672,8 +666,15 @@ function ScopePanel({
 export function AmyThread() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
+  const { data: currentUser } = useCurrentUser();
   const [searchParams, setSearchParams] = useSearchParams();
   const threadParam = searchParams.get("thread");
+  // null = 跟随用户的“新对话默认”；用户在当前线程里手动改过才写 override。
+  const [scopeChoiceOverride, setScopeChoice] = useState<ScopeChoice | null>(null);
+  const scopeChoice = scopeChoiceOverride ?? defaultScopeFromUser(currentUser);
+  const [scopeDraft, setScopeDraft] = useState<ScopeChoice | null>(null);
+  const effectiveScopeDraft = scopeDraft ?? scopeChoice;
+  const [scopeOpen, setScopeOpen] = useState(false);
   const threadsQuery = useQuery({
     queryKey: ["amy", "threads"],
     queryFn: () => conversationAPI.list(),
@@ -686,6 +687,7 @@ export function AmyThread() {
     queryKey: ["amy", "scope"],
     queryFn: getAmyScope,
     staleTime: 30_000,
+    enabled: scopeChoice.mode !== "off" || scopeOpen,
   });
   const workspacesQuery = useQuery({
     queryKey: ["build", "workspaces"],
@@ -720,15 +722,26 @@ export function AmyThread() {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [intentChoice, setIntentChoice] = useState<"auto" | AmyIntent>("auto");
-  const [intentMenuOpen, setIntentMenuOpen] = useState(false);
-  const intentMenuRef = useRef<HTMLDivElement>(null);
-  const [scopeChoice, setScopeChoice] = useState<ScopeChoice>({ mode: "auto", sources: [] });
-  const [scopeDraft, setScopeDraft] = useState<ScopeChoice>({ mode: "auto", sources: [] });
-  const [scopeOpen, setScopeOpen] = useState(false);
+  const [taskProposeBusy, setTaskProposeBusy] = useState(false);
   const [activeCitation, setActiveCitation] = useState<AmyCitation | null>(null);
   const [executionTaskId, setExecutionTaskId] = useState<string | null>(null);
   const [lastScope, setLastScope] = useState<AmyScope | null>(null);
+  // 线程级记忆三态：以服务端该线程的设置为准，本线程内切换先写本地 override；
+  // 线程 id 不匹配时自动跟随服务端值，无需在 effect 里 setState。
+  const [memoryModeOverride, setMemoryModeOverride] = useState<{
+    threadId: string | null;
+    mode: AmyMemoryMode;
+  } | null>(null);
+  const activeThreadSummary = amyThreads.find((item) => item.id === activeThreadId);
+  const storedMemoryMode = activeThreadSummary?.memory_mode;
+  const memoryMode: AmyMemoryMode =
+    memoryModeOverride?.threadId === activeThreadId
+      ? memoryModeOverride.mode
+      : storedMemoryMode === "inject_only" || storedMemoryMode === "off"
+        ? storedMemoryMode
+        : "auto";
+  const [memoryMenuOpen, setMemoryMenuOpen] = useState(false);
+  const memoryMenuRef = useRef<HTMLDivElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -739,17 +752,6 @@ export function AmyThread() {
     if (!el) return;
     el.scrollTop = el.scrollHeight;
   }, [messages.length, sending, scopeOpen]);
-
-  useEffect(() => {
-    if (!intentMenuOpen) return;
-    const onDoc = (event: MouseEvent) => {
-      if (!intentMenuRef.current?.contains(event.target as Node)) {
-        setIntentMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onDoc);
-    return () => document.removeEventListener("mousedown", onDoc);
-  }, [intentMenuOpen]);
 
   useEffect(() => {
     if (!historyOpen) return;
@@ -766,6 +768,36 @@ export function AmyThread() {
       document.removeEventListener("keydown", onKey);
     };
   }, [historyOpen]);
+
+  useEffect(() => {
+    if (!memoryMenuOpen) return;
+    const onDoc = (event: MouseEvent) => {
+      if (!memoryMenuRef.current?.contains(event.target as Node)) setMemoryMenuOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMemoryMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [memoryMenuOpen]);
+
+  const chooseMemoryMode = async (mode: AmyMemoryMode) => {
+    setMemoryModeOverride({ threadId: activeThreadId, mode });
+    setMemoryMenuOpen(false);
+    if (!activeThreadId) return;
+    try {
+      await conversationAPI.setMemoryMode(activeThreadId, mode);
+      queryClient.invalidateQueries({ queryKey: ["amy", "threads"] });
+    } catch (err) {
+      setError((err as Error).message || t("errors.requestFailed"));
+      setMemoryModeOverride(null);
+      queryClient.invalidateQueries({ queryKey: ["amy", "threads"] });
+    }
+  };
 
   const mutateMessages = useCallback(
     (updater: (prev: ThreadMessage[]) => ThreadMessage[]) => {
@@ -802,17 +834,17 @@ export function AmyThread() {
   );
 
   const send = useCallback(
-    async (rawText: string, overrideIntent?: AmyIntent, overrideScope?: ScopeChoice) => {
+    async (rawText: string, overrideScope?: ScopeChoice) => {
       const text = rawText.trim();
       if (!text || sending) return;
       const now = Date.now();
       const userKey = `local-user-${now}`;
       const assistantKey = `local-assistant-${now}`;
       const chosenScope = overrideScope ?? scopeChoice;
-      const scopePayload =
-        chosenScope.mode === "auto"
-          ? undefined
-          : { mode: chosenScope.mode, sources: chosenScope.mode === "explicit" ? chosenScope.sources : [] };
+      const scopePayload = {
+        mode: chosenScope.mode,
+        sources: chosenScope.mode === "explicit" ? chosenScope.sources : [],
+      };
       conversationIdRef.current = conversationId || null;
       mutateMessages((prev) => [
         ...prev,
@@ -823,8 +855,7 @@ export function AmyThread() {
           content: "",
           streaming: true,
           turn: {
-            intent: overrideIntent || "answer",
-            intent_source: overrideIntent ? "override" : "auto",
+            route: "answer",
             status: "streaming",
           },
         },
@@ -838,7 +869,7 @@ export function AmyThread() {
         {
           message: text,
           conversation_id: conversationId || undefined,
-          intent: overrideIntent,
+          memory_mode: memoryMode,
           scope: scopePayload,
         },
         (event: AmyEvent) => {
@@ -854,8 +885,7 @@ export function AmyThread() {
                 turn: {
                   ...(message.turn || {}),
                   turn_id: typeof event.turn_id === "string" ? event.turn_id : undefined,
-                  intent: event.intent as AmyIntent,
-                  intent_source: typeof event.intent_source === "string" ? event.intent_source : "auto",
+                  route: typeof event.route === "string" ? event.route : "answer",
                   status: "streaming",
                 },
               }));
@@ -918,6 +948,19 @@ export function AmyThread() {
               patchAssistant((message) => ({
                 ...message,
                 turn: { ...(message.turn || {}), retrieval_trace_summary: trace },
+              }));
+              break;
+            }
+            case "memory_change": {
+              const change: AmyMemoryChange = {
+                action: String(event.action || ""),
+                message: typeof event.message === "string" ? event.message : undefined,
+                changed: Array.isArray(event.changed) ? (event.changed as Array<Record<string, unknown>>) : [],
+                superseded: Array.isArray(event.superseded) ? (event.superseded as string[]) : [],
+              };
+              patchAssistant((message) => ({
+                ...message,
+                turn: { ...(message.turn || {}), memory_change: change },
               }));
               break;
             }
@@ -1001,6 +1044,7 @@ export function AmyThread() {
     [
       activeThreadId,
       conversationId,
+      memoryMode,
       mutateMessages,
       patchAssistant,
       queryClient,
@@ -1019,18 +1063,41 @@ export function AmyThread() {
     }
     return null;
   }, [messages]);
-  const scopeLabel = useMemo(() => {
-    if (scopeChoice.mode === "off") return t("amy.thread.scopeOff");
-    if (scopeChoice.mode === "explicit") {
-      return t("amy.thread.scopeExplicit", { n: scopeChoice.sources.length });
-    }
-    return t("amy.thread.scopeAuto", { n: available.length });
-  }, [available.length, scopeChoice, t]);
-
   const openScope = () => {
     setScopeDraft(scopeChoice);
     setScopeOpen((value) => !value);
   };
+  const proposeTask = async (rawText: string) => {
+    const text = rawText.trim();
+    if (!text || taskProposeBusy || sending) return;
+    setTaskProposeBusy(true);
+    setError(null);
+    try {
+      const result = await paAPI.proposeTask({ message: text });
+      mutateMessages((prev) => [
+        ...prev,
+        {
+          key: `local-task-${Date.now()}`,
+          role: "assistant",
+          content: "",
+          turn: {
+            kind: "task_proposal",
+            status: "done",
+            task_proposal: {
+              spec: (result.spec || {}) as unknown as Record<string, unknown>,
+              project: result.project as AmyTaskProposal["project"],
+            },
+          },
+        },
+      ]);
+      setInput("");
+    } catch (err) {
+      setError((err as Error).message || t("amy.thread.dispatchFailed"));
+    } finally {
+      setTaskProposeBusy(false);
+    }
+  };
+
   const startNewThread = () => {
     const next = new URLSearchParams(searchParams);
     next.set("thread", "new");
@@ -1039,15 +1106,16 @@ export function AmyThread() {
     setLocalConversationId(null);
     setLocalState(null);
     setError(null);
+    setScopeChoice(null);
+    setScopeDraft(null);
+    setScopeOpen(false);
+    setMemoryModeOverride(null);
+    setMemoryMenuOpen(false);
   };
 
   const submit = () => {
     if (!input.trim() || sending) return;
-    const chosen = intentChoice;
-    // 手动处理方式只作用于这一条消息，避免一次误选影响后续所有轮次。
-    setIntentChoice("auto");
-    setIntentMenuOpen(false);
-    void send(input, chosen === "auto" ? undefined : chosen);
+    void send(input);
   };
 
   const activeTitle =
@@ -1126,6 +1194,49 @@ export function AmyThread() {
               </div>
             )}
           </div>
+          <div ref={memoryMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setMemoryMenuOpen((value) => !value)}
+              aria-expanded={memoryMenuOpen}
+              aria-haspopup="menu"
+              title={t("amy.thread.memoryMode")}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] text-ink-muted transition-ui hover:border-line-strong hover:bg-surface-hover hover:text-ink"
+            >
+              <span className="max-w-[8rem] truncate">
+                {t("amy.thread.memoryMode")} ·{" "}
+                {t(MEMORY_MODES.find((item) => item.value === memoryMode)?.labelKey ?? "amy.thread.memoryModeAuto")}
+              </span>
+              <ChevronDownIcon className={`h-3 w-3 text-ink-subtle transition-ui ${memoryMenuOpen ? "rotate-180" : ""}`} />
+            </button>
+            {memoryMenuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 top-full z-30 mt-1.5 w-56 rounded-[--radius-xl] border border-line bg-surface p-1.5 shadow-pop"
+              >
+                <p className="px-2 pb-1 pt-1.5 text-[10px] font-medium tracking-wide text-ink-subtle">
+                  {t("amy.thread.memoryMode")}
+                </p>
+                {MEMORY_MODES.map((item) => (
+                  <button
+                    key={item.value}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={memoryMode === item.value}
+                    onClick={() => void chooseMemoryMode(item.value)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-[--radius-md] px-2 py-1.5 text-left text-[12px] transition-ui ${
+                      memoryMode === item.value
+                        ? "bg-accent-soft font-medium text-accent-ink"
+                        : "text-ink-muted hover:bg-surface-hover hover:text-ink"
+                    }`}
+                  >
+                    <span>{t(item.labelKey)}</span>
+                    {memoryMode === item.value && <CheckIcon className="h-3 w-3 shrink-0" />}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <button
             type="button"
             onClick={startNewThread}
@@ -1196,12 +1307,11 @@ export function AmyThread() {
                   .slice(0, index)
                   .reverse()
                   .find((item) => item.role === "user")?.content;
-                const noticeKey = evidenceNoticeKey(turn);
+                const noticeKey = turn.scope?.mode === "off" ? null : evidenceNoticeKey(turn);
                 const citations = turn.citations || [];
                 const kind = turn.kind || "";
-                const intentKey = turn.intent ? INTENT_LABEL[turn.intent] : undefined;
-                const intentLabel = intentKey ? t(intentKey) : null;
                 const errorFromTurn = turn.error?.message;
+                const memoryChange = turn.memory_change;
                 return (
                   <article key={message.key} className="flex items-start gap-3">
                     <span
@@ -1213,14 +1323,6 @@ export function AmyThread() {
                     <div className="min-w-0 flex-1 pt-0.5">
                       <header className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                         <span className="text-[12px] font-semibold text-ink">Amy</span>
-                        {intentLabel && (
-                          <span className="inline-flex items-center gap-1 text-[10px] text-ink-subtle">
-                            <span aria-hidden>·</span>
-                            {turn.intent_source === "override"
-                              ? t("amy.thread.intentAssigned", { intent: intentLabel })
-                              : t("amy.thread.intentDetected", { intent: intentLabel })}
-                          </span>
-                        )}
                       </header>
 
                       {message.content ? (
@@ -1236,6 +1338,16 @@ export function AmyThread() {
                             ? t("amy.thread.working")
                             : t("amy.thread.noCitationDetected")}
                         </p>
+                      )}
+
+                      {memoryChange && (
+                        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-[--radius-lg] border border-accent-border/60 bg-accent-soft/50 px-3 py-1.5 text-[11px] text-accent-ink">
+                          <EditIcon className="h-3.5 w-3.5" />
+                          <span>{memoryChange.message || t("amy.thread.memoryChanged")}</span>
+                          <Link to="/amy?tab=memory" className="ml-auto underline">
+                            {t("amy.thread.memoryView")}
+                          </Link>
+                        </div>
                       )}
 
                       {turn.memory_context && turn.memory_context.length > 0 && (
@@ -1273,93 +1385,38 @@ export function AmyThread() {
                         <CitationSection citations={citations} onOpen={setActiveCitation} />
                       )}
                       {noticeKey && (
-                        <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-[--radius-lg] bg-surface-sunken/80 px-3 py-2 text-[11px] text-ink-muted">
+                        <div className="mt-2.5 flex items-center gap-2 rounded-[--radius-lg] bg-surface-sunken/80 px-3 py-2 text-[11px] text-ink-muted">
                           <WarningIcon className="h-3.5 w-3.5 shrink-0 text-warning" />
                           <span className="min-w-0 flex-1">
                             {noticeKey === "amy.thread.evidenceDegraded"
                               ? t(noticeKey, { reason: turn.evidence_reason || "unavailable" })
                               : t(noticeKey)}
                           </span>
-                          {priorPrompt && (
-                            <>
-                              <button
-                                type="button"
-                                className="a-btn a-btn-outline !px-2.5 !py-1 text-[11px]"
-                                onClick={() => {
-                                  openScope();
-                                }}
-                              >
-                                {t("amy.thread.scopeApply")}
-                              </button>
-                              <button
-                                type="button"
-                                className="a-btn a-btn-outline !px-2.5 !py-1 text-[11px]"
-                                onClick={() =>
-                                  void send(priorPrompt, "answer", { mode: "off", sources: [] })
-                                }
-                              >
-                                {t("amy.thread.evidenceDirect")}
-                              </button>
-                            </>
-                          )}
                         </div>
                       )}
-                      {(turn.scope || (!sending && priorPrompt)) && (
+                      {((turn.scope && turn.scope.mode !== "off") || (!sending && priorPrompt && index === messages.length - 1)) && (
                         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-ink-subtle">
-                          {turn.scope && (
+                          {turn.scope && turn.scope.mode !== "off" && (
                             <button
                               type="button"
                               onClick={openScope}
                               className="inline-flex items-center gap-1 text-[11px] text-ink-subtle transition-ui hover:text-ink"
                             >
                               <BookIcon className="h-3.5 w-3.5" />
-                              {turn.scope.has_kb
-                                ? t("amy.thread.scopeExplicit", { n: turn.scope.sources.length })
-                                : t("amy.thread.scopeOff")}
+                              {turn.scope.mode === "explicit"
+                                ? t("amy.thread.kbExplicit", { n: turn.scope.sources.length })
+                                : t("amy.thread.kbAll", { n: turn.scope.sources.length })}
                             </button>
                           )}
                           {!sending && priorPrompt && index === messages.length - 1 && (
-                            <>
-                              <span className="text-[10px] text-ink-subtle">
-                                {t("amy.thread.intentWrong")}
-                              </span>
-                              {turn.intent !== "answer" && (
-                                <button
-                                  type="button"
-                                  onClick={() => void send(priorPrompt, "answer")}
-                                  className={MESSAGE_ACTION_CLASS}
-                                >
-                                  {t("amy.thread.overrideAnswer")}
-                                </button>
-                              )}
-                              {turn.intent !== "research" && (
-                                <button
-                                  type="button"
-                                  onClick={() => void send(priorPrompt, "research")}
-                                  className={MESSAGE_ACTION_CLASS}
-                                >
-                                  {t("amy.thread.overrideResearch")}
-                                </button>
-                              )}
-                              {turn.intent !== "task" && (
-                                <button
-                                  type="button"
-                                  onClick={() => void send(priorPrompt, "task")}
-                                  className={MESSAGE_ACTION_CLASS}
-                                >
-                                  {t("amy.thread.overrideTask")}
-                                </button>
-                              )}
-                              {turn.intent !== "memory" && (
-                                <button
-                                  type="button"
-                                  onClick={() => void send(priorPrompt, "memory")}
-                                  className={MESSAGE_ACTION_CLASS}
-                                >
-                                  {t("amy.thread.overrideMemory")}
-                                </button>
-                              )}
-                            </>
+                            <button
+                              type="button"
+                              disabled={taskProposeBusy}
+                              onClick={() => void proposeTask(priorPrompt)}
+                              className={MESSAGE_ACTION_CLASS}
+                            >
+                              {t("amy.thread.dispatchAsTask")}
+                            </button>
                           )}
                         </div>
                       )}
@@ -1388,27 +1445,27 @@ export function AmyThread() {
           <div className="mx-auto w-full max-w-[60rem] px-4 pt-3 md:px-6">
             <ScopePanel
               available={available}
-              draft={scopeDraft}
+              draft={effectiveScopeDraft}
               setDraft={setScopeDraft}
               excluded={excluded}
               canRetry={!!lastUserMessage}
               onClose={() => setScopeOpen(false)}
               onApply={() => {
-                setScopeChoice(scopeDraft);
+                setScopeChoice(effectiveScopeDraft);
                 setScopeOpen(false);
                 recordAmyMetric("scope_changed", {
                   conversation_id: conversationId ?? undefined,
-                  detail: scopeDraft.mode,
+                  detail: effectiveScopeDraft.mode,
                 });
               }}
               onApplyRetry={() => {
-                setScopeChoice(scopeDraft);
+                setScopeChoice(effectiveScopeDraft);
                 setScopeOpen(false);
                 recordAmyMetric("scope_changed", {
                   conversation_id: conversationId ?? undefined,
-                  detail: scopeDraft.mode,
+                  detail: effectiveScopeDraft.mode,
                 });
-                if (lastUserMessage) void send(lastUserMessage, undefined, scopeDraft);
+                if (lastUserMessage) void send(lastUserMessage, effectiveScopeDraft);
               }}
             />
           </div>
@@ -1427,70 +1484,57 @@ export function AmyThread() {
             <>
               <button
                 type="button"
-                onClick={openScope}
-                className="inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] text-ink-muted transition-ui hover:border-line-strong hover:bg-surface-hover hover:text-ink"
+                role="switch"
+                aria-checked={scopeChoice.mode !== "off"}
+                aria-label={t("amy.thread.knowledgeBase")}
+                title={t("amy.thread.knowledgeToggleHint")}
+                onClick={() => {
+                  if (scopeChoice.mode !== "off") {
+                    setScopeChoice({ mode: "off", sources: [] });
+                    setScopeOpen(false);
+                    return;
+                  }
+                  const next = defaultScopeFromUser(currentUser);
+                  const enabled =
+                    next.mode !== "off" ? next : { mode: "auto" as const, sources: [] };
+                  setScopeChoice(enabled);
+                  setScopeDraft(enabled);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-ui ${
+                  scopeChoice.mode === "off"
+                    ? "border-line-subtle bg-surface text-ink-muted hover:border-line-strong hover:bg-surface-hover hover:text-ink"
+                    : "border-accent-border bg-accent-soft text-accent-ink"
+                }`}
               >
                 <BookIcon className="h-3.5 w-3.5" />
-                {scopeLabel}
+                <span>{t("amy.thread.knowledgeBase")}</span>
+                {scopeChoice.mode === "off" && (
+                  <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-ink-subtle/60" />
+                )}
               </button>
-              <div ref={intentMenuRef} className="relative">
+              {scopeChoice.mode !== "off" && (
                 <button
                   type="button"
-                  aria-haspopup="menu"
-                  aria-expanded={intentMenuOpen}
-                  onClick={() => setIntentMenuOpen((value) => !value)}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-ui ${
-                    intentChoice === "auto"
-                      ? "border-line-subtle bg-surface text-ink-muted hover:border-line-strong hover:bg-surface-hover hover:text-ink"
-                      : "border-accent-border bg-accent-soft text-accent-ink"
-                  }`}
+                  onClick={openScope}
+                  aria-haspopup="dialog"
+                  className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] text-ink-muted transition-ui hover:border-line-strong hover:bg-surface-hover hover:text-ink"
                 >
-                  <SparkIcon className="h-3.5 w-3.5" />
-                  <span>
-                    {intentChoice === "auto"
-                      ? t("amy.thread.intentAuto")
-                      : t("amy.thread.intentPicked", {
-                          intent: t(INTENT_LABEL[intentChoice] ?? "amy.thread.intentAnswer"),
-                        })}
-                  </span>
+                  {scopeChoice.mode === "explicit"
+                    ? t("amy.thread.kbExplicit", { n: scopeChoice.sources.length })
+                    : t("amy.thread.kbAll", { n: available.length })}
                   <ChevronDownIcon className="h-3 w-3 text-ink-subtle" />
                 </button>
-                {intentMenuOpen && (
-                  <div
-                    role="menu"
-                    aria-label={t("amy.thread.intentPickTitle")}
-                    className="absolute bottom-full left-0 z-30 mb-1.5 w-60 rounded-[--radius-lg] border border-line bg-surface p-1.5 shadow-pop"
-                  >
-                    <p className="px-2 pb-1 pt-0.5 text-[10px] text-ink-subtle">
-                      {t("amy.thread.intentPickTitle")}
-                    </p>
-                    {INTENT_CHOICES.map((choice) => (
-                      <button
-                        key={choice.value}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={intentChoice === choice.value}
-                        onClick={() => {
-                          setIntentChoice(choice.value);
-                          setIntentMenuOpen(false);
-                        }}
-                        className={`flex w-full items-center justify-between rounded-[--radius-sm] px-2 py-1.5 text-left text-[11px] transition-ui hover:bg-surface-hover ${
-                          intentChoice === choice.value
-                            ? "bg-accent-soft text-accent-ink"
-                            : "text-ink-muted"
-                        }`}
-                      >
-                        <span>{t(choice.labelKey)}</span>
-                        {intentChoice === choice.value && <span aria-hidden>✓</span>}
-                      </button>
-                    ))}
-                    <p className="px-2 pt-1 text-[10px] leading-relaxed text-ink-subtle">
-                      {t("amy.thread.intentPickHint")}
-                    </p>
-                  </div>
-                )}
-              </div>
-              {lastScope?.excluded && lastScope.excluded.length > 0 && (
+              )}
+              <button
+                type="button"
+                disabled={!input.trim() || sending || taskProposeBusy}
+                onClick={() => void proposeTask(input)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] text-ink-muted transition-ui hover:border-line-strong hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <LayersIcon className="h-3.5 w-3.5" />
+                {taskProposeBusy ? t("amy.thread.dispatching") : t("amy.thread.dispatchTask")}
+              </button>
+              {lastScope?.excluded && lastScope.excluded.length > 0 && scopeChoice.mode !== "off" && (
                 <span className="inline-flex items-center gap-1 text-[11px] text-warning">
                   <WarningIcon className="h-3.5 w-3.5" />
                   {t("amy.thread.scopeExcluded", { n: lastScope.excluded.length })}

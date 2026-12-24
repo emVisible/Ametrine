@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 
-from .memory import speech
+from .memory import memory_eligible
 
 EXPLICIT = {
     "v": 1,
@@ -39,7 +39,7 @@ def digest_of(graph: dict) -> str:
 
 def build(rows: list[dict]) -> dict:
     """The same graph as Amy, computed from payloads instead of SQL tables."""
-    speech_rows = [row for row in rows if speech(row)]
+    speech_rows = [row for row in rows if memory_eligible(row)]
     by_id = {row["id"]: row for row in speech_rows}
     groups: dict[str, dict[str, list[str]]] = {
         key: {} for key in ("actor", "channel", "session", "date", "kind", "term")}

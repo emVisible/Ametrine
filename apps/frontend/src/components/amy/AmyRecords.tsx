@@ -8,6 +8,7 @@ import { useCurrentUser } from "../../hooks/useAuth";
 import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n/context";
 import type { User } from "../../types/user";
+import { MemoryHome } from "./MemoryHome";
 import { ResponsePreferencesPanel } from "./ResponsePreferencesPanel";
 import { SoulPrinciplesPanel } from "./SoulPrinciplesPanel";
 import {
@@ -335,6 +336,7 @@ export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
     <>
       {tab === "memory" && (
         <div className="space-y-4">
+          <MemoryHome />
           <div className="grid gap-4 lg:grid-cols-2">
             <Panel title={t("personal.nowTitle")} description={t("personal.nowDesc")}>
               {now.isLoading ? (

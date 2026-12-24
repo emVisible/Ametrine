@@ -4,7 +4,7 @@ from datetime import datetime
 
 from . import decisions as decision_mod
 from .canonical import GMT8, to_gmt8
-from .memory import corrections, speech
+from .memory import corrections, memory_eligible
 
 
 def _gap(stamp: str | None, now: datetime) -> dict:
@@ -37,8 +37,8 @@ def _gap(stamp: str | None, now: datetime) -> dict:
 
 def snapshot(rows: list[dict], now: datetime | None = None) -> dict:
     now = now or datetime.now(GMT8)
-    said = next((row for row in reversed(rows) if speech(row)), None)
-    spoken = {row["id"] for row in rows if speech(row)}
+    said = next((row for row in reversed(rows) if memory_eligible(row)), None)
+    spoken = {row["id"] for row in rows if memory_eligible(row)}
     standing = [lead for lead in decision_mod.extract(rows, corrections(rows))
                 if lead["status"] == "active" and lead["event_id"] in spoken][:4]
     return {

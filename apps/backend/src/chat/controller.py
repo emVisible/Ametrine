@@ -53,7 +53,7 @@ async def amy_scope(
     perm_service: PermissionService = Depends(get_permission_service),
 ):
     return await resolve_scope(
-        current_user, history_service.relation_db, perm_service, mode="auto"
+        current_user, history_service.relation_db, perm_service, mode="off"
     )
 
 

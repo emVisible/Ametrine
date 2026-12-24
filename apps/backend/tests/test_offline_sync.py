@@ -1270,3 +1270,48 @@ def test_offline_routes_registered():
     assert "post" in paths["/api/offline/keys/rotate"]
     assert "post" in paths["/api/offline/backups"]
     assert "get" in paths["/api/offline/backups/{name}"]
+
+def test_encrypted_backup_restore_rebuilds_memory_projection(monkeypatch, tmp_path):
+    monkeypatch.setattr(backup_module, "doc_addr", str(tmp_path))
+
+    async def run(factory):
+        seed = await _seed(factory)
+        async with factory() as db:
+            owner = await db.get(User, seed.owner.id)
+            other = await db.get(User, seed.other.id)
+            from src.personal.projection import MemoryProjection
+
+            projection = MemoryProjection(db)
+            remembered = await projection.remember(
+                seed.t1.id,
+                actor="哥哥",
+                text="我喜欢喝乌龙茶",
+                memory_type="preference",
+                evidence=[{"source_kind": "message", "source_id": "m-backup-1", "quote": "我喜欢喝乌龙茶"}],
+            )
+            backups = BackupService(db)
+            created = await backups.create(owner, seed.t1.id)
+            assert created["counts"]["ledger_rows"] >= 1
+            payload = await backups.decrypt(seed.t1.id, created["name"])
+            assert any(row.get("kind") == "memory" for row in payload["ledger"])
+
+            restored = await backups.restore_into_empty_tenant(
+                payload,
+                target_tenant_id=seed.t2.id,
+                owner_user_id=other.id,
+            )
+            assert restored["verify"]["verdict"] == "ledger_ok"
+            assert restored["memory_items"] >= 1
+            listed = await MemoryProjection(db).list_items(seed.t2.id, status="active")
+            restored_texts = [it["text"] for it in listed["items"]]
+            assert "我喜欢喝乌龙茶" in restored_texts
+            rebuilt_item = next(it for it in listed["items"] if "乌龙茶" in it["text"])
+            # Restoring into a second tenant in the same DB remaps the item id instead of
+            # aliasing the source tenant's row.
+            assert rebuilt_item["id"] != remembered.id
+            assert rebuilt_item["evidence"][0]["source_id"] == "m-backup-1"
+            # Source tenant still owns its original row untouched.
+            source_active = await MemoryProjection(db).list_items(seed.t1.id, status="active")
+            assert any(it["id"] == remembered.id for it in source_active["items"])
+
+    _with_db(run)

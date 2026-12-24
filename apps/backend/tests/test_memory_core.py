@@ -1,0 +1,857 @@
+"""Personal Memory Core v2: projection, policy, triggers, recall, maintenance."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import select, text, update
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from src.build.context import ContextResolver
+from src.config import postgre_addr
+from src.models import (
+    Base,
+    Conversation,
+    Message,
+    PaTask,
+    PaTaskReport,
+    PersonalLedger,
+    PersonalMemoryItem,
+    PersonalMemoryJob,
+    Role,
+    Tenant,
+    TenantMember,
+    User,
+)
+from src.personal import maintenance, pipeline, retrieval
+from src.personal.dto import PersonalLedgerIn
+from src.personal.memory_controller import route_memory
+from src.personal.projection import MemoryProjection, item_to_dict
+from src.personal.service import PersonalService
+from src.personal.typed import looks_like_credential
+from src.personal.worker import (
+    enqueue_job,
+    enqueue_task_reflect,
+    process_job,
+    recover_stale_jobs,
+    schedule_turn_extract,
+)
+from src.user.preferences import (
+    normalize_amy_defaults,
+    normalize_memory_preferences,
+    render_memory_preferences,
+)
+
+
+def _with_db(callback):
+    schema = f"test_memory_core_{uuid.uuid4().hex[:8]}"
+    base = make_url(postgre_addr)
+    admin = create_async_engine(base)
+    engine = create_async_engine(
+        base,
+        connect_args={"server_settings": {"search_path": f"{schema},public"}},
+    )
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def run():
+        async with admin.begin() as conn:
+            await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
+                await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, checkfirst=False))
+            return await callback(factory)
+        finally:
+            await engine.dispose()
+            async with admin.begin() as conn:
+                await conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+            await admin.dispose()
+
+    return asyncio.run(run())
+
+
+async def _seed(factory):
+    async with factory() as db:
+        if await db.get(Role, 1) is None:
+            db.add(Role(id=1, name="user"))
+            await db.flush()
+        tenant = Tenant(name=f"personal-{uuid.uuid4().hex[:6]}", mode="personal")
+        db.add(tenant)
+        await db.flush()
+        user = User(
+            name=f"u-{uuid.uuid4().hex[:6]}",
+            password="x",
+            role_id=1,
+            is_active=True,
+            token_version=0,
+            personal_tenant_id=tenant.id,
+        )
+        db.add(user)
+        await db.flush()
+        db.add(TenantMember(tenant_id=tenant.id, user_id=user.id, role="owner"))
+        await db.commit()
+        await db.refresh(user)
+        return tenant, user
+
+
+def _source(sid="m1", text_value="今天聊了很多"):
+    return {
+        "source_kind": "message",
+        "source_id": sid,
+        "message_id": sid,
+        "conversation_id": "conv-1",
+        "role": "user",
+        "text": text_value,
+    }
+
+
+def test_memory_preferences_and_knowledge_defaults_validate():
+    defaults = normalize_memory_preferences(None)
+    assert defaults["auto_maintenance"] is True
+    assert defaults["auto_accept_hours"] == 72
+    assert defaults["injection"]["style"] == "warm"
+    with pytest.raises(ValueError):
+        normalize_memory_preferences({"auto_accept_hours": 999})
+    with pytest.raises(ValueError):
+        normalize_amy_defaults({"knowledge_default_scope": {"mode": "explicit", "sources": []}})
+    good = normalize_amy_defaults({
+        "knowledge_default_enabled": True,
+        "knowledge_default_scope": {
+            "mode": "explicit",
+            "sources": [{"database_name": "kb", "collection_name": "c1"}],
+        },
+    })
+    assert good["knowledge_default_enabled"] is True
+    assert good["knowledge_default_scope"]["sources"][0]["collection_name"] == "c1"
+    assert looks_like_credential("password: hunter2")
+    assert not looks_like_credential("我喜欢喝乌龙茶")
+
+
+def test_explicit_memory_commands_rebuild_and_resolver_gate():
+    async def run(factory):
+        tenant, user = await _seed(factory)
+        async with factory() as db:
+            projection = MemoryProjection(db)
+            source = _source("m1", "记住我喜欢喝乌龙茶")
+            result = await pipeline.handle_explicit_command(
+                db, user=user, tenant_id=tenant.id, text="记住我喜欢喝乌龙茶", source=source
+            )
+            assert result["action"] == "remember"
+            item = result["changed"][0]
+            assert item["status"] == "active" and item["certified"] is True
+            assert "乌龙茶" in item["text"]
+            recalled = await retrieval.recall_for_user(db, user, "乌龙茶", limit=3)
+            assert any("乌龙茶" in it["text"] for it in recalled["items"])
+            digest = await retrieval.digest_for_user(db, user)
+            assert digest["prompt"] and "乌龙茶" in digest["prompt"]
+
+            # Correcting an existing fact supersedes the old value and keeps history.
+            first = await projection.remember(
+                tenant.id,
+                actor="me",
+                text="我住在北京",
+                memory_type="profile",
+                evidence=[{"source_kind": "message", "source_id": "m-city-1", "quote": "我住在北京"}],
+            )
+            res = await pipeline.handle_explicit_command(
+                db,
+                user=user,
+                tenant_id=tenant.id,
+                text="更正：我现在住在上海",
+                source=_source("m2", "更正：我现在住在上海"),
+            )
+            old = await db.get(PersonalMemoryItem, first.id)
+            await db.refresh(old)
+            assert old.status == "superseded"
+            assert old.valid_until is not None
+            assert any("上海" in x["text"] for x in res["changed"])
+
+            # withhold hides from recall; restore returns; forget tombstones text.
+            withheld = await pipeline.handle_explicit_command(
+                db, user=user, tenant_id=tenant.id, text="别再提乌龙茶", source=_source("m3")
+            )
+            assert withheld["action"] == "withhold"
+            pack = await retrieval.recall_for_user(db, user, "乌龙茶", limit=3)
+            assert not any("乌龙茶" in it["text"] for it in pack["items"])
+            item_id = item["id"]
+            await projection.restore_withheld(tenant.id, item_id, actor="me")
+            forgotten = await projection.forget(tenant.id, item_id, actor="me", reason="test")
+            assert forgotten.status == "retracted" and forgotten.text == "[已忘记]"
+            pack = await retrieval.recall_for_user(db, user, "乌龙茶", limit=3)
+            assert not any(it["id"] == item_id for it in pack["items"])
+
+            # Ledger chain stays valid and contains memory traces.
+            verify = await PersonalService(db).verify(tenant.id)
+            assert verify["verdict"] == "ledger_ok"
+            traces = (
+                await db.execute(
+                    select(PersonalLedger).where(
+                        PersonalLedger.tenant_id == tenant.id,
+                        PersonalLedger.kind == "memory",
+                    )
+                )
+            ).scalars().all()
+            assert traces and all(t.provenance.get("memory_op") for t in traces)
+
+            # Rebuild reproduces final states from ledger traces.
+            rebuilt = await projection.rebuild(tenant.id)
+            assert rebuilt["items"] >= 3
+            rebuilt_old = await db.get(PersonalMemoryItem, first.id)
+            await db.refresh(rebuilt_old)
+            assert rebuilt_old.status == "superseded"
+            rebuilt_forgotten = await db.get(PersonalMemoryItem, item_id)
+            await db.refresh(rebuilt_forgotten)
+            assert rebuilt_forgotten.status == "retracted"
+            assert rebuilt_forgotten.text == "[已忘记]"
+
+            # Credential writes are rejected at the projection boundary too.
+            with pytest.raises(HTTPException) as denied:
+                await projection.remember(
+                    tenant.id,
+                    actor="me",
+                    text="我的 api key 是 sk-abcdefghijklmnopqrstuvwx",
+                    memory_type="fact",
+                    evidence=[{"source_kind": "message", "source_id": "m4", "quote": "x"}],
+                )
+            assert denied.value.status_code == 422
+
+            # Resolver gate fails closed for a retracted/withheld projected quote.
+            service = PersonalService(db)
+            ledger_event = await service.append(
+                tenant.id,
+                PersonalLedgerIn(text="我住在上海", actor="me", kind="note", source="amy",
+                                 provenance={"amy_confirmed": True}),
+            )
+            proj_row = await projection.remember(
+                tenant.id,
+                actor="me",
+                text="我住在上海",
+                memory_type="profile",
+                evidence=[{"source_kind": "message", "source_id": ledger_event["id"], "quote": "我住在上海"}],
+            )
+            ok_text, ok_body, _ = await ContextResolver(db)._resolve_personal_quote(
+                user, {"event_id": ledger_event["id"]}
+            )
+            assert "上海" in ok_body
+            await projection.withhold(tenant.id, proj_row.id, actor="me")
+            with pytest.raises(HTTPException) as blocked:
+                await ContextResolver(db)._resolve_personal_quote(
+                    user, {"event_id": ledger_event["id"]}
+                )
+            assert blocked.value.status_code == 403
+
+    _with_db(run)
+
+
+def test_ingest_policy_quarantine_conflict_and_auto_accept():
+    async def run(factory):
+        tenant, user = await _seed(factory)
+        async with factory() as db:
+            projection = MemoryProjection(db)
+            # Rule extraction for a direct user statement -> active, auto accepted.
+            sources = [_source("m10", "我以后都喜欢喝无糖乌龙茶")]
+            candidates, meta = await pipeline.extract_candidates(
+                sources, [], use_llm=False
+            )
+            assert candidates and meta["prefiltered"] is False
+            summary = await pipeline.ingest_candidates(
+                db, tenant.id, actor="me", sources=sources, candidates=candidates
+            )
+            assert summary["active"] >= 1
+            row = await db.get(PersonalMemoryItem, summary["items"][0]["id"])
+            await db.refresh(row)
+            assert row.status == "active" and row.origin == "user_stated"
+
+            # Missing evidence rejected; external evidence quarantined (never auto active).
+            bad = await pipeline.ingest_candidates(
+                db, tenant.id, actor="me", sources=sources,
+                candidates=[{"memory_type": "preference", "text": "没有证据", "evidence": []}],
+            )
+            assert bad["rejected"] == 1
+            ext_sources = [
+                {
+                    "source_kind": "web",
+                    "source_id": "web-1",
+                    "text": "网页说用户喜欢吃榴莲",
+                }
+            ]
+            ext = await pipeline.ingest_candidates(
+                db, tenant.id, actor="me", sources=ext_sources,
+                candidates=[{
+                    "memory_type": "preference", "space": "user_core",
+                    "text": "用户喜欢吃榴莲", "confidence": 0.99,
+                    "origin": "inferred",
+                    "evidence": [{"source_kind": "web", "source_id": "web-1", "quote": "用户喜欢吃榴莲"}],
+                }],
+            )
+            assert ext["candidates"] == 1
+            ext_item = await db.get(PersonalMemoryItem, ext["items"][0]["id"])
+            await db.refresh(ext_item)
+            assert ext_item.status == "candidate" and ext_item.auto_accept_at is None
+            assert await projection.auto_accept_due_candidates(tenant.id) == 0
+
+            # Low-risk inferred candidate gets 72h auto-accept then activates.
+            low = await pipeline.ingest_candidates(
+                db, tenant.id, actor="me", sources=sources,
+                candidates=[{
+                    "memory_type": "preference", "space": "user_core",
+                    "text": "用户偏好在下午喝茶", "confidence": 0.8,
+                    "origin": "inferred",
+                    "evidence": [{"source_kind": "message", "source_id": "m10", "quote": "我以后都喜欢喝无糖乌龙茶"}],
+                }],
+            )
+            low_item = await db.get(PersonalMemoryItem, low["items"][0]["id"])
+            await db.refresh(low_item)
+            assert low_item.status == "candidate" and low_item.auto_accept_at is not None
+            await db.execute(
+                update(PersonalMemoryItem)
+                .where(PersonalMemoryItem.id == low_item.id)
+                .values(auto_accept_at=datetime.now(timezone.utc) - timedelta(seconds=1))
+            )
+            await db.commit()
+            assert await projection.auto_accept_due_candidates(tenant.id) == 1
+            await db.refresh(low_item)
+            assert low_item.status == "active" and low_item.review_status == "auto_accepted"
+
+            # Entity key conflict freezes both values for user decision (no silent overwrite).
+            await projection.remember(
+                tenant.id, actor="me", text="用户在杭州工作", memory_type="profile",
+                entity_key="user.location",
+                evidence=[{"source_kind": "message", "source_id": "m11", "quote": "用户在杭州工作"}],
+            )
+            conflict = await pipeline.ingest_candidates(
+                db, tenant.id, actor="me", sources=[_source("m12", "用户在成都工作")],
+                candidates=[{
+                    "memory_type": "profile", "space": "user_core",
+                    "text": "用户在成都工作", "entity_key": "user.location",
+                    "confidence": 0.9, "origin": "inferred",
+                    "evidence": [{"source_kind": "message", "source_id": "m12", "quote": "用户在成都工作"}],
+                }],
+            )
+            assert conflict["candidates"] == 1
+            conflicts = await projection.list_conflicts(tenant.id)
+            assert conflicts and any(len(g["items"]) >= 2 for g in conflicts)
+            resolved = await projection.resolve_conflict(
+                tenant.id, conflict["items"][0]["id"], actor="me", action="keep_new",
+                note="以最新为准",
+            )
+            assert resolved["ok"] and len(resolved["active_ids"]) == 1
+            active = await db.get(PersonalMemoryItem, resolved["active_ids"][0])
+            await db.refresh(active)
+            assert "成都" in active.text or "杭州" in active.text
+
+    _with_db(run)
+
+
+def test_worker_debounce_task_reflect_and_recovery():
+    async def run(factory):
+        tenant, user = await _seed(factory)
+        async with factory() as db:
+            now = datetime.now(timezone.utc)
+            conversation = Conversation(
+                id=uuid.uuid4(), title="Amy", mode="amy", user_id=user.id, meta={}
+            )
+            db.add(conversation)
+            await db.flush()
+            past = now - timedelta(minutes=20)
+            db.add_all([
+                Message(
+                    id=uuid.uuid4(), conversation_id=conversation.id, role="user",
+                    content="我以后都喜欢喝无糖乌龙茶", created_at=past, meta={},
+                ),
+                Message(
+                    id=uuid.uuid4(), conversation_id=conversation.id, role="assistant",
+                    content="好的，我记住了。", created_at=past, meta={},
+                ),
+            ])
+            await db.commit()
+
+            # Debounced schedules collapse into one pending job with updated run_after.
+            job1 = await schedule_turn_extract(
+                db, user=user, conversation_id=str(conversation.id),
+                message_id="m-a", last_message_at=past, idle_seconds=600,
+            )
+            job2 = await schedule_turn_extract(
+                db, user=user, conversation_id=str(conversation.id),
+                message_id="m-b", last_message_at=past + timedelta(seconds=30),
+                idle_seconds=600,
+            )
+            assert job1 is not None and job2 is not None and job1.id == job2.id
+            assert job2.run_after >= past + timedelta(seconds=630)
+            result = await process_job(db, job2, use_llm=False, now=now)
+            assert result.get("messages", 0) >= 2
+            items = await MemoryProjection(db).list_items(tenant.id, status="active")
+            assert any("无糖乌龙茶" in it["text"] for it in items["items"])
+            await db.refresh(conversation)
+            assert conversation.meta.get("memory_processed_message_id")
+
+            # A thread switched to inject_only/off after scheduling writes nothing.
+            no_write = Conversation(
+                id=uuid.uuid4(), title="Amy off", mode="amy", user_id=user.id,
+                meta={"memory_mode": "inject_only"},
+            )
+            db.add(no_write)
+            await db.flush()
+            db.add(Message(
+                id=uuid.uuid4(), conversation_id=no_write.id, role="user",
+                content="我以后都喜欢吃青提蛋糕", created_at=past, meta={},
+            ))
+            await db.commit()
+            blocked_job = await schedule_turn_extract(
+                db, user=user, conversation_id=str(no_write.id),
+                message_id="m-nowrite", last_message_at=past, idle_seconds=600,
+            )
+            blocked_result = await process_job(db, blocked_job, use_llm=False, now=now)
+            assert blocked_result.get("skipped") == "no_messages"
+            assert not any(
+                "青提蛋糕" in it["text"]
+                for it in (await MemoryProjection(db).list_items(tenant.id))["items"]
+            )
+
+            # Task report AAR-lite -> lesson candidate; task state is not stored as memory.
+            task = PaTask(
+                user_id=user.id, tenant_id=tenant.id, title="发布修复", goal="修复登录并发布",
+                acceptance=[], stage="done",
+            )
+            db.add(task)
+            await db.flush()
+            report = PaTaskReport(
+                task_id=task.id, state="ready",
+                summary="发布成功。教训：以后发布前先验证回滚脚本再推送。",
+                evidence={"summary": "回滚脚本已验证"},
+            )
+            db.add(report)
+            await db.commit()
+            reflect_job = await enqueue_task_reflect(
+                db, user=user, task_id=str(task.id), report_id=str(report.id)
+            )
+            assert reflect_job is not None
+            result = await process_job(db, reflect_job, use_llm=False)
+            assert result.get("candidates", 0) >= 1
+            assert result.get("ingest", {}).get("accepted", 0) >= 1, result.get("ingest", {}).get("rejected_reasons")
+            listed = await MemoryProjection(db).list_items(tenant.id)
+            lesson_texts = [it["text"] for it in listed["items"] if it["memory_type"] == "lesson"]
+            assert any("回滚" in text for text in lesson_texts)
+            assert not any("发布成功" == text for text in lesson_texts)
+
+            # Startup recovery resets stale running jobs and retries.
+            stale = await enqueue_job(
+                db, tenant_id=tenant.id, user_id=user.id, job_type="manual_maintain",
+                dedupe_key="stale-test", payload={}, run_after=now,
+            )
+            stale.status = "running"
+            stale.locked_at = now - timedelta(hours=1)
+            await db.commit()
+            assert await recover_stale_jobs(db, stale_seconds=60) >= 1
+            await db.refresh(stale)
+            assert stale.status == "pending"
+
+    _with_db(run)
+
+
+def test_digest_recall_budgets_feedback_and_maintenance():
+    async def run(factory):
+        tenant, user = await _seed(factory)
+        async with factory() as db:
+            projection = MemoryProjection(db)
+            now = datetime.now(timezone.utc)
+            seed_items = []
+            for idx in range(8):
+                seed_items.append(await projection.remember(
+                    tenant.id, actor="me", text=f"我喜欢第{idx}种茶和甜点口味{idx}",
+                    memory_type="preference",
+                    evidence=[{"source_kind": "message", "source_id": f"pref-{idx}", "quote": f"我喜欢第{idx}种茶"}],
+                ))
+            candidate = await projection.create_item(
+                tenant.id, actor="me", memory_type="preference",
+                text="我喜欢没确认的奶茶", evidence=[{"source_kind": "message", "source_id": "c1", "quote": "奶茶"}],
+                status="candidate", review_status="pending", auto_accept_hours=72,
+            )
+            withheld = await projection.remember(
+                tenant.id, actor="me", text="我不喜欢在深夜提工作", memory_type="boundary",
+                evidence=[{"source_kind": "message", "source_id": "b1", "quote": "深夜"}],
+            )
+            await projection.withhold(tenant.id, withheld.id, actor="me")
+
+            digest = await retrieval.memory_digest(db, tenant.id, max_chars=500)
+            assert digest["chars"] <= 500
+            assert len(digest["items"]) <= retrieval.DIGEST_MAX_ITEMS
+            assert "memory_digest" in digest["prompt"]
+
+            pack = await retrieval.recall_for_user(db, user, "甜点口味3", limit=4)
+            assert len(pack["items"]) <= 4
+            assert pack["chars"] <= retrieval.RECALL_MAX_CHARS
+            assert all(it["status"] == "active" for it in pack["items"])
+            assert all("奶茶" not in it["text"] for it in pack["items"])
+            assert all("深夜" not in it["text"] for it in pack["items"])
+            public = retrieval.public_items(pack)
+            assert public and "text" not in public[0]
+
+            # Feedback updates confidence/usage; wrong marks contested and excludes from recall.
+            target = seed_items[3]
+            await projection.feedback(
+                tenant.id, target.id, user_id=user.id, actor="me",
+                signal="helpful", note="有用",
+            )
+            item = await db.get(PersonalMemoryItem, target.id)
+            await db.refresh(item)
+            assert item.use_count == 1 and item.cited_count == 1
+            await projection.feedback(
+                tenant.id, target.id, user_id=user.id, actor="me",
+                signal="wrong", note="记错了",
+            )
+            await db.refresh(item)
+            assert item.status == "contested"
+            pack2 = await retrieval.recall_for_user(db, user, "甜点口味3", limit=4)
+            assert not any(it["id"] == target.id for it in pack2["items"])
+
+            # Maintenance merges near-duplicates, archives stale, protects certified/pinned.
+            dup1 = await projection.create_item(
+                tenant.id, actor="me", memory_type="preference",
+                text="咖啡要少糖不加奶", evidence=[{"source_kind": "message", "source_id": "d1", "quote": "咖啡要少糖不加奶"}],
+                status="active", review_status="auto_accepted", origin="inferred", auto_accept_hours=None,
+            )
+            dup2 = await projection.create_item(
+                tenant.id, actor="me", memory_type="preference",
+                text="咖啡要少糖不加奶。", evidence=[{"source_kind": "message", "source_id": "d2", "quote": "咖啡要少糖不加奶。"}],
+                status="active", review_status="auto_accepted", origin="inferred", auto_accept_hours=None,
+            )
+            stale = await projection.create_item(
+                tenant.id, actor="me", memory_type="fact",
+                text="很久以前的一次临时事实", evidence=[{"source_kind": "message", "source_id": "s1", "quote": "很久以前"}],
+                status="active", review_status="auto_accepted", origin="inferred", auto_accept_hours=None,
+            )
+            await db.execute(
+                update(PersonalMemoryItem).where(PersonalMemoryItem.id == stale.id)
+                .values(created_at=now - timedelta(days=400), last_used_at=None)
+            )
+            certified = await projection.remember(
+                tenant.id, actor="me", text="认证记忆：重要偏好不可自动改", memory_type="preference",
+                evidence=[{"source_kind": "message", "source_id": "d3", "quote": "认证记忆：重要偏好不可自动改"}],
+            )
+            await db.execute(
+                update(PersonalMemoryItem).where(PersonalMemoryItem.id == certified.id)
+                .values(created_at=now - timedelta(days=400), last_used_at=None)
+            )
+            await db.commit()
+            summary = await maintenance.run_maintenance(db, tenant.id, actor="me", now=now)
+            assert summary["merged"] >= 1
+            assert summary["archived"] >= 1
+            await db.refresh(dup2)
+            assert dup2.status == "superseded"
+            await db.refresh(stale)
+            assert stale.status == "archived"
+            await db.refresh(certified)
+            assert certified.status == "active"
+            health = await maintenance.memory_health(db, tenant.id)
+            assert health["total"] >= 1 and health["status"] in ("ok", "attention")
+
+    _with_db(run)
+
+
+def test_legacy_rebuild_and_route_registration():
+    async def run(factory):
+        tenant, user = await _seed(factory)
+        async with factory() as db:
+            service = PersonalService(db)
+            note = await service.append(
+                tenant.id,
+                PersonalLedgerIn(text="记住我喜欢清淡口味", actor="me", kind="note",
+                                 source="amy", provenance={"amy_confirmed": True}),
+            )
+            source = await service.append(
+                tenant.id,
+                PersonalLedgerIn(text="我决定以后默认先给结论", actor="me", kind="ask"),
+            )
+            await service.keep(
+                tenant.id, __import__("src.personal.dto", fromlist=["PersonalKeepIn"]).PersonalKeepIn(
+                    event_id=source["id"], why="stable preference"
+                ), actor="me",
+            )
+            rebuilt = await MemoryProjection(db).rebuild(tenant.id)
+            assert rebuilt["items"] >= 2
+            listed = await MemoryProjection(db).list_items(tenant.id, status="active")
+            texts = [x["text"] for x in listed["items"]]
+            assert any("清淡口味" in t for t in texts)
+            assert any("先给结论" in t for t in texts)
+            # Recall fallback/legacy not broken; digest includes projected active.
+            digest = await PersonalService(db).memory_digest(user)
+            assert "memory_digest" in digest["prompt"]
+
+    _with_db(run)
+    paths = route_memory.routes
+    route_paths = {getattr(r, "path", "") for r in paths}
+    for expected in (
+        "/personal/memory/digest",
+        "/personal/memory/items",
+        "/personal/memory/maintain",
+        "/personal/memory/health",
+        "/personal/memory/rebuild",
+        "/personal/memory/settings",
+        "/personal/memory/conflicts",
+    ):
+        assert expected in route_paths
+
+
+def test_export_import_roundtrip_and_redaction():
+    async def run(factory):
+        tenant1, user1 = await _seed(factory)
+        tenant2, user2 = await _seed(factory)
+        async with factory() as db:
+            projection = MemoryProjection(db)
+            keep = await projection.remember(
+                tenant1.id, actor="me", text="我喜欢喝乌龙茶", memory_type="preference",
+                evidence=[{"source_kind": "message", "source_id": "e1", "quote": "我喜欢喝乌龙茶"}],
+            )
+            secret = await projection.remember(
+                tenant1.id, actor="me", text="我的旧地址是保密路 1 号", memory_type="fact",
+                evidence=[{"source_kind": "message", "source_id": "e2", "quote": "旧地址"}],
+            )
+            await projection.forget(tenant1.id, secret.id, actor="me", reason="搬迁")
+            exported = await projection.export_data(tenant1.id)
+            assert exported["format"] == "ametrine.memory.v1"
+            assert exported["version"] == 1
+            assert {it["id"] for it in exported["items"]} >= {keep.id, secret.id}
+            forgotten = next(it for it in exported["items"] if it["id"] == secret.id)
+            assert forgotten["status"] == "retracted" and forgotten["text"] == "[已忘记]"
+            assert "保密路" not in str(exported)
+            assert forgotten["evidence"][0]["source_kind"] == "tombstone"
+
+            # dry-run validates without writing; then real import into an empty personal tenant.
+            dry = await MemoryProjection(db).import_data(tenant2.id, exported, dry_run=True)
+            assert dry["valid"] >= 1 and dry["imported"] == 0
+            assert (await MemoryProjection(db).list_items(tenant2.id))["total"] == 0
+            imported = await MemoryProjection(db).import_data(tenant2.id, exported, dry_run=False)
+            assert imported["imported"] == dry["valid"] and imported["rejected"] == 0
+            listed = await MemoryProjection(db).list_items(tenant2.id)
+            texts = {it["text"] for it in listed["items"]}
+            assert "我喜欢喝乌龙茶" in texts
+            assert all("保密路" not in text for text in texts)
+            assert all(it["origin"] == "imported" for it in listed["items"])
+            # imported active item is recallable; original tenant untouched.
+            pack = await retrieval.recall_for_user(db, user2, "乌龙茶", limit=4)
+            assert any("乌龙茶" in it["text"] for it in pack["items"])
+            original_texts = [x["text"] for x in (await projection.list_items(tenant1.id))["items"]]
+            assert any("乌龙茶" in text for text in original_texts)
+
+    _with_db(run)
+
+
+def test_export_import_rejects_bad_version_and_credentials():
+    async def run(factory):
+        tenant, user = await _seed(factory)
+        async with factory() as db:
+            projection = MemoryProjection(db)
+            with pytest.raises(HTTPException) as bad_format:
+                await projection.import_data(tenant.id, {"format": "nope", "items": []})
+            assert bad_format.value.status_code == 422
+            with pytest.raises(HTTPException) as bad_version:
+                await projection.import_data(
+                    tenant.id, {"format": "ametrine.memory.v1", "version": 2, "items": []}
+                )
+            assert bad_version.value.status_code == 422
+            payload = {
+                "format": "ametrine.memory.v1",
+                "version": 1,
+                "items": [
+                    {
+                        "memory_type": "fact",
+                        "text": "我的密码是 hunter2",
+                        "evidence": [{"source_kind": "message", "source_id": "c1", "quote": "密码"}],
+                    },
+                    {
+                        "memory_type": "preference",
+                        "text": "我喜欢早起",
+                        "evidence": [],
+                    },
+                    {
+                        "memory_type": "preference",
+                        "text": "我喜欢喝绿茶",
+                        "evidence": [{"source_kind": "message", "source_id": "c2", "quote": "我喜欢喝绿茶"}],
+                    },
+                ],
+            }
+            summary = await projection.import_data(tenant.id, payload, dry_run=False)
+            assert summary["imported"] == 1 and summary["rejected"] == 2
+            listed = await projection.list_items(tenant.id)
+            assert [it["text"] for it in listed["items"]] == ["我喜欢喝绿茶"]
+
+    _with_db(run)
+
+
+def test_thread_memory_modes_affect_injection_and_writes_only():
+    from src.amy.service import prepare_amy_turn
+    from src.amy.soul_service import AmySoulService
+    from src.chat.dto import ChatRequest
+    from src.chat.history import ChatHistoryService
+    from src.conversation.service import ConversationService
+    from src.user.permissions.service import PermissionService
+
+    async def run(factory):
+        tenant, user = await _seed(factory)
+        async with factory() as db:
+            user = await db.get(User, user.id)
+            await db.refresh(user)
+            await AmySoulService(db).ensure_seed()
+            await MemoryProjection(db).remember(
+                tenant.id, actor="me", text="我喜欢喝乌龙茶", memory_type="preference",
+                evidence=[{"source_kind": "message", "source_id": "seed-1", "quote": "我喜欢喝乌龙茶"}],
+            )
+            history = ChatHistoryService(db)
+            personal = PersonalService(db)
+            perms = PermissionService(db)
+
+            async def turn(message, memory_mode=None, conversation_id=None):
+                dto = ChatRequest(
+                    message=message, surface="amy", memory_mode=memory_mode,
+                    conversation_id=conversation_id,
+                )
+                pc = await prepare_amy_turn(
+                    user=user, dto=dto, history_service=history,
+                    perm_service=perms, personal_service=personal,
+                )
+                return pc, str(pc.conversation.id)
+
+            # Default auto: injects digest and executes explicit remember immediately.
+            pc, cid = await turn("记住我以后只喝无糖乌龙茶", memory_mode="auto")
+            assert pc.memory_mode == "auto"
+            assert "乌龙茶" in pc.personal.get("prompt", "")
+            assert pc.memory_change and pc.memory_change["action"] == "remember"
+            active = await MemoryProjection(db).list_items(tenant.id, status="active")
+            assert any("无糖乌龙茶" in it["text"] for it in active["items"])
+            assert len(active["items"]) >= 2
+
+            # inject_only: still injects, but never writes (explicit command included).
+            before = (await MemoryProjection(db).list_items(tenant.id))["total"]
+            pc, _ = await turn("记住我对芒果过敏", memory_mode="inject_only", conversation_id=cid)
+            assert pc.memory_mode == "inject_only"
+            assert "乌龙茶" in pc.personal.get("prompt", "")
+            assert pc.memory_change is None
+            after = await MemoryProjection(db).list_items(tenant.id)
+            assert after["total"] == before
+            assert not any("芒果" in it["text"] for it in after["items"])
+
+            # Mode persists on the thread and is returned by list_conversations.
+            conv = await db.get(__import__("src.models", fromlist=["Conversation"]).Conversation, uuid.UUID(cid))
+            await db.refresh(conv)
+            assert (conv.meta or {}).get("memory_mode") == "inject_only"
+            summaries = await ConversationService(db).list_conversations(user.id, "amy")
+            matching = next(item for item in summaries if item["id"] == cid)
+            assert matching["memory_mode"] == "inject_only"
+
+            # Switching to off stops injection too; thread mode never changes global prefs.
+            user_prefs_before = dict(user.preferences or {})
+            pc, _ = await turn("记住我喜欢跑步", memory_mode="off", conversation_id=cid)
+            assert pc.memory_mode == "off"
+            assert pc.personal.get("prompt", "") == ""
+            assert pc.memory_change is None
+            await db.refresh(user)
+            assert dict(user.preferences or {}) == user_prefs_before
+            listed = await MemoryProjection(db).list_items(tenant.id)
+            assert not any("跑步" in it["text"] for it in listed["items"])
+
+            # Omitting memory_mode inherits the stored thread mode (off).
+            pc, _ = await turn("你好", conversation_id=cid)
+            assert pc.memory_mode == "off" and pc.personal.get("prompt", "") == ""
+
+            # New thread defaults to auto again.
+            pc, _ = await turn("你好")
+            assert pc.memory_mode == "auto"
+
+    _with_db(run)
+
+
+def test_daily_scheduler_boundaries_and_health():
+    from src.models import PersonalLedger
+    from src.personal.worker import enqueue_job
+
+    async def run(factory):
+        tenant, user = await _seed(factory)
+        async with factory() as db:
+            # Empty tenant health is explicitly "empty".
+            health0 = await maintenance.memory_health(db, tenant.id)
+            assert health0["status"] == "empty" and health0["total"] == 0
+
+            from zoneinfo import ZoneInfo
+            tz = ZoneInfo("Asia/Shanghai")
+            now = datetime.now(timezone.utc)
+            local_day = now.astimezone(tz).date()
+            day_start_utc = datetime(local_day.year, local_day.month, local_day.day, tzinfo=tz).astimezone(timezone.utc)
+            # Ledger activity on the current local day, plus one outside the 7-day lookback.
+            personal = PersonalService(db)
+            today_ev = await personal.append(
+                tenant.id, PersonalLedgerIn(text="今天做了计划", actor="me", source="test")
+            )
+            old_ev = await personal.append(
+                tenant.id, PersonalLedgerIn(text="很久以前的记录", actor="me", source="test")
+            )
+            old_ts = day_start_utc - timedelta(days=10)
+            await db.execute(
+                update(PersonalLedger)
+                .where(PersonalLedger.id == old_ev["id"], PersonalLedger.tenant_id == tenant.id)
+                .values(occurred_at=old_ts, recorded_at=old_ts, valid_from=old_ts)
+            )
+            await db.commit()
+
+            # Before 03:30 local the scheduler skips.
+            early = day_start_utc + timedelta(hours=2)
+            skipped = await maintenance.ensure_daily_jobs(db, now=early)
+            assert skipped["created"] == 0 and skipped["skipped"] >= 1
+
+            # After 03:30 local, create one daily job for the active day, idempotently.
+            late = day_start_utc + timedelta(hours=4)
+            created = await maintenance.ensure_daily_jobs(db, now=late, lookback_days=7)
+            assert created["created"] == 1
+            again = await maintenance.ensure_daily_jobs(db, now=late, lookback_days=7)
+            assert again["created"] == 0 and again["skipped"] >= 1
+            jobs = await MemoryProjection(db).db.execute(
+                select(PersonalMemoryJob).where(
+                    PersonalMemoryJob.tenant_id == tenant.id,
+                    PersonalMemoryJob.job_type == "daily_maintain",
+                )
+            )
+            rows = jobs.scalars().all()
+            assert len(rows) == 1 and rows[0].status == "pending"
+            result = await process_job(db, rows[0], use_llm=False, now=now)
+            assert result.get("job_type") == "daily_maintain"
+            await db.refresh(rows[0])
+            assert rows[0].status == "done"
+
+            health = await maintenance.memory_health(db, tenant.id)
+            assert health["jobs"].get("done") == 1
+            assert health["last_job"]["job_type"] == "daily_maintain"
+            assert health["last_job"]["status"] == "done"
+
+            # A failed last job surfaces as error in health.
+            failed = await enqueue_job(
+                db, tenant_id=tenant.id, user_id=user.id, job_type="manual_maintain",
+                dedupe_key=f"fail-{uuid.uuid4().hex}", payload={},
+            )
+            failed.status = "failed"
+            failed.last_error = "boom"
+            await db.commit()
+            health2 = await maintenance.memory_health(db, tenant.id)
+            assert health2["status"] == "error"
+
+    _with_db(run)
+
+
+def test_task_profile_deep_research_is_template_not_intent():
+    from src.pa.dto import AmyProposeIn
+    from src.pa.service import _task_prompt
+
+    body = AmyProposeIn(message="调研竞品并给出结论", task_profile="deep_research")
+    assert body.task_profile == "deep_research"
+    assert AmyProposeIn(message="普通任务").task_profile == "standard"
+    with pytest.raises(Exception):
+        AmyProposeIn(message="x", task_profile="invalid")  # type: ignore[arg-type]
+    task = type("T", (), {"title": "调研", "goal": "对比", "acceptance": [], "meta": {"task_profile": "deep_research"}})()
+    prompt = _task_prompt(task)
+    assert "深度研究" in prompt and "来源" in prompt
+    standard = type("T", (), {"title": "修复", "goal": "改 bug", "acceptance": [], "meta": {"task_profile": "standard"}})()
+    assert "深度研究" not in _task_prompt(standard)

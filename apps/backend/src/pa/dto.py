@@ -47,6 +47,8 @@ class TaskSpecIn(BaseModel):
     approval_policy: Literal["standard", "strict"] = "standard"
     proactive: Optional[dict[str, Any]] = None
     deliverable_preset: Optional[str] = Field(None, max_length=32)
+    # Unified dispatch: deep research is a task profile, not a chat intent mode.
+    task_profile: Literal["standard", "deep_research"] = "standard"
 
     @model_validator(mode="after")
     def _defaults(self):
@@ -145,6 +147,8 @@ class AmyProposeIn(BaseModel):
     message: str = Field(..., min_length=1, max_length=20000)
     project_id: Optional[str] = Field(None, max_length=64)
     title: Optional[str] = Field(None, max_length=200)
+    # Task template selected at dispatch time (deep research is a template, not a chat mode).
+    task_profile: Literal["standard", "deep_research"] = "standard"
 
 
 class PromptVersionIn(BaseModel):

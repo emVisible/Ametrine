@@ -702,28 +702,78 @@ class PersonalService:
                 "catalog": items, "source_ids": [item["id"] for item in items]}
 
     async def context_for(self, user: User, today: date | None = None) -> dict:
-        """Personal context is automatic; it is not a selectable assistant."""
+        """Personal context is automatic; memory digest when projected, legacy fallback."""
         tid = await self._personal_tenant_id(user)
         if not tid:
             return {"prompt": "", "references": [], "event_ids": []}
         tenant = await self.relation_db.get(Tenant, tid)
         if tenant is None or tenant.mode != "personal":
             return {"prompt": "", "references": [], "event_ids": []}
+        from .retrieval import memory_digest  # noqa: PLC0415
+
+        from src.models import PersonalMemoryItem  # noqa: PLC0415
+
+        active_count = int(
+            await self.relation_db.scalar(
+                select(func.count())
+                .select_from(PersonalMemoryItem)
+                .where(
+                    PersonalMemoryItem.tenant_id == tenant.id,
+                    PersonalMemoryItem.status == "active",
+                )
+            )
+            or 0
+        )
+        if active_count:
+            digest = await memory_digest(self.relation_db, tenant.id)
+            return {
+                "prompt": digest.get("prompt") or "",
+                "references": digest.get("references") or [],
+                "event_ids": digest.get("event_ids") or [],
+                "memory_ids": [it.get("id") for it in digest.get("items") or [] if it.get("id")],
+                "version": digest.get("version") or "empty",
+            }
         return compose(await self.payloads(tenant.id), today=today)
 
     async def recall(
         self, user: User, query: str, *, limit: int = 6,
         today: date | None = None,
     ) -> dict:
-        """Goal-scoped memory recall; same tenant/gate boundary as context_for."""
+        """Goal-scoped memory recall; new projected recall when available, legacy fallback."""
         tid = await self._personal_tenant_id(user)
         if not tid:
             return {"items": [], "prompt": "", "references": [], "event_ids": []}
         tenant = await self.relation_db.get(Tenant, tid)
         if tenant is None or tenant.mode != "personal":
             return {"items": [], "prompt": "", "references": [], "event_ids": []}
+        from src.models import PersonalMemoryItem  # noqa: PLC0415
+        from .retrieval import recall_v2  # noqa: PLC0415
+
+        projected = int(
+            await self.relation_db.scalar(
+                select(func.count())
+                .select_from(PersonalMemoryItem)
+                .where(
+                    PersonalMemoryItem.tenant_id == tenant.id,
+                    PersonalMemoryItem.status.in_(("active", "candidate", "contested")),
+                )
+            )
+            or 0
+        )
+        if projected:
+            return await recall_v2(self.relation_db, tenant.id, query, limit=min(int(limit), 6))
         return recall_pack(await self.payloads(tenant.id), query,
                            today=today, limit=limit)
+
+    async def memory_digest(self, user: User) -> dict:
+        from .retrieval import digest_for_user  # noqa: PLC0415
+
+        return await digest_for_user(self.relation_db, user)
+
+    async def memory_recall_v2(self, user: User, query: str, *, limit: int = 4) -> dict:
+        from .retrieval import recall_for_user  # noqa: PLC0415
+
+        return await recall_for_user(self.relation_db, user, query, limit=limit)
 
     async def ensure_tenant(self, name: str, *, mode: str) -> Tenant:
         result = await self.relation_db.execute(

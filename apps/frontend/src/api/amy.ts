@@ -6,6 +6,34 @@ import { t } from "../i18n";
 
 export type AmyIntent = "answer" | "research" | "task" | "memory";
 
+export interface AmyMemoryChange {
+  action: string;
+  message?: string;
+  changed?: Array<Record<string, unknown>>;
+  superseded?: string[];
+}
+
+export interface MemoryInjectionPreferences {
+  style: "warm" | "concise" | "narrative" | "custom";
+  proactive_mentions: boolean;
+  sensitive_default: "avoid" | "acknowledge" | "ask";
+  custom: string;
+}
+
+export interface MemoryPreferences {
+  auto_maintenance: boolean;
+  auto_accept_hours: number;
+  injection: MemoryInjectionPreferences;
+}
+
+export interface AmyDefaults {
+  knowledge_default_enabled: boolean;
+  knowledge_default_scope: {
+    mode: "auto" | "explicit";
+    sources: AmySourceRef[];
+  };
+}
+
 export interface AmySourceRef {
   database_name: string;
   collection_name: string;
@@ -55,8 +83,14 @@ export interface AmyTaskProposal {
 
 export interface AmyTurnMeta {
   turn_id?: string;
+  route?: string;
   intent?: AmyIntent;
   intent_source?: "auto" | "override" | string;
+  memory_change?: AmyMemoryChange | null;
+  memory_version?: string | null;
+  memory_retrieved_ids?: string[];
+  memory_injected_ids?: string[];
+  memory_used_ids?: string[];
   kind?: string;
   status?: string;
   scope?: AmyScope | null;
@@ -77,10 +111,12 @@ export interface AmyEvent {
   [key: string]: unknown;
 }
 
+export type AmyMemoryMode = "auto" | "inject_only" | "off";
+
 export interface AmyTurnRequest {
   message: string;
   conversation_id?: string;
-  intent?: AmyIntent;
+  memory_mode?: AmyMemoryMode;
   scope?: {
     mode: "auto" | "explicit" | "off";
     sources: AmySourceRef[];
@@ -138,7 +174,7 @@ export async function streamAmyTurn(
         surface: "amy",
         message: dto.message,
         conversation_id: dto.conversation_id,
-        intent: dto.intent,
+        memory_mode: dto.memory_mode,
         scope: dto.scope,
         attachments: [],
         options: { stream: true },

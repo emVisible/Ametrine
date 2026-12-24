@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 from . import aliases as alias_mod
 from .canonical import GMT8, iso, to_gmt8
-from .memory import speech
+from .memory import memory_eligible
 
 DATE_WORDS = {"今天": 0, "今日": 0, "昨天": -1}
 PRIOR_WORDS = ("上次", "上一轮", "上回")
@@ -79,7 +79,7 @@ def scan(text: str, vocab: list[str]) -> list[dict]:
 def _date(rows: list[dict], phrase: str, anchor_day, anchor: dict) -> dict:
     day = anchor_day + timedelta(days=DATE_WORDS[phrase])
     hits = [row for row in rows
-            if speech(row) and _stamp(row).date() == day]
+            if memory_eligible(row) and _stamp(row).date() == day]
     if not hits:
         return {"status": "unresolved", "kind": "date", "phrase": phrase,
                 "resolved": [], "labels": [day.isoformat()],
@@ -118,7 +118,7 @@ def _person(rows: list[dict], found: dict, phrase: str, speaker: str) -> dict:
         return {"status": "unresolved", "kind": "person", "phrase": phrase,
                 "resolved": [], "reason": UNREGISTERED_REASON}
     actors = hit["actors"]
-    hits = [row for row in rows if speech(row) and row.get("actor") in actors]
+    hits = [row for row in rows if memory_eligible(row) and row.get("actor") in actors]
     return {"status": "resolved", "kind": "person", "phrase": phrase,
             "resolved": [f"actor:{actor}" for actor in actors],
             "labels": actors, "basis": hit["basis"],

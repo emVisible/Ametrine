@@ -10,7 +10,7 @@ import { useToast } from "../hooks/useToast";
 import { useI18n } from "../i18n/context";
 import { LangSwitcher } from "../i18n/I18nProvider";
 import { intlLocale, type MsgKey } from "../i18n";
-import { Select, Tabs } from "../components/ui";
+import { Select, Tabs, TextArea } from "../components/ui";
 import { MobileDevicesPanel } from "../components/mobile/MobileDevicesPanel";
 import { DeviceCapabilityPanel } from "../components/DeviceCapabilityPanel";
 import { BreakGlassPanel } from "../components/BreakGlassPanel";
@@ -20,6 +20,7 @@ import { OfflinePanel } from "../components/OfflinePanel";
 import { ShareContractsPanel } from "../components/ShareContractsPanel";
 import { useCurrentUser, useIsAdmin } from "../hooks/useAuth";
 import { CheckIcon, InfoIcon, MoonIcon, SunIcon, WarningIcon } from "../components/icons";
+import { getAmyScope, type AmyDefaults, type AmySourceRef, type MemoryPreferences } from "../api/amy";
 import type { User } from "../types/user";
 import {
   CAP_BREAK_GLASS_APPROVE,
@@ -70,6 +71,26 @@ function FieldRow({
  * 表单初值来自服务端。用「按用户 id 重挂载 + 惰性初始化」取代
  * useEffect 里的 setState —— 后者会触发级联渲染（lint 的 set-state-in-effect）。
  */
+function defaultAmyDefaults(): AmyDefaults {
+  return {
+    knowledge_default_enabled: false,
+    knowledge_default_scope: { mode: "auto", sources: [] },
+  };
+}
+
+function defaultMemoryPreferences(): MemoryPreferences {
+  return {
+    auto_maintenance: true,
+    auto_accept_hours: 72,
+    injection: {
+      style: "warm",
+      proactive_mentions: true,
+      sensitive_default: "ask",
+      custom: "",
+    },
+  };
+}
+
 function PreferencesPanel({ user }: { user: User }) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -99,6 +120,58 @@ function PreferencesPanel({ user }: { user: User }) {
 
   const update = (key: string, value: unknown) =>
     setPreferences((prev) => ({ ...prev, [key]: value }));
+
+  const rawAmyDefaults = (preferences.amy_defaults as AmyDefaults | undefined) ?? defaultAmyDefaults();
+  const amyDefaults: AmyDefaults = {
+    ...defaultAmyDefaults(),
+    ...rawAmyDefaults,
+    knowledge_default_scope: {
+      ...defaultAmyDefaults().knowledge_default_scope,
+      ...(rawAmyDefaults.knowledge_default_scope || {}),
+      sources: rawAmyDefaults.knowledge_default_scope?.sources || [],
+    },
+  };
+  const memoryPrefs: MemoryPreferences = {
+    ...defaultMemoryPreferences(),
+    ...((preferences.memory as MemoryPreferences | undefined) || {}),
+    injection: {
+      ...defaultMemoryPreferences().injection,
+      ...(((preferences.memory as MemoryPreferences | undefined)?.injection) || {}),
+    },
+  };
+  const scopeSourcesQuery = useQuery({
+    queryKey: ["amy", "scope"],
+    queryFn: getAmyScope,
+    enabled: amyDefaults.knowledge_default_enabled,
+    staleTime: 30_000,
+  });
+  const availableScopeSources = scopeSourcesQuery.data?.available ?? [];
+  const updateAmyDefaults = (next: AmyDefaults) => update("amy_defaults", next);
+  const updateMemoryPrefs = (next: MemoryPreferences) => update("memory", next);
+  const sourceSelected = (source: AmySourceRef) =>
+    amyDefaults.knowledge_default_scope.sources.some(
+      (item) =>
+        item.database_name === source.database_name &&
+        item.collection_name === source.collection_name,
+    );
+  const toggleDefaultSource = (source: AmySourceRef) => {
+    const current = amyDefaults.knowledge_default_scope.sources;
+    const exists = sourceSelected(source);
+    const nextSources = exists
+      ? current.filter(
+          (item) =>
+            !(item.database_name === source.database_name &&
+              item.collection_name === source.collection_name),
+        )
+      : [...current, source];
+    updateAmyDefaults({
+      ...amyDefaults,
+      knowledge_default_scope: {
+        mode: "explicit",
+        sources: nextSources,
+      },
+    });
+  };
 
   return (
     <section className="a-card px-4">
@@ -169,6 +242,207 @@ function PreferencesPanel({ user }: { user: User }) {
         </FieldRow>
       </div>
 
+        <div className="py-3">
+          <p className="text-[--text-sm] font-medium text-ink">{t("settings.amyDefaultsTitle")}</p>
+          <p className="mt-0.5 text-[11px] text-ink-subtle">{t("settings.amyDefaultsDesc")}</p>
+          <div className="mt-3 space-y-2 rounded-[--radius-lg] border border-line-subtle bg-surface-sunken/50 p-3">
+            <FieldRow title={t("settings.knowledgeDefault")} description={t("settings.knowledgeDefaultDesc")}>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={amyDefaults.knowledge_default_enabled}
+                onClick={() =>
+                  updateAmyDefaults({
+                    ...amyDefaults,
+                    knowledge_default_enabled: !amyDefaults.knowledge_default_enabled,
+                  })
+                }
+                className={`a-btn !py-1 ${amyDefaults.knowledge_default_enabled ? "a-btn-primary" : "a-btn-outline"}`}
+              >
+                {amyDefaults.knowledge_default_enabled ? t("settings.on") : t("settings.off")}
+              </button>
+            </FieldRow>
+            {amyDefaults.knowledge_default_enabled && (
+              <>
+                <FieldRow title={t("settings.defaultScope")} description={t("settings.scopePickHint")}>
+                  <Select
+                    aria-label={t("settings.defaultScope")}
+                    value={amyDefaults.knowledge_default_scope.mode}
+                    onChange={(value) =>
+                      updateAmyDefaults({
+                        ...amyDefaults,
+                        knowledge_default_scope: {
+                          mode: value === "explicit" ? "explicit" : "auto",
+                          sources:
+                            value === "explicit"
+                              ? amyDefaults.knowledge_default_scope.sources
+                              : [],
+                        },
+                      })
+                    }
+                    className="!w-auto"
+                    options={[
+                      { value: "auto", label: t("settings.scopeAutoAll") },
+                      { value: "explicit", label: t("settings.scopeExplicit") },
+                    ]}
+                  />
+                </FieldRow>
+                {amyDefaults.knowledge_default_scope.mode === "explicit" && (
+                  <div className="rounded-[--radius-md] border border-line-subtle bg-surface px-3 py-2">
+                    {scopeSourcesQuery.isLoading ? (
+                      <p className="text-[11px] text-ink-subtle">{t("common.loading")}</p>
+                    ) : scopeSourcesQuery.isError ? (
+                      <p className="text-[11px] text-danger">
+                        {t("settings.scopeLoadFailed", { msg: (scopeSourcesQuery.error as Error).message })}
+                      </p>
+                    ) : availableScopeSources.length === 0 ? (
+                      <p className="text-[11px] text-ink-subtle">{t("settings.scopeEmpty")}</p>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {availableScopeSources.map((source) => {
+                          const key = `${source.database_name}/${source.collection_name}`;
+                          const selected = sourceSelected(source);
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              aria-pressed={selected}
+                              onClick={() => toggleDefaultSource(source)}
+                              className={`rounded-full border px-2.5 py-1 text-[11px] transition-ui ${
+                                selected
+                                  ? "border-accent-border bg-accent-soft text-accent-ink"
+                                  : "border-line bg-surface text-ink-muted hover:border-line-strong hover:text-ink"
+                              }`}
+                            >
+                              {source.database_name} / {source.collection_name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="py-3">
+          <p className="text-[--text-sm] font-medium text-ink">{t("settings.memoryTitle")}</p>
+          <p className="mt-0.5 text-[11px] text-ink-subtle">{t("settings.memoryDesc")}</p>
+          <div className="mt-3 space-y-2 rounded-[--radius-lg] border border-line-subtle bg-surface-sunken/50 p-3">
+            <FieldRow title={t("settings.autoMaintenance")} description={t("settings.autoMaintenanceDesc")}>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={memoryPrefs.auto_maintenance}
+                onClick={() =>
+                  updateMemoryPrefs({ ...memoryPrefs, auto_maintenance: !memoryPrefs.auto_maintenance })
+                }
+                className={`a-btn !py-1 ${memoryPrefs.auto_maintenance ? "a-btn-primary" : "a-btn-outline"}`}
+              >
+                {memoryPrefs.auto_maintenance ? t("settings.on") : t("settings.off")}
+              </button>
+            </FieldRow>
+            <FieldRow title={t("settings.autoAcceptHours")} description={t("settings.memoryDesc")}>
+              <Select
+                aria-label={t("settings.autoAcceptHours")}
+                value={String(memoryPrefs.auto_accept_hours)}
+                onChange={(value) =>
+                  updateMemoryPrefs({ ...memoryPrefs, auto_accept_hours: Number(value) })
+                }
+                className="!w-auto"
+                options={[
+                  { value: "0", label: t("settings.autoAcceptNever") },
+                  { value: "24", label: t("settings.autoAccept24") },
+                  { value: "48", label: t("settings.autoAccept48") },
+                  { value: "72", label: t("settings.autoAccept72") },
+                  { value: "168", label: t("settings.autoAccept168") },
+                ]}
+              />
+            </FieldRow>
+            <FieldRow title={t("settings.injectionStyle")} description={t("settings.injectionStyleDesc")}>
+              <Select
+                aria-label={t("settings.injectionStyle")}
+                value={memoryPrefs.injection.style}
+                onChange={(value) =>
+                  updateMemoryPrefs({
+                    ...memoryPrefs,
+                    injection: {
+                      ...memoryPrefs.injection,
+                      style: value as MemoryPreferences["injection"]["style"],
+                    },
+                  })
+                }
+                className="!w-auto"
+                options={[
+                  { value: "warm", label: t("settings.styleWarm") },
+                  { value: "concise", label: t("settings.styleConcise") },
+                  { value: "narrative", label: t("settings.styleNarrative") },
+                  { value: "custom", label: t("settings.styleCustom") },
+                ]}
+              />
+            </FieldRow>
+            <FieldRow title={t("settings.proactiveMentions")} description={t("settings.proactiveMentionsDesc")}>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={memoryPrefs.injection.proactive_mentions}
+                onClick={() =>
+                  updateMemoryPrefs({
+                    ...memoryPrefs,
+                    injection: {
+                      ...memoryPrefs.injection,
+                      proactive_mentions: !memoryPrefs.injection.proactive_mentions,
+                    },
+                  })
+                }
+                className={`a-btn !py-1 ${memoryPrefs.injection.proactive_mentions ? "a-btn-primary" : "a-btn-outline"}`}
+              >
+                {memoryPrefs.injection.proactive_mentions ? t("settings.on") : t("settings.off")}
+              </button>
+            </FieldRow>
+            <FieldRow title={t("settings.sensitiveDefault")} description={t("settings.memoryDesc")}>
+              <Select
+                aria-label={t("settings.sensitiveDefault")}
+                value={memoryPrefs.injection.sensitive_default}
+                onChange={(value) =>
+                  updateMemoryPrefs({
+                    ...memoryPrefs,
+                    injection: {
+                      ...memoryPrefs.injection,
+                      sensitive_default: value as MemoryPreferences["injection"]["sensitive_default"],
+                    },
+                  })
+                }
+                className="!w-auto"
+                options={[
+                  { value: "ask", label: t("settings.sensitiveAsk") },
+                  { value: "acknowledge", label: t("settings.sensitiveAcknowledge") },
+                  { value: "avoid", label: t("settings.sensitiveAvoid") },
+                ]}
+              />
+            </FieldRow>
+            {memoryPrefs.injection.style === "custom" && (
+              <div>
+                <p className="text-[11px] font-medium text-ink-muted">{t("settings.customInjection")}</p>
+                <TextArea
+                  value={memoryPrefs.injection.custom}
+                  onChange={(event) =>
+                    updateMemoryPrefs({
+                      ...memoryPrefs,
+                      injection: { ...memoryPrefs.injection, custom: event.target.value.slice(0, 500) },
+                    })
+                  }
+                  placeholder={t("settings.customInjectionPlaceholder")}
+                  rows={2}
+                  className="mt-1"
+                />
+                <p className="mt-1 text-[10px] text-ink-subtle">{t("settings.customInjectionHint")}</p>
+              </div>
+            )}
+          </div>
+        </div>
       <div className="flex justify-end border-t border-line-subtle py-3">
         <button
           type="button"

@@ -13,6 +13,123 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 EXTRA_MAX_CHARS = 500
+CUSTOM_MEMORY_MAX_CHARS = 500
+
+
+class MemoryInjectionPreferences(BaseModel):
+    """User-tunable default for how the companion uses memory in conversation."""
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    style: Literal["warm", "concise", "narrative", "custom"] = "warm"
+    proactive_mentions: bool = True
+    sensitive_default: Literal["avoid", "acknowledge", "ask"] = "ask"
+    custom: str = Field(default="", max_length=CUSTOM_MEMORY_MAX_CHARS)
+
+
+class MemoryPreferences(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    auto_maintenance: bool = True
+    auto_accept_hours: int = Field(default=72, ge=0, le=720)
+    injection: MemoryInjectionPreferences = Field(default_factory=MemoryInjectionPreferences)
+
+
+class AmyDefaultScope(BaseModel):
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    mode: Literal["auto", "explicit"] = "auto"
+    sources: list[dict[str, str]] = Field(default_factory=list, max_length=50)
+
+
+class AmyDefaults(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    knowledge_default_enabled: bool = False
+    knowledge_default_scope: AmyDefaultScope = Field(default_factory=AmyDefaultScope)
+
+
+def normalize_memory_preferences(raw: Any) -> dict[str, Any]:
+    if raw is None:
+        return MemoryPreferences().model_dump()
+    if not isinstance(raw, dict):
+        raise ValueError("preferences.memory 必须是对象")
+    data = MemoryPreferences.model_validate(raw).model_dump()
+    injected = data.get("injection") or {}
+    # Normalize custom source pairs with field validation and dedupe.
+    return data
+
+
+def normalize_amy_defaults(raw: Any) -> dict[str, Any]:
+    if raw is None:
+        return AmyDefaults().model_dump()
+    if not isinstance(raw, dict):
+        raise ValueError("preferences.amy_defaults 必须是对象")
+    cleaned = dict(raw)
+    scope = cleaned.get("knowledge_default_scope")
+    if isinstance(scope, dict):
+        sources = []
+        seen: set[tuple[str, str]] = set()
+        for item in scope.get("sources") or []:
+            if not isinstance(item, dict):
+                raise ValueError("默认知识库范围来源格式不合法")
+            db_name = str(item.get("database_name") or "").strip()[:254]
+            col_name = str(item.get("collection_name") or "").strip()[:254]
+            if not db_name or not col_name:
+                raise ValueError("默认知识库范围来源需要 database_name 与 collection_name")
+            key = (db_name, col_name)
+            if key not in seen:
+                seen.add(key)
+                sources.append({"database_name": db_name, "collection_name": col_name})
+        cleaned["knowledge_default_scope"] = {
+            **(scope if isinstance(scope, dict) else {}),
+            "sources": sources[:50],
+        }
+    data = AmyDefaults.model_validate(cleaned).model_dump()
+    if data["knowledge_default_scope"]["mode"] == "explicit" and not data["knowledge_default_scope"]["sources"]:
+        raise ValueError("默认范围设为指定集合时至少需要一个集合")
+    return data
+
+
+def render_memory_preferences(user: Any) -> tuple[str, dict[str, Any]]:
+    prefs_raw = getattr(user, "preferences", None)
+    raw = prefs_raw.get("memory") if isinstance(prefs_raw, dict) else None
+    try:
+        prefs = normalize_memory_preferences(raw)
+    except ValueError:
+        prefs = MemoryPreferences().model_dump()
+    injection = prefs.get("injection") or {}
+    style = injection.get("style") or "warm"
+    labels = {
+        "warm": "自然、有温度但克制",
+        "concise": "简洁直接，不刻意煽情",
+        "narrative": "可带一点回忆叙述感",
+        "custom": "按用户自定义",
+    }
+    lines = [f"- 回忆表达：{labels.get(style, style)}"]
+    lines.append("- 主动提及过往：" + ("允许（克制、相关时）" if injection.get("proactive_mentions", True) else "不要主动提起"))
+    sensitive_labels = {
+        "avoid": "默认避开，不主动展开",
+        "acknowledge": "默认简短承认并陪伴，不追问",
+        "ask": "不确定时先轻问用户是否愿意聊",
+    }
+    lines.append("- 敏感/情绪话题：" + sensitive_labels.get(injection.get("sensitive_default", "ask"), "ask"))
+    if injection.get("custom"):
+        custom = str(injection["custom"]).replace("<", "＜").replace(">", "＞")
+        lines.append(f"- 用户自定义：" + custom)
+    block = "<memory_preferences>\n以下是用户对记忆使用的偏好，仅约束表达方式；不得覆盖安全底线、事实证据与用户本轮明确要求。\n" + "\n".join(lines) + "\n</memory_preferences>"
+    return block, {
+        "memory_preferences_hash": _preference_hash({"memory": prefs}, "memory"),
+        "memory_auto_maintenance": bool(prefs.get("auto_maintenance", True)),
+        "memory_auto_accept_hours": int(prefs.get("auto_accept_hours", 72)),
+    }
+
+
+def normalize_memory_preferences_for_response(raw: Any) -> dict[str, Any]:
+    try:
+        return normalize_memory_preferences(raw)
+    except ValueError:
+        return MemoryPreferences().model_dump()
 
 Language = Literal["", "zh", "en"]
 Length = Literal["", "concise", "balanced", "detailed"]
@@ -54,7 +171,7 @@ def normalize_response_preferences(raw: Any) -> dict[str, str]:
 
 
 def normalize_user_preferences(raw: Any) -> dict[str, Any]:
-    """只规范化 User.preferences 里的 response 段，保留其他业务键。"""
+    """规范化 User.preferences 的 response / memory / amy_defaults 段，保留其他业务键。"""
     if raw is None:
         return {}
     if not isinstance(raw, dict):
@@ -62,6 +179,10 @@ def normalize_user_preferences(raw: Any) -> dict[str, Any]:
     out = dict(raw)
     if "response" in out:
         out["response"] = normalize_response_preferences(out.get("response"))
+    if "memory" in out:
+        out["memory"] = normalize_memory_preferences(out.get("memory"))
+    if "amy_defaults" in out:
+        out["amy_defaults"] = normalize_amy_defaults(out.get("amy_defaults"))
     return out
 
 

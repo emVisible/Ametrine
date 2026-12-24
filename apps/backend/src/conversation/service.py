@@ -84,6 +84,7 @@ class ConversationService:
                 "created_at": conv.created_at.isoformat(),
                 "updated_at": conv.updated_at.isoformat(),
                 "last_message": last_msg.content[:100] if last_msg else None,
+                "memory_mode": (conv.meta or {}).get("memory_mode") or "auto",
             })
         return data
 

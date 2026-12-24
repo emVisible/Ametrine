@@ -453,10 +453,17 @@ class BackupService:
             )
         await self.db.commit()
         verify = await personal.verify(int(target_tenant_id))
+        memory_items = 0
+        if ledger:
+            from src.personal.projection import MemoryProjection  # noqa: PLC0415
+
+            rebuilt = await MemoryProjection(self.db).rebuild(int(target_tenant_id))
+            memory_items = int(rebuilt.get("items") or 0)
         return {
             "tenant_id": int(target_tenant_id),
             "ledger_rows": len(ledger),
             "docs": len(prepared_docs),
+            "memory_items": memory_items,
             "has_house": house is not None,
             "verify": verify,
         }

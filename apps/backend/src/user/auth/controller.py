@@ -160,6 +160,8 @@ async def current_user(
         "tenant_roles": tenant_roles,
         "tenant_capabilities": tenant_capabilities,
         "permissions": permission_map(current_user.role_id),
+        # 前端新对话的 KB/记忆默认值来自用户自己的 preferences，随 /current 一次带回，少一次请求。
+        "preferences": current_user.preferences or {},
         # 聊天页顶部要显示「本地 / 远端」标识：直接带上当前模式与角色模型摘要（同步快照，零 IO）。
         "inference_mode": snap.get("mode", "local"),
         "inference_models": {

@@ -25,11 +25,11 @@ from src.config import max_history_messages, max_model_len
 from src.inference import usage as inference_usage
 from src.amy.intent import (
     asks_personal_memory,
-    classify_intent,
     detect_citation_usage,
     should_retrieve_kb,
     strip_memory_prefix,
 )
+from src.personal.pipeline import parse_explicit_command as parse_memory_command
 from src.amy.metrics import record_metric
 from src.amy.retrieval import retrieve_with_policy
 from src.amy.scope import resolve_scope
@@ -46,7 +46,11 @@ from src.middleware.logger import config_logger
 from src.models import Conversation, Message, User
 from src.pa.dto import AmyProposeIn
 from src.pa.service import PaTaskService
-from src.user.preferences import preference_snapshot, render_user_preferences
+from src.user.preferences import (
+    preference_snapshot,
+    render_memory_preferences,
+    render_user_preferences,
+)
 from src.vector.documents.service import DocumentService
 
 
@@ -63,6 +67,8 @@ class PreparedAmyTurn:
     scope: dict[str, Any] | None
     personal: dict[str, Any]
     soul: SoulDocument
+    memory_change: dict[str, Any] | None = None
+    memory_mode: str = "auto"
 
 
 def sse(event_type: str, **payload) -> str:
@@ -103,7 +109,9 @@ async def prepare_amy_turn(
     """校验、判定意图与范围、创建用户消息；在流开始前完成，HTTP 错误能正常返回。"""
     validate_attachment_budget(dto.attachments)
     soul = await AmySoulService(history_service.relation_db).current_snapshot()
-    intent, intent_source = classify_intent(dto.message, dto.intent)
+    # UI no longer exposes intent modes: direct answer is the default route.
+    # Kept as an internal compatibility field for legacy PreparedAmyTurn fixtures.
+    intent, intent_source = "answer", "auto"
     try:
         conversation = await history_service.ensure_conversation(
             dto.conversation_id,
@@ -121,18 +129,33 @@ async def prepare_amy_turn(
 
     history = await _load_history(history_service, conversation.id)
 
-    scope: dict[str, Any] | None = None
+    memory_mode = str(
+        dto.memory_mode
+        or (conversation.meta or {}).get("memory_mode")
+        or "auto"
+    )
+    if memory_mode not in ("auto", "inject_only", "off"):
+        memory_mode = "auto"
+    if dto.memory_mode and (conversation.meta or {}).get("memory_mode") != memory_mode:
+        conversation.meta = {**(conversation.meta or {}), "memory_mode": memory_mode}
+        await history_service.relation_db.commit()
+
+    # Knowledge base is opt-in: missing/off scope never triggers automatic retrieval.
+    if dto.scope is None:
+        mode = "off"
+        requested = []
+    else:
+        mode = dto.scope.mode
+        requested = [item.model_dump() for item in dto.scope.sources]
+    scope = await resolve_scope(
+        user,
+        history_service.relation_db,
+        perm_service,
+        mode=mode,
+        requested_sources=requested,
+    )
     personal: dict[str, Any] = {"prompt": "", "references": [], "event_ids": []}
-    if intent in ("answer", "research"):
-        mode = dto.scope.mode if dto.scope else "auto"
-        requested = [item.model_dump() for item in dto.scope.sources] if dto.scope else []
-        scope = await resolve_scope(
-            user,
-            history_service.relation_db,
-            perm_service,
-            mode=mode,
-            requested_sources=requested,
-        )
+    if memory_mode != "off":
         personal = await personal_service.context_for(user)
 
     turn_id = str(uuid4())
@@ -152,6 +175,27 @@ async def prepare_amy_turn(
     user_message = await history_service.create_message(
         conversation.id, "user", dto.message, meta=user_meta
     )
+    memory_change: dict[str, Any] | None = None
+    if memory_mode == "auto" and parse_memory_command(dto.message):
+        try:
+            from src.personal import pipeline as memory_pipeline  # noqa: PLC0415
+
+            tenant_id = await personal_service.tenant_id(user)
+            memory_change = await memory_pipeline.handle_explicit_command(
+                history_service.relation_db,
+                user=user,
+                tenant_id=tenant_id,
+                text=dto.message,
+                source={
+                    "source_kind": "message",
+                    "source_id": str(user_message.id),
+                    "conversation_id": str(conversation.id),
+                    "message_id": str(user_message.id),
+                    "quote": dto.message,
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 explicit memory command must not break chat
+            config_logger.warning("explicit memory command failed: %s", type(exc).__name__)
     return PreparedAmyTurn(
         user=user,
         dto=dto,
@@ -164,6 +208,8 @@ async def prepare_amy_turn(
         scope=scope,
         personal=personal,
         soul=soul,
+        memory_change=memory_change,
+        memory_mode=memory_mode,
     )
 
 
@@ -195,6 +241,30 @@ def _public_error(exc: Exception) -> tuple[str, str]:
     if public:
         return "model_unavailable", public
     return "stream_failed", f"生成中断：{type(exc).__name__}"
+
+
+async def _schedule_memory_extract(
+    history_service: ChatHistoryService, pc: PreparedAmyTurn, saved_message: Message
+) -> None:
+    """Enqueue debounced post-turn memory extraction without blocking/failing chat."""
+    if getattr(pc, "memory_mode", "auto") != "auto":
+        return
+    try:
+        from src.personal.worker import schedule_turn_extract  # noqa: PLC0415
+
+        db = getattr(history_service, "relation_db", None)
+        if db is None or not hasattr(db, "execute"):
+            return
+        await schedule_turn_extract(
+            db,
+            user=pc.user,
+            conversation_id=str(pc.conversation.id),
+            message_id=str(saved_message.id),
+            last_message_at=saved_message.created_at or datetime.now(timezone.utc),
+            commit=True,
+        )
+    except Exception as exc:  # noqa: BLE001 background memory must never break chat
+        config_logger.warning("schedule memory extract failed: %s", type(exc).__name__)
 
 
 async def _save_assistant(
@@ -264,6 +334,7 @@ def _build_messages(
         evidence_status=evidence_status,
     )
     preference_block, preference_meta = render_user_preferences(prepared.user)
+    memory_pref_block, memory_pref_meta = render_memory_preferences(prepared.user)
     memory_block = wrap_memory_evidence(prepared.personal.get("prompt") or "")
 
     parts: list[str] = []
@@ -273,6 +344,8 @@ def _build_messages(
         parts.append(prepared.dto.message)
     if preference_block:
         parts.append(preference_block)
+    if memory_pref_block:
+        parts.append(memory_pref_block)
     if memory_block:
         parts.append(memory_block)
     if has_citations:
@@ -292,7 +365,7 @@ def _build_messages(
             "content": chat_user_content(user_text, prepared.dto.attachments),
         },
     ]
-    return messages, {**prompt_meta, **preference_meta}
+    return messages, {**prompt_meta, **preference_meta, **memory_pref_meta}
 
 
 async def stream_amy_turn(
@@ -348,10 +421,16 @@ async def stream_amy_turn(
     soul = pc.soul
     base_turn = {
         "turn_id": pc.turn_id,
+        "route": "answer",
         "intent": pc.intent,
         "intent_source": pc.intent_source,
         "scope": _compact_scope(pc.scope),
         "memory_event_ids": list(pc.personal.get("event_ids") or []),
+        "memory_retrieved_ids": list(pc.personal.get("event_ids") or []),
+        "memory_injected_ids": list(pc.personal.get("event_ids") or []),
+        "memory_used_ids": [],
+        "memory_ids": list(pc.personal.get("memory_ids") or []),
+        "memory_version": pc.personal.get("version"),
         "soul_version": soul.version,
         "soul_hash": soul.sha256,
         "task_policy_version": TASK_POLICY_VERSION,
@@ -369,6 +448,9 @@ async def stream_amy_turn(
         intent=pc.intent,
         intent_source=pc.intent_source,
     )
+    if pc.memory_change:
+        meta_turn["memory_change"] = pc.memory_change
+        yield sse("memory_change", **pc.memory_change)
 
     try:
         if pc.intent == "memory":
@@ -657,6 +739,7 @@ async def stream_amy_turn(
             assistant_content,
             {"mode": "amy", "surface": "amy", "turn": meta_turn},
         )
+        await _schedule_memory_extract(history_service, pc, saved_message)
         await activity.record_chat(
             user=pc.user,
             mode="amy",

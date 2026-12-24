@@ -85,6 +85,7 @@ export interface PaTaskSpec {
   approval_policy: "standard" | "strict";
   proactive?: Record<string, unknown> | null;
   deliverable_preset?: string | null;
+  task_profile?: "standard" | "deep_research";
 }
 
 export interface PaTask {
@@ -390,7 +391,12 @@ export const paAPI = {
     const suffix = search.toString() ? `?${search.toString()}` : "";
     return apiClient<PaTaskTimeline>(`/pa/tasks/${id}/timeline${suffix}`);
   },
-  proposeTask: (body: { message: string; project_id?: string; title?: string }) =>
+  proposeTask: (body: {
+    message: string;
+    project_id?: string;
+    title?: string;
+    task_profile?: "standard" | "deep_research";
+  }) =>
     apiClient<PaProposeResult>("/pa/amy/propose", { method: "POST", body }),
   writeMemory: (body: { text: string; why?: string; confirm: boolean }) =>
     apiClient<{ ok: boolean; event: PersonalLedgerRow }>("/pa/amy/memory", {

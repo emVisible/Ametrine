@@ -446,18 +446,44 @@ class ContextResolver:
         row = await service.by_id(tenant_id, event_id)
         if row is None:
             raise HTTPException(status_code=404, detail="个人原话不存在")
-        # 解析边界复核记忆门：撤回/失效/barred/dormant 的原话即使知道 event_id 也不能引用。
-        from src.personal.memory import survey  # noqa: PLC0415
+        # 解析边界先看 Memory Core 投影：撤回/候选/屏蔽/替代/过期件一律 fail-closed。
+        from src.models import PersonalMemoryItem  # noqa: PLC0415
 
-        held = {
-            item["event_id"]
-            for item in survey(await service.payloads(tenant_id))["items"]
-        }
-        if event_id not in held:
-            raise HTTPException(
-                status_code=403,
-                detail="该记忆当前不成立或不在记忆门内，不能引用",
+        projected = (
+            await self.relation_db.execute(
+                select(PersonalMemoryItem).where(
+                    PersonalMemoryItem.tenant_id == tenant_id,
+                    PersonalMemoryItem.evidence.contains([{"source_id": event_id}]),
+                )
             )
+        ).scalars().all()
+        if projected:
+            active = False
+            for item in projected:
+                if item.status != "active":
+                    continue
+                if item.valid_until is not None and item.valid_until <= datetime.now(timezone.utc):
+                    continue
+                active = True
+                break
+            if not active:
+                raise HTTPException(
+                    status_code=403,
+                    detail="该记忆已撤回/暂不使用/待确认或不在有效状态，不能引用",
+                )
+        else:
+            # 兼容迁移期尚未投影的旧账本：解析边界仍复核记忆门。
+            from src.personal.memory import survey  # noqa: PLC0415
+
+            held = {
+                item["event_id"]
+                for item in survey(await service.payloads(tenant_id))["items"]
+            }
+            if event_id not in held:
+                raise HTTPException(
+                    status_code=403,
+                    detail="该记忆当前不成立或不在记忆门内，不能引用",
+                )
         text = str(row.get("text") or "")
         return f"个人原话 {event_id}", text, str(row.get("hash") or _hash_text(text))
 

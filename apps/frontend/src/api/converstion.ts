@@ -28,6 +28,7 @@ export interface StoredConversationSummary {
   created_at: string
   updated_at: string
   last_message?: string | null
+  memory_mode?: 'auto' | 'inject_only' | 'off' | string
 }
 
 export const conversationAPI = {
@@ -52,6 +53,11 @@ export const conversationAPI = {
     apiClient(`/conversation/${convId}/title?title=${encodeURIComponent(title)}`, {
       method: 'PATCH',
     }),
+  setMemoryMode: (convId: string, memoryMode: 'auto' | 'inject_only' | 'off') =>
+    apiClient<{ memory_mode: string }>(
+      `/conversation/${convId}/memory-mode?memory_mode=${encodeURIComponent(memoryMode)}`,
+      { method: 'PATCH' },
+    ),
 
   addMessage: (
     convId: string,

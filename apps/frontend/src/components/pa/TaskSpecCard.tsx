@@ -56,6 +56,9 @@ export function TaskSpecCard({
   const [preset, setPreset] = useState(
     () => spec.deliverable_preset || "standard",
   );
+  const [taskProfile, setTaskProfile] = useState<"standard" | "deep_research">(
+    () => spec.task_profile === "deep_research" ? "deep_research" : "standard",
+  );
   const presetHintKey = paDeliveryPreset(preset).hintKey;
   const selectedProject = projects.find((item) => item.id === projectId);
   const projectNetwork = selectedProject?.capabilities?.network ?? null;
@@ -95,7 +98,13 @@ export function TaskSpecCard({
   const confirm = () => {
     const network = taskNetworkPayload(networkChoice, networkHosts);
     onConfirm(
-      confirmedTaskSpec(spec, contextRefs, projectId, preset, network),
+      confirmedTaskSpec(
+        { ...spec, task_profile: taskProfile },
+        contextRefs,
+        projectId,
+        preset,
+        network,
+      ),
     );
   };
 
@@ -148,6 +157,29 @@ export function TaskSpecCard({
               </dd>
             </div>
           )}
+          <div className="grid gap-1 sm:grid-cols-[4.25rem_minmax(0,1fr)] sm:gap-3">
+            <dt className="pt-2 text-[11px] text-ink-subtle">
+              {t("amy.taskProfileLabel")}
+            </dt>
+            <dd className="min-w-0">
+              <select
+                aria-label={t("amy.taskProfileLabel")}
+                className="a-input !py-1.5 text-[12px]"
+                value={taskProfile}
+                onChange={(event) =>
+                  setTaskProfile(event.target.value === "deep_research" ? "deep_research" : "standard")
+                }
+              >
+                <option value="standard">{t("amy.taskProfileStandard")}</option>
+                <option value="deep_research">{t("amy.taskProfileDeepResearch")}</option>
+              </select>
+              {taskProfile === "deep_research" && (
+                <p className="mt-1 text-[10px] leading-relaxed text-ink-subtle">
+                  {t("amy.taskProfileDeepResearchHint")}
+                </p>
+              )}
+            </dd>
+          </div>
           <div className="grid gap-1 sm:grid-cols-[4.25rem_minmax(0,1fr)] sm:gap-3">
             <dt className="pt-2 text-[11px] text-ink-subtle">
               {t("amy.deliveryLabel")}

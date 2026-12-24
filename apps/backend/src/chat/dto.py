@@ -12,7 +12,8 @@ class ChatRAGOptions(BaseModel):
 
 
 class AmyScopeIn(BaseModel):
-    mode: Literal["auto", "explicit", "off"] = "auto"
+    # Memory Core/UX：知识库默认 OFF；只有用户显式打开（auto/explicit）才检索。
+    mode: Literal["auto", "explicit", "off"] = "off"
     sources: list[ChatRAGOptions] = Field(default_factory=list, max_length=50)
 
 
@@ -50,6 +51,7 @@ class ChatRequest(BaseModel):
     surface: Literal["chat", "amy"] = "chat"
     intent: Optional[Literal["answer", "research", "task", "memory"]] = None
     scope: Optional[AmyScopeIn] = None
+    memory_mode: Optional[Literal["auto", "inject_only", "off"]] = None
     # 入侧预算：与 /api/llm/* 同一组上限（同一个配置键，不另立口径）
     message: str = Field(..., min_length=1, max_length=max_prompt_chars)
     chat_history: list[ChatMessage] = Field(

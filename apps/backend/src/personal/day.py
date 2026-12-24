@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 
 from .canonical import GMT8, to_gmt8
-from .memory import speech
+from .memory import memory_eligible
 
 SEGMENTS = [
     {"key": "chen", "label": "清晨留静", "from": 5, "to": 8, "anchor": True},
@@ -43,7 +43,7 @@ def segment_index(moment: datetime) -> int:
 def collect(rows: list[dict], house: dict | None, day_str: str | None = None,
             now: datetime | None = None) -> dict:
     now = now or datetime.now(GMT8)
-    spoken = [row for row in rows if speech(row)]
+    spoken = [row for row in rows if memory_eligible(row)]
     if day_str:
         day = date.fromisoformat(day_str)
     elif spoken:

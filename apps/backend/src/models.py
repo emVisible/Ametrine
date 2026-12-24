@@ -17,6 +17,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Index,
     text,
+    text as sa_text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import relationship
@@ -607,6 +608,130 @@ class PersonalJob(Base):
     rows = Column(Integer, nullable=False, default=0)
     error = Column(String(500), nullable=True)
     meta = Column(JSONB, nullable=False, default=dict)
+
+
+class PersonalMemoryItem(Base):
+    """Derived, rebuildable memory card projection (source of truth: personal_ledger)."""
+
+    __tablename__ = "personal_memory_item"
+
+    id = Column(String(40), primary_key=True)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    space = Column(String(64), nullable=False, default="user_core", server_default="user_core")
+    memory_type = Column(String(24), nullable=False)
+    status = Column(String(24), nullable=False, default="candidate", index=True)
+    review_status = Column(String(24), nullable=False, default="pending")
+    origin = Column(String(24), nullable=False, default="inferred")
+    title = Column(String(200), nullable=False, default="")
+    text = Column(Text, nullable=False)
+    summary = Column(String(500), nullable=False, default="")
+    entity_key = Column(String(120), nullable=True, index=True)
+    evidence = Column(JSONB, nullable=False, default=list, server_default=sa_text("'[]'::jsonb"))
+    valid_from = Column(DateTime(timezone=True), nullable=True)
+    valid_until = Column(DateTime(timezone=True), nullable=True)
+    observed_at = Column(DateTime(timezone=True), nullable=True)
+    recorded_at = Column(DateTime(timezone=True), nullable=True)
+    confidence = Column(Float, nullable=False, default=0.5)
+    importance = Column(Float, nullable=False, default=0.5)
+    decay_class = Column(String(24), nullable=False, default="fact")
+    use_count = Column(Integer, nullable=False, default=0)
+    cited_count = Column(Integer, nullable=False, default=0)
+    last_used_at = Column(DateTime(timezone=True), nullable=True)
+    pinned = Column(Boolean, nullable=False, default=False)
+    certified = Column(Boolean, nullable=False, default=False)
+    certified_at = Column(DateTime(timezone=True), nullable=True)
+    supersedes_id = Column(String(40), nullable=True, index=True)
+    superseded_by_id = Column(String(40), nullable=True, index=True)
+    conflict_group = Column(String(40), nullable=True, index=True)
+    conflict_note = Column(Text, nullable=True)
+    due_at = Column(DateTime(timezone=True), nullable=True)
+    review_due_at = Column(DateTime(timezone=True), nullable=True)
+    auto_accept_at = Column(DateTime(timezone=True), nullable=True)
+    content_hash = Column(String(64), nullable=False)
+    version = Column(Integer, nullable=False, default=1)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index("ix_personal_memory_item_scope", "tenant_id", "status", "space", "memory_type"),
+        Index("ix_personal_memory_item_used", "tenant_id", "last_used_at"),
+        Index(
+            "ix_personal_memory_item_text_trgm",
+            "text",
+            postgresql_using="gin",
+            postgresql_ops={"text": "gin_trgm_ops"},
+        ),
+    )
+
+
+class PersonalMemoryJob(Base):
+    """Persistent queue/ledger for background memory extraction and maintenance."""
+
+    __tablename__ = "personal_memory_job"
+
+    id = Column(String(40), primary_key=True)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    job_type = Column(String(32), nullable=False)
+    source_kind = Column(String(32), nullable=False, default="")
+    source_id = Column(String(160), nullable=False, default="")
+    dedupe_key = Column(String(255), nullable=False, unique=True, index=True)
+    status = Column(String(16), nullable=False, default="pending", index=True)
+    run_after = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    attempts = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=3)
+    locked_at = Column(DateTime(timezone=True), nullable=True)
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+    last_error = Column(Text, nullable=True)
+    payload = Column(JSONB, nullable=False, default=dict, server_default=sa_text("'{}'::jsonb"))
+    result_summary = Column(JSONB, nullable=False, default=dict, server_default=sa_text("'{}'::jsonb"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index("ix_personal_memory_job_due", "status", "run_after"),
+        Index("ix_personal_memory_job_user_due", "user_id", "status", "run_after"),
+    )
+
+
+class PersonalMemoryFeedback(Base):
+    """User/agent feedback on a memory item (helpful/stale/wrong/corrected)."""
+
+    __tablename__ = "personal_memory_feedback"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    item_id = Column(
+        String(40),
+        ForeignKey("personal_memory_item.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    signal = Column(String(16), nullable=False)
+    source_kind = Column(String(24), nullable=False, default="")
+    source_id = Column(String(160), nullable=False, default="")
+    note = Column(String(500), nullable=False, default="")
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("ix_personal_memory_feedback_item", "tenant_id", "item_id", "created_at"),
+    )
 
 
 class InferenceSetting(Base):

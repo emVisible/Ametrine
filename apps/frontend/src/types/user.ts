@@ -35,6 +35,7 @@ export interface CurrentUser {
   /** 租户 ID → 生效能力包（内置角色 + 自定义角色追加） */
   tenant_capabilities?: Record<string, string[]> | null
   permissions: string[]
+  preferences?: Record<string, unknown> | null
   /** 当前系统推理模式；聊天页顶部要显示本地 / 远端标识 */
   inference_mode?: "local" | "remote" | null
   inference_models?: Partial<
