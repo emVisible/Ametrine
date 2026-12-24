@@ -26,10 +26,12 @@ from .memory_dto import (
     ConflictResolveIn,
     FeedbackIn,
     ItemUpdateIn,
+    MemoryEraseIn,
     MemoryImportIn,
     MemorySettingsIn,
     RememberIn,
 )
+from .erase import erase_memory_item
 from .projection import MemoryProjection, item_to_dict
 from .retrieval import digest_for_user, public_items, recall_for_user
 from .worker import enqueue_manual_maintain
@@ -154,6 +156,24 @@ async def update_memory_item(
     changes = body.model_dump(exclude_unset=True)
     row = await projection.update_item(tenant_id, item_id, actor=actor, op="edit", **changes)
     return {"item": item_to_dict(row, public_evidence=True), "message": "已更新"}
+
+
+@route_memory.post("/items/{item_id}/erase", summary="[Memory] 手动彻底擦除已忘记的记忆（先备份再物理清理）")
+async def erase_memory(
+    item_id: str,
+    body: MemoryEraseIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    tenant_id = await _tenant(db, current_user)
+    return await erase_memory_item(
+        db,
+        user=current_user,
+        tenant_id=tenant_id,
+        item_id=item_id,
+        confirm=body.confirm,
+        reason=body.reason,
+    )
 
 
 @route_memory.delete("/items/{item_id}", summary="[Memory] 忘记并撤回一条记忆（tombstone）")

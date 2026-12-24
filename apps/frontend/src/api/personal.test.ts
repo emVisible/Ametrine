@@ -1,0 +1,44 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const backing = new Map<string, string>();
+vi.stubGlobal("localStorage", {
+  getItem: (k: string) => backing.get(k) ?? null,
+  setItem: (k: string, v: string) => void backing.set(k, String(v)),
+  removeItem: (k: string) => void backing.delete(k),
+  clear: () => backing.clear(),
+  key: () => null,
+  length: 0,
+});
+
+const { personalAPI } = await import("./personal");
+const originalFetch = globalThis.fetch;
+
+afterEach(() => {
+  vi.stubGlobal("fetch", originalFetch);
+});
+
+describe("personal memory APIs", () => {
+  it("calls timeline, manual erase and maintenance rollback endpoints", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ url: String(input), init });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ code: 0, message: "ok", data: { items: [], total: 0 } }),
+        };
+      }),
+    );
+    await personalAPI.memoryTimeline({ space: "relationship:amy", limit: 100 });
+    await personalAPI.eraseMemory("mem-1");
+    await personalAPI.rollbackMaintenance("job-1");
+    expect(calls[0]?.url).toContain("/personal/memory/timeline?space=relationship%3Aamy&limit=100");
+    expect(calls[1]?.url).toContain("/personal/memory/items/mem-1/erase");
+    expect(calls[1]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({ confirm: true, reason: "" });
+    expect(calls[2]?.url).toContain("/personal/memory/jobs/job-1/rollback");
+    expect(calls[2]?.init?.method).toBe("POST");
+  });
+});

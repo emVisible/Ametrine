@@ -13,7 +13,7 @@ from typing import Any
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models import (
@@ -178,6 +178,47 @@ class MemoryProjection:
             raise HTTPException(status_code=404, detail="记忆不存在")
         return row
 
+    async def suppressed_content_hashes(self, tenant_id: int) -> set[str]:
+        """Content hashes explicitly erased by the user (auto re-ingest stays blocked)."""
+        rows = (
+            await self.db.execute(
+                select(PersonalLedger.provenance).where(
+                    PersonalLedger.tenant_id == int(tenant_id),
+                    PersonalLedger.kind == "memory",
+                )
+            )
+        ).all()
+        out: set[str] = set()
+        for (prov,) in rows:
+            if isinstance(prov, dict) and prov.get("memory_op") == "erase":
+                digest = str(prov.get("content_hash") or "")
+                if digest:
+                    out.add(digest)
+                for extra in prov.get("content_hashes") or []:
+                    if extra:
+                        out.add(str(extra))
+        return out
+
+    async def is_erased_content(self, tenant_id: int, content_hash_value: str) -> bool:
+        if not content_hash_value:
+            return False
+        row = await self.db.scalar(
+            select(PersonalLedger.id)
+            .where(
+                PersonalLedger.tenant_id == int(tenant_id),
+                PersonalLedger.kind == "memory",
+                PersonalLedger.provenance["memory_op"].astext == "erase",
+                or_(
+                    PersonalLedger.provenance["content_hash"].astext == str(content_hash_value),
+                    PersonalLedger.provenance["content_hashes"].astext.ilike(
+                        f"%{content_hash_value}%"
+                    ),
+                ),
+            )
+            .limit(1)
+        )
+        return row is not None
+
     async def create_item(
         self,
         tenant_id: int,
@@ -208,6 +249,7 @@ class MemoryProjection:
         trace_op: str = "create",
         trace_extra: dict[str, Any] | None = None,
         merge_duplicates: bool = True,
+        allow_recreate: bool = False,
     ) -> PersonalMemoryItem:
         try:
             mtype = normalize_type(memory_type)
@@ -229,6 +271,14 @@ class MemoryProjection:
             raise HTTPException(status_code=422, detail="记忆必须带可核对的证据来源")
         digest = content_hash(text=clean_text, memory_type=mtype, space=space_name, entity_key=entity_key)
         item_id = item_id_for(tenant_id=int(tenant_id), content_hash_value=digest)
+        erased = await self.is_erased_content(int(tenant_id), digest)
+        if erased:
+            if not allow_recreate:
+                raise HTTPException(status_code=409, detail="该内容已被彻底擦除")
+            # Explicit user remember may recreate the content as a fresh card after erasure.
+            item_id = item_id_for(
+                tenant_id=int(tenant_id), content_hash_value=digest, salt=uuid4().hex[:8]
+            )
         existing = await self.db.get(PersonalMemoryItem, item_id)
         now = now_utc()
         if existing is not None:
@@ -347,6 +397,7 @@ class MemoryProjection:
             certified=True,
             auto_accept_hours=None,
             trace_op="remember",
+            allow_recreate=True,
         )
 
     async def update_item(
@@ -1046,10 +1097,14 @@ class MemoryProjection:
         items: dict[str, dict[str, Any]] = {}
         legacy_sources: dict[str, dict[str, Any]] = {}
         traces: list[dict[str, Any]] = []
+        erased_ids: set[str] = set()
         for row in rows:
             kind = row.get("kind")
             prov = row.get("provenance") or {}
             if kind == "memory":
+                if prov.get("memory_op") == "erase" and prov.get("memory_id"):
+                    erased_ids.add(str(prov["memory_id"]))
+                    continue
                 snapshot = prov.get("snapshot")
                 if isinstance(snapshot, dict) and snapshot.get("id"):
                     traces.append(snapshot)
@@ -1058,16 +1113,18 @@ class MemoryProjection:
                 legacy_sources[str(row.get("id"))] = row
         for snapshot in traces:
             items[str(snapshot["id"])] = dict(snapshot)
+        for erased_id in erased_ids:
+            items.pop(erased_id, None)
         # Legacy confirmed notes -> active preference/fact.
         for row in rows:
             prov = row.get("provenance") or {}
             kind = row.get("kind")
             if kind == "note" and prov.get("amy_confirmed") is True:
-                self._legacy_item(items, tenant_id, row, memory_type="preference", origin="user_confirmed")
+                self._legacy_item(items, tenant_id, row, memory_type="preference", origin="user_confirmed", erased_ids=erased_ids)
             elif kind == "pref":
                 source = legacy_sources.get(str(prov.get("pref_of") or ""))
                 if source:
-                    self._legacy_item(items, tenant_id, source, memory_type="preference", origin="user_confirmed")
+                    self._legacy_item(items, tenant_id, source, memory_type="preference", origin="user_confirmed", erased_ids=erased_ids)
         # Legacy decisions (regex) -> active decision items where not retracted.
         closed = {}
         for row in rows:
@@ -1090,7 +1147,13 @@ class MemoryProjection:
                     tenant_id=int(tenant_id), content_hash_value=digest,
                     salt="legacy-decision-" + str(lead.get("event_id")),
                 )
-                if item_id not in items:
+                source_prov = source.get("provenance") or {}
+                if (
+                    item_id not in items
+                    and item_id not in erased_ids
+                    and not source_prov.get("erased")
+                    and str(source.get("text") or "") not in ("[已擦除]", "[memory:erased]")
+                ):
                     items[item_id] = self._legacy_snapshot(
                         tenant_id=tenant_id,
                         item_id=item_id,
@@ -1174,8 +1237,11 @@ class MemoryProjection:
 
     def _legacy_item(
         self, items: dict[str, dict[str, Any]], tenant_id: int, row: dict[str, Any],
-        *, memory_type: str, origin: str
+        *, memory_type: str, origin: str, erased_ids: set[str] | None = None
     ) -> None:
+        row_prov = row.get("provenance") or {}
+        if row_prov.get("erased") or str(row.get("text") or "") in ("[已擦除]", "[memory:erased]"):
+            return
         digest = content_hash(
             text=str(row.get("text") or ""), memory_type=memory_type, space="user_core"
         )
@@ -1184,6 +1250,8 @@ class MemoryProjection:
             content_hash_value=digest,
             salt="legacy-" + str(row.get("id")),
         )
+        if erased_ids and item_id in erased_ids:
+            return
         if item_id not in items:
             items[item_id] = self._legacy_snapshot(
                 tenant_id=int(tenant_id),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -1113,6 +1114,221 @@ def test_timeline_archive_restore_and_maintenance_rollback():
     for expected in (
         "/personal/memory/timeline",
         "/personal/memory/items/{item_id}/restore-archived",
+        "/personal/memory/items/{item_id}/erase",
         "/personal/memory/jobs/{job_id}/rollback",
     ):
         assert expected in route_paths
+
+
+def test_manual_erase_requires_backup_scrubs_live_copies_and_isolated_from_llm(tmp_path, monkeypatch):
+    from src.offline import backup as backup_module
+    from src.offline.backup import BackupService
+    from src.models import PaTask, PaTaskEvent, PersonalMemoryFeedback, PluginAudit
+    from src.personal.erase import erase_memory_item
+
+    monkeypatch.setattr(backup_module, "doc_addr", str(tmp_path))
+
+    async def run(factory):
+        tenant, user = await _seed(factory)
+        async with factory() as db:
+            owner = await db.get(User, user.id)
+            owner_id = owner.id
+            projection = MemoryProjection(db)
+            secret = "我最喜欢的秘密是蓝莓蛋糕"
+            item = await projection.remember(
+                tenant.id, actor="me", text=secret, memory_type="preference",
+                evidence=[{"source_kind": "message", "source_id": "src-msg-1", "quote": secret}],
+            )
+            item_id, item_hash = item.id, item.content_hash
+            await projection.feedback(
+                tenant.id, item_id, user_id=owner.id, actor="me",
+                signal="helpful", note=secret,
+            )
+            job = PersonalMemoryJob(
+                id=f"job-{uuid.uuid4().hex[:20]}", tenant_id=tenant.id, user_id=owner.id,
+                job_type="manual_maintain", status="done",
+                dedupe_key=f"erase-job-{uuid.uuid4().hex}", payload={},
+                result_summary={
+                    "auto_accepted": 0,
+                    "changes": [{"op": "archive", "item_id": item_id, "before": item_to_dict(item)}],
+                    "ingest": {"items": [{"id": item_id, "text": secret}]},
+                },
+            )
+            db.add(job)
+            job_id = job.id
+            task = PaTask(
+                user_id=owner.id, tenant_id=tenant.id, title="任务", goal="检查",
+                acceptance=[], stage="done",
+                context_refs=[
+                    {"type": "personal_quote", "event_id": item_id, "label": secret},
+                    {"type": "kb_database", "name": "kb"},
+                ],
+                context_text=secret,
+                meta={
+                    "memory_snapshot": [{"event_id": item_id, "excerpt": secret, "hash": "x"}],
+                    "task_profile": "standard",
+                },
+            )
+            db.add(task)
+            await db.flush()
+            task_id = task.id
+            event = PaTaskEvent(
+                task_id=task.id, seq=1, type="task/created",
+                payload={"context_refs": task.context_refs, "text": secret},
+            )
+            db.add(event)
+            await db.flush()
+            event_id = event.id
+            legacy_secret = "旧笔记秘密内容"
+            legacy_note = await PersonalService(db).append(
+                tenant.id, PersonalLedgerIn(
+                    text=legacy_secret, actor="me", kind="note", source="amy",
+                    provenance={"amy_confirmed": True},
+                ),
+            )
+            await db.commit()
+            await projection.rebuild(tenant.id)
+            legacy_items = (
+                await projection.list_items(tenant.id, q=legacy_secret)
+            )["items"]
+            assert legacy_items
+            legacy_item_id = legacy_items[0]["id"]
+
+            # Only retracted items can be erased; confirm=true is mandatory.
+            with pytest.raises(HTTPException) as active_err:
+                await erase_memory_item(
+                    db, user=owner, tenant_id=tenant.id, item_id=item_id, confirm=True
+                )
+            assert active_err.value.status_code == 409
+            await projection.forget(tenant.id, item_id, actor="me")
+            await projection.forget(tenant.id, legacy_item_id, actor="me")
+            with pytest.raises(HTTPException) as no_confirm:
+                await erase_memory_item(
+                    db, user=owner, tenant_id=tenant.id, item_id=item_id, confirm=False
+                )
+            assert no_confirm.value.status_code == 422
+
+            # Erase path must never call the default extractor/LLM.
+            import src.personal.pipeline as pipeline_mod
+
+            def explode(*_a, **_k):
+                raise AssertionError("erase must not call LLM")
+
+            monkeypatch.setattr(pipeline_mod, "_default_llm_call", explode)
+
+            result = await erase_memory_item(
+                db, user=owner, tenant_id=tenant.id, item_id=item_id,
+                confirm=True, reason="privacy",
+            )
+            assert result["ok"] and result["erased_traces"] >= 1
+            backup_name = result["backup"]["name"]
+            assert (tmp_path / "offline_backups" / backup_name).is_file()
+            assert (await BackupService(db).verify(tenant.id, backup_name))["ok"] is True
+            backup_payload = await BackupService(db).decrypt(tenant.id, backup_name)
+            # Pre-erase encrypted backup remains a recoverable historical copy.
+            assert any(secret in str(row) for row in backup_payload["ledger"])
+
+            assert await db.get(PersonalMemoryItem, item_id) is None
+            service = PersonalService(db)
+            assert (await service.verify(tenant.id))["verdict"] == "ledger_ok"
+            all_rows = await service.payloads(tenant.id)
+            assert secret not in str(all_rows)
+            markers = [
+                r for r in all_rows
+                if r.get("kind") == "memory"
+                and (r.get("provenance") or {}).get("memory_op") == "erase"
+            ]
+            assert markers and markers[0]["provenance"]["memory_id"] == item_id
+            assert markers[0]["provenance"]["content_hash"] == item_hash
+            assert "snapshot" not in markers[0]["provenance"]
+            assert markers[0]["provenance"]["backup_name"] == backup_name
+
+            db.expire_all()
+            job_ref = await db.get(PersonalMemoryJob, job_id)
+            task_ref = await db.get(PaTask, task_id)
+            event_ref = await db.get(PaTaskEvent, event_id)
+            assert secret not in json.dumps(job_ref.result_summary, ensure_ascii=False)
+            assert secret not in json.dumps(task_ref.meta, ensure_ascii=False)
+            assert secret not in json.dumps(task_ref.context_refs, ensure_ascii=False)
+            assert secret not in str(task_ref.context_text or "")
+            assert secret not in json.dumps(event_ref.payload, ensure_ascii=False)
+            audits = (
+                await db.execute(
+                    select(PluginAudit).where(
+                        PluginAudit.tenant_id == tenant.id,
+                        PluginAudit.action == "erase",
+                    )
+                )
+            ).scalars().all()
+            assert audits and audits[0].detail.get("backup_name") == backup_name
+            assert secret not in json.dumps(audits[0].detail, ensure_ascii=False)
+            remaining_feedback = (
+                await db.execute(
+                    select(PersonalMemoryFeedback).where(
+                        PersonalMemoryFeedback.item_id == item_id
+                    )
+                )
+            ).scalars().all()
+            assert remaining_feedback == []
+
+            # Rebuild does not resurrect the erased item; LLM-visible paths contain nothing.
+            await projection.rebuild(tenant.id)
+            assert await db.get(PersonalMemoryItem, item_id) is None
+            assert not (await projection.list_items(tenant.id, q=secret))["items"]
+            owner = await db.get(User, owner_id)
+            await db.refresh(owner)
+            ctx = await service.context_for(owner)
+            rec = await service.recall(owner, secret, limit=4)
+            digest = await service.memory_digest(owner)
+            assert secret not in str(ctx) and secret not in str(rec) and secret not in str(digest)
+            captured_prompts: list[str] = []
+
+            def fake_llm(prompt: str) -> str:
+                captured_prompts.append(prompt)
+                return '{"candidates":[]}'
+
+            existing = await pipeline_mod._active_existing(projection, tenant.id)
+            await pipeline_mod.extract_candidates(
+                [_source("probe", "我以后喜欢喝薄荷茶")], existing,
+                llm_call=fake_llm, use_llm=True,
+            )
+            assert captured_prompts and secret not in captured_prompts[0]
+
+            # Automatic re-ingest of the same content stays suppressed.
+            ingest = await pipeline.ingest_candidates(
+                db, tenant.id, actor="me", sources=[_source("re-add", secret)],
+                candidates=[{
+                    "memory_type": "preference", "space": "user_core", "text": secret,
+                    "confidence": 0.8, "origin": "user_stated",
+                    "evidence": [{"source_kind": "message", "source_id": "re-add", "quote": secret}],
+                }],
+            )
+            assert ingest["accepted"] == 0
+            assert "erased_content" in ingest["rejected_reasons"]
+            # Explicit user remember may recreate it as a fresh card.
+            explicit = await pipeline.handle_explicit_command(
+                db, user=owner, tenant_id=tenant.id, text=f"记住{secret}",
+                source=_source("explicit-readd", secret),
+            )
+            assert explicit and explicit["action"] == "remember"
+            recreated = explicit["changed"][0]
+            assert recreated["id"] != item_id and recreated["status"] == "active"
+
+            # Erasing a legacy confirmed note also scrubs the note row and closes fallback.
+            legacy_erase = await erase_memory_item(
+                db, user=owner, tenant_id=tenant.id, item_id=legacy_item_id, confirm=True
+            )
+            assert legacy_erase["ok"]
+            all_rows2 = await service.payloads(tenant.id)
+            assert legacy_secret not in str(all_rows2)
+            assert (await service.verify(tenant.id))["verdict"] == "ledger_ok"
+            await projection.rebuild(tenant.id)
+            owner = await db.get(User, owner_id)
+            await db.refresh(owner)
+            ctx2 = await service.context_for(owner)
+            rec2 = await service.recall(owner, legacy_secret, limit=4)
+            assert legacy_secret not in str(ctx2) and legacy_secret not in str(rec2)
+            # The explicitly re-remembered item survived rebuild.
+            assert await db.get(PersonalMemoryItem, recreated["id"]) is not None
+
+    _with_db(run)

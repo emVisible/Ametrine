@@ -496,6 +496,13 @@ async def ingest_candidates(
                     else ttl
                 )
         entity_key = str(raw.get("entity_key") or "").strip() or None
+        candidate_digest = content_hash(
+            text=text, memory_type=mtype, space=space, entity_key=entity_key
+        )
+        if await projection.is_erased_content(int(tenant_id), candidate_digest):
+            summary["rejected"] += 1
+            summary["rejected_reasons"].append("erased_content")
+            continue
         # Same entity key + different value: explicit user correction supersedes; inferred conflicts freeze.
         conflict_old: list[PersonalMemoryItem] = []
         if entity_key:

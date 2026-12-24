@@ -545,6 +545,19 @@ export const personalAPI = {
       `/personal/memory/items/${encodeURIComponent(id)}?reason=${encodeURIComponent(reason)}`,
       { method: "DELETE" },
     ),
+  eraseMemory: (id: string, reason = "") =>
+    apiClient<{
+      ok: boolean;
+      item_id: string;
+      backup: { name: string; key_version: number; ciphertext_sha256: string };
+      erased_traces: number;
+      scrubbed_jobs: number;
+      scrubbed_tasks: number;
+      chain_rewritten_from: number;
+    }>(`/personal/memory/items/${encodeURIComponent(id)}/erase`, {
+      method: "POST",
+      body: { confirm: true, reason },
+    }),
   withholdMemory: (id: string) =>
     apiClient<{ item: MemoryCard; message: string }>(
       `/personal/memory/items/${encodeURIComponent(id)}/withhold`,

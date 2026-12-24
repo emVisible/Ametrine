@@ -703,6 +703,16 @@ class PersonalService:
                 "parent_keys": period_mod.parent_keys(key, level),
                 "catalog": items, "source_ids": [item["id"] for item in items]}
 
+    async def _has_memory_core_history(self, tenant_id: int) -> bool:
+        """Once a tenant has memory-core traces, never fall back to raw legacy ledger."""
+        row = await self.relation_db.scalar(
+            select(PersonalLedger.id).where(
+                PersonalLedger.tenant_id == int(tenant_id),
+                PersonalLedger.kind == "memory",
+            ).limit(1)
+        )
+        return row is not None
+
     async def context_for(self, user: User, today: date | None = None) -> dict:
         """Personal context is automatic; memory digest when projected, legacy fallback."""
         tid = await self._personal_tenant_id(user)
@@ -726,7 +736,7 @@ class PersonalService:
             )
             or 0
         )
-        if active_count:
+        if active_count or await self._has_memory_core_history(tenant.id):
             digest = await memory_digest(self.relation_db, tenant.id)
             return {
                 "prompt": digest.get("prompt") or "",
@@ -762,7 +772,7 @@ class PersonalService:
             )
             or 0
         )
-        if projected:
+        if projected or await self._has_memory_core_history(tenant.id):
             return await recall_v2(self.relation_db, tenant.id, query, limit=min(int(limit), 6))
         return recall_pack(await self.payloads(tenant.id), query,
                            today=today, limit=limit)

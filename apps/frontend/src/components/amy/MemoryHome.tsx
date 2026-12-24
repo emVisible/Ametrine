@@ -48,6 +48,7 @@ function MemoryCardView({
   const isWithheld = item.status === "withheld";
   const isArchived = item.status === "archived";
   const isActive = item.status === "active";
+  const isRetracted = item.status === "retracted";
   return (
     <li className="rounded-[--radius-lg] border border-line-subtle bg-surface px-3 py-3">
       <div className="flex flex-wrap items-center gap-1.5">
@@ -172,6 +173,20 @@ function MemoryCardView({
               {t("memoryHome.restore")}
             </button>
           )}
+          {isRetracted && (
+            <button
+              type="button"
+              className="a-btn a-btn-ghost !px-2 !py-0.5 text-[11px] text-danger"
+              disabled={mutation.isPending}
+              onClick={() => {
+                if (window.confirm(t("memoryHome.eraseConfirm"))) {
+                  mutation.mutate({ kind: "erase", id: item.id });
+                }
+              }}
+            >
+              {t("memoryHome.erase")}
+            </button>
+          )}
           {item.status !== "retracted" && (
             <button
               type="button"
@@ -293,6 +308,8 @@ export function MemoryHome() {
           return personalAPI.restoreArchivedMemory(body.id);
         case "forget":
           return personalAPI.forgetMemory(body.id);
+        case "erase":
+          return personalAPI.eraseMemory(body.id);
         case "edit":
           return personalAPI.updateMemory(body.id, { text: body.text });
         case "add":
@@ -307,6 +324,8 @@ export function MemoryHome() {
         toast(t("memoryHome.added"), "success");
       } else if (body.kind === "edit") {
         setEditingId(null);
+      } else if (body.kind === "erase") {
+        toast(t("memoryHome.erased"), "success");
       }
       invalidate();
     },

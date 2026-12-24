@@ -65,3 +65,8 @@ class CommandIn(BaseModel):
 class MemoryImportIn(BaseModel):
     data: dict
     dry_run: bool = True
+
+
+class MemoryEraseIn(BaseModel):
+    confirm: bool = False
+    reason: str = Field("", max_length=200)
