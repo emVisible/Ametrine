@@ -859,12 +859,7 @@ class MemoryProjection:
                 clean_space = normalize_space(clean_space)
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
-            filters.append(
-                or_(
-                    PersonalMemoryItem.space == clean_space,
-                    PersonalMemoryItem.memory_type.in_(relation_types),
-                )
-            )
+            filters.append(PersonalMemoryItem.space == clean_space)
         else:
             filters.append(PersonalMemoryItem.memory_type.in_(relation_types))
         rows = (

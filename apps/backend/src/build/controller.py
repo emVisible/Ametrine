@@ -1126,7 +1126,7 @@ async def build_context(
         raise HTTPException(status_code=404, detail="用户不存在")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="账号已停用")
-    personal = await PersonalService(relation_db).context_for(user)
+    personal = await PersonalService(relation_db).context_for(user, companion_id=None)
     activity_items = await ActivityService(relation_db).list(user, limit=15)
     out: dict[str, Any] = {"user": user.name}
     if section in ("all", "brief", "now"):

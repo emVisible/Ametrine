@@ -23,6 +23,8 @@ from .maintenance import memory_health, public_job_summary, rollback_maintenance
 from .memory_dto import (
     CandidateAcceptIn,
     CommandIn,
+    CompanionCreateIn,
+    CompanionUpdateIn,
     ConflictResolveIn,
     FeedbackIn,
     ItemUpdateIn,
@@ -30,6 +32,14 @@ from .memory_dto import (
     MemoryImportIn,
     MemorySettingsIn,
     RememberIn,
+)
+from .companions import (
+    COMPANION_COLORS,
+    create_companion,
+    list_companions,
+    normalize_companion_id,
+    serialize_companion,
+    update_companion,
 )
 from .erase import erase_memory_item
 from .projection import MemoryProjection, item_to_dict
@@ -66,10 +76,64 @@ async def _tenant(db: AsyncSession, user: User) -> int:
 
 @route_memory.get("/digest", summary="[Memory] 小份常驻关系/核心 digest 预览")
 async def get_memory_digest(
+    companion: Optional[str] = Query("amy", max_length=32),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_relation_db),
 ):
-    return await digest_for_user(db, current_user)
+    cid = normalize_companion_id(companion)
+    return await digest_for_user(db, current_user, companion_id=cid)
+
+
+@route_memory.get("/companions", summary="[Memory] 陪伴角色列表")
+async def memory_companions(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    tenant_id = await _tenant(db, current_user)
+    rows = await list_companions(db, tenant_id)
+    return {
+        "items": [serialize_companion(row) for row in rows],
+        "colors": list(COMPANION_COLORS),
+        "default_id": "amy",
+    }
+
+
+@route_memory.post("/companions", summary="[Memory] 新建陪伴角色")
+async def create_memory_companion(
+    body: CompanionCreateIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    tenant_id = await _tenant(db, current_user)
+    row = await create_companion(
+        db,
+        tenant_id,
+        name=body.name,
+        companion_id=body.id,
+        tagline=body.tagline,
+        color=body.color,
+    )
+    return {"item": serialize_companion(row)}
+
+
+@route_memory.patch("/companions/{companion_id}", summary="[Memory] 更新/归档陪伴角色")
+async def update_memory_companion(
+    companion_id: str,
+    body: CompanionUpdateIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    tenant_id = await _tenant(db, current_user)
+    row = await update_companion(
+        db,
+        tenant_id,
+        companion_id,
+        name=body.name,
+        tagline=body.tagline,
+        color=body.color,
+        archived=body.archived,
+    )
+    return {"item": serialize_companion(row)}
 
 
 @route_memory.get("/timeline", summary="[Memory] 关系与共同经历时间线")
@@ -120,8 +184,9 @@ async def remember_memory(
     tenant_id = await _tenant(db, current_user)
     projection = MemoryProjection(db)
     actor = await projection.actor_name(current_user, tenant_id)
+    companion_id = normalize_companion_id(body.companion) if body.companion else "amy"
     mtype = body.memory_type or pipeline.guess_memory_type(body.text)
-    space = body.space or pipeline.guess_space(mtype, body.text)
+    space = body.space or pipeline.guess_space(mtype, body.text, companion_id)
     evidence = [
         {
             "source_kind": body.source_kind or "explicit",
@@ -309,10 +374,14 @@ async def resolve_memory_conflict(
 async def memory_recall_popup(
     q: str = Query("", max_length=2000),
     limit: int = Query(4, ge=1, le=6),
+    companion: Optional[str] = Query("amy", max_length=32),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_relation_db),
 ):
-    pack = await recall_for_user(db, current_user, q, limit=limit)
+    cid = normalize_companion_id(companion)
+    pack = await recall_for_user(
+        db, current_user, q, limit=limit, companion_id=cid
+    )
     items = public_items(pack, limit=limit)
     return {"items": items, "count": len(items), "chars": pack.get("chars", 0)}
 
@@ -328,6 +397,7 @@ async def memory_command(
         user=current_user,
         tenant_id=await _tenant(db, current_user),
         text=body.text,
+        companion_id=normalize_companion_id(body.companion) if body.companion else "amy",
         source={
             "source_kind": body.source_kind,
             "source_id": body.source_id,

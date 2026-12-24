@@ -48,7 +48,9 @@ async def memory_recall(
     db: AsyncSession, ctx: MobileContext, query: str, *, limit: int = 5
 ) -> dict[str, Any]:
     """Goal-scoped memory preview for Quick Dispatch (preview fields only)."""
-    pack = await PersonalService(db).recall(ctx.user, query, limit=limit)
+    pack = await PersonalService(db).recall(
+        ctx.user, query, limit=limit, companion_id=None
+    )
     items = public_items(pack, limit=limit)
     return {"items": items, "count": len(items)}
 

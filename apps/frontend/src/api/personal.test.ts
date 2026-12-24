@@ -38,6 +38,9 @@ describe("personal memory APIs", () => {
     await personalAPI.importMemory({ format: "ametrine.memory.v1", version: 1, items: [] }, true);
     await personalAPI.rebuildMemory();
     await personalAPI.memoryJobs(5);
+    await personalAPI.companions();
+    await personalAPI.createCompanion({ name: "Lin", tagline: "温柔", color: "sky" });
+    await personalAPI.updateCompanion("lin", { name: "Lin", archived: true });
     expect(calls[0]?.url).toContain("/personal/memory/timeline?space=relationship%3Aamy&limit=100");
     expect(calls[1]?.url).toContain("/personal/memory/items/mem-1/erase");
     expect(calls[1]?.init?.method).toBe("POST");
@@ -53,5 +56,15 @@ describe("personal memory APIs", () => {
     expect(calls[5]?.url).toContain("/personal/memory/rebuild");
     expect(calls[5]?.init?.method).toBe("POST");
     expect(calls[6]?.url).toContain("/personal/memory/jobs?limit=5");
+    expect(calls[7]?.url).toContain("/personal/memory/companions");
+    expect(calls[8]?.url).toContain("/personal/memory/companions");
+    expect(JSON.parse(String(calls[8]?.init?.body))).toEqual({
+      name: "Lin",
+      tagline: "温柔",
+      color: "sky",
+    });
+    expect(calls[9]?.url).toContain("/personal/memory/companions/lin");
+    expect(calls[9]?.init?.method).toBe("PATCH");
+    expect(JSON.parse(String(calls[9]?.init?.body))).toEqual({ name: "Lin", archived: true });
   });
 });

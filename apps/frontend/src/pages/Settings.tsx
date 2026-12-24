@@ -84,6 +84,9 @@ function defaultMemoryPreferences(): MemoryPreferences {
     auto_accept_hours: 72,
     llm_extraction: true,
     daily_llm_limit: 20,
+    graph_recall: true,
+    semantic_recall: false,
+    remote_embedding_allowed: false,
     injection: {
       style: "warm",
       proactive_mentions: true,
@@ -396,6 +399,56 @@ function PreferencesPanel({ user }: { user: User }) {
                 ]}
               />
             </FieldRow>
+            <FieldRow title={t("settings.graphRecall")} description={t("settings.graphRecallDesc")}>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={memoryPrefs.graph_recall}
+                onClick={() =>
+                  updateMemoryPrefs({ ...memoryPrefs, graph_recall: !memoryPrefs.graph_recall })
+                }
+                className={`a-btn !py-1 ${memoryPrefs.graph_recall ? "a-btn-primary" : "a-btn-outline"}`}
+              >
+                {memoryPrefs.graph_recall ? t("settings.on") : t("settings.off")}
+              </button>
+            </FieldRow>
+            <FieldRow title={t("settings.semanticRecall")} description={t("settings.semanticRecallDesc")}>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={memoryPrefs.semantic_recall}
+                onClick={() =>
+                  updateMemoryPrefs({
+                    ...memoryPrefs,
+                    semantic_recall: !memoryPrefs.semantic_recall,
+                  })
+                }
+                className={`a-btn !py-1 ${memoryPrefs.semantic_recall ? "a-btn-primary" : "a-btn-outline"}`}
+              >
+                {memoryPrefs.semantic_recall ? t("settings.on") : t("settings.off")}
+              </button>
+            </FieldRow>
+            {memoryPrefs.semantic_recall && (
+              <FieldRow
+                title={t("settings.remoteEmbeddingAllowed")}
+                description={t("settings.remoteEmbeddingAllowedDesc")}
+              >
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={memoryPrefs.remote_embedding_allowed}
+                  onClick={() =>
+                    updateMemoryPrefs({
+                      ...memoryPrefs,
+                      remote_embedding_allowed: !memoryPrefs.remote_embedding_allowed,
+                    })
+                  }
+                  className={`a-btn !py-1 ${memoryPrefs.remote_embedding_allowed ? "a-btn-primary" : "a-btn-outline"}`}
+                >
+                  {memoryPrefs.remote_embedding_allowed ? t("settings.on") : t("settings.off")}
+                </button>
+              </FieldRow>
+            )}
             <FieldRow title={t("settings.injectionStyle")} description={t("settings.injectionStyleDesc")}>
               <Select
                 aria-label={t("settings.injectionStyle")}

@@ -379,6 +379,18 @@ export interface MemoryConflict {
   items: MemoryCard[];
 }
 
+export interface PersonalCompanion {
+  id: string;
+  name: string;
+  tagline: string;
+  color: string;
+  space: string;
+  is_default: boolean;
+  archived: boolean;
+  archived_at?: string | null;
+  created_at?: string | null;
+}
+
 export interface MemoryImportSummary {
   dry_run: boolean;
   valid: number;
@@ -494,7 +506,32 @@ export const personalAPI = {
       "/personal/keep",
       { method: "POST", body: { event_id: eventId } },
     ),
-  memoryDigest: () => apiClient<MemoryDigest>("/personal/memory/digest"),
+  memoryDigest: (companion?: string) =>
+    apiClient<MemoryDigest>(
+      `/personal/memory/digest${companion ? `?companion=${encodeURIComponent(companion)}` : ""}`,
+    ),
+  companions: () =>
+    apiClient<{ items: PersonalCompanion[]; colors: string[]; default_id: string }>(
+      "/personal/memory/companions",
+    ),
+  createCompanion: (body: {
+    id?: string;
+    name: string;
+    tagline?: string;
+    color?: string;
+  }) =>
+    apiClient<{ item: PersonalCompanion }>("/personal/memory/companions", {
+      method: "POST",
+      body,
+    }),
+  updateCompanion: (
+    id: string,
+    body: { name?: string; tagline?: string; color?: string; archived?: boolean },
+  ) =>
+    apiClient<{ item: PersonalCompanion }>(
+      `/personal/memory/companions/${encodeURIComponent(id)}`,
+      { method: "PATCH", body },
+    ),
   memoryTimeline: (params: { space?: string; limit?: number } = {}) => {
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(params)) {
@@ -531,6 +568,7 @@ export const personalAPI = {
     title?: string;
     summary?: string;
     pinned?: boolean;
+    companion?: string;
   }) =>
     apiClient<{ item: MemoryCard; message: string }>("/personal/memory/items", {
       method: "POST",

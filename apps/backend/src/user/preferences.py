@@ -34,6 +34,9 @@ class MemoryPreferences(BaseModel):
     auto_accept_hours: int = Field(default=72, ge=0, le=720)
     llm_extraction: bool = True
     daily_llm_limit: int = Field(default=20, ge=0, le=1000)
+    graph_recall: bool = True
+    semantic_recall: bool = False
+    remote_embedding_allowed: bool = False
     injection: MemoryInjectionPreferences = Field(default_factory=MemoryInjectionPreferences)
 
 
@@ -126,6 +129,8 @@ def render_memory_preferences(user: Any) -> tuple[str, dict[str, Any]]:
         "memory_auto_accept_hours": int(prefs.get("auto_accept_hours", 72)),
         "memory_llm_extraction": bool(prefs.get("llm_extraction", True)),
         "memory_daily_llm_limit": int(prefs.get("daily_llm_limit", 20)),
+        "memory_graph_recall": bool(prefs.get("graph_recall", True)),
+        "memory_semantic_recall": bool(prefs.get("semantic_recall", False)),
     }
 
 

@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router";
 import { buildAPI, type BuildWorkspace } from "../../api/build";
 import { conversationAPI, type StoredMessage } from "../../api/converstion";
+import { personalAPI } from "../../api/personal";
 import {
   getAmyScope,
   recordAmyMetric,
@@ -670,6 +671,9 @@ export function AmyThread() {
   const [searchParams, setSearchParams] = useSearchParams();
   const threadParam = searchParams.get("thread");
   // null = 跟随用户的“新对话默认”；用户在当前线程里手动改过才写 override。
+  const [newCompanionId, setNewCompanionId] = useState(
+    () => searchParams.get("companion") || "amy",
+  );
   const [scopeChoiceOverride, setScopeChoice] = useState<ScopeChoice | null>(null);
   const scopeChoice = scopeChoiceOverride ?? defaultScopeFromUser(currentUser);
   const [scopeDraft, setScopeDraft] = useState<ScopeChoice | null>(null);
@@ -740,6 +744,22 @@ export function AmyThread() {
       : storedMemoryMode === "inject_only" || storedMemoryMode === "off"
         ? storedMemoryMode
         : "auto";
+  const companionsQuery = useQuery({
+    queryKey: ["personal", "memory-home", "companions"],
+    queryFn: () => personalAPI.companions(),
+    staleTime: 30_000,
+  });
+  const companions = companionsQuery.data?.items ?? [];
+  const storedCompanionId = activeThreadSummary?.companion_id || newCompanionId || "amy";
+  const isNewThread = threadParam === "new" || !activeThreadId;
+  const activeCompanionId = isNewThread ? newCompanionId : storedCompanionId;
+  const companionChoices = companions.length
+    ? companions.filter((c) => !c.archived || c.id === activeCompanionId)
+    : [{ id: "amy", name: "Amy", tagline: "", color: "rose", space: "relationship:amy", is_default: true, archived: false }];
+  const companionName = (id?: string) => {
+    const cid = id || "amy";
+    return companions.find((c) => c.id === cid)?.name || (cid === "amy" ? "Amy" : cid);
+  };
   const [memoryMenuOpen, setMemoryMenuOpen] = useState(false);
   const memoryMenuRef = useRef<HTMLDivElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -869,6 +889,7 @@ export function AmyThread() {
         {
           message: text,
           conversation_id: conversationId || undefined,
+          companion_id: activeCompanionId,
           memory_mode: memoryMode,
           scope: scopePayload,
         },
@@ -1042,6 +1063,7 @@ export function AmyThread() {
       }
     },
     [
+      activeCompanionId,
       activeThreadId,
       conversationId,
       memoryMode,
@@ -1098,11 +1120,14 @@ export function AmyThread() {
     }
   };
 
-  const startNewThread = () => {
+  const startNewThread = (companionId?: string) => {
+    const targetCompanion = companionId || activeCompanionId;
     const next = new URLSearchParams(searchParams);
     next.set("thread", "new");
+    next.set("companion", targetCompanion);
     next.delete("tab");
     setSearchParams(next, { replace: true });
+    setNewCompanionId(targetCompanion);
     setLocalConversationId(null);
     setLocalState(null);
     setError(null);
@@ -1111,6 +1136,17 @@ export function AmyThread() {
     setScopeOpen(false);
     setMemoryModeOverride(null);
     setMemoryMenuOpen(false);
+  };
+
+  const switchCompanion = (companionId: string) => {
+    if (activeThreadId) {
+      startNewThread(companionId);
+      return;
+    }
+    setNewCompanionId(companionId);
+    const next = new URLSearchParams(searchParams);
+    next.set("companion", companionId);
+    setSearchParams(next, { replace: true });
   };
 
   const submit = () => {
@@ -1184,6 +1220,12 @@ export function AmyThread() {
                           >
                             <span className="min-w-0 flex-1 truncate">
                               {thread.title || t("amy.thread.new")}
+                              {companionName(thread.companion_id) !== "Amy" ||
+                              thread.companion_id === "amy" ? (
+                                <span className="ml-1 text-[10px] text-ink-subtle">
+                                  · {companionName(thread.companion_id)}
+                                </span>
+                              ) : null}
                             </span>
                           </button>
                         </li>
@@ -1194,6 +1236,19 @@ export function AmyThread() {
               </div>
             )}
           </div>
+          <select
+            aria-label={t("amy.thread.companionLabel")}
+            title={t("amy.thread.companionLabel")}
+            value={activeCompanionId}
+            onChange={(event) => switchCompanion(event.target.value)}
+            className="a-input !w-auto max-w-[8.5rem] shrink-0 !py-1 text-[11px]"
+          >
+            {companionChoices.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
           <div ref={memoryMenuRef} className="relative shrink-0">
             <button
               type="button"
@@ -1239,7 +1294,7 @@ export function AmyThread() {
           </div>
           <button
             type="button"
-            onClick={startNewThread}
+            onClick={() => startNewThread()}
             className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] text-ink-muted transition-ui hover:border-line-strong hover:bg-surface-hover hover:text-ink"
           >
             <PlusIcon className="h-3 w-3" />

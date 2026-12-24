@@ -734,6 +734,47 @@ class PersonalMemoryFeedback(Base):
     )
 
 
+class PersonalCompanion(Base):
+    """User-owned companion profile; relationship memories live in relationship:<id>."""
+
+    __tablename__ = "personal_companion"
+
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), primary_key=True
+    )
+    companion_id = Column(String(32), primary_key=True)
+    name = Column(String(50), nullable=False)
+    tagline = Column(String(500), nullable=False, default="", server_default="")
+    color = Column(String(24), nullable=False, default="rose", server_default="rose")
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+    archived_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class PersonalMemoryEmbedding(Base):
+    """Derived, disposable embedding cache for memory items (never exported/backed up)."""
+
+    __tablename__ = "personal_memory_embedding"
+
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), primary_key=True
+    )
+    item_id = Column(
+        String(40),
+        ForeignKey("personal_memory_item.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    identity = Column(String(160), primary_key=True)
+    content_hash = Column(String(64), nullable=False)
+    dim = Column(Integer, nullable=False, default=0)
+    vector = Column(JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb"))
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
 class PersonalMemoryUsage(Base):
     """Per-user daily LLM extraction budget counters (keyed by local calendar day)."""
 

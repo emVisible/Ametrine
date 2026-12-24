@@ -41,6 +41,14 @@ ORIGINS = ("user_stated", "user_confirmed", "corrected", "inferred", "imported",
 SIGNALS = ("helpful", "stale", "wrong", "corrected")
 DEFAULT_SPACE = "user_core"
 DEFAULT_COMPANION_SPACE = "relationship:amy"
+
+
+def memory_spaces_for_companion(companion_id: str | None = "amy") -> tuple[str, ...]:
+    """Visible memory spaces for a companion context (None = non-companion user_core only)."""
+    if companion_id is None:
+        return (DEFAULT_SPACE,)
+    clean = str(companion_id).strip() or "amy"
+    return (DEFAULT_SPACE, f"relationship:{clean}")
 _SPACE_RE = re.compile(r"^(user_core|relationship:[A-Za-z0-9_-]{1,64}|workspace:\d+|project:\d+)$")
 
 DECAY_DAYS = {

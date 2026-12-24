@@ -14,6 +14,7 @@ class RememberIn(BaseModel):
     title: str = Field("", max_length=200)
     summary: str = Field("", max_length=500)
     pinned: bool = False
+    companion: Optional[str] = Field(None, max_length=32)
     source_kind: str = Field("explicit", max_length=24)
     source_id: Optional[str] = Field(None, max_length=160)
     quote: Optional[str] = Field(None, max_length=1000)
@@ -53,11 +54,15 @@ class MemorySettingsIn(BaseModel):
     auto_accept_hours: int = Field(72, ge=0, le=720)
     llm_extraction: bool = True
     daily_llm_limit: int = Field(20, ge=0, le=1000)
+    graph_recall: bool = True
+    semantic_recall: bool = False
+    remote_embedding_allowed: bool = False
     injection: MemoryInjectionPreferences = Field(default_factory=MemoryInjectionPreferences)
 
 
 class CommandIn(BaseModel):
     text: str = Field(..., min_length=1, max_length=4000)
+    companion: Optional[str] = Field(None, max_length=32)
     source_kind: str = Field("explicit", max_length=24)
     source_id: str = Field("", max_length=160)
     conversation_id: Optional[str] = Field(None, max_length=64)
@@ -72,3 +77,17 @@ class MemoryImportIn(BaseModel):
 class MemoryEraseIn(BaseModel):
     confirm: bool = False
     reason: str = Field("", max_length=200)
+
+
+class CompanionCreateIn(BaseModel):
+    id: Optional[str] = Field(None, max_length=32)
+    name: str = Field(..., min_length=1, max_length=50)
+    tagline: str = Field("", max_length=500)
+    color: str = Field("rose", max_length=24)
+
+
+class CompanionUpdateIn(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=50)
+    tagline: Optional[str] = Field(None, max_length=500)
+    color: Optional[str] = Field(None, max_length=24)
+    archived: Optional[bool] = None

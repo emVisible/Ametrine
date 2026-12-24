@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select, text, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -119,6 +119,9 @@ def test_memory_preferences_and_knowledge_defaults_validate():
     assert defaults["auto_accept_hours"] == 72
     assert defaults["llm_extraction"] is True
     assert defaults["daily_llm_limit"] == 20
+    assert defaults["graph_recall"] is True
+    assert defaults["semantic_recall"] is False
+    assert defaults["remote_embedding_allowed"] is False
     assert defaults["injection"]["style"] == "warm"
     with pytest.raises(ValueError):
         normalize_memory_preferences({"auto_accept_hours": 999})
@@ -1544,7 +1547,7 @@ def test_memory_preferences_block_applies_to_pa_prompt_and_build_context(monkeyp
         def __init__(self, db):
             self.db = db
 
-        async def context_for(self, current_user):
+        async def context_for(self, current_user, **_kwargs):
             return {"prompt": "已有记忆 [ev-000001]", "event_ids": ["ev-000001"]}
 
     class _FakeActivity:
@@ -1569,3 +1572,252 @@ def test_memory_preferences_block_applies_to_pa_prompt_and_build_context(monkeyp
     # Activity-only section does not inject memory preferences.
     only_activity = asyncio.run(build_controller.build_context(request, "activity", _FakeDB()))
     assert "memory_preferences" not in only_activity
+
+def test_multi_companion_spaces_isolation_and_chat_binding():
+    from src.amy.service import prepare_amy_turn
+    from src.amy.soul_service import AmySoulService
+    from src.chat.dto import ChatRequest
+    from src.chat.history import ChatHistoryService
+    from src.conversation.service import ConversationService
+    from src.personal.companions import (
+        create_companion,
+        get_companion,
+        list_companions,
+        normalize_companion_id,
+        update_companion,
+    )
+    from src.user.permissions.service import PermissionService
+
+    async def run(factory):
+        tenant, user = await _seed(factory)
+        async with factory() as db:
+            owner = await db.get(User, user.id)
+            await db.refresh(owner)
+            await AmySoulService(db).ensure_seed()
+            rows = await list_companions(db, tenant.id)
+            assert [r.companion_id for r in rows] == ["amy"]
+            lin = await create_companion(
+                db, tenant.id, name="Lin", tagline="温柔简洁", color="sky"
+            )
+            assert lin.companion_id == "lin"
+            assert [r.companion_id for r in (await list_companions(db, tenant.id))] == ["amy", "lin"]
+
+            projection = MemoryProjection(db)
+            await projection.remember(
+                tenant.id, actor="me", text="我喜欢喝乌龙茶", memory_type="preference",
+                space="user_core",
+                evidence=[{"source_kind": "message", "source_id": "shared-1", "quote": "乌龙茶"}],
+            )
+            await projection.create_item(
+                tenant.id, actor="me", memory_type="episode", space="relationship:amy",
+                text="第一次和 Amy 在雨天认识",
+                evidence=[{"source_kind": "message", "source_id": "ev-amy-1", "quote": "雨天"}],
+                origin="user_stated", status="active", review_status="confirmed",
+                certified=True, auto_accept_hours=None,
+            )
+            await projection.create_item(
+                tenant.id, actor="me", memory_type="episode", space="relationship:lin",
+                text="第一次和 Lin 去看海",
+                evidence=[{"source_kind": "message", "source_id": "ev-lin-1", "quote": "看海"}],
+                origin="user_stated", status="active", review_status="confirmed",
+                certified=True, auto_accept_hours=None, observed_at=datetime.now(timezone.utc),
+            )
+            service = PersonalService(db)
+            amy_ctx = await service.context_for(owner, companion_id="amy")
+            lin_ctx = await service.context_for(owner, companion_id="lin")
+            none_ctx = await service.context_for(owner, companion_id=None)
+            assert "乌龙茶" in amy_ctx["prompt"] and "雨天认识" in amy_ctx["prompt"]
+            assert "Lin" not in amy_ctx["prompt"] and "去看海" not in amy_ctx["prompt"]
+            assert "Lin 去看海" in lin_ctx["prompt"] and "雨天认识" not in lin_ctx["prompt"]
+            assert "乌龙茶" in lin_ctx["prompt"]
+            assert "乌龙茶" in none_ctx["prompt"]
+            assert "去看海" not in none_ctx["prompt"] and "雨天认识" not in none_ctx["prompt"]
+            assert "乌龙茶" in (await service.recall(owner, "乌龙茶", companion_id="lin"))["prompt"]
+            assert "去看海" not in (await service.recall(owner, "看海", companion_id="amy"))["prompt"]
+            assert "去看海" in (await service.recall(owner, "看海", companion_id="lin"))["prompt"]
+            tl = await projection.timeline(tenant.id, space="relationship:lin")
+            assert {it["space"] for it in tl["items"]} == {"relationship:lin"}
+            assert any("去看海" in it["text"] for it in tl["items"])
+
+            # Default Amy cannot be archived; another companion archives/restores.
+            with pytest.raises(HTTPException) as amy_archive:
+                await update_companion(db, tenant.id, "amy", archived=True)
+            assert amy_archive.value.status_code == 409
+            archived = await update_companion(db, tenant.id, "lin", archived=True)
+            assert archived.archived_at is not None
+            with pytest.raises(HTTPException) as archived_chat:
+                await get_companion(db, tenant.id, "lin", allow_archived=False)
+            assert archived_chat.value.status_code == 409
+            restored = await update_companion(db, tenant.id, "lin", archived=False)
+            assert restored.archived_at is None
+
+            # New chat binds companion; existing thread cannot switch; explicit memory routes to companion space.
+            history = ChatHistoryService(db)
+            personal = PersonalService(db)
+            perms = PermissionService(db)
+            pc_lin = await prepare_amy_turn(
+                user=owner,
+                dto=ChatRequest(message="你好", surface="amy", companion_id="lin"),
+                history_service=history, perm_service=perms, personal_service=personal,
+            )
+            assert pc_lin.companion_id == "lin" and pc_lin.companion_name == "Lin"
+            assert "<companion_profile>" in pc_lin.companion_profile and "温柔简洁" in pc_lin.companion_profile
+            conv_id = str(pc_lin.conversation.id)
+            summaries = await ConversationService(db).list_conversations(owner.id, "amy")
+            assert next(x for x in summaries if x["id"] == conv_id)["companion_id"] == "lin"
+            with pytest.raises(HTTPException) as switch_err:
+                await prepare_amy_turn(
+                    user=owner,
+                    dto=ChatRequest(
+                        message="换角色", surface="amy", companion_id="amy",
+                        conversation_id=conv_id,
+                    ),
+                    history_service=history, perm_service=perms, personal_service=personal,
+                )
+            assert switch_err.value.status_code == 409
+            pc_explicit = await prepare_amy_turn(
+                user=owner,
+                dto=ChatRequest(
+                    message="记住我们第一次去海边", surface="amy", memory_mode="auto",
+                    conversation_id=conv_id,
+                ),
+                history_service=history, perm_service=perms, personal_service=personal,
+            )
+            assert pc_explicit.memory_change and pc_explicit.memory_change["changed"]
+            new_item = pc_explicit.memory_change["changed"][0]
+            assert new_item["space"] == "relationship:lin"
+            # Invalid / unknown companion handling.
+            with pytest.raises(HTTPException):
+                normalize_companion_id("bad id!")
+            with pytest.raises(HTTPException) as unknown:
+                await get_companion(db, tenant.id, "nobody")
+            assert unknown.value.status_code == 404
+
+    _with_db(run)
+
+
+def test_graph_expansion_and_vector_adapter_fallback(monkeypatch):
+    from src.models import PersonalMemoryEmbedding
+    from src.personal import embedding_cache, retrieval
+    from src.personal.typed import normalized_text_hash
+
+    # Deterministic graph unit: shared entity_key/evidence edges only within visible items.
+    items = [
+        {"id": "a", "space": "user_core", "memory_type": "decision", "entity_key": "trip.aurora",
+         "text": "跨年计划去看极光", "summary": "", "title": "", "evidence": [{"source_id": "ev-1"}]},
+        {"id": "b", "space": "user_core", "memory_type": "fact", "entity_key": "trip.aurora",
+         "text": "玻璃屋预订完成", "summary": "", "title": "", "evidence": [{"source_id": "ev-2"}]},
+        {"id": "c", "space": "user_core", "memory_type": "fact", "entity_key": "",
+         "text": "完全无关的账单", "summary": "", "title": "", "evidence": [{"source_id": "ev-3"}]},
+    ]
+    graph = retrieval._graph_scores(items, {"a": 0.8, "b": 0.0, "c": 0.0})
+    assert graph.get("b", 0.0) > 0
+    assert graph.get("c", 0.0) == 0.0
+    assert "a" not in graph  # seed itself is not re-added as neighbor
+
+    async def run(factory):
+        tenant, user = await _seed(factory)
+        async with factory() as db:
+            owner = await db.get(User, user.id)
+            owner.preferences = {
+                "memory": {
+                    "graph_recall": True,
+                    "semantic_recall": True,
+                    "remote_embedding_allowed": False,
+                }
+            }
+            await db.commit()
+            projection = MemoryProjection(db)
+            item1 = await projection.remember(
+                tenant.id, actor="me", text="早餐喜欢吃燕麦粥", memory_type="preference",
+                evidence=[{"source_kind": "message", "source_id": "vec-1", "quote": "燕麦"}],
+            )
+            item2 = await projection.remember(
+                tenant.id, actor="me", text="晚上喜欢听爵士乐", memory_type="preference",
+                evidence=[{"source_kind": "message", "source_id": "vec-2", "quote": "爵士"}],
+            )
+            embed_calls: list[list[str]] = []
+
+            def fake_status():
+                return {"available": True, "identity": "test:embedding:v1", "remote": False}
+
+            def fake_embed_docs(texts):
+                embed_calls.append(list(texts))
+                out = []
+                for text in texts:
+                    out.append([0.99, 0.01] if "燕麦" in text else [0.01, 0.99])
+                return out
+
+            def fake_embed_query(text):
+                return [1.0, 0.0]
+
+            monkeypatch.setattr(embedding_cache, "embedding_status", fake_status)
+            monkeypatch.setattr(embedding_cache, "_embed_documents", fake_embed_docs)
+            monkeypatch.setattr(embedding_cache, "_embed_query", fake_embed_query)
+
+            pack = await retrieval.recall_v2(
+                db, tenant.id, "健康早饭", limit=2, user=owner
+            )
+            trace = pack["trace"]
+            assert trace["adapters"][1]["status"] == "ok"
+            assert trace["adapters"][2]["status"] == "ok"
+            assert trace["adapters"][2]["candidates"] >= 1
+            assert any("燕麦" in it["text"] for it in pack["items"])
+            assert embed_calls and any("燕麦" in " ".join(batch) for batch in embed_calls)
+            cached = (
+                await db.execute(
+                    select(PersonalMemoryEmbedding).where(
+                        PersonalMemoryEmbedding.tenant_id == tenant.id
+                    )
+                )
+            ).scalars().all()
+            assert len(cached) >= 2
+
+            # Preference off: zero embedding calls, vector trace disabled.
+            owner.preferences = {"memory": {"semantic_recall": False, "graph_recall": True}}
+            await db.commit()
+            before_calls = len(embed_calls)
+            pack_off = await retrieval.recall_v2(db, tenant.id, "健康早饭", limit=2, user=owner)
+            assert pack_off["trace"]["adapters"][2]["status"] == "disabled"
+            assert len(embed_calls) == before_calls
+
+            # Remote provider without explicit consent stays disabled (no embedding call).
+            owner.preferences = {
+                "memory": {"semantic_recall": True, "remote_embedding_allowed": False}
+            }
+            await db.commit()
+            monkeypatch.setattr(
+                embedding_cache, "embedding_status",
+                lambda: {"available": True, "identity": "remote:p:model", "remote": True},
+            )
+            pack_remote = await retrieval.recall_v2(db, tenant.id, "健康早饭", limit=2, user=owner)
+            assert pack_remote["trace"]["adapters"][2]["status"] == "disabled"
+            assert pack_remote["trace"]["adapters"][2]["reason"] == "remote_consent"
+            assert len(embed_calls) == before_calls
+
+            # Unavailable embedding binding fails open to lexical and reports unavailable.
+            owner.preferences = {"memory": {"semantic_recall": True, "graph_recall": True}}
+            await db.commit()
+            monkeypatch.setattr(
+                embedding_cache, "embedding_status",
+                lambda: {"available": False, "identity": None, "remote": False},
+            )
+            pack_unavail = await retrieval.recall_v2(db, tenant.id, "健康早饭", limit=2, user=owner)
+            assert pack_unavail["trace"]["adapters"][2]["status"] == "unavailable"
+            assert pack_unavail["items"]
+            # Erasure/delete cascade removes derived vector cache rows.
+            await db.execute(
+                delete(PersonalMemoryItem).where(PersonalMemoryItem.id == item1.id)
+            )
+            await db.commit()
+            left = (
+                await db.execute(
+                    select(PersonalMemoryEmbedding).where(
+                        PersonalMemoryEmbedding.item_id == item1.id
+                    )
+                )
+            ).scalars().all()
+            assert left == []
+            assert item2.id  # keep reference
+
+    _with_db(run)

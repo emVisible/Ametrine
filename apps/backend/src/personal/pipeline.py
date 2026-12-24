@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.models import PersonalMemoryItem, User
 
 from .projection import MemoryProjection, item_to_dict
+from .companions import DEFAULT_COMPANION_ID
 from .typed import (
     DEFAULT_COMPANION_SPACE,
     DEFAULT_SPACE,
@@ -118,11 +119,16 @@ def guess_memory_type(text: str) -> str:
     return "fact"
 
 
-def guess_space(memory_type: str, text: str = "") -> str:
+def guess_space(
+    memory_type: str, text: str = "", companion_id: str | None = DEFAULT_COMPANION_ID
+) -> str:
+    if companion_id is None:
+        return DEFAULT_SPACE
+    space = f"relationship:{companion_id}"
     if memory_type in ("relationship", "episode", "ritual"):
-        return DEFAULT_COMPANION_SPACE
+        return space
     if memory_type in ("promise", "commitment") and re.search(r"我们|你答应|答应我|约好", text or ""):
-        return DEFAULT_COMPANION_SPACE
+        return space
     return DEFAULT_SPACE
 
 
@@ -164,7 +170,9 @@ def prefilter(sources: Iterable[dict[str, Any]]) -> tuple[bool, list[str]]:
     return bool(reasons), reasons
 
 
-def rule_extract(sources: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+def rule_extract(
+    sources: Iterable[dict[str, Any]], companion_id: str | None = DEFAULT_COMPANION_ID
+) -> list[dict[str, Any]]:
     """Deterministic fallback extraction for crisp first-person statements."""
     out: list[dict[str, Any]] = []
     for source in sources:
@@ -215,7 +223,7 @@ def rule_extract(sources: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
                 {
                     "action": "add",
                     "memory_type": mtype,
-                    "space": guess_space(mtype, line),
+                    "space": guess_space(mtype, line, companion_id),
                     "text": line,
                     "entity_key": _entity_key_guess(line),
                     "evidence": [
@@ -268,7 +276,11 @@ def _parse_llm_json(content: str) -> list[dict[str, Any]]:
     return [item for item in (candidates or []) if isinstance(item, dict)][:8]
 
 
-def _llm_prompt(sources: list[dict[str, Any]], existing: list[dict[str, Any]]) -> str:
+def _llm_prompt(
+    sources: list[dict[str, Any]],
+    existing: list[dict[str, Any]],
+    companion_id: str | None = DEFAULT_COMPANION_ID,
+) -> str:
     blocks = []
     for source in sources[:MAX_EXTRACTION_SOURCES]:
         sid = _source_id(source)
@@ -285,8 +297,12 @@ def _llm_prompt(sources: list[dict[str, Any]], existing: list[dict[str, Any]]) -
         "1. 只抽用户明确说过的事实/偏好/关系片段/边界/仪式/承诺/决定/经验；不抽问候、一次性任务状态、PR号、可推导细节、密钥/证件/银行卡。\n"
         "2. 每条必须有 evidence.source_id 与 evidence.quote，quote 必须逐字来自对应来源片段；没有证据不要输出。\n"
         "3. memory_type 只能是：" + ", ".join(MEMORY_TYPES) + "。\n"
-        "4. space 只能是 user_core 或 relationship:amy。关系/共同经历/仪式用 relationship，其它用 user_core。\n"
-        "5. action 只能是 add/update/supersede/ignore。若是纠正或替代现有记忆，填 supersedes_id。\n"
+        + (
+            f"4. space 只能是 user_core 或 relationship:{companion_id}。关系/共同经历/仪式用 relationship:{companion_id}，其它用 user_core。\n"
+            if companion_id
+            else "4. space 只能是 user_core。非陪伴任务上下文的关系类内容也写 user_core。\n"
+        )
+        + "5. action 只能是 add/update/supersede/ignore。若是纠正或替代现有记忆，填 supersedes_id。\n"
         "6. 不确定或高风险（身份、关系、边界、重大承诺）给较低 confidence，不要编造。\n"
         "7. 输出格式：{\"candidates\":[{\"action\":\"add\",\"memory_type\":\"preference\",\"space\":\"user_core\","
         "\"text\":\"规范化短句\",\"summary\":\"不超过80字\",\"entity_key\":\"可选\",\"confidence\":0.0-1.0,"
@@ -322,11 +338,12 @@ async def llm_extract(
     existing: list[dict[str, Any]],
     *,
     llm_call: Callable[[str], str] | None = None,
+    companion_id: str | None = DEFAULT_COMPANION_ID,
 ) -> list[dict[str, Any]]:
     if os.environ.get("AMETRINE_MEMORY_LLM", "1") == "0":
         return []
     call = llm_call or _default_llm_call
-    prompt = _llm_prompt(sources, existing)
+    prompt = _llm_prompt(sources, existing, companion_id)
     try:
         raw = await anyio.to_thread.run_sync(call, prompt)
     except Exception:  # noqa: BLE001 model unavailable: keep rule fallback
@@ -340,14 +357,17 @@ async def extract_candidates(
     *,
     llm_call: Callable[[str], str] | None = None,
     use_llm: bool = True,
+    companion_id: str | None = DEFAULT_COMPANION_ID,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     ok, reasons = prefilter(sources)
     if not ok:
         return [], {"prefiltered": True, "reasons": reasons, "candidates": 0}
-    candidates = rule_extract(sources)
+    candidates = rule_extract(sources, companion_id)
     meta: dict[str, Any] = {"prefiltered": False, "signals": reasons[:6], "rule": len(candidates)}
     if use_llm:
-        llm_items = await llm_extract(sources, existing or [], llm_call=llm_call)
+        llm_items = await llm_extract(
+            sources, existing or [], llm_call=llm_call, companion_id=companion_id
+        )
         meta["llm"] = len(llm_items)
         candidates.extend(llm_items)
     return candidates, meta
@@ -420,6 +440,7 @@ async def ingest_candidates(
     candidates: list[dict[str, Any]],
     use_llm: bool = False,
     auto_accept_ttl: int | None = None,
+    companion_id: str | None = DEFAULT_COMPANION_ID,
 ) -> dict[str, Any]:
     """Validate + apply write policy. Returns counts and item summaries."""
     ttl = (
@@ -448,7 +469,9 @@ async def ingest_candidates(
             continue
         try:
             mtype = normalize_type(raw.get("memory_type"))
-            space = normalize_space(raw.get("space") or guess_space(mtype, str(raw.get("text") or "")))
+            space = normalize_space(
+                raw.get("space") or guess_space(mtype, str(raw.get("text") or ""), companion_id)
+            )
             origin = normalize_origin(raw.get("origin") or "inferred")
         except ValueError as exc:
             summary["rejected"] += 1
@@ -614,6 +637,7 @@ async def handle_explicit_command(
     text: str,
     source: dict[str, Any],
     actor: str | None = None,
+    companion_id: str | None = DEFAULT_COMPANION_ID,
 ) -> dict[str, Any] | None:
     command = parse_explicit_command(text)
     if command is None:
@@ -638,7 +662,7 @@ async def handle_explicit_command(
     ]
     if action in ("remember", "correct"):
         mtype = guess_memory_type(content)
-        space = guess_space(mtype, content)
+        space = guess_space(mtype, content, companion_id)
         entity_key = _entity_key_guess(content)
         row = await projection.remember(
             tenant_id,

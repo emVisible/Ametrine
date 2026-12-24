@@ -29,6 +29,11 @@ from src.amy.intent import (
     should_retrieve_kb,
     strip_memory_prefix,
 )
+from src.personal.companions import (
+    get_companion,
+    normalize_companion_id,
+    render_companion_profile,
+)
 from src.personal.pipeline import parse_explicit_command as parse_memory_command
 from src.amy.metrics import record_metric
 from src.amy.retrieval import retrieve_with_policy
@@ -69,6 +74,9 @@ class PreparedAmyTurn:
     soul: SoulDocument
     memory_change: dict[str, Any] | None = None
     memory_mode: str = "auto"
+    companion_id: str = "amy"
+    companion_name: str = "Amy"
+    companion_profile: str = ""
 
 
 def sse(event_type: str, **payload) -> str:
@@ -129,6 +137,32 @@ async def prepare_amy_turn(
 
     history = await _load_history(history_service, conversation.id)
 
+    db = history_service.relation_db
+    stored_companion = str((conversation.meta or {}).get("companion_id") or "amy")
+    requested_companion = dto.companion_id
+    if dto.conversation_id and requested_companion:
+        if normalize_companion_id(requested_companion) != stored_companion:
+            raise HTTPException(
+                status_code=409, detail="已有线程不能切换陪伴角色，请新建线程"
+            )
+    companion_id = (
+        normalize_companion_id(requested_companion)
+        if requested_companion and not dto.conversation_id
+        else stored_companion
+    )
+    tenant_id_for_companion = getattr(user, "personal_tenant_id", None)
+    if tenant_id_for_companion is None:
+        try:
+            tenant_id_for_companion = await personal_service.tenant_id(user)
+        except Exception:  # noqa: BLE001 legacy fixture/user without personal tenant
+            tenant_id_for_companion = None
+    companion_row = None
+    if tenant_id_for_companion is not None:
+        companion_row = await get_companion(
+            db, int(tenant_id_for_companion), companion_id, allow_archived=False
+        )
+    companion_name = companion_row.name if companion_row is not None else companion_id
+
     memory_mode = str(
         dto.memory_mode
         or (conversation.meta or {}).get("memory_mode")
@@ -136,9 +170,14 @@ async def prepare_amy_turn(
     )
     if memory_mode not in ("auto", "inject_only", "off"):
         memory_mode = "auto"
+    meta_changes: dict[str, Any] = {}
     if dto.memory_mode and (conversation.meta or {}).get("memory_mode") != memory_mode:
-        conversation.meta = {**(conversation.meta or {}), "memory_mode": memory_mode}
-        await history_service.relation_db.commit()
+        meta_changes["memory_mode"] = memory_mode
+    if (conversation.meta or {}).get("companion_id") != companion_id:
+        meta_changes["companion_id"] = companion_id
+    if meta_changes:
+        conversation.meta = {**(conversation.meta or {}), **meta_changes}
+        await db.commit()
 
     # Knowledge base is opt-in: missing/off scope never triggers automatic retrieval.
     if dto.scope is None:
@@ -156,7 +195,10 @@ async def prepare_amy_turn(
     )
     personal: dict[str, Any] = {"prompt": "", "references": [], "event_ids": []}
     if memory_mode != "off":
-        personal = await personal_service.context_for(user)
+        try:
+            personal = await personal_service.context_for(user, companion_id=companion_id)
+        except TypeError:  # legacy fixtures with context_for(user)
+            personal = await personal_service.context_for(user)
 
     turn_id = str(uuid4())
     user_meta: dict[str, Any] = {
@@ -186,6 +228,7 @@ async def prepare_amy_turn(
                 user=user,
                 tenant_id=tenant_id,
                 text=dto.message,
+                companion_id=companion_id,
                 source={
                     "source_kind": "message",
                     "source_id": str(user_message.id),
@@ -210,6 +253,9 @@ async def prepare_amy_turn(
         soul=soul,
         memory_change=memory_change,
         memory_mode=memory_mode,
+        companion_id=companion_id,
+        companion_name=companion_name,
+        companion_profile=render_companion_profile(companion_row),
     )
 
 
@@ -344,6 +390,9 @@ def _build_messages(
         parts.append(prepared.dto.message)
     if preference_block:
         parts.append(preference_block)
+    companion_profile = getattr(prepared, "companion_profile", "")
+    if companion_profile:
+        parts.append(companion_profile)
     if memory_pref_block:
         parts.append(memory_pref_block)
     if memory_block:

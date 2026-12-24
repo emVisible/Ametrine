@@ -27,6 +27,7 @@ function wrap(node: React.ReactNode) {
 describe("MemoryHome", () => {
   it("renders digest, pending candidates, conflicts, all items, manual add and maintenance sections", () => {
     const html = wrap(<MemoryHome />);
+    expect(html).toContain("陪伴角色");
     expect(html).toContain("关系与核心摘要");
     expect(html).toContain("关系时间线");
     expect(html).toContain("待确认候选");

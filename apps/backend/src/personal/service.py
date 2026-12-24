@@ -33,6 +33,7 @@ from .dto import (PersonalActionIn, PersonalBulkIn, PersonalKeepIn,
                   PersonalLedgerIn, PersonalQuotaIn, PersonalResolveIn,
                   PersonalSettingsIn)
 from .memory import corrections, survey
+from .typed import memory_spaces_for_companion
 
 
 class PersonalService:
@@ -723,7 +724,10 @@ class PersonalService:
         )
         return row is not None
 
-    async def context_for(self, user: User, today: date | None = None) -> dict:
+    async def context_for(
+        self, user: User, today: date | None = None, *,
+        companion_id: str | None = "amy",
+    ) -> dict:
         """Personal context is automatic; memory digest when projected, legacy fallback."""
         tid = await self._personal_tenant_id(user)
         if not tid:
@@ -735,6 +739,7 @@ class PersonalService:
 
         from src.models import PersonalMemoryItem  # noqa: PLC0415
 
+        spaces = memory_spaces_for_companion(companion_id)
         active_count = int(
             await self.relation_db.scalar(
                 select(func.count())
@@ -742,12 +747,13 @@ class PersonalService:
                 .where(
                     PersonalMemoryItem.tenant_id == tenant.id,
                     PersonalMemoryItem.status == "active",
+                    PersonalMemoryItem.space.in_(spaces),
                 )
             )
             or 0
         )
         if active_count or await self._has_memory_core_history(tenant.id):
-            digest = await memory_digest(self.relation_db, tenant.id)
+            digest = await memory_digest(self.relation_db, tenant.id, spaces=spaces)
             return {
                 "prompt": digest.get("prompt") or "",
                 "references": digest.get("references") or [],
@@ -759,7 +765,7 @@ class PersonalService:
 
     async def recall(
         self, user: User, query: str, *, limit: int = 6,
-        today: date | None = None,
+        today: date | None = None, companion_id: str | None = "amy",
     ) -> dict:
         """Goal-scoped memory recall; new projected recall when available, legacy fallback."""
         tid = await self._personal_tenant_id(user)
@@ -771,6 +777,7 @@ class PersonalService:
         from src.models import PersonalMemoryItem  # noqa: PLC0415
         from .retrieval import recall_v2  # noqa: PLC0415
 
+        spaces = memory_spaces_for_companion(companion_id)
         projected = int(
             await self.relation_db.scalar(
                 select(func.count())
@@ -778,24 +785,35 @@ class PersonalService:
                 .where(
                     PersonalMemoryItem.tenant_id == tenant.id,
                     PersonalMemoryItem.status.in_(("active", "candidate", "contested")),
+                    PersonalMemoryItem.space.in_(spaces),
                 )
             )
             or 0
         )
         if projected or await self._has_memory_core_history(tenant.id):
-            return await recall_v2(self.relation_db, tenant.id, query, limit=min(int(limit), 6))
+            return await recall_v2(
+                self.relation_db, tenant.id, query, limit=min(int(limit), 6),
+                spaces=spaces, user=user,
+            )
         return recall_pack(await self.payloads(tenant.id), query,
                            today=today, limit=limit)
 
-    async def memory_digest(self, user: User) -> dict:
+    async def memory_digest(
+        self, user: User, *, companion_id: str | None = "amy"
+    ) -> dict:
         from .retrieval import digest_for_user  # noqa: PLC0415
 
-        return await digest_for_user(self.relation_db, user)
+        return await digest_for_user(self.relation_db, user, companion_id=companion_id)
 
-    async def memory_recall_v2(self, user: User, query: str, *, limit: int = 4) -> dict:
+    async def memory_recall_v2(
+        self, user: User, query: str, *, limit: int = 4,
+        companion_id: str | None = "amy",
+    ) -> dict:
         from .retrieval import recall_for_user  # noqa: PLC0415
 
-        return await recall_for_user(self.relation_db, user, query, limit=limit)
+        return await recall_for_user(
+            self.relation_db, user, query, limit=limit, companion_id=companion_id
+        )
 
     async def ensure_tenant(self, name: str, *, mode: str) -> Tenant:
         result = await self.relation_db.execute(

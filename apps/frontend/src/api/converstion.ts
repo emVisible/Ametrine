@@ -29,6 +29,7 @@ export interface StoredConversationSummary {
   updated_at: string
   last_message?: string | null
   memory_mode?: 'auto' | 'inject_only' | 'off' | string
+  companion_id?: string
 }
 
 export const conversationAPI = {

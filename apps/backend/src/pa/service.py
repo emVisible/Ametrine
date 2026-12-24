@@ -3073,7 +3073,9 @@ class PaTaskService:
             title = " ".join(first.lstrip("#>*-+ ").split())[:60]
         from src.personal.service import PersonalService  # noqa: PLC0415
 
-        recalled = await PersonalService(self.db).recall(user, message, limit=4)
+        recalled = await PersonalService(self.db).recall(
+            user, message, limit=4, companion_id=None
+        )
         context_refs = [
             {
                 "type": "personal_quote",

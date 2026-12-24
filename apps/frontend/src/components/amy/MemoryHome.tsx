@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { personalAPI, type MemoryCard, type MemoryConflict } from "../../api/personal";
+import { CompanionBar } from "./CompanionBar";
 import { MemoryDataPanel } from "./MemoryDataPanel";
 import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n/context";
@@ -15,7 +16,7 @@ import {
   TextArea,
 } from "../ui";
 
-type ActionVars = { kind: string; id: string; text?: string };
+type ActionVars = { kind: string; id: string; text?: string; companion?: string };
 
 function statusTone(status: string) {
   if (status === "active") return "success";
@@ -252,18 +253,30 @@ export function MemoryHome() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [spaceFilter, setSpaceFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
+  const [selectedCompanion, setSelectedCompanion] = useState("amy");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const [newText, setNewText] = useState("");
 
+  const companionsQuery = useQuery({
+    queryKey: ["personal", "memory-home", "companions"],
+    queryFn: () => personalAPI.companions(),
+    staleTime: 30_000,
+  });
+  const companions = companionsQuery.data?.items ?? [];
+  const companionOptions =
+    companions.length > 0
+      ? companions
+      : [{ id: "amy", name: "Amy", tagline: "", color: "rose", space: "relationship:amy", is_default: true, archived: false }];
   const digest = useQuery({
-    queryKey: ["personal", "memory-home", "digest"],
-    queryFn: () => personalAPI.memoryDigest(),
+    queryKey: ["personal", "memory-home", "digest", selectedCompanion],
+    queryFn: () => personalAPI.memoryDigest(selectedCompanion),
     staleTime: 15_000,
   });
   const timelineQuery = useQuery({
-    queryKey: ["personal", "memory-home", "timeline"],
-    queryFn: () => personalAPI.memoryTimeline({ space: "relationship:amy", limit: 100 }),
+    queryKey: ["personal", "memory-home", "timeline", selectedCompanion],
+    queryFn: () =>
+      personalAPI.memoryTimeline({ space: `relationship:${selectedCompanion}`, limit: 100 }),
     staleTime: 15_000,
   });
   const itemsQuery = useQuery({
@@ -295,7 +308,7 @@ export function MemoryHome() {
     queryClient.invalidateQueries({ queryKey: ["personal", "memory"] });
   };
   const action = useMutation({
-    mutationFn: async (body: { kind: string; id: string; text?: string }) => {
+    mutationFn: async (body: ActionVars) => {
       switch (body.kind) {
         case "accept":
           return personalAPI.acceptMemoryCandidate(body.id, body.text);
@@ -318,7 +331,10 @@ export function MemoryHome() {
         case "edit":
           return personalAPI.updateMemory(body.id, { text: body.text });
         case "add":
-          return personalAPI.rememberMemory({ text: body.text || "" });
+          return personalAPI.rememberMemory({
+            text: body.text || "",
+            companion: body.companion || selectedCompanion,
+          });
         default:
           return null;
       }
@@ -399,6 +415,19 @@ export function MemoryHome() {
 
   return (
     <div className="space-y-4">
+      <CompanionBar
+        companions={companions}
+        selected={selectedCompanion}
+        onSelect={(id) => {
+          setSelectedCompanion(id);
+          if (spaceFilter === "all" || spaceFilter.startsWith("relationship:")) {
+            setSpaceFilter(`relationship:${id}`);
+          }
+        }}
+        onChanged={() => {
+          queryClient.invalidateQueries({ queryKey: ["amy", "threads"] });
+        }}
+      />
       <Panel title={t("memoryHome.digestTitle")} description={t("memoryHome.digestDesc")}>
         {digest.isLoading ? (
           <Loading />
@@ -514,7 +543,10 @@ export function MemoryHome() {
               options={[
                 { value: "all", label: `${t("memoryHome.spaceLabel")}: ${t("memoryHome.filterAll")}` },
                 { value: "user_core", label: "user_core" },
-                { value: "relationship:amy", label: "relationship:amy" },
+                ...companionOptions.map((c) => ({
+                  value: c.space,
+                  label: `${c.name} · ${c.space}`,
+                })),
               ]}
             />
             <Select
@@ -565,7 +597,14 @@ export function MemoryHome() {
               type="button"
               className="a-btn a-btn-primary !py-1 text-[11px]"
               disabled={!newText.trim() || action.isPending}
-              onClick={() => action.mutate({ kind: "add", id: "new", text: newText })}
+              onClick={() =>
+                action.mutate({
+                  kind: "add",
+                  id: "new",
+                  text: newText,
+                  companion: selectedCompanion,
+                })
+              }
             >
               {t("memoryHome.add")}
             </button>

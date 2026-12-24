@@ -62,6 +62,7 @@ async def _extract_with_budget(
     existing: list[dict[str, Any]],
     llm_call: Callable[[str], str] | None,
     use_llm: bool,
+    companion_id: str | None = "amy",
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     ok, _reasons = prefilter(sources)
     allowed = False
@@ -73,7 +74,7 @@ async def _extract_with_budget(
     elif use_llm and not ok:
         skip_reason = "prefiltered"
     candidates, meta = await extract_candidates(
-        sources, existing, llm_call=llm_call, use_llm=allowed
+        sources, existing, llm_call=llm_call, use_llm=allowed, companion_id=companion_id
     )
     meta["llm_allowed"] = allowed
     if not allowed:
@@ -359,6 +360,7 @@ async def _process_turn_extract(
     prefs = user_memory_preferences(owner)
     if not prefs["auto_maintenance"]:
         return {"skipped": "auto_maintenance_off"}
+    companion_id = str((conversation.meta or {}).get("companion_id") or "amy")
     projection = MemoryProjection(db)
     existing = await _active_existing(projection, job.tenant_id)
     candidates, meta = await _extract_with_budget(
@@ -369,6 +371,7 @@ async def _process_turn_extract(
         existing=existing,
         llm_call=llm_call,
         use_llm=use_llm,
+        companion_id=companion_id,
     )
     summary = await ingest_candidates(
         db,
@@ -377,6 +380,7 @@ async def _process_turn_extract(
         sources=sources,
         candidates=candidates,
         auto_accept_ttl=int(prefs["auto_accept_hours"]),
+        companion_id=companion_id,
     )
     conversation.meta = {
         **dict(conversation.meta or {}),
@@ -474,6 +478,7 @@ async def _process_task_reflect(
         existing=existing,
         llm_call=llm_call,
         use_llm=use_llm,
+        companion_id=None,
     )
     # Task outcomes never preserve task state/PR numbers as memory; only reusable notes.
     summary = await ingest_candidates(
@@ -483,6 +488,7 @@ async def _process_task_reflect(
         sources=sources,
         candidates=candidates,
         auto_accept_ttl=int(prefs["auto_accept_hours"]),
+        companion_id=None,
     )
     return {
         "sources": len(sources),

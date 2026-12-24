@@ -25,6 +25,9 @@ export interface MemoryPreferences {
   auto_accept_hours: number;
   llm_extraction: boolean;
   daily_llm_limit: number;
+  graph_recall: boolean;
+  semantic_recall: boolean;
+  remote_embedding_allowed: boolean;
   injection: MemoryInjectionPreferences;
 }
 
@@ -118,6 +121,7 @@ export type AmyMemoryMode = "auto" | "inject_only" | "off";
 export interface AmyTurnRequest {
   message: string;
   conversation_id?: string;
+  companion_id?: string;
   memory_mode?: AmyMemoryMode;
   scope?: {
     mode: "auto" | "explicit" | "off";
@@ -176,6 +180,7 @@ export async function streamAmyTurn(
         surface: "amy",
         message: dto.message,
         conversation_id: dto.conversation_id,
+        companion_id: dto.companion_id,
         memory_mode: dto.memory_mode,
         scope: dto.scope,
         attachments: [],
