@@ -34,11 +34,24 @@ describe("personal memory APIs", () => {
     await personalAPI.memoryTimeline({ space: "relationship:amy", limit: 100 });
     await personalAPI.eraseMemory("mem-1");
     await personalAPI.rollbackMaintenance("job-1");
+    await personalAPI.exportMemory();
+    await personalAPI.importMemory({ format: "ametrine.memory.v1", version: 1, items: [] }, true);
+    await personalAPI.rebuildMemory();
+    await personalAPI.memoryJobs(5);
     expect(calls[0]?.url).toContain("/personal/memory/timeline?space=relationship%3Aamy&limit=100");
     expect(calls[1]?.url).toContain("/personal/memory/items/mem-1/erase");
     expect(calls[1]?.init?.method).toBe("POST");
     expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({ confirm: true, reason: "" });
     expect(calls[2]?.url).toContain("/personal/memory/jobs/job-1/rollback");
     expect(calls[2]?.init?.method).toBe("POST");
+    expect(calls[3]?.url).toContain("/personal/memory/export");
+    expect(calls[4]?.url).toContain("/personal/memory/import");
+    expect(JSON.parse(String(calls[4]?.init?.body))).toEqual({
+      data: { format: "ametrine.memory.v1", version: 1, items: [] },
+      dry_run: true,
+    });
+    expect(calls[5]?.url).toContain("/personal/memory/rebuild");
+    expect(calls[5]?.init?.method).toBe("POST");
+    expect(calls[6]?.url).toContain("/personal/memory/jobs?limit=5");
   });
 });

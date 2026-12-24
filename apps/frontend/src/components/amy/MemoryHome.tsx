@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { personalAPI, type MemoryCard, type MemoryConflict } from "../../api/personal";
+import { MemoryDataPanel } from "./MemoryDataPanel";
 import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n/context";
 import {
@@ -249,6 +250,8 @@ export function MemoryHome() {
   const queryClient = useQueryClient();
   const [q, setQ] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [spaceFilter, setSpaceFilter] = useState("all");
+  const [typeFilter, setTypeFilter] = useState("all");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const [newText, setNewText] = useState("");
@@ -264,11 +267,13 @@ export function MemoryHome() {
     staleTime: 15_000,
   });
   const itemsQuery = useQuery({
-    queryKey: ["personal", "memory-home", "items", q, statusFilter],
+    queryKey: ["personal", "memory-home", "items", q, statusFilter, spaceFilter, typeFilter],
     queryFn: () =>
       personalAPI.memoryItems({
         q: q.trim(),
         status: statusFilter === "all" ? undefined : statusFilter,
+        space: spaceFilter === "all" ? undefined : spaceFilter,
+        memory_type: typeFilter === "all" ? undefined : typeFilter,
         limit: 200,
       }),
   });
@@ -501,6 +506,27 @@ export function MemoryHome() {
                 { value: "retracted", label: t("memoryHome.filterRetracted") },
               ]}
             />
+            <Select
+              aria-label={t("memoryHome.spaceLabel")}
+              value={spaceFilter}
+              onChange={(value) => setSpaceFilter(String(value))}
+              className="!w-auto"
+              options={[
+                { value: "all", label: `${t("memoryHome.spaceLabel")}: ${t("memoryHome.filterAll")}` },
+                { value: "user_core", label: "user_core" },
+                { value: "relationship:amy", label: "relationship:amy" },
+              ]}
+            />
+            <Select
+              aria-label={t("memoryHome.typeLabel")}
+              value={typeFilter}
+              onChange={(value) => setTypeFilter(String(value))}
+              className="!w-auto"
+              options={[
+                { value: "all", label: `${t("memoryHome.typeLabel")}: ${t("memoryHome.filterAll")}` },
+                ...["profile", "preference", "fact", "decision", "commitment", "lesson", "pattern", "relationship", "episode", "boundary", "ritual", "promise"].map((value) => ({ value, label: value })),
+              ]}
+            />
           </div>
           {itemsQuery.isLoading ? <Loading /> : itemsQuery.isError ? (
             <ErrorState error={itemsQuery.error} onRetry={() => void itemsQuery.refetch()} />
@@ -607,6 +633,11 @@ export function MemoryHome() {
           </div>
         </div>
       </Panel>
+
+      <MemoryDataPanel
+        onRollback={(jobId) => rollback.mutate(jobId)}
+        rollbackPending={rollback.isPending}
+      />
     </div>
   );
 }

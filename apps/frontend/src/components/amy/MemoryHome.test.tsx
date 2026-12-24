@@ -35,6 +35,9 @@ describe("MemoryHome", () => {
     expect(html).toContain("手动记一条");
     expect(html).toContain("自动维护");
     expect(html).toContain("立即整理");
+    expect(html).toContain("后台任务");
+    expect(html).toContain("数据与迁移");
+    expect(html).toContain("导出记忆 JSON");
     expect(html).toContain("搜索记忆正文");
   });
 });

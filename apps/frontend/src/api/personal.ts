@@ -379,6 +379,14 @@ export interface MemoryConflict {
   items: MemoryCard[];
 }
 
+export interface MemoryImportSummary {
+  dry_run: boolean;
+  valid: number;
+  imported: number;
+  rejected: number;
+  errors: string[];
+}
+
 export const personalAPI = {
   bootstrap: () =>
     apiClient<{ created: boolean; tenant_id: number; mode: string }>(
@@ -613,6 +621,12 @@ export const personalAPI = {
   memoryHealth: () => apiClient<MemoryHealth>("/personal/memory/health"),
   memoryJobs: (limit = 20) =>
     apiClient<{ items: MemoryJob[] }>(`/personal/memory/jobs?limit=${limit}`),
+  exportMemory: () => apiClient<Record<string, unknown>>("/personal/memory/export"),
+  importMemory: (data: Record<string, unknown>, dryRun = true) =>
+    apiClient<MemoryImportSummary>("/personal/memory/import", {
+      method: "POST",
+      body: { data, dry_run: dryRun },
+    }),
   rollbackMaintenance: (jobId: string) =>
     apiClient<{
       ok: boolean;
@@ -630,7 +644,7 @@ export const personalAPI = {
       body,
     }),
   rebuildMemory: () =>
-    apiClient<{ items: number; traces: number; removed: number }>(
+    apiClient<{ items: number; traces: number; removed: number; remapped?: number }>(
       "/personal/memory/rebuild",
       { method: "POST" },
     ),
