@@ -553,6 +553,8 @@ export const personalAPI = {
       erased_traces: number;
       scrubbed_jobs: number;
       scrubbed_tasks: number;
+      scrubbed_inputs: number;
+      scrubbed_build_events: number;
       chain_rewritten_from: number;
     }>(`/personal/memory/items/${encodeURIComponent(id)}/erase`, {
       method: "POST",

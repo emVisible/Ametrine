@@ -87,6 +87,14 @@ class PersonalService:
             )
         return int(tid)
 
+    async def _lock_ledger_tenant(self, tenant_id: int) -> None:
+        """Serialize ledger appends with manual erasure re-chaining."""
+        await self.relation_db.execute(
+            select(Tenant.id)
+            .where(Tenant.id == int(tenant_id))
+            .with_for_update()
+        )
+
     async def _last(self, tenant_id: int) -> PersonalLedger | None:
         result = await self.relation_db.execute(
             select(PersonalLedger)
@@ -283,6 +291,7 @@ class PersonalService:
         text = text.strip()
         if not text:
             raise HTTPException(status_code=422, detail="空话不写进账本")
+        await self._lock_ledger_tenant(tenant_id)
         last = await self._last(tenant_id)
         if last and last.text.strip() == text and last.actor == actor:
             age = (datetime.now(GMT8) - to_gmt8(last.recorded_at)).total_seconds()
@@ -343,6 +352,7 @@ class PersonalService:
             if line_hash(row) != row.get("hash"):
                 raise ValueError(f"{row.get('id', '?')} 的 hash 与内容不一致")
         first = batch[0]
+        await self._lock_ledger_tenant(tenant_id)
         last = await self._last(tenant_id)
         expected_seq = (last.seq + 1) if last else 1
         expected_prev = last.hash if last else ZERO

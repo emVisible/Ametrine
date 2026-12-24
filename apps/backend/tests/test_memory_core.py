@@ -1123,7 +1123,10 @@ def test_timeline_archive_restore_and_maintenance_rollback():
 def test_manual_erase_requires_backup_scrubs_live_copies_and_isolated_from_llm(tmp_path, monkeypatch):
     from src.offline import backup as backup_module
     from src.offline.backup import BackupService
-    from src.models import PaTask, PaTaskEvent, PersonalMemoryFeedback, PluginAudit
+    from src.models import (
+        BuildEvent, BuildInput, BuildSession, BuildWorkspace,
+        PaTask, PaTaskEvent, PaTaskInput, PersonalMemoryFeedback, PluginAudit,
+    )
     from src.personal.erase import erase_memory_item
 
     monkeypatch.setattr(backup_module, "doc_addr", str(tmp_path))
@@ -1134,7 +1137,8 @@ def test_manual_erase_requires_backup_scrubs_live_copies_and_isolated_from_llm(t
             owner = await db.get(User, user.id)
             owner_id = owner.id
             projection = MemoryProjection(db)
-            secret = "我最喜欢的秘密是蓝莓蛋糕"
+            base_secret = "我最喜欢的秘密是蓝莓蛋糕"
+            secret = base_secret + "，还有周末一起做甜点" * 20
             item = await projection.remember(
                 tenant.id, actor="me", text=secret, memory_type="preference",
                 evidence=[{"source_kind": "message", "source_id": "src-msg-1", "quote": secret}],
@@ -1165,13 +1169,60 @@ def test_manual_erase_requires_backup_scrubs_live_copies_and_isolated_from_llm(t
                 ],
                 context_text=secret,
                 meta={
-                    "memory_snapshot": [{"event_id": item_id, "excerpt": secret, "hash": "x"}],
+                    "memory_snapshot": [
+                        {"event_id": item_id, "excerpt": secret, "hash": "x"},
+                        # Truncated copy with a wrong id: prefix scrubbing must catch it too.
+                        {"event_id": "unrelated-event", "excerpt": secret[:160], "hash": "y"},
+                    ],
                     "task_profile": "standard",
                 },
             )
             db.add(task)
             await db.flush()
             task_id = task.id
+            task_input = PaTaskInput(
+                task_id=task_id, request_id="req-erase-1", kind="prompt",
+                text="检查任务", context_refs=task.context_refs, status="delivered",
+            )
+            db.add(task_input)
+            await db.flush()
+            task_input_id = task_input.id
+            workspace = BuildWorkspace(
+                user_id=owner.id, tenant_id=tenant.id, name="erase-test",
+                path=f"/tmp/erase-{uuid.uuid4().hex[:8]}",
+                root_path=f"/tmp/erase-{uuid.uuid4().hex[:8]}", slug="erase-test",
+            )
+            db.add(workspace)
+            await db.flush()
+            build_session = BuildSession(
+                workspace_id=workspace.id, tenant_id=tenant.id, user_id=owner.id,
+                title="erase build", kind="build",
+            )
+            db.add(build_session)
+            await db.flush()
+            build_session_id = build_session.id
+            build_input = BuildInput(
+                session_id=build_session_id, mode="queue", status="pending",
+                text="检查任务",
+                meta={
+                    "context_text": secret,
+                    "context_refs": [{"type": "personal_quote", "event_id": item_id, "label": secret}],
+                },
+            )
+            db.add(build_input)
+            await db.flush()
+            build_input_id = build_input.id
+            build_event = BuildEvent(
+                session_id=build_session_id, seq=1, type="ametrine/prompt",
+                payload={
+                    "text": "检查任务",
+                    "context_refs": [{"type": "personal_quote", "event_id": item_id, "label": secret}],
+                    "data": {"text": secret},
+                },
+            )
+            db.add(build_event)
+            await db.flush()
+            build_event_id = build_event.id
             event = PaTaskEvent(
                 task_id=task.id, seq=1, type="task/created",
                 payload={"context_refs": task.context_refs, "text": secret},
@@ -1247,11 +1298,19 @@ def test_manual_erase_requires_backup_scrubs_live_copies_and_isolated_from_llm(t
             job_ref = await db.get(PersonalMemoryJob, job_id)
             task_ref = await db.get(PaTask, task_id)
             event_ref = await db.get(PaTaskEvent, event_id)
+            task_input_ref = await db.get(PaTaskInput, task_input_id)
+            build_input_ref = await db.get(BuildInput, build_input_id)
+            build_event_ref = await db.get(BuildEvent, build_event_id)
             assert secret not in json.dumps(job_ref.result_summary, ensure_ascii=False)
             assert secret not in json.dumps(task_ref.meta, ensure_ascii=False)
             assert secret not in json.dumps(task_ref.context_refs, ensure_ascii=False)
             assert secret not in str(task_ref.context_text or "")
             assert secret not in json.dumps(event_ref.payload, ensure_ascii=False)
+            assert secret[:160] not in json.dumps(task_ref.meta, ensure_ascii=False)
+            assert secret not in json.dumps(task_input_ref.context_refs, ensure_ascii=False)
+            assert secret not in json.dumps(build_input_ref.meta, ensure_ascii=False)
+            assert "context_text" not in (build_input_ref.meta or {})
+            assert secret not in json.dumps(build_event_ref.payload, ensure_ascii=False)
             audits = (
                 await db.execute(
                     select(PluginAudit).where(
@@ -1305,6 +1364,17 @@ def test_manual_erase_requires_backup_scrubs_live_copies_and_isolated_from_llm(t
             )
             assert ingest["accepted"] == 0
             assert "erased_content" in ingest["rejected_reasons"]
+            # Same text under a different type/entity_key is still suppressed by text hash.
+            ingest_variant = await pipeline.ingest_candidates(
+                db, tenant.id, actor="me", sources=[_source("re-add2", secret)],
+                candidates=[{
+                    "memory_type": "fact", "space": "user_core", "text": secret,
+                    "entity_key": "other.entity", "confidence": 0.8, "origin": "inferred",
+                    "evidence": [{"source_kind": "message", "source_id": "re-add2", "quote": secret}],
+                }],
+            )
+            assert ingest_variant["accepted"] == 0
+            assert "erased_content" in ingest_variant["rejected_reasons"]
             # Explicit user remember may recreate it as a fresh card.
             explicit = await pipeline.handle_explicit_command(
                 db, user=owner, tenant_id=tenant.id, text=f"记住{secret}",

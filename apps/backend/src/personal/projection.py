@@ -42,6 +42,7 @@ from .typed import (
     normalize_space,
     normalize_status,
     normalize_type,
+    normalized_text_hash,
     now_utc,
     serialize_evidence_public,
     terms,
@@ -178,46 +179,40 @@ class MemoryProjection:
             raise HTTPException(status_code=404, detail="记忆不存在")
         return row
 
-    async def suppressed_content_hashes(self, tenant_id: int) -> set[str]:
-        """Content hashes explicitly erased by the user (auto re-ingest stays blocked)."""
-        rows = (
-            await self.db.execute(
-                select(PersonalLedger.provenance).where(
-                    PersonalLedger.tenant_id == int(tenant_id),
-                    PersonalLedger.kind == "memory",
-                )
-            )
-        ).all()
-        out: set[str] = set()
-        for (prov,) in rows:
-            if isinstance(prov, dict) and prov.get("memory_op") == "erase":
-                digest = str(prov.get("content_hash") or "")
-                if digest:
-                    out.add(digest)
-                for extra in prov.get("content_hashes") or []:
-                    if extra:
-                        out.add(str(extra))
-        return out
-
-    async def is_erased_content(self, tenant_id: int, content_hash_value: str) -> bool:
+    async def is_erased_content(
+        self,
+        tenant_id: int,
+        content_hash_value: str,
+        text_hash_value: str | None = None,
+    ) -> bool:
         if not content_hash_value:
             return False
+        hash_match = or_(
+            PersonalLedger.provenance["content_hash"].astext == str(content_hash_value),
+            PersonalLedger.provenance["content_hashes"].astext.ilike(
+                f"%{content_hash_value}%"
+            ),
+        )
+        if text_hash_value:
+            hash_match = or_(
+                hash_match,
+                PersonalLedger.provenance["text_hashes"].astext.ilike(
+                    f"%{text_hash_value}%"
+                ),
+            )
         row = await self.db.scalar(
             select(PersonalLedger.id)
             .where(
                 PersonalLedger.tenant_id == int(tenant_id),
                 PersonalLedger.kind == "memory",
                 PersonalLedger.provenance["memory_op"].astext == "erase",
-                or_(
-                    PersonalLedger.provenance["content_hash"].astext == str(content_hash_value),
-                    PersonalLedger.provenance["content_hashes"].astext.ilike(
-                        f"%{content_hash_value}%"
-                    ),
-                ),
+                hash_match,
             )
             .limit(1)
         )
         return row is not None
+
+
 
     async def create_item(
         self,
@@ -271,7 +266,9 @@ class MemoryProjection:
             raise HTTPException(status_code=422, detail="记忆必须带可核对的证据来源")
         digest = content_hash(text=clean_text, memory_type=mtype, space=space_name, entity_key=entity_key)
         item_id = item_id_for(tenant_id=int(tenant_id), content_hash_value=digest)
-        erased = await self.is_erased_content(int(tenant_id), digest)
+        erased = await self.is_erased_content(
+            int(tenant_id), digest, normalized_text_hash(clean_text)
+        )
         if erased:
             if not allow_recreate:
                 raise HTTPException(status_code=409, detail="该内容已被彻底擦除")

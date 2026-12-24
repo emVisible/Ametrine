@@ -19,7 +19,11 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models import (
+    BuildEvent,
+    BuildInput,
+    BuildSession,
     PaTask,
+    PaTaskInput,
     PaTaskEvent,
     PersonalLedger,
     PersonalMemoryFeedback,
@@ -32,7 +36,11 @@ from src.models import (
 
 from .canonical import GMT8, ZERO, iso, line_hash
 from . import decisions as decision_mod
-from .typed import content_hash as compute_content_hash, item_id_for
+from .typed import (
+    content_hash as compute_content_hash,
+    item_id_for,
+    normalized_text_hash,
+)
 
 PLACEHOLDER = "[已擦除]"
 LEDGER_ERASED_TEXT = "[memory:erased]"
@@ -47,10 +55,19 @@ def _sensitive_strings(item: PersonalMemoryItem) -> list[str]:
                     values.append(entry[key])
     out: set[str] = set()
     for value in values:
-        clean = str(value or "").strip()
-        if len(clean) >= 2:
-            out.add(clean)
+        _add_sensitive_text(value, out)
     return sorted(out, key=len, reverse=True)
+
+
+def _add_sensitive_text(value: Any, bucket: set[str]) -> None:
+    clean = str(value or "").strip()
+    if len(clean) < 2 or clean in ("[已忘记]", "[已擦除]", "[redacted]"):
+        return
+    bucket.add(clean)
+    # Also cover truncated projections such as memory_snapshot.excerpt (160 chars).
+    for limit in (160, 120, 80, 640):
+        if 24 <= limit < len(clean):
+            bucket.add(clean[:limit])
 
 
 def _scrub_text(text: Any, sensitive: list[str]) -> Any:
@@ -70,6 +87,38 @@ def _scrub_json(value: Any, sensitive: list[str]) -> Any:
         return [_scrub_json(item, sensitive) for item in value]
     if isinstance(value, dict):
         return {key: _scrub_json(val, sensitive) for key, val in value.items()}
+    return value
+
+
+def _filter_personal_refs(
+    refs: list[Any], item_id: str, evidence_ids: set[str], sensitive: list[str]
+) -> list[Any]:
+    kept: list[Any] = []
+    for ref in refs:
+        if isinstance(ref, dict) and ref.get("type") == "personal_quote":
+            event_id = str(ref.get("event_id") or "")
+            label = str(ref.get("label") or "")
+            if event_id == item_id or event_id in evidence_ids or any(
+                needle in label for needle in sensitive
+            ):
+                continue
+        kept.append(_scrub_json(ref, sensitive))
+    return kept
+
+
+def _scrub_refs_recursive(
+    value: Any, item_id: str, evidence_ids: set[str], sensitive: list[str]
+) -> Any:
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for key, val in value.items():
+            if key == "context_refs" and isinstance(val, list):
+                out[key] = _filter_personal_refs(val, item_id, evidence_ids, sensitive)
+            else:
+                out[key] = _scrub_refs_recursive(val, item_id, evidence_ids, sensitive)
+        return out
+    if isinstance(value, list):
+        return [_scrub_refs_recursive(item, item_id, evidence_ids, sensitive) for item in value]
     return value
 
 
@@ -107,17 +156,7 @@ def _scrub_task(task: PaTask, item_id: str, evidence_ids: set[str], sensitive: l
     task.meta = _scrub_json(meta, sensitive)
 
     refs = task.context_refs if isinstance(task.context_refs, list) else []
-    kept_refs: list[Any] = []
-    for ref in refs:
-        if isinstance(ref, dict) and ref.get("type") == "personal_quote":
-            event_id = str(ref.get("event_id") or "")
-            label = str(ref.get("label") or "")
-            if event_id == item_id or event_id in evidence_ids or any(
-                needle in label for needle in sensitive
-            ):
-                continue
-        kept_refs.append(_scrub_json(ref, sensitive))
-    task.context_refs = kept_refs
+    task.context_refs = _filter_personal_refs(refs, item_id, evidence_ids, sensitive)
     if task.context_text:
         scrubbed_text = _scrub_text(task.context_text, sensitive)
         if scrubbed_text.strip() in ("", PLACEHOLDER):
@@ -219,6 +258,7 @@ async def erase_memory_item(
     # Collect pre-forget hashes + old text/evidence from historical snapshots
     # and legacy sources, because the projection row is already redacted by forget().
     historic_hashes: list[str] = []
+    historic_texts: set[str] = set()
     sensitive_set: set[str] = set(sensitive)
     legacy_note_ids: set[str] = set()
     payload_by_id = {str(r.id): dict(r.payload or {}) for r in rows}
@@ -233,8 +273,9 @@ async def erase_memory_item(
         if lid == target_id:
             historic_hashes.append(digest)
             clean = str(text or "").strip()
-            if len(clean) >= 2:
-                sensitive_set.add(clean)
+            _add_sensitive_text(clean, sensitive_set)
+            if clean:
+                historic_texts.add(clean)
 
     for row in rows:
         prov = row.provenance or {}
@@ -246,6 +287,7 @@ async def erase_memory_item(
             )
             if lid == target_id:
                 legacy_note_ids.add(str(row.id))
+                evidence_ids.add(str(row.id))
                 _remember_source_legacy_id(
                     str(row.id), str(row.text or ""), "preference", "legacy-"
                 )
@@ -257,15 +299,17 @@ async def erase_memory_item(
                     source_id, str(source_payload.get("text") or ""),
                     "preference", "legacy-",
                 )
-                digest = content_hash(
+                digest = compute_content_hash(
                     text=str(source_payload.get("text") or ""),
                     memory_type="preference", space="user_core",
                 )
                 if item_id_for(
                     tenant_id=int(tenant_id), content_hash_value=digest,
                     salt="legacy-" + source_id,
-                ) == target_id and source_payload.get("kind") == "note":
-                    legacy_note_ids.add(source_id)
+                ) == target_id:
+                    evidence_ids.add(source_id)
+                    if source_payload.get("kind") == "note":
+                        legacy_note_ids.add(source_id)
 
     closed: dict[str, str] = {}
     for payload in ledger_payloads:
@@ -282,7 +326,7 @@ async def erase_memory_item(
             source = payload_by_id.get(source_id)
             if source is None:
                 continue
-            digest = content_hash(
+            digest = compute_content_hash(
                 text=str(lead.get("excerpt") or ""),
                 memory_type="decision", space="user_core",
             )
@@ -292,10 +336,12 @@ async def erase_memory_item(
             )
             if lid == target_id:
                 historic_hashes.append(digest)
+                evidence_ids.add(source_id)
                 for val in (lead.get("excerpt"), source.get("text")):
                     clean = str(val or "").strip()
-                    if len(clean) >= 2:
-                        sensitive_set.add(clean)
+                    _add_sensitive_text(clean, sensitive_set)
+                    if clean:
+                        historic_texts.add(clean)
                 if source.get("kind") == "note":
                     legacy_note_ids.add(source_id)
     except Exception:  # noqa: BLE001 legacy decision parsing must not block erasure
@@ -314,8 +360,9 @@ async def erase_memory_item(
                     historic_hashes.append(snap_hash)
                 for key in ("text", "title", "summary"):
                     val = str(snapshot.get(key) or "").strip()
-                    if len(val) >= 2 and val not in ("[已忘记]", "[已擦除]"):
-                        sensitive_set.add(val)
+                    _add_sensitive_text(val, sensitive_set)
+                    if key == "text" and val and val not in ("[已忘记]", "[已擦除]"):
+                        historic_texts.add(val)
                 for entry in snapshot.get("evidence") or []:
                     if not isinstance(entry, dict):
                         continue
@@ -324,17 +371,17 @@ async def erase_memory_item(
                         evidence_ids.add(src)
                     for key in ("quote", "excerpt", "text"):
                         val = str(entry.get(key) or "").strip()
-                        if len(val) >= 2 and val not in ("[redacted]", "[已遗忘]"):
-                            sensitive_set.add(val)
+                        _add_sensitive_text(val, sensitive_set)
         elif row.kind == "note" and (
             str(row.id) in evidence_ids
             or any(needle in (row.text or "") for needle in sensitive)
         ):
             val = str(row.text or "").strip()
-            if len(val) >= 2:
-                sensitive_set.add(val)
+            _add_sensitive_text(val, sensitive_set)
+            if val:
+                historic_texts.add(val)
             historic_hashes.append(
-                content_hash(
+                compute_content_hash(
                     text=str(row.text or ""),
                     memory_type=item_memory_type,
                     space="user_core",
@@ -409,6 +456,7 @@ async def erase_memory_item(
         "memory_id": target_id,
         "content_hash": primary_hash,
         "content_hashes": sorted(set(historic_hashes or ([content_hash] if content_hash else []))),
+        "text_hashes": sorted({normalized_text_hash(text) for text in historic_texts if text}),
         "erased_at": stamp,
         "backup_name": backup.get("name"),
         "backup_key_version": backup.get("key_version"),
@@ -472,6 +520,7 @@ async def erase_memory_item(
         ).scalars().all()
     )
     scrubbed_jobs = 0
+    scrubbed_inputs = 0
     for job in job_rows:
         summary = job.result_summary or {}
         if _contains_sensitive(summary, sensitive) or target_id in json.dumps(summary, ensure_ascii=False):
@@ -493,6 +542,7 @@ async def erase_memory_item(
     for task in task_rows:
         if _scrub_task(task, target_id, evidence_ids, sensitive):
             scrubbed_tasks += 1
+    task_ids: list[Any] = []
     if task_rows:
         task_ids = [task.id for task in task_rows]
         events = list(
@@ -504,28 +554,116 @@ async def erase_memory_item(
         )
         for event in events:
             payload = event.payload or {}
-            if _contains_sensitive(payload, sensitive) or target_id in json.dumps(payload, ensure_ascii=False):
-                new_payload = _scrub_json(payload, sensitive)
-                if isinstance(new_payload, dict):
-                    refs = new_payload.get("context_refs")
-                    if isinstance(refs, list):
-                        new_payload["context_refs"] = [
-                            ref
-                            for ref in refs
-                            if not (
-                                isinstance(ref, dict)
-                                and ref.get("type") == "personal_quote"
-                                and (
-                                    str(ref.get("event_id") or "") in evidence_ids
-                                    or str(ref.get("event_id") or "") == target_id
-                                    or any(
-                                        needle in str(ref.get("label") or "")
-                                        for needle in sensitive
-                                    )
-                                )
-                            )
-                        ]
-                event.payload = new_payload
+            if (
+                _contains_sensitive(payload, sensitive)
+                or target_id in json.dumps(payload, ensure_ascii=False)
+                or any(eid in json.dumps(payload, ensure_ascii=False) for eid in evidence_ids)
+            ):
+                cleaned = _scrub_json(
+                    _scrub_refs_recursive(payload, target_id, evidence_ids, sensitive),
+                    sensitive,
+                )
+                event.payload = cleaned
+        # PaTaskInput keeps a copy of resolved context_refs.
+        task_inputs = list(
+            (
+                await db.execute(
+                    select(PaTaskInput).where(PaTaskInput.task_id.in_(task_ids))
+                )
+            ).scalars().all()
+        )
+        for task_input in task_inputs:
+            changed_input = False
+            refs = task_input.context_refs if isinstance(task_input.context_refs, list) else []
+            new_refs = _filter_personal_refs(refs, target_id, evidence_ids, sensitive)
+            if new_refs != refs:
+                task_input.context_refs = new_refs
+                changed_input = True
+            meta = task_input.meta or {}
+            if _contains_sensitive(meta, sensitive) or target_id in json.dumps(meta, ensure_ascii=False):
+                task_input.meta = _scrub_json(
+                    _scrub_refs_recursive(meta, target_id, evidence_ids, sensitive),
+                    sensitive,
+                )
+                changed_input = True
+            if task_input.text and _contains_sensitive(task_input.text, sensitive):
+                task_input.text = _scrub_text(task_input.text, sensitive)
+                changed_input = True
+            if changed_input:
+                scrubbed_inputs += 1
+
+    # Build inputs/events keep resolved context_text/context_refs for queued prompts.
+    scrubbed_build_events = 0
+    session_ids = list(
+        (
+            await db.execute(
+                select(BuildSession.id).where(BuildSession.user_id == actor_id)
+            )
+        ).scalars().all()
+    )
+    if session_ids:
+        build_inputs = list(
+            (
+                await db.execute(
+                    select(BuildInput).where(BuildInput.session_id.in_(session_ids))
+                )
+            ).scalars().all()
+        )
+        for build_input in build_inputs:
+            changed_build = False
+            meta = dict(build_input.meta or {})
+            context_text = meta.get("context_text")
+            if isinstance(context_text, str) and context_text:
+                if _contains_sensitive(context_text, sensitive):
+                    cleaned_text = _scrub_text(context_text, sensitive)
+                    if cleaned_text.strip() in ("", PLACEHOLDER):
+                        cleaned_text = ""
+                    if cleaned_text:
+                        meta["context_text"] = cleaned_text
+                    else:
+                        meta.pop("context_text", None)
+                    changed_build = True
+            if "context_refs" in meta:
+                refs = meta.get("context_refs") if isinstance(meta.get("context_refs"), list) else []
+                new_refs = _filter_personal_refs(refs, target_id, evidence_ids, sensitive)
+                if new_refs != refs:
+                    meta["context_refs"] = new_refs
+                    changed_build = True
+            if _contains_sensitive(meta, sensitive) or target_id in json.dumps(meta, ensure_ascii=False):
+                meta = _scrub_refs_recursive(meta, target_id, evidence_ids, sensitive)
+                meta = _scrub_json(meta, sensitive)
+                changed_build = True
+            if changed_build:
+                build_input.meta = meta
+                scrubbed_inputs += 1
+            if build_input.text and _contains_sensitive(build_input.text, sensitive):
+                build_input.text = _scrub_text(build_input.text, sensitive)
+                scrubbed_inputs += 1
+
+        build_events = list(
+            (
+                await db.execute(
+                    select(BuildEvent).where(
+                        BuildEvent.session_id.in_(session_ids),
+                        BuildEvent.type.in_(
+                            ("ametrine/prompt", "user/message", "ametrine/command", "assistant/message")
+                        ),
+                    )
+                )
+            ).scalars().all()
+        )
+        for build_event in build_events:
+            payload = build_event.payload or {}
+            if (
+                _contains_sensitive(payload, sensitive)
+                or target_id in json.dumps(payload, ensure_ascii=False)
+                or any(eid in json.dumps(payload, ensure_ascii=False) for eid in evidence_ids)
+            ):
+                build_event.payload = _scrub_json(
+                    _scrub_refs_recursive(payload, target_id, evidence_ids, sensitive),
+                    sensitive,
+                )
+                scrubbed_build_events += 1
 
     audit_rows = list(
         (
@@ -595,6 +733,8 @@ async def erase_memory_item(
                 "erased_traces": erased_traces,
                 "scrubbed_jobs": scrubbed_jobs,
                 "scrubbed_tasks": scrubbed_tasks,
+                "scrubbed_inputs": scrubbed_inputs,
+                "scrubbed_build_events": scrubbed_build_events,
                 "scrubbed_audits": scrubbed_audits,
                 "chain_rewritten_from": chain_rewritten_from,
             },
@@ -612,5 +752,7 @@ async def erase_memory_item(
         "erased_traces": erased_traces,
         "scrubbed_jobs": scrubbed_jobs,
         "scrubbed_tasks": scrubbed_tasks,
+        "scrubbed_inputs": scrubbed_inputs,
+        "scrubbed_build_events": scrubbed_build_events,
         "chain_rewritten_from": chain_rewritten_from,
     }

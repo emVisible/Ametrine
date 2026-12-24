@@ -28,6 +28,7 @@ from .typed import (
     normalize_origin,
     normalize_space,
     normalize_type,
+    normalized_text_hash,
     now_utc,
     terms,
     validate_evidence_against_sources,
@@ -499,7 +500,9 @@ async def ingest_candidates(
         candidate_digest = content_hash(
             text=text, memory_type=mtype, space=space, entity_key=entity_key
         )
-        if await projection.is_erased_content(int(tenant_id), candidate_digest):
+        if await projection.is_erased_content(
+            int(tenant_id), candidate_digest, normalized_text_hash(text)
+        ):
             summary["rejected"] += 1
             summary["rejected_reasons"].append("erased_content")
             continue

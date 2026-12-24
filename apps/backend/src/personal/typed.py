@@ -166,6 +166,12 @@ def content_hash(*, text: str, memory_type: str, space: str, entity_key: str | N
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def normalized_text_hash(text: str | None) -> str:
+    """Text-only digest used to suppress erased content across type/entity variants."""
+    clean = " ".join(str(text or "").split())
+    return hashlib.sha256(clean.encode("utf-8")).hexdigest()
+
+
 def item_id_for(*, tenant_id: int, content_hash_value: str, salt: str = "") -> str:
     raw = f"{tenant_id}:{content_hash_value}:{salt}".encode("utf-8")
     return "mem-" + hashlib.sha1(raw).hexdigest()[:24]
