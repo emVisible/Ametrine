@@ -351,6 +351,13 @@ export interface MemoryHealth {
   candidate_due: number;
   jobs: Record<string, number>;
   last_job?: Record<string, unknown> | null;
+  llm?: {
+    enabled: boolean;
+    daily_limit: number;
+    used_today: number;
+    remaining: number;
+    day: string;
+  } | null;
 }
 
 export interface MemoryJob {

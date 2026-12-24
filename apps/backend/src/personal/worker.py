@@ -31,11 +31,13 @@ from .pipeline import (
     _active_existing,
     extract_candidates,
     ingest_candidates,
+    prefilter,
 )
 from src.user.preferences import user_memory_preferences
 
 from .projection import MemoryProjection
 from .typed import ensure_aware, now_utc
+from .usage import try_consume_memory_llm_call
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -49,6 +51,34 @@ def _parse_uuid(value: Any) -> UUID | None:
         return UUID(str(value))
     except (TypeError, ValueError):
         return None
+
+
+async def _extract_with_budget(
+    db: AsyncSession,
+    *,
+    tenant_id: int,
+    owner: User | None,
+    sources: list[dict[str, Any]],
+    existing: list[dict[str, Any]],
+    llm_call: Callable[[str], str] | None,
+    use_llm: bool,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    ok, _reasons = prefilter(sources)
+    allowed = False
+    skip_reason = "use_llm_false"
+    if use_llm and ok:
+        allowed, skip_reason = await try_consume_memory_llm_call(
+            db, tenant_id=int(tenant_id), user=owner
+        )
+    elif use_llm and not ok:
+        skip_reason = "prefiltered"
+    candidates, meta = await extract_candidates(
+        sources, existing, llm_call=llm_call, use_llm=allowed
+    )
+    meta["llm_allowed"] = allowed
+    if not allowed:
+        meta["llm_skipped"] = skip_reason
+    return candidates, meta
 
 
 def memory_idle_seconds() -> int:
@@ -331,8 +361,14 @@ async def _process_turn_extract(
         return {"skipped": "auto_maintenance_off"}
     projection = MemoryProjection(db)
     existing = await _active_existing(projection, job.tenant_id)
-    candidates, meta = await extract_candidates(
-        sources, existing, llm_call=llm_call, use_llm=use_llm
+    candidates, meta = await _extract_with_budget(
+        db,
+        tenant_id=job.tenant_id,
+        owner=owner,
+        sources=sources,
+        existing=existing,
+        llm_call=llm_call,
+        use_llm=use_llm,
     )
     summary = await ingest_candidates(
         db,
@@ -430,8 +466,14 @@ async def _process_task_reflect(
         return {"skipped": "auto_maintenance_off"}
     projection = MemoryProjection(db)
     existing = await _active_existing(projection, job.tenant_id)
-    candidates, meta = await extract_candidates(
-        sources, existing, llm_call=llm_call, use_llm=use_llm
+    candidates, meta = await _extract_with_budget(
+        db,
+        tenant_id=job.tenant_id,
+        owner=owner,
+        sources=sources,
+        existing=existing,
+        llm_call=llm_call,
+        use_llm=use_llm,
     )
     # Task outcomes never preserve task state/PR numbers as memory; only reusable notes.
     summary = await ingest_candidates(

@@ -327,7 +327,9 @@ async def ensure_daily_jobs(
     return {"created": created, "skipped": skipped}
 
 
-async def memory_health(db: AsyncSession, tenant_id: int) -> dict[str, Any]:
+async def memory_health(
+    db: AsyncSession, tenant_id: int, *, user: User | None = None
+) -> dict[str, Any]:
     counts_rows = (
         await db.execute(
             select(PersonalMemoryItem.status, func.count())
@@ -372,7 +374,7 @@ async def memory_health(db: AsyncSession, tenant_id: int) -> dict[str, Any]:
     # A failed background job is surfaced even when the projection is still empty.
     if failed:
         status = "error"
-    return {
+    out: dict[str, Any] = {
         "status": status,
         "counts": counts,
         "total": total,
@@ -388,6 +390,13 @@ async def memory_health(db: AsyncSession, tenant_id: int) -> dict[str, Any]:
         }
         if last_job is not None else None,
     }
+    if user is not None:
+        from .usage import memory_llm_status  # noqa: PLC0415
+
+        out["llm"] = await memory_llm_status(
+            db, tenant_id=int(tenant_id), user=user
+        )
+    return out
 
 async def rollback_maintenance(
     db: AsyncSession,

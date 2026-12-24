@@ -82,6 +82,8 @@ function defaultMemoryPreferences(): MemoryPreferences {
   return {
     auto_maintenance: true,
     auto_accept_hours: 72,
+    llm_extraction: true,
+    daily_llm_limit: 20,
     injection: {
       style: "warm",
       proactive_mentions: true,
@@ -360,6 +362,37 @@ function PreferencesPanel({ user }: { user: User }) {
                   { value: "48", label: t("settings.autoAccept48") },
                   { value: "72", label: t("settings.autoAccept72") },
                   { value: "168", label: t("settings.autoAccept168") },
+                ]}
+              />
+            </FieldRow>
+            <FieldRow title={t("settings.llmExtraction")} description={t("settings.llmExtractionDesc")}>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={memoryPrefs.llm_extraction}
+                onClick={() =>
+                  updateMemoryPrefs({ ...memoryPrefs, llm_extraction: !memoryPrefs.llm_extraction })
+                }
+                className={`a-btn !py-1 ${memoryPrefs.llm_extraction ? "a-btn-primary" : "a-btn-outline"}`}
+              >
+                {memoryPrefs.llm_extraction ? t("settings.on") : t("settings.off")}
+              </button>
+            </FieldRow>
+            <FieldRow title={t("settings.dailyLlmLimit")} description={t("settings.dailyLlmLimitDesc")}>
+              <Select
+                aria-label={t("settings.dailyLlmLimit")}
+                value={String(memoryPrefs.daily_llm_limit)}
+                onChange={(value) =>
+                  updateMemoryPrefs({ ...memoryPrefs, daily_llm_limit: Number(value) })
+                }
+                className="!w-auto"
+                options={[
+                  { value: "0", label: t("settings.llmLimitOff") },
+                  { value: "5", label: "5" },
+                  { value: "10", label: "10" },
+                  { value: "20", label: "20" },
+                  { value: "50", label: "50" },
+                  { value: "100", label: "100" },
                 ]}
               />
             </FieldRow>

@@ -32,6 +32,8 @@ class MemoryPreferences(BaseModel):
 
     auto_maintenance: bool = True
     auto_accept_hours: int = Field(default=72, ge=0, le=720)
+    llm_extraction: bool = True
+    daily_llm_limit: int = Field(default=20, ge=0, le=1000)
     injection: MemoryInjectionPreferences = Field(default_factory=MemoryInjectionPreferences)
 
 
@@ -122,7 +124,27 @@ def render_memory_preferences(user: Any) -> tuple[str, dict[str, Any]]:
         "memory_preferences_hash": _preference_hash({"memory": prefs}, "memory"),
         "memory_auto_maintenance": bool(prefs.get("auto_maintenance", True)),
         "memory_auto_accept_hours": int(prefs.get("auto_accept_hours", 72)),
+        "memory_llm_extraction": bool(prefs.get("llm_extraction", True)),
+        "memory_daily_llm_limit": int(prefs.get("daily_llm_limit", 20)),
     }
+
+
+def apply_memory_preferences_to_prompt(
+    prompt: str, user: Any
+) -> tuple[str, dict[str, Any]]:
+    """Append the low-authority memory preference block, replacing any prior copy."""
+    import re  # noqa: PLC0415
+
+    block, meta = render_memory_preferences(user)
+    base = re.sub(
+        r"\s*<memory_preferences>.*?</memory_preferences>",
+        "",
+        prompt or "",
+        flags=re.S,
+    ).strip()
+    if block:
+        base = f"{base}\n\n{block}" if base else block
+    return base, meta
 
 
 def normalize_memory_preferences_for_response(raw: Any) -> dict[str, Any]:

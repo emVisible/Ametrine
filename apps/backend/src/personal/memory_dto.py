@@ -51,6 +51,8 @@ class FeedbackIn(BaseModel):
 class MemorySettingsIn(BaseModel):
     auto_maintenance: bool = True
     auto_accept_hours: int = Field(72, ge=0, le=720)
+    llm_extraction: bool = True
+    daily_llm_limit: int = Field(20, ge=0, le=1000)
     injection: MemoryInjectionPreferences = Field(default_factory=MemoryInjectionPreferences)
 
 

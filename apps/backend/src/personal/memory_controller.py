@@ -393,7 +393,7 @@ async def memory_health_route(
     db: AsyncSession = Depends(get_relation_db),
 ):
     tenant_id = await _tenant(db, current_user)
-    return await memory_health(db, tenant_id)
+    return await memory_health(db, tenant_id, user=current_user)
 
 
 @route_memory.post("/rebuild", summary="[Memory] 从账本重建记忆投影")

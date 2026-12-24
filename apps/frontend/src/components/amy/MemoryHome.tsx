@@ -572,6 +572,17 @@ export function MemoryHome() {
               })}
             </span>
           )}
+          {health?.llm && (
+            <span className="w-full text-[11px] text-ink-subtle">
+              {health.llm.enabled
+                ? t("memoryHome.llmUsage", {
+                    used: health.llm.used_today,
+                    limit: health.llm.daily_limit,
+                    day: health.llm.day,
+                  })
+                : t("memoryHome.llmDisabled")}
+            </span>
+          )}
           <div className="ml-auto flex flex-wrap items-center gap-2">
             {canRollback && lastJob?.id && (
               <button

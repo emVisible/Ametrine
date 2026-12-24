@@ -15,6 +15,7 @@ from src.middleware.tags import ControllerTag
 from src.models import Artifact, BuildWorkspace, User
 from src.personal.service import PersonalService
 from src.user.auth.service import get_current_user, is_admin
+from src.user.preferences import render_memory_preferences
 from src.user.quota import enforce_user_quota
 
 from . import (build_models, files, gateway, git_broker, jobs_bridge, kb_import,
@@ -1129,8 +1130,18 @@ async def build_context(
     activity_items = await ActivityService(relation_db).list(user, limit=15)
     out: dict[str, Any] = {"user": user.name}
     if section in ("all", "brief", "now"):
-        out["personal_context"] = (personal.get("prompt") or "")[:8000]
+        memory_block, memory_meta = render_memory_preferences(user)
+        context_text = personal.get("prompt") or ""
+        if memory_block:
+            remaining = max(0, 8000 - len(memory_block) - 2)
+            context_text = (
+                f"{context_text[:remaining].rstrip()}\n\n{memory_block}".strip()
+                if context_text
+                else memory_block
+            )
+        out["personal_context"] = context_text[:8000]
         out["personal_events"] = personal.get("event_ids") or []
+        out["memory_preferences"] = memory_meta
     if section in ("all", "activity"):
         out["recent_activity"] = [
             {

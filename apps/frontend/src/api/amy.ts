@@ -23,6 +23,8 @@ export interface MemoryInjectionPreferences {
 export interface MemoryPreferences {
   auto_maintenance: boolean;
   auto_accept_hours: number;
+  llm_extraction: boolean;
+  daily_llm_limit: number;
   injection: MemoryInjectionPreferences;
 }
 

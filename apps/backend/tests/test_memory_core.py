@@ -117,9 +117,13 @@ def test_memory_preferences_and_knowledge_defaults_validate():
     defaults = normalize_memory_preferences(None)
     assert defaults["auto_maintenance"] is True
     assert defaults["auto_accept_hours"] == 72
+    assert defaults["llm_extraction"] is True
+    assert defaults["daily_llm_limit"] == 20
     assert defaults["injection"]["style"] == "warm"
     with pytest.raises(ValueError):
         normalize_memory_preferences({"auto_accept_hours": 999})
+    with pytest.raises(ValueError):
+        normalize_memory_preferences({"daily_llm_limit": 1001})
     with pytest.raises(ValueError):
         normalize_amy_defaults({"knowledge_default_scope": {"mode": "explicit", "sources": []}})
     good = normalize_amy_defaults({
@@ -1402,3 +1406,166 @@ def test_manual_erase_requires_backup_scrubs_live_copies_and_isolated_from_llm(t
             assert await db.get(PersonalMemoryItem, recreated["id"]) is not None
 
     _with_db(run)
+
+def test_memory_llm_budget_and_toggle_in_worker_and_health():
+    from src.models import PersonalMemoryUsage
+    from src.personal.usage import memory_llm_status
+
+    async def run(factory):
+        tenant, user = await _seed(factory)
+        async with factory() as db:
+            owner = await db.get(User, user.id)
+            owner.preferences = {
+                "memory": {
+                    "auto_maintenance": True,
+                    "llm_extraction": True,
+                    "daily_llm_limit": 1,
+                    "auto_accept_hours": 72,
+                }
+            }
+            await db.commit()
+
+            async def make_job(tag: str, text: str):
+                conv = Conversation(
+                    id=uuid.uuid4(), title=f"Amy {tag}", mode="amy",
+                    user_id=owner.id, meta={"memory_mode": "auto"},
+                )
+                db.add(conv)
+                await db.flush()
+                past = datetime.now(timezone.utc) - timedelta(minutes=30)
+                db.add(Message(
+                    id=uuid.uuid4(), conversation_id=conv.id, role="user",
+                    content=text, created_at=past, meta={},
+                ))
+                await db.commit()
+                job = await schedule_turn_extract(
+                    db, user=owner, conversation_id=str(conv.id),
+                    message_id=f"m-{tag}", last_message_at=past, idle_seconds=600,
+                )
+                assert job is not None
+                return job
+
+            calls: list[str] = []
+
+            def fake_llm(prompt: str) -> str:
+                calls.append(prompt)
+                return '{"candidates":[]}'
+
+            job1 = await make_job("budget-1", "我以后喜欢喝薄荷茶")
+            result1 = await process_job(db, job1, llm_call=fake_llm, use_llm=True)
+            assert result1["prefilter"]["llm_allowed"] is True
+            assert len(calls) == 1
+            from src.personal.usage import user_local_day_key
+
+            usage = await db.get(
+                PersonalMemoryUsage, (tenant.id, owner.id, user_local_day_key(owner))
+            )
+            assert usage is not None and usage.llm_calls == 1
+
+            # Budget exhausted for the rest of the local day: rules still run, no model call.
+            job2 = await make_job("budget-2", "我以后喜欢喝茉莉花茶")
+            result2 = await process_job(db, job2, llm_call=fake_llm, use_llm=True)
+            assert result2["prefilter"]["llm_allowed"] is False
+            assert result2["prefilter"]["llm_skipped"] == "daily_limit"
+            assert len(calls) == 1
+            # Rule fallback still produced an item despite LLM budget exhaustion.
+            assert any(
+                "茉莉花茶" in it["text"]
+                for it in (await MemoryProjection(db).list_items(tenant.id))["items"]
+            )
+            status = await memory_llm_status(db, tenant_id=tenant.id, user=owner)
+            assert status["used_today"] == 1 and status["daily_limit"] == 1
+            assert status["remaining"] == 0 and status["enabled"] is True
+            health = await maintenance.memory_health(db, tenant.id, user=owner)
+            assert health["llm"]["used_today"] == 1 and health["llm"]["daily_limit"] == 1
+
+            # Turning model extraction off skips LLM even with calls left.
+            owner.preferences = {
+                "memory": {
+                    "auto_maintenance": True,
+                    "llm_extraction": False,
+                    "daily_llm_limit": 10,
+                }
+            }
+            await db.commit()
+            job3 = await make_job("budget-3", "我以后喜欢喝桂花茶")
+            result3 = await process_job(db, job3, llm_call=fake_llm, use_llm=True)
+            assert result3["prefilter"]["llm_allowed"] is False
+            assert result3["prefilter"]["llm_skipped"] == "disabled"
+            assert len(calls) == 1
+            status_off = await memory_llm_status(db, tenant_id=tenant.id, user=owner)
+            assert status_off["enabled"] is False
+
+    _with_db(run)
+
+
+def test_memory_preferences_block_applies_to_pa_prompt_and_build_context(monkeypatch):
+    from types import SimpleNamespace
+    from src.build import controller as build_controller
+    from src.pa.service import _task_prompt
+    from src.user.preferences import apply_memory_preferences_to_prompt
+
+    user = SimpleNamespace(
+        id=7,
+        name="tester",
+        is_active=True,
+        preferences={
+            "memory": {
+                "llm_extraction": False,
+                "daily_llm_limit": 5,
+                "injection": {
+                    "style": "concise",
+                    "proactive_mentions": False,
+                    "sensitive_default": "avoid",
+                    "custom": "别主动追问旧事",
+                },
+            }
+        },
+    )
+    task = SimpleNamespace(
+        title="整理计划", goal="整理本周计划", acceptance=["给出清单"],
+        meta={"task_profile": "standard"},
+    )
+    prompt, meta = apply_memory_preferences_to_prompt(_task_prompt(task), user)
+    assert "<memory_preferences>" in prompt and "简洁直接" in prompt
+    assert "不要主动提起" in prompt and "别主动追问旧事" in prompt
+    assert meta["memory_preferences_hash"]
+    assert meta["memory_llm_extraction"] is False
+    assert meta["memory_daily_llm_limit"] == 5
+    # Re-applying replaces rather than duplicates the low-authority block.
+    again, _ = apply_memory_preferences_to_prompt(prompt, user)
+    assert again.count("<memory_preferences>") == 1
+
+    class _FakeDB:
+        async def get(self, model, key):
+            return user if int(key) == user.id else None
+
+    class _FakePersonal:
+        def __init__(self, db):
+            self.db = db
+
+        async def context_for(self, current_user):
+            return {"prompt": "已有记忆 [ev-000001]", "event_ids": ["ev-000001"]}
+
+    class _FakeActivity:
+        def __init__(self, db):
+            self.db = db
+
+        async def list(self, current_user, limit=15):
+            return []
+
+    async def _grant(*_a, **_k):
+        return SimpleNamespace(user_id=user.id, session_id=None)
+
+    monkeypatch.setattr(build_controller, "PersonalService", _FakePersonal)
+    monkeypatch.setattr(build_controller, "ActivityService", _FakeActivity)
+    monkeypatch.setattr(build_controller.gateway, "authorize_grant", _grant)
+    request = SimpleNamespace(headers={"authorization": "Bearer test-token"})
+    out = asyncio.run(build_controller.build_context(request, "all", _FakeDB()))
+    assert "已有记忆" in out["personal_context"]
+    assert "<memory_preferences>" in out["personal_context"]
+    assert out["memory_preferences"]["memory_preferences_hash"] == meta["memory_preferences_hash"]
+    assert len(out["personal_context"]) <= 8000
+    # Activity-only section does not inject memory preferences.
+    only_activity = asyncio.run(build_controller.build_context(request, "activity", _FakeDB()))
+    assert "memory_preferences" not in only_activity

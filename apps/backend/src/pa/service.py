@@ -37,6 +37,7 @@ from src.models import (
     User,
 )
 from src.user.auth.service import is_admin
+from src.user.preferences import apply_memory_preferences_to_prompt
 
 from . import worktree
 from .delivery import contract_prompt_lines, resolve_contract, run_preflight
@@ -575,6 +576,7 @@ class PaTaskService:
                     "agents_files",
                     "preflight_waived",
                     "memory_snapshot",
+                    "memory_preferences",
                     "task_profile",
                 )
             },
@@ -1087,8 +1089,14 @@ class PaTaskService:
             session_meta["capabilities"] = {"network": dict(network)}
         session.meta = session_meta
         task.build_session_id = session.id
-        prompt = _task_prompt(task, prompt_extra)
-        task.meta = {**(task.meta or {}), "initial_prompt": prompt}
+        prompt, memory_pref_meta = apply_memory_preferences_to_prompt(
+            _task_prompt(task, prompt_extra), user
+        )
+        task.meta = {
+            **(task.meta or {}),
+            "initial_prompt": prompt,
+            "memory_preferences": memory_pref_meta,
+        }
         task.project_ref = {**(task.project_ref or {}), "workspace_id": str(task_workspace.id)}
         input_row = PaTaskInput(
             task_id=task.id,
@@ -1156,6 +1164,8 @@ class PaTaskService:
 
             supervisor = get_supervisor()
         prompt = prompt_override or (task.meta or {}).get("initial_prompt") or _task_prompt(task)
+        prompt, memory_pref_meta = apply_memory_preferences_to_prompt(prompt, user)
+        task.meta = {**(task.meta or {}), "memory_preferences": memory_pref_meta}
         context_refs = (
             context_refs_override
             if context_refs_override is not None
@@ -2107,6 +2117,8 @@ class PaTaskService:
                     )
             elif body.action == "retry":
                 prompt = input_text or (task.meta or {}).get("initial_prompt") or _task_prompt(task)
+                prompt, memory_pref_meta = apply_memory_preferences_to_prompt(prompt, user)
+                task.meta = {**(task.meta or {}), "memory_preferences": memory_pref_meta}
                 context_refs = task.context_refs or None
                 context_text = task.context_text or ""
                 result = await supervisor.start_turn(
