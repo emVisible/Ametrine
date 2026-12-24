@@ -59,6 +59,14 @@ const STARTERS: { key: "qa" | "task" | "memory"; labelKey: MsgKey }[] = [
   { key: "memory", labelKey: "amy.thread.starterMemory" },
 ];
 const STARTER_ICONS = { qa: BookIcon, task: LayersIcon, memory: EditIcon } as const;
+const COMPANION_COLOR_HEX: Record<string, string> = {
+  rose: "#e11d48",
+  amber: "#d97706",
+  emerald: "#059669",
+  sky: "#0284c7",
+  violet: "#7c3aed",
+  slate: "#64748b",
+};
 const MEMORY_MODES: { value: AmyMemoryMode; labelKey: MsgKey }[] = [
   { value: "auto", labelKey: "amy.thread.memoryModeAuto" },
   { value: "inject_only", labelKey: "amy.thread.memoryModeInjectOnly" },
@@ -889,7 +897,8 @@ export function AmyThread() {
         {
           message: text,
           conversation_id: conversationId || undefined,
-          companion_id: activeCompanionId,
+          // Existing threads keep their bound companion server-side; only new threads choose one.
+          companion_id: conversationId ? undefined : activeCompanionId,
           memory_mode: memoryMode,
           scope: scopePayload,
         },
@@ -1164,7 +1173,7 @@ export function AmyThread() {
       aria-label={t("amy.thread.title")}
     >
       <header className="relative z-20 shrink-0 border-b border-line-subtle/80 px-4 py-3 md:px-6">
-        <div className="mx-auto flex w-full max-w-3xl items-center gap-2">
+        <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2">
           <div ref={historyRef} className="relative min-w-0 flex-1">
             <button
               type="button"
@@ -1220,12 +1229,9 @@ export function AmyThread() {
                           >
                             <span className="min-w-0 flex-1 truncate">
                               {thread.title || t("amy.thread.new")}
-                              {companionName(thread.companion_id) !== "Amy" ||
-                              thread.companion_id === "amy" ? (
-                                <span className="ml-1 text-[10px] text-ink-subtle">
-                                  · {companionName(thread.companion_id)}
-                                </span>
-                              ) : null}
+                              <span className="ml-1 text-[10px] text-ink-subtle">
+                                · {companionName(thread.companion_id)}
+                              </span>
                             </span>
                           </button>
                         </li>
@@ -1236,6 +1242,19 @@ export function AmyThread() {
               </div>
             )}
           </div>
+          <span
+            aria-hidden
+            className="hidden h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold text-white sm:flex"
+            style={{
+              backgroundColor:
+                COMPANION_COLOR_HEX[
+                  companions.find((c) => c.id === activeCompanionId)?.color || "rose"
+                ] || COMPANION_COLOR_HEX.rose,
+            }}
+            title={companionName(activeCompanionId)}
+          >
+            {(companionName(activeCompanionId) || "A").slice(0, 1).toUpperCase()}
+          </span>
           <select
             aria-label={t("amy.thread.companionLabel")}
             title={t("amy.thread.companionLabel")}

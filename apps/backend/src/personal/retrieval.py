@@ -238,7 +238,9 @@ def _edge_weight(
 
 
 def _graph_scores(
-    items: list[dict[str, Any]], lexical_scores: dict[str, float]
+    items: list[dict[str, Any]],
+    lexical_scores: dict[str, float],
+    seed_ids: set[str] | None = None,
 ) -> dict[str, float]:
     if len(items) < 2:
         return {}
@@ -250,7 +252,12 @@ def _graph_scores(
         for item_id, item in by_id.items()
     }
     seeds = sorted(
-        ((score, item_id) for item_id, score in lexical_scores.items() if score >= RECALL_MIN_SCORE),
+        (
+            (score, item_id)
+            for item_id, score in lexical_scores.items()
+            if score >= RECALL_MIN_SCORE
+            and (seed_ids is None or item_id in seed_ids)
+        ),
         key=lambda pair: (-pair[0], pair[1]),
     )[:GRAPH_SEED_LIMIT]
     if not seeds:
@@ -307,9 +314,23 @@ async def recall_v2(
     lexical_scores = {str(item["id"]): score_item(item, text, now=now) for item in items}
     prefs = user_memory_preferences(user) if user is not None else {}
     graph_enabled = bool(prefs.get("graph_recall", True)) if user is not None else True
+    query_terms = terms(text)
+    query_lower = text.lower()
+    lexical_match_ids = {
+        str(item["id"])
+        for item in items
+        if (
+            (query_terms and (query_terms & terms(
+                f"{item.get('text') or ''} {item.get('title') or ''} {item.get('summary') or ''}"
+            )))
+            or query_lower in (
+                f"{item.get('text') or ''} {item.get('title') or ''} {item.get('summary') or ''}"
+            ).lower()
+        )
+    }
     graph_scores = (
-        _graph_scores(items, lexical_scores)
-        if graph_enabled and items
+        _graph_scores(items, lexical_scores, seed_ids=lexical_match_ids)
+        if graph_enabled and items and lexical_match_ids
         else {}
     )
     vector_map: dict[str, float] = {}

@@ -73,7 +73,20 @@ async def ensure_companions(db: AsyncSession, tenant_id: int) -> None:
             color="rose",
         )
     )
-    await db.commit()
+    try:
+        await db.commit()
+    except Exception:  # noqa: BLE001 concurrent first-use seed race: other request won
+        await db.rollback()
+        exists = await db.scalar(
+            select(func.count())
+            .select_from(PersonalCompanion)
+            .where(
+                PersonalCompanion.tenant_id == int(tenant_id),
+                PersonalCompanion.companion_id == DEFAULT_COMPANION_ID,
+            )
+        )
+        if not int(exists or 0):
+            raise
 
 
 async def list_companions(db: AsyncSession, tenant_id: int) -> list[PersonalCompanion]:

@@ -36,6 +36,7 @@ from .memory_dto import (
 from .companions import (
     COMPANION_COLORS,
     create_companion,
+    get_companion,
     list_companions,
     normalize_companion_id,
     serialize_companion,
@@ -184,7 +185,13 @@ async def remember_memory(
     tenant_id = await _tenant(db, current_user)
     projection = MemoryProjection(db)
     actor = await projection.actor_name(current_user, tenant_id)
-    companion_id = normalize_companion_id(body.companion) if body.companion else "amy"
+    if body.companion:
+        companion_row = await get_companion(
+            db, tenant_id, body.companion, allow_archived=False
+        )
+        companion_id = companion_row.companion_id
+    else:
+        companion_id = "amy"
     mtype = body.memory_type or pipeline.guess_memory_type(body.text)
     space = body.space or pipeline.guess_space(mtype, body.text, companion_id)
     evidence = [
@@ -392,12 +399,20 @@ async def memory_command(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_relation_db),
 ):
+    tenant_id = await _tenant(db, current_user)
+    if body.companion:
+        companion_row = await get_companion(
+            db, tenant_id, body.companion, allow_archived=False
+        )
+        command_companion = companion_row.companion_id
+    else:
+        command_companion = "amy"
     result = await pipeline.handle_explicit_command(
         db,
         user=current_user,
-        tenant_id=await _tenant(db, current_user),
+        tenant_id=tenant_id,
         text=body.text,
-        companion_id=normalize_companion_id(body.companion) if body.companion else "amy",
+        companion_id=command_companion,
         source={
             "source_kind": body.source_kind,
             "source_id": body.source_id,

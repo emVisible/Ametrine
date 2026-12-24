@@ -52,7 +52,6 @@ export function MemoryDataPanel({
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [importText, setImportText] = useState("");
   const [importData, setImportData] = useState<Record<string, unknown> | null>(null);
   const [importPreview, setImportPreview] = useState<MemoryImportSummary | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
@@ -76,8 +75,11 @@ export function MemoryDataPanel({
       const stamp = new Date().toISOString().slice(0, 10);
       anchor.href = url;
       anchor.download = `ametrine-memory-${stamp}.json`;
+      anchor.style.display = "none";
+      document.body.appendChild(anchor);
       anchor.click();
-      URL.revokeObjectURL(url);
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast(t("memoryHome.exported"), "success");
     },
     onError: (error: Error) =>
@@ -91,7 +93,6 @@ export function MemoryDataPanel({
     if (!file) return;
     try {
       const text = await file.text();
-      setImportText(text);
       const parsed = JSON.parse(text) as unknown;
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         throw new Error(t("memoryHome.importInvalid"));
@@ -267,7 +268,7 @@ export function MemoryDataPanel({
                   : t("memoryHome.importConfirm")}
               </button>
             </div>
-            {importText && importData && !importError && (
+            {importData && !importError && (
               <p className="mt-1.5 text-[10px] text-ink-subtle">
                 {t("memoryHome.importFileReady")}
               </p>

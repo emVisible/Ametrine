@@ -35,6 +35,7 @@ export function CompanionBar({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [editTagline, setEditTagline] = useState("");
+  const [editColor, setEditColor] = useState("rose");
 
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ["personal", "memory-home"] });
@@ -65,6 +66,7 @@ export function CompanionBar({
       id: string;
       name?: string;
       tagline?: string;
+      color?: string;
       archived?: boolean;
     }) => {
       const { id, ...payload } = body;
@@ -122,7 +124,19 @@ export function CompanionBar({
                       value={editTagline}
                       onChange={(event) => setEditTagline(event.target.value)}
                     />
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        aria-label={t("memoryHome.companionColor")}
+                        className="a-input !w-auto !py-1 text-[12px]"
+                        value={editColor}
+                        onChange={(event) => setEditColor(event.target.value)}
+                      >
+                        {COLORS.map((color) => (
+                          <option key={color} value={color}>
+                            {color}
+                          </option>
+                        ))}
+                      </select>
                       <button
                         type="button"
                         className="a-btn a-btn-primary !px-2.5 !py-1 text-[11px]"
@@ -132,6 +146,7 @@ export function CompanionBar({
                             id: c.id,
                             name: editName.trim(),
                             tagline: editTagline.trim(),
+                            color: editColor,
                           })
                         }
                       >
@@ -183,6 +198,7 @@ export function CompanionBar({
                         setEditingId(c.id);
                         setEditName(c.name);
                         setEditTagline(c.tagline || "");
+                        setEditColor(c.color || "rose");
                       }}
                     >
                       {t("memoryHome.companionEdit")}
