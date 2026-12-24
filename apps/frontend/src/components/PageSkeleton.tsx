@@ -1,5 +1,6 @@
 // src/components/PageSkeleton.tsx
 import { useI18n } from "../i18n/context";
+import { PAGE_CONTAINER } from "./ui";
 
 /**
  * 路由分片还在路上的时候显示的东西。它必须是「有内容形状的骨架」而不是一行居中 spinner：
@@ -11,7 +12,7 @@ export function PageSkeleton({ rows = 3 }: { rows?: number }) {
     <div
       role="status"
       aria-label={t("ui.pageLoading")}
-      className="mx-auto w-full max-w-[64rem] px-4 py-6 md:px-8"
+      className={PAGE_CONTAINER}
     >
       <div className="mb-5">
         <div className="skeleton h-6 w-40" />

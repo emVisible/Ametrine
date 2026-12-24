@@ -92,12 +92,12 @@ async def vector_scores(
     if user is None:
         return {}, {"name": "vector", "status": "disabled", "reason": "no_user"}
     prefs = user_memory_preferences(user)
-    if not bool(prefs.get("semantic_recall", False)):
+    if not bool(prefs.get("semantic_recall", True)):
         return {}, {"name": "vector", "status": "disabled", "reason": "preference"}
     status = embedding_status()
     if not status["available"]:
         return {}, {"name": "vector", "status": "unavailable", "reason": "no_embedding_binding"}
-    if status["remote"] and not bool(prefs.get("remote_embedding_allowed", False)):
+    if status["remote"] and not bool(prefs.get("remote_embedding_allowed", True)):
         return {}, {"name": "vector", "status": "disabled", "reason": "remote_consent"}
     if not items:
         return {}, {"name": "vector", "status": "ok", "candidates": 0, "embedded": 0}

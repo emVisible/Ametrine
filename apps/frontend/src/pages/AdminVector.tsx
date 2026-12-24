@@ -19,6 +19,7 @@ import {
   EmptyState,
   Loading,
   Modal,
+  PAGE_CONTAINER,
   PageHeader,
   Pagination,
   Panel,
@@ -1365,7 +1366,7 @@ export default function AdminVectorPage() {
 
   // 二级导航在加载/失败时也要在场：否则知识库接口挂了，管理员连回答质量队列都进不去。
   const shell = (children: ReactNode) => (
-    <div className="mx-auto w-full max-w-[68rem] px-4 py-6 md:px-8">
+    <div className={PAGE_CONTAINER}>
       {isAdmin && <KnowledgeTabs active="vector" />}
       {children}
     </div>

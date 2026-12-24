@@ -33,6 +33,10 @@ import {
 
 /* ───────────────────────── 页面骨架 ───────────────────────── */
 
+/** 顶级菜单页面共用的内容容器：宽度与内边距只在这里定义。 */
+export const PAGE_CONTAINER =
+  "mx-auto w-full max-w-[68rem] px-4 py-6 md:px-8";
+
 export function PageHeader({
   title,
   description,

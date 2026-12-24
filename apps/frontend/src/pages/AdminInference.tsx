@@ -37,6 +37,7 @@ import {
   EmptyState,
   ErrorState,
   Modal,
+  PAGE_CONTAINER,
   PageHeader,
   Panel,
   SearchInput,
@@ -1318,7 +1319,7 @@ export default function AdminInference() {
   if (overview.isPending && !data) return <PageSkeleton rows={6} />;
   if (overview.error && !data)
     return (
-      <div className="mx-auto w-full max-w-[68rem] px-4 py-6 md:px-8">
+      <div className={PAGE_CONTAINER}>
         <Panel>
           <ErrorState error={overview.error} onRetry={() => void overview.refetch()} />
         </Panel>
@@ -1471,7 +1472,7 @@ export default function AdminInference() {
   ];
 
   return (
-    <div className="mx-auto w-full max-w-[68rem] px-4 py-6 md:px-8">
+    <div className={PAGE_CONTAINER}>
       <div className="flex flex-col gap-4">
         <PageHeader
           breadcrumb={

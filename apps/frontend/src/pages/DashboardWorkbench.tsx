@@ -3,7 +3,7 @@
 import { Navigate } from "react-router";
 import { useCurrentUser } from "../hooks/useAuth";
 import { isPersonalTenant } from "../utils/home";
-import { Loading } from "../components/ui";
+import { Loading, PAGE_CONTAINER } from "../components/ui";
 import { OverviewTabs } from "../components/OverviewTabs";
 import { AmyWorkbench } from "../components/amy/AmyWorkbench";
 
@@ -15,7 +15,7 @@ export default function DashboardWorkbench() {
     return <Navigate to="/dashboard" replace />;
   }
   return (
-    <div className="mx-auto w-full max-w-[68rem] px-4 py-6 md:px-8">
+    <div className={PAGE_CONTAINER}>
       <OverviewTabs active="workbench" />
       <AmyWorkbench />
     </div>

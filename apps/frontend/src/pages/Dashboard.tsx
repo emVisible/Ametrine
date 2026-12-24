@@ -26,7 +26,7 @@ import {
   StackedBar,
   type GraphNode,
 } from "../components/charts";
-import { EmptyState, Panel, StatusBadge } from "../components/ui";
+import { EmptyState, PAGE_CONTAINER, Panel, StatusBadge } from "../components/ui";
 import {
   ClockIcon,
   DatabaseIcon,
@@ -242,7 +242,7 @@ export default function Dashboard() {
   const blocked = readiness.filter((r) => !r.ok);
 
   return (
-    <div className="mx-auto w-full max-w-[68rem] px-4 py-6 md:px-8">
+    <div className={PAGE_CONTAINER}>
       {tourOpen && (
         <OnboardingTour onHide={hideOnboarding} onFinish={finishOnboarding} />
       )}

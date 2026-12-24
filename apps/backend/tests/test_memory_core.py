@@ -120,8 +120,8 @@ def test_memory_preferences_and_knowledge_defaults_validate():
     assert defaults["llm_extraction"] is True
     assert defaults["daily_llm_limit"] == 20
     assert defaults["graph_recall"] is True
-    assert defaults["semantic_recall"] is False
-    assert defaults["remote_embedding_allowed"] is False
+    assert defaults["semantic_recall"] is True
+    assert defaults["remote_embedding_allowed"] is True
     assert defaults["injection"]["style"] == "warm"
     with pytest.raises(ValueError):
         normalize_memory_preferences({"auto_accept_hours": 999})

@@ -14,6 +14,7 @@ import {
 import {
   DataTable,
   EmptyState,
+  PAGE_CONTAINER,
   PageHeader,
   Panel,
   StatusBadge,
@@ -55,7 +56,7 @@ export default function AdminQueue() {
   });
 
   return (
-    <div className="mx-auto flex w-full max-w-[68rem] flex-col gap-4 px-4 py-6 md:px-8">
+    <div className={`${PAGE_CONTAINER} flex flex-col gap-4`}>
       <KnowledgeTabs active="queue" className="" />
       <PageHeader
         title={t("queue.title")}

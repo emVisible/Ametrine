@@ -10,7 +10,7 @@ import { useToast } from "../hooks/useToast";
 import { useI18n } from "../i18n/context";
 import { LangSwitcher } from "../i18n/I18nProvider";
 import { intlLocale, type MsgKey } from "../i18n";
-import { Select, Tabs, TextArea } from "../components/ui";
+import { PAGE_CONTAINER, PageHeader, Select, Tabs, TextArea } from "../components/ui";
 import { MobileDevicesPanel } from "../components/mobile/MobileDevicesPanel";
 import { DeviceCapabilityPanel } from "../components/DeviceCapabilityPanel";
 import { BreakGlassPanel } from "../components/BreakGlassPanel";
@@ -28,13 +28,12 @@ import {
   CAP_SETTINGS_MANAGE,
 } from "../utils/capabilities";
 
-type Tab = "general" | "quota" | "mobile" | "devices" | "offline" | "share" | "access";
+type Tab = "general" | "quota" | "devices" | "offline" | "share" | "access";
 
 /** 存文案键而不是文案：切语言时不必重建这张表 */
 const TABS: { key: Tab; labelKey: MsgKey }[] = [
   { key: "general", labelKey: "settings.tabGeneral" },
   { key: "quota", labelKey: "settings.tabQuota" },
-  { key: "mobile", labelKey: "settings.tabMobile" },
   { key: "devices", labelKey: "settings.tabDevices" },
   { key: "offline", labelKey: "settings.tabOffline" },
   { key: "share", labelKey: "settings.tabShare" },
@@ -85,8 +84,8 @@ function defaultMemoryPreferences(): MemoryPreferences {
     llm_extraction: true,
     daily_llm_limit: 20,
     graph_recall: true,
-    semantic_recall: false,
-    remote_embedding_allowed: false,
+    semantic_recall: true,
+    remote_embedding_allowed: true,
     injection: {
       style: "warm",
       proactive_mentions: true,
@@ -654,15 +653,11 @@ export default function SettingsPage() {
   });
 
   return (
-    <div className="mx-auto w-full max-w-[48rem] px-4 py-6 md:px-8">
-      <header className="mb-5">
-        <h1 className="text-[--text-2xl] font-semibold text-ink">
-          {t("page.settings")}
-        </h1>
-        <p className="mt-1 text-[--text-sm] text-ink-muted">
-          {t("settings.pageDesc")}
-        </p>
-      </header>
+    <div className={PAGE_CONTAINER}>
+      <PageHeader
+        title={t("page.settings")}
+        description={t("settings.pageDesc")}
+      />
 
       <Tabs
         ariaLabel={t("settings.groups")}
@@ -679,10 +674,11 @@ export default function SettingsPage() {
         <PreferencesPanel key={user.id} user={user} />
       ) : activeTab === "quota" ? (
         <QuotaPanel key={user.id} user={user} />
-      ) : activeTab === "mobile" ? (
-        <MobileDevicesPanel key={user.id} />
       ) : activeTab === "devices" ? (
-        <DeviceCapabilityPanel />
+        <div className="space-y-4">
+          <MobileDevicesPanel key={user.id} />
+          <DeviceCapabilityPanel />
+        </div>
       ) : activeTab === "offline" ? (
         <OfflinePanel />
       ) : activeTab === "share" ? (

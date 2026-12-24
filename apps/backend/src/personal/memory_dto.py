@@ -55,8 +55,8 @@ class MemorySettingsIn(BaseModel):
     llm_extraction: bool = True
     daily_llm_limit: int = Field(20, ge=0, le=1000)
     graph_recall: bool = True
-    semantic_recall: bool = False
-    remote_embedding_allowed: bool = False
+    semantic_recall: bool = True
+    remote_embedding_allowed: bool = True
     injection: MemoryInjectionPreferences = Field(default_factory=MemoryInjectionPreferences)
 
 

@@ -27,6 +27,7 @@ import {
   EmptyState,
   ErrorState,
   Loading,
+  PAGE_CONTAINER,
   PageHeader,
   Panel,
   Select,
@@ -394,7 +395,7 @@ export default function AdminTenantDetailPage() {
 
   if (isLoading || !overview) {
     return (
-      <div className="mx-auto w-full max-w-[68rem] px-4 py-6 md:px-8">
+      <div className={PAGE_CONTAINER}>
         {error ? <ErrorState error={error} onRetry={() => refetch()} /> : <Loading />}
       </div>
     );
@@ -402,7 +403,7 @@ export default function AdminTenantDetailPage() {
 
   if (!isAdmin) {
     return (
-      <div className="mx-auto w-full max-w-[68rem] px-4 py-6 md:px-8">
+      <div className={PAGE_CONTAINER}>
         <PageHeader title={t("page.tenantDetail")} />
         <Panel>
           <EmptyState
@@ -417,7 +418,7 @@ export default function AdminTenantDetailPage() {
 
   if (!tenant) {
     return (
-      <div className="mx-auto w-full max-w-[68rem] px-4 py-6 md:px-8">
+      <div className={PAGE_CONTAINER}>
         <PageHeader title={t("page.tenantDetail")} />
         <Panel>
           <EmptyState
@@ -445,7 +446,7 @@ export default function AdminTenantDetailPage() {
   );
 
   return (
-    <div className="mx-auto w-full max-w-[68rem] px-4 py-6 md:px-8">
+    <div className={PAGE_CONTAINER}>
       <PageHeader
         title={tenant.name}
         description={t("admin.access.tenantDetailDesc", {

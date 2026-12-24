@@ -31,6 +31,7 @@ import {
   InfoRow,
   Loading,
   Modal,
+  PAGE_CONTAINER,
   PageHeader,
   Panel,
   SearchInput,
@@ -557,7 +558,7 @@ export default function AdminAccessPage() {
 
   if (!isLoading && !isAdmin) {
     return (
-      <div className="mx-auto w-full max-w-[68rem] px-4 py-6 md:px-8">
+      <div className={PAGE_CONTAINER}>
         <PageHeader title={t("page.access")} />
         <Panel>
           <EmptyState
@@ -571,7 +572,7 @@ export default function AdminAccessPage() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-[68rem] px-4 py-6 md:px-8">
+    <div className={PAGE_CONTAINER}>
       <PageHeader
         title={t("page.access")}
         description={t("admin.access.pageDesc")}
