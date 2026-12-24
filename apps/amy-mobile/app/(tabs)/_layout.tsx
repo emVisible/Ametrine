@@ -4,6 +4,7 @@ import { StyleSheet, View } from "react-native";
 import {
   InboxIcon,
   SettingsIcon,
+  SparkIcon,
   TasksIcon,
   type IconProps,
 } from "../../src/components/icons";
@@ -90,6 +91,19 @@ export default function TabsLayout() {
               focused={focused}
               color={focused ? colors.accent : colors.inkSubtle}
               Icon={TasksIcon}
+            />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="memory"
+        options={{
+          title: t("tabs.memory"),
+          tabBarIcon: ({ focused }) => (
+            <TabIcon
+              focused={focused}
+              color={focused ? colors.accent : colors.inkSubtle}
+              Icon={SparkIcon}
             />
           ),
         }}

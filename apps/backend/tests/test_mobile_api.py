@@ -58,6 +58,7 @@ from src.pa.dto import (
     TaskSpecIn,
 )
 from src.pa.service import PaTaskService
+from src.personal.service import PersonalService
 
 
 async def _noop_record(**kwargs):
@@ -1002,3 +1003,123 @@ def test_mobile_task_create_rate_limits_and_concurrent_duplicate(monkeypatch, tm
             assert len(rows) == 1
 
     _with_db(monkeypatch, concurrent)
+
+
+def test_mobile_memory_review_endpoints(monkeypatch, tmp_path):
+    from src.mobile import memory as mobile_memory
+    from src.mobile.controller import (
+        mobile_memory_companions,
+        mobile_memory_digest,
+        mobile_memory_items,
+        mobile_memory_remember,
+        mobile_memory_timeline,
+        mobile_memory_conflicts,
+        mobile_memory_resolve_conflict,
+        mobile_memory_feedback,
+        mobile_memory_withhold,
+        mobile_memory_restore_withheld,
+        mobile_memory_forget,
+        mobile_memory_accept_candidate,
+        mobile_memory_reject_candidate,
+    )
+    from src.models import PersonalMemoryItem, PersonalCompanion
+    from src.personal.companions import create_companion
+    from src.personal.projection import MemoryProjection
+
+    async def run(factory):
+        seed = await _seed(factory, tmp_path)
+        async with factory() as db:
+            user = await db.get(User, seed.user.id)
+            tenant = Tenant(name=f"mobile-mem-{uuid.uuid4().hex[:6]}", mode="personal")
+            db.add(tenant)
+            await db.flush()
+            user.personal_tenant_id = tenant.id
+            await db.commit()
+            await create_companion(db, tenant.id, name="Lin", color="sky")
+
+        ctx = await _ctx(factory, seed.user.id, seed.device.id)
+        async with factory() as db:
+            comps = await mobile_memory_companions(ctx=ctx, db=db)
+            assert [c["id"] for c in comps["items"]] == ["amy", "lin"]
+
+            added = await mobile_memory_remember(
+                body=mobile_memory.MobileRememberIn(
+                    text="第一次和 Lin 去海边", companion="lin"
+                ),
+                ctx=ctx, db=db,
+            )
+            item = added["item"]
+            assert item["space"] == "relationship:lin"
+            digest = await mobile_memory_digest(companion="lin", ctx=ctx, db=db)
+            assert any(i["id"] == item["id"] for i in digest["items"])
+            digest_amy = await mobile_memory_digest(companion="amy", ctx=ctx, db=db)
+            assert all(i["id"] != item["id"] for i in digest_amy["items"])
+            tl = await mobile_memory_timeline(companion="lin", limit=50, ctx=ctx, db=db)
+            assert tl["total"] >= 1 and all(i["space"] == "relationship:lin" for i in tl["items"])
+            listed = await mobile_memory_items(
+                status="active", space="relationship:lin", memory_type=None,
+                q="", limit=50, offset=0, ctx=ctx, db=db,
+            )
+            assert listed["total"] >= 1
+
+            fb = await mobile_memory_feedback(
+                item_id=item["id"],
+                body=mobile_memory.MobileFeedbackIn(signal="helpful", note="ok"),
+                ctx=ctx, db=db,
+            )
+            assert fb["ok"] is True
+            withheld = await mobile_memory_withhold(item_id=item["id"], ctx=ctx, db=db)
+            assert withheld["item"]["status"] == "withheld"
+            restored = await mobile_memory_restore_withheld(item_id=item["id"], ctx=ctx, db=db)
+            assert restored["item"]["status"] == "active"
+
+            # Candidate accept/reject and conflict resolve flow.
+            projection = MemoryProjection(db)
+            tenant_id = await PersonalService(db).tenant_id(await db.get(User, seed.user.id))
+            cand1 = await projection.create_item(
+                tenant_id, actor="me", memory_type="preference", space="user_core",
+                text="喜欢喝乌龙茶", evidence=[{"source_kind": "message", "source_id": "c1", "quote": "乌龙茶"}],
+                status="candidate", review_status="pending", origin="inferred",
+                auto_accept_hours=None,
+            )
+            accepted = await mobile_memory_accept_candidate(
+                item_id=cand1.id, body=None, ctx=ctx, db=db
+            )
+            assert accepted["item"]["status"] == "active"
+            cand2 = await projection.create_item(
+                tenant_id, actor="me", memory_type="preference", space="user_core",
+                text="想喝咖啡", evidence=[{"source_kind": "message", "source_id": "c2", "quote": "咖啡"}],
+                status="candidate", review_status="pending", origin="inferred",
+                auto_accept_hours=None,
+            )
+            rejected = await mobile_memory_reject_candidate(item_id=cand2.id, ctx=ctx, db=db)
+            assert rejected["item"]["status"] == "rejected"
+            # Contested item resolve via mobile.
+            item_a = await projection.remember(
+                tenant_id, actor="me", text="住在北京", memory_type="profile",
+                entity_key="user.location",
+                evidence=[{"source_kind": "message", "source_id": "l1", "quote": "北京"}],
+            )
+            item_b = await projection.remember(
+                tenant_id, actor="me", text="住在上海", memory_type="profile",
+                entity_key="user.location",
+                evidence=[{"source_kind": "message", "source_id": "l2", "quote": "上海"}],
+            )
+            await projection.mark_contested(
+                tenant_id, item_b.id, actor="me", conflict_group=item_b.id
+            )
+            conflicts = await mobile_memory_conflicts(ctx=ctx, db=db)
+            assert conflicts["conflicts"]
+            resolved = await mobile_memory_resolve_conflict(
+                conflict_id=conflicts["conflicts"][0]["id"],
+                body=mobile_memory.MobileConflictResolveIn(action="keep_new", note="mobile"),
+                ctx=ctx, db=db,
+            )
+            assert resolved["ok"] is True
+
+            forgotten = await mobile_memory_forget(
+                item_id=item["id"], reason="test", ctx=ctx, db=db
+            )
+            assert forgotten["item"]["status"] == "retracted"
+
+    _with_db(monkeypatch, run)

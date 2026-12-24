@@ -5,8 +5,14 @@ import type {
   MobileControlBody,
   MobileDispatchBody,
   MobileDispatchOptions,
+  MobileCompanion,
   MobileInbox,
+  MobileMemoryCard,
+  MobileMemoryConflict,
+  MobileMemoryDigest,
+  MobileMemoryList,
   MobileMemoryRecall,
+  MobileMemoryRememberBody,
   MobileMe,
   MobilePushConfig,
   MobileTaskDetail,
@@ -128,6 +134,84 @@ export function createAmyApi(baseUrl: string, token: string) {
     memoryRecall: (query: string, limit = 5) =>
       authed<MobileMemoryRecall>(
         `/api/mobile/memory/recall?q=${encodeURIComponent(query)}&limit=${limit}`,
+      ),
+    memoryCompanions: () =>
+      authed<{ items: MobileCompanion[]; colors: string[]; default_id: string }>(
+        "/api/mobile/memory/companions",
+      ),
+    memoryDigest: (companion = "amy") =>
+      authed<MobileMemoryDigest>(
+        `/api/mobile/memory/digest?companion=${encodeURIComponent(companion)}`,
+      ),
+    memoryTimeline: (companion = "amy", limit = 100) =>
+      authed<MobileMemoryList>(
+        `/api/mobile/memory/timeline?companion=${encodeURIComponent(companion)}&limit=${limit}`,
+      ),
+    memoryItems: (
+      params: {
+        status?: string;
+        space?: string;
+        memory_type?: string;
+        q?: string;
+        limit?: number;
+        offset?: number;
+      } = {},
+    ) => {
+      const query = new URLSearchParams();
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== "") query.set(key, String(value));
+      }
+      const suffix = query.toString();
+      return authed<MobileMemoryList>(
+        `/api/mobile/memory/items${suffix ? `?${suffix}` : ""}`,
+      );
+    },
+    rememberMemory: (body: MobileMemoryRememberBody) =>
+      authed<{ item: MobileMemoryCard; message: string }>(
+        "/api/mobile/memory/items",
+        { method: "POST", body },
+      ),
+    acceptMemoryCandidate: (id: string) =>
+      authed<{ item: MobileMemoryCard; message: string }>(
+        `/api/mobile/memory/candidates/${encodeURIComponent(id)}/accept`,
+        { method: "POST", body: {} },
+      ),
+    rejectMemoryCandidate: (id: string) =>
+      authed<{ item: MobileMemoryCard; message: string }>(
+        `/api/mobile/memory/candidates/${encodeURIComponent(id)}/reject`,
+        { method: "POST" },
+      ),
+    memoryConflicts: () =>
+      authed<{ conflicts: MobileMemoryConflict[] }>("/api/mobile/memory/conflicts"),
+    resolveMemoryConflict: (id: string, action: string, note = "") =>
+      authed<{ ok: boolean; active_ids: string[]; action: string }>(
+        `/api/mobile/memory/conflicts/${encodeURIComponent(id)}/resolve`,
+        { method: "POST", body: { action, note } },
+      ),
+    memoryFeedback: (id: string, signal: "helpful" | "stale" | "wrong" | "corrected", note = "") =>
+      authed<{ item: MobileMemoryCard; ok: boolean }>(
+        `/api/mobile/memory/items/${encodeURIComponent(id)}/feedback`,
+        { method: "POST", body: { signal, note } },
+      ),
+    withholdMemory: (id: string) =>
+      authed<{ item: MobileMemoryCard; message: string }>(
+        `/api/mobile/memory/items/${encodeURIComponent(id)}/withhold`,
+        { method: "POST" },
+      ),
+    restoreWithheldMemory: (id: string) =>
+      authed<{ item: MobileMemoryCard; message: string }>(
+        `/api/mobile/memory/items/${encodeURIComponent(id)}/restore-withheld`,
+        { method: "POST" },
+      ),
+    forgetMemory: (id: string, reason = "用户忘记") =>
+      authed<{ item: MobileMemoryCard; message: string }>(
+        `/api/mobile/memory/items/${encodeURIComponent(id)}?reason=${encodeURIComponent(reason)}`,
+        { method: "DELETE" },
+      ),
+    eraseMemory: (id: string, reason = "") =>
+      authed<{ ok: boolean; item_id: string; erased_traces: number }>(
+        `/api/mobile/memory/items/${encodeURIComponent(id)}/erase`,
+        { method: "POST", body: { confirm: true, reason } },
       ),
     dispatchTask: (body: MobileDispatchBody) =>
       authed<MobileTaskDetail>("/api/mobile/tasks", {

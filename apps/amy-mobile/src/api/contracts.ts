@@ -181,6 +181,68 @@ export interface MobileMemoryRecall {
   count: number;
 }
 
+export interface MobileCompanion {
+  id: string;
+  name: string;
+  tagline?: string;
+  color?: string;
+  space: string;
+  is_default?: boolean;
+  archived?: boolean;
+}
+
+export interface MobileMemoryEvidence {
+  source_kind?: string;
+  source_id?: string;
+  quote?: string;
+  quote_hash?: string;
+}
+
+export interface MobileMemoryCard {
+  id: string;
+  space: string;
+  memory_type: string;
+  status: string;
+  review_status?: string;
+  origin?: string;
+  title?: string;
+  text: string;
+  summary?: string;
+  evidence?: MobileMemoryEvidence[];
+  pinned?: boolean;
+  certified?: boolean;
+  auto_accept_at?: string | null;
+  observed_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  valid_from?: string | null;
+  valid_until?: string | null;
+  conflict_note?: string | null;
+}
+
+export interface MobileMemoryDigest {
+  items: MobileMemoryCard[];
+  version: string;
+  chars: number;
+}
+
+export interface MobileMemoryList {
+  items: MobileMemoryCard[];
+  total: number;
+}
+
+export interface MobileMemoryConflict {
+  id: string;
+  items: MobileMemoryCard[];
+}
+
+export interface MobileMemoryRememberBody {
+  text: string;
+  memory_type?: string;
+  space?: string;
+  companion?: string;
+}
+
 export interface MobileDispatchBody {
   goal: string;
   request_id: string;

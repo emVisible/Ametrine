@@ -131,6 +131,58 @@ describe("Amy API client", () => {
     }
   });
 
+  it("uses device-token mobile memory endpoints with filters, actions and erasure", async () => {
+    const calls = mockFetch({ ok: true });
+    const api = createAmyApi("https://ametrine.example.com", "amtm_token");
+    await api.memoryCompanions();
+    await api.memoryDigest("lin");
+    await api.memoryTimeline("amy", 20);
+    await api.memoryItems({ status: "candidate", q: "乌龙茶", limit: 50 });
+    await api.rememberMemory({ text: "喜欢乌龙茶", companion: "lin" });
+    await api.acceptMemoryCandidate("m 1");
+    await api.rejectMemoryCandidate("m/2");
+    await api.memoryConflicts();
+    await api.resolveMemoryConflict("c1", "keep_new", "新更准");
+    await api.memoryFeedback("m1", "wrong", "记错了");
+    await api.withholdMemory("m1");
+    await api.restoreWithheldMemory("m1");
+    await api.forgetMemory("m1", "用户要求");
+    await api.eraseMemory("m1", "彻底删除");
+
+    const urls = calls.map((c) =>
+      c.url.replace("https://ametrine.example.com", ""),
+    );
+    expect(urls).toEqual([
+      "/api/mobile/memory/companions",
+      "/api/mobile/memory/digest?companion=lin",
+      "/api/mobile/memory/timeline?companion=amy&limit=20",
+      "/api/mobile/memory/items?status=candidate&q=%E4%B9%8C%E9%BE%99%E8%8C%B6&limit=50",
+      "/api/mobile/memory/items",
+      "/api/mobile/memory/candidates/m%201/accept",
+      "/api/mobile/memory/candidates/m%2F2/reject",
+      "/api/mobile/memory/conflicts",
+      "/api/mobile/memory/conflicts/c1/resolve",
+      "/api/mobile/memory/items/m1/feedback",
+      "/api/mobile/memory/items/m1/withhold",
+      "/api/mobile/memory/items/m1/restore-withheld",
+      "/api/mobile/memory/items/m1?reason=%E7%94%A8%E6%88%B7%E8%A6%81%E6%B1%82",
+      "/api/mobile/memory/items/m1/erase",
+    ]);
+    expect(calls[4]?.init?.method).toBe("POST");
+    expect(calls[4]?.init?.body).toBe(
+      JSON.stringify({ text: "喜欢乌龙茶", companion: "lin" }),
+    );
+    expect(calls[12]?.init?.method).toBe("DELETE");
+    expect(calls[13]?.init?.body).toBe(
+      JSON.stringify({ confirm: true, reason: "彻底删除" }),
+    );
+    for (const call of calls) {
+      expect((call.init?.headers as Record<string, string>).Authorization).toBe(
+        "Bearer amtm_token",
+      );
+    }
+  });
+
   it("maps 401 to AmyUnauthorizedError and network/abort to status 0", async () => {
     mockFetch(null, 401);
     await expect(

@@ -15,7 +15,7 @@ from src.pa.dto import AttentionRespondIn, TaskControlIn
 from src.pa.service import PaTaskService
 from src.user.auth.service import get_current_user
 
-from . import artifacts, dispatch, push, views
+from . import artifacts, dispatch, memory as mobile_memory, push, views
 from .auth import MobileContext, get_mobile_context
 from .dto import (
     MobileTaskCreateIn,
@@ -145,6 +145,144 @@ async def mobile_memory_recall(
     db: AsyncSession = Depends(get_relation_db),
 ) -> dict[str, Any]:
     return await dispatch.memory_recall(db, ctx, q, limit=limit)
+
+
+@route_mobile.get("/memory/companions", summary="[Mobile] 记忆陪伴角色列表")
+async def mobile_memory_companions(
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await mobile_memory.companions(db, ctx)
+
+
+@route_mobile.get("/memory/digest", summary="[Mobile] 记忆关系/核心摘要")
+async def mobile_memory_digest(
+    companion: str = Query("amy", max_length=32),
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await mobile_memory.digest(db, ctx, companion=companion)
+
+
+@route_mobile.get("/memory/timeline", summary="[Mobile] 关系记忆时间线")
+async def mobile_memory_timeline(
+    companion: str = Query("amy", max_length=32),
+    limit: int = Query(100, ge=1, le=300),
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await mobile_memory.timeline(db, ctx, companion=companion, limit=limit)
+
+
+@route_mobile.get("/memory/items", summary="[Mobile] 记忆条目列表")
+async def mobile_memory_items(
+    status: Optional[str] = Query(None, max_length=24),
+    space: Optional[str] = Query(None, max_length=64),
+    memory_type: Optional[str] = Query(None, max_length=24),
+    q: str = Query("", max_length=200),
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await mobile_memory.items(
+        db, ctx, status=status, space=space, memory_type=memory_type,
+        q=q, limit=limit, offset=offset,
+    )
+
+
+@route_mobile.post("/memory/items", summary="[Mobile] 手动记住一条记忆")
+async def mobile_memory_remember(
+    body: mobile_memory.MobileRememberIn,
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await mobile_memory.remember(db, ctx, body)
+
+
+@route_mobile.get("/memory/conflicts", summary="[Mobile] 冲突待裁决记忆")
+async def mobile_memory_conflicts(
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await mobile_memory.conflicts(db, ctx)
+
+
+@route_mobile.post("/memory/conflicts/{conflict_id}/resolve", summary="[Mobile] 裁决记忆冲突")
+async def mobile_memory_resolve_conflict(
+    conflict_id: str,
+    body: mobile_memory.MobileConflictResolveIn,
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await mobile_memory.resolve_conflict(db, ctx, conflict_id, body)
+
+
+@route_mobile.post("/memory/candidates/{item_id}/accept", summary="[Mobile] 收录记忆候选")
+async def mobile_memory_accept_candidate(
+    item_id: str,
+    body: Optional[mobile_memory.MobileCandidateAcceptIn] = None,
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await mobile_memory.accept_candidate(db, ctx, item_id, body)
+
+
+@route_mobile.post("/memory/candidates/{item_id}/reject", summary="[Mobile] 拒绝记忆候选")
+async def mobile_memory_reject_candidate(
+    item_id: str,
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await mobile_memory.reject_candidate(db, ctx, item_id)
+
+
+@route_mobile.post("/memory/items/{item_id}/feedback", summary="[Mobile] 记忆反馈")
+async def mobile_memory_feedback(
+    item_id: str,
+    body: mobile_memory.MobileFeedbackIn,
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await mobile_memory.feedback(db, ctx, item_id, body)
+
+
+@route_mobile.post("/memory/items/{item_id}/withhold", summary="[Mobile] 暂时不提及记忆")
+async def mobile_memory_withhold(
+    item_id: str,
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await mobile_memory.withhold(db, ctx, item_id)
+
+
+@route_mobile.post("/memory/items/{item_id}/restore-withheld", summary="[Mobile] 恢复暂不提及记忆")
+async def mobile_memory_restore_withheld(
+    item_id: str,
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await mobile_memory.restore_withheld(db, ctx, item_id)
+
+
+@route_mobile.delete("/memory/items/{item_id}", summary="[Mobile] 忘记并撤回记忆")
+async def mobile_memory_forget(
+    item_id: str,
+    reason: str = Query("用户忘记", max_length=200),
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await mobile_memory.forget(db, ctx, item_id, reason=reason)
+
+
+@route_mobile.post("/memory/items/{item_id}/erase", summary="[Mobile] 手动彻底擦除已忘记记忆")
+async def mobile_memory_erase(
+    item_id: str,
+    body: mobile_memory.MobileEraseIn,
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await mobile_memory.erase(db, ctx, item_id, body)
 
 
 @route_mobile.get("/tasks", summary="[Mobile] 任务列表（投影字段）")

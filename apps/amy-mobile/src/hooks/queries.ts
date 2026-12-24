@@ -14,6 +14,7 @@ import type {
   MobileAttentionRespondBody,
   MobileControlBody,
   MobileDispatchBody,
+  MobileMemoryRememberBody,
 } from "../api/contracts";
 import { useSession } from "../session/store";
 
@@ -172,6 +173,117 @@ export function useMemoryRecallQuery(query: string) {
     retry: false,
     staleTime: 30_000,
   });
+}
+
+function useMemoryInvalidate() {
+  const queryClient = useQueryClient();
+  return () => {
+    void queryClient.invalidateQueries({ queryKey: ["amy", "memory"] });
+    void queryClient.invalidateQueries({ queryKey: ["amy", "inbox"] });
+  };
+}
+
+export function useMemoryCompanionsQuery() {
+  const api = useAmyApi();
+  return useQuery({
+    queryKey: ["amy", "memory", "companions"],
+    queryFn: () => guard(api!.memoryCompanions()),
+    enabled: !!api,
+    retry: false,
+    staleTime: 60_000,
+  });
+}
+
+export function useMemoryDigestQuery(companion: string) {
+  const api = useAmyApi();
+  return useQuery({
+    queryKey: ["amy", "memory", "digest", companion],
+    queryFn: () => guard(api!.memoryDigest(companion)),
+    enabled: !!api,
+    retry: false,
+  });
+}
+
+export function useMemoryTimelineQuery(companion: string) {
+  const api = useAmyApi();
+  return useQuery({
+    queryKey: ["amy", "memory", "timeline", companion],
+    queryFn: () => guard(api!.memoryTimeline(companion, 100)),
+    enabled: !!api,
+    retry: false,
+  });
+}
+
+export function useMemoryItemsQuery(params: {
+  status?: string;
+  space?: string;
+  memory_type?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}) {
+  const api = useAmyApi();
+  const key = JSON.stringify(params);
+  return useQuery({
+    queryKey: ["amy", "memory", "items", key],
+    queryFn: () => guard(api!.memoryItems(params)),
+    enabled: !!api,
+    retry: false,
+  });
+}
+
+export function useMemoryConflictsQuery() {
+  const api = useAmyApi();
+  return useQuery({
+    queryKey: ["amy", "memory", "conflicts"],
+    queryFn: () => guard(api!.memoryConflicts()),
+    enabled: !!api,
+    retry: false,
+  });
+}
+
+export function useMemoryActions() {
+  const api = useAmyApi();
+  const invalidate = useMemoryInvalidate();
+  const remember = useMutation({
+    mutationFn: (body: MobileMemoryRememberBody) => guard(api!.rememberMemory(body)),
+    onSuccess: invalidate,
+  });
+  const accept = useMutation({
+    mutationFn: (id: string) => guard(api!.acceptMemoryCandidate(id)),
+    onSuccess: invalidate,
+  });
+  const reject = useMutation({
+    mutationFn: (id: string) => guard(api!.rejectMemoryCandidate(id)),
+    onSuccess: invalidate,
+  });
+  const resolve = useMutation({
+    mutationFn: (vars: { id: string; action: string; note?: string }) =>
+      guard(api!.resolveMemoryConflict(vars.id, vars.action, vars.note ?? "")),
+    onSuccess: invalidate,
+  });
+  const feedback = useMutation({
+    mutationFn: (vars: { id: string; signal: "helpful" | "stale" | "wrong" | "corrected" }) =>
+      guard(api!.memoryFeedback(vars.id, vars.signal)),
+    onSuccess: invalidate,
+  });
+  const withhold = useMutation({
+    mutationFn: (id: string) => guard(api!.withholdMemory(id)),
+    onSuccess: invalidate,
+  });
+  const restore = useMutation({
+    mutationFn: (id: string) => guard(api!.restoreWithheldMemory(id)),
+    onSuccess: invalidate,
+  });
+  const forget = useMutation({
+    mutationFn: (id: string) => guard(api!.forgetMemory(id)),
+    onSuccess: invalidate,
+  });
+  const erase = useMutation({
+    mutationFn: (id: string) => guard(api!.eraseMemory(id)),
+    onSuccess: invalidate,
+  });
+  return { remember, accept, reject, resolve, feedback, withhold, restore, forget, erase };
 }
 
 export function useDispatchTask() {
