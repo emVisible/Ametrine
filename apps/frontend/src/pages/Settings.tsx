@@ -109,6 +109,8 @@ function PreferencesPanel({ user }: { user: User }) {
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["user", user.id] });
+      // New-chat defaults (KB + memory) are read from /current by AmyThread.
+      queryClient.invalidateQueries({ queryKey: ["currentUser"] });
       toast(t("settings.prefsSaved"), "success");
     },
     onError: (e: Error) => toast(t("common.saveFailed", { msg: e.message }), "error"),
