@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi import HTTPException
@@ -32,6 +33,7 @@ from src.personal import maintenance, pipeline, retrieval
 from src.personal.dto import PersonalLedgerIn
 from src.personal.memory_controller import route_memory
 from src.personal.projection import MemoryProjection, item_to_dict
+from src.personal.typed import ensure_aware
 from src.personal.service import PersonalService
 from src.personal.typed import looks_like_credential
 from src.personal.worker import (
@@ -855,3 +857,262 @@ def test_task_profile_deep_research_is_template_not_intent():
     assert "深度研究" in prompt and "来源" in prompt
     standard = type("T", (), {"title": "修复", "goal": "改 bug", "acceptance": [], "meta": {"task_profile": "standard"}})()
     assert "深度研究" not in _task_prompt(standard)
+
+
+def test_memory_preferences_gate_auto_maintenance_and_ttl():
+    from src.amy.soul_service import AmySoulService
+    from src.chat.history import ChatHistoryService
+    from src.models import Conversation, Message
+    from src.personal.maintenance import ensure_daily_jobs
+    from src.personal.worker import enqueue_task_reflect, schedule_turn_extract
+    from src.user.preferences import user_memory_preferences
+
+    async def run(factory):
+        tenant, user = await _seed(factory)
+        async with factory() as db:
+            owner = await db.get(User, user.id)
+            assert user_memory_preferences(owner)["auto_maintenance"] is True
+            owner.preferences = {"memory": {"auto_maintenance": False, "auto_accept_hours": 24}}
+            await db.commit()
+            await db.refresh(owner)
+            assert user_memory_preferences(owner)["auto_maintenance"] is False
+
+            # Automatic triggers are skipped when auto maintenance is off.
+            conv = Conversation(
+                id=uuid.uuid4(), title="Amy", mode="amy", user_id=owner.id, meta={}
+            )
+            db.add(conv)
+            await db.flush()
+            past = datetime.now(timezone.utc) - timedelta(minutes=30)
+            db.add(Message(
+                id=uuid.uuid4(), conversation_id=conv.id, role="user",
+                content="我以后喜欢喝无糖乌龙茶", created_at=past, meta={},
+            ))
+            await db.commit()
+            assert await schedule_turn_extract(
+                db, user=owner, conversation_id=str(conv.id),
+                message_id="m-off", last_message_at=past, idle_seconds=600,
+            ) is None
+            task = PaTask(
+                user_id=owner.id, tenant_id=tenant.id, title="测试", goal="测试",
+                acceptance=[], stage="done",
+            )
+            db.add(task)
+            await db.flush()
+            assert await enqueue_task_reflect(
+                db, user=owner, task_id=str(task.id)
+            ) is None
+
+            # Daily scheduler skips auto-maintenance-off users even with ledger activity.
+            await PersonalService(db).append(
+                tenant.id,
+                PersonalLedgerIn(text="今天做了计划", actor="me", source="test"),
+            )
+            tz = ZoneInfo("Asia/Shanghai")
+            now_local = datetime.now(timezone.utc).astimezone(tz)
+            day_start = datetime(
+                now_local.year, now_local.month, now_local.day, tzinfo=tz
+            ).astimezone(timezone.utc)
+            daily = await ensure_daily_jobs(db, now=day_start + timedelta(hours=4))
+            assert daily["created"] == 0
+
+            # Explicit remember still works while auto maintenance is off.
+            explicit = await pipeline.handle_explicit_command(
+                db, user=owner, tenant_id=tenant.id, text="记住我喜欢喝乌龙茶",
+                source=_source("explicit-off", "记住我喜欢喝乌龙茶"),
+            )
+            assert explicit and explicit["action"] == "remember"
+            active = await MemoryProjection(db).list_items(tenant.id, status="active")
+            assert any("乌龙茶" in it["text"] for it in active["items"])
+
+            # A job queued while on is skipped at execution if the owner turned auto mode off.
+            owner.preferences = {"memory": {"auto_maintenance": True, "auto_accept_hours": 24}}
+            await db.commit()
+            job = await schedule_turn_extract(
+                db, user=owner, conversation_id=str(conv.id),
+                message_id="m-on", last_message_at=past, idle_seconds=600,
+            )
+            assert job is not None
+            owner.preferences = {"memory": {"auto_maintenance": False, "auto_accept_hours": 24}}
+            await db.commit()
+            result = await process_job(db, job, use_llm=False)
+            assert result.get("skipped") == "auto_maintenance_off"
+
+            # Per-user auto-accept TTL is honored; 0 means never auto-accept.
+            owner.preferences = {"memory": {"auto_accept_hours": 24}}
+            await db.commit()
+            user_pref = user_memory_preferences(owner)
+            assert user_pref["auto_accept_hours"] == 24
+            sources = [_source("m-ttl", "用户以后喜欢喝茉莉花茶")]
+            cand = [{
+                "memory_type": "preference", "space": "user_core",
+                "text": "用户以后喜欢喝茉莉花茶", "confidence": 0.8,
+                "origin": "inferred",
+                "evidence": [{"source_kind": "message", "source_id": "m-ttl", "quote": "用户以后喜欢喝茉莉花茶"}],
+            }]
+            before = datetime.now(timezone.utc)
+            res24 = await pipeline.ingest_candidates(
+                db, tenant.id, actor="me", sources=sources, candidates=cand,
+                auto_accept_ttl=24,
+            )
+            item24 = await db.get(PersonalMemoryItem, res24["items"][0]["id"])
+            assert item24.status == "candidate" and item24.auto_accept_at is not None
+            deadline = ensure_aware(item24.auto_accept_at)
+            assert timedelta(hours=23) <= deadline - before <= timedelta(hours=25)
+            res0 = await pipeline.ingest_candidates(
+                db, tenant.id, actor="me", sources=sources,
+                candidates=[{**cand[0], "text": "用户以后只喝白开水"}],
+                auto_accept_ttl=0,
+            )
+            item0 = await db.get(PersonalMemoryItem, res0["items"][0]["id"])
+            assert item0.status == "candidate" and item0.auto_accept_at is None
+
+    _with_db(run)
+
+
+def test_ledger_human_views_hide_memory_trace_snapshots():
+    async def run(factory):
+        tenant, user = await _seed(factory)
+        async with factory() as db:
+            projection = MemoryProjection(db)
+            row = await projection.remember(
+                tenant.id, actor="me", text="我的旧地址是保密路 1 号", memory_type="fact",
+                evidence=[{"source_kind": "message", "source_id": "led-1", "quote": "旧地址"}],
+            )
+            await projection.forget(tenant.id, row.id, actor="me", reason="搬迁")
+            service = PersonalService(db)
+            all_rows = await service.payloads(tenant.id)
+            assert any(r.get("kind") == "memory" for r in all_rows)
+            human = await service.payloads(tenant.id, human_only=True)
+            assert all(r.get("kind") != "memory" for r in human)
+            assert not any("保密路" in str(r) for r in human)
+            # Search must not return internal memory traces or old snapshots.
+            found = await service.search(tenant.id, "memory")
+            assert all(r.get("kind") != "memory" for r in found)
+            assert not any("保密路" in str(r) for r in found)
+            # Raw service.payloads still exposes full history for rebuild/backup internals.
+            assert any("保密路" in str(r) for r in all_rows)
+
+    _with_db(run)
+
+
+def test_timeline_archive_restore_and_maintenance_rollback():
+    from src.personal.maintenance import public_job_summary, rollback_maintenance
+
+    async def run(factory):
+        tenant, user = await _seed(factory)
+        async with factory() as db:
+            projection = MemoryProjection(db)
+            t0 = datetime(2026, 1, 10, tzinfo=timezone.utc)
+            ep1 = await projection.create_item(
+                tenant.id, actor="me", memory_type="episode", space="relationship:amy",
+                text="第一次一起看完一部电影", observed_at=t0,
+                evidence=[{"source_kind": "message", "source_id": "ep-1", "quote": "看电影"}],
+                origin="user_stated", status="active", review_status="confirmed",
+                certified=True, auto_accept_hours=None,
+            )
+            ritual = await projection.create_item(
+                tenant.id, actor="me", memory_type="ritual", space="relationship:amy",
+                text="每周五晚上一起喝茶", observed_at=t0 + timedelta(days=40),
+                evidence=[{"source_kind": "message", "source_id": "rit-1", "quote": "每周五喝茶"}],
+                origin="user_stated", status="active", review_status="confirmed",
+                certified=True, auto_accept_hours=None,
+            )
+            unrelated = await projection.remember(
+                tenant.id, actor="me", text="我喜欢喝乌龙茶", memory_type="preference",
+                evidence=[{"source_kind": "message", "source_id": "pref-1", "quote": "乌龙茶"}],
+            )
+            archived = await projection.create_item(
+                tenant.id, actor="me", memory_type="promise", space="relationship:amy",
+                text="答应下次一起去看海", observed_at=t0 + timedelta(days=10),
+                evidence=[{"source_kind": "message", "source_id": "pro-1", "quote": "看海"}],
+                origin="user_stated", status="active", review_status="confirmed",
+                certified=True, auto_accept_hours=None,
+            )
+            await projection.archive_item(tenant.id, archived.id, actor="me")
+            retracted = await projection.create_item(
+                tenant.id, actor="me", memory_type="episode", space="relationship:amy",
+                text="已忘记的旧经历", observed_at=t0 + timedelta(days=20),
+                evidence=[{"source_kind": "message", "source_id": "ret-1", "quote": "旧经历"}],
+                origin="user_stated", status="active", review_status="confirmed",
+                certified=True, auto_accept_hours=None,
+            )
+            await projection.forget(tenant.id, retracted.id, actor="me", reason="test")
+
+            tl = await projection.timeline(tenant.id)
+            ids = [it["id"] for it in tl["items"]]
+            assert ids == [ritual.id, archived.id, ep1.id]
+            assert unrelated.id not in ids and retracted.id not in ids
+            assert tl["total"] == 3
+            # Restoring an archived item makes it active again.
+            restored = await projection.restore_archived(tenant.id, archived.id, actor="me")
+            assert restored.status == "active"
+
+            # Maintenance rollback restores pre-maintenance snapshots and protects later edits.
+            dup1 = await projection.create_item(
+                tenant.id, actor="me", memory_type="preference",
+                text="咖啡要少糖不加奶", evidence=[{"source_kind": "message", "source_id": "d1", "quote": "咖啡要少糖不加奶"}],
+                status="active", review_status="auto_accepted", origin="inferred", auto_accept_hours=None,
+            )
+            dup2 = await projection.create_item(
+                tenant.id, actor="me", memory_type="preference",
+                text="咖啡要少糖不加奶。", evidence=[{"source_kind": "message", "source_id": "d2", "quote": "咖啡要少糖不加奶。"}],
+                status="active", review_status="auto_accepted", origin="inferred", auto_accept_hours=None,
+            )
+            stale = await projection.create_item(
+                tenant.id, actor="me", memory_type="fact",
+                text="很久以前的一次临时事实", evidence=[{"source_kind": "message", "source_id": "s1", "quote": "很久以前"}],
+                status="active", review_status="auto_accepted", origin="inferred", auto_accept_hours=None,
+            )
+            now = datetime.now(timezone.utc)
+            await db.execute(
+                update(PersonalMemoryItem).where(PersonalMemoryItem.id == stale.id)
+                .values(created_at=now - timedelta(days=400), last_used_at=None)
+            )
+            await db.commit()
+            summary = await maintenance.run_maintenance(db, tenant.id, actor="me", now=now)
+            assert summary["merged"] >= 1 and summary["archived"] >= 1
+            assert summary["changes"]
+            job = PersonalMemoryJob(
+                id=f"job-{uuid.uuid4().hex[:20]}", tenant_id=tenant.id, user_id=user.id,
+                job_type="manual_maintain", status="done", dedupe_key=f"rb-{uuid.uuid4().hex}",
+                payload={}, result_summary=summary,
+            )
+            db.add(job)
+            await db.commit()
+            await db.refresh(dup2)
+            await db.refresh(stale)
+            assert dup2.status == "superseded" and stale.status == "archived"
+            view = public_job_summary(summary)
+            assert "changes" not in view and view["rollback_available"] is True
+            assert view["change_count"] == len(summary["changes"])
+
+            rolled = await rollback_maintenance(db, tenant.id, job, actor="me")
+            assert rolled["rolled_back"] >= 1 and rolled["skipped"] == []
+            await db.refresh(dup2)
+            await db.refresh(stale)
+            await db.refresh(dup1)
+            assert dup2.status == "active" and stale.status == "active"
+            assert dup1.status == "active"
+            # Rollback is append-only audited and cannot run twice.
+            traces = (
+                await db.execute(
+                    select(PersonalLedger).where(
+                        PersonalLedger.tenant_id == tenant.id,
+                        PersonalLedger.kind == "memory",
+                    )
+                )
+            ).scalars().all()
+            assert any((t.provenance or {}).get("memory_op") == "rollback_maintenance" for t in traces)
+            with pytest.raises(HTTPException) as again:
+                await rollback_maintenance(db, tenant.id, job, actor="me")
+            assert again.value.status_code == 409
+
+    _with_db(run)
+    route_paths = {getattr(r, "path", "") for r in route_memory.routes}
+    for expected in (
+        "/personal/memory/timeline",
+        "/personal/memory/items/{item_id}/restore-archived",
+        "/personal/memory/jobs/{job_id}/rollback",
+    ):
+        assert expected in route_paths

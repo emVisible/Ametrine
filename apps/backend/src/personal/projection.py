@@ -638,7 +638,11 @@ class MemoryProjection:
         await self.db.commit()
 
     async def auto_accept_due_candidates(
-        self, tenant_id: int | None = None, *, actor: str = "memory"
+        self,
+        tenant_id: int | None = None,
+        *,
+        actor: str = "memory",
+        track: list[dict[str, Any]] | None = None,
     ) -> int:
         now = now_utc()
         stmt = select(PersonalMemoryItem).where(
@@ -653,6 +657,7 @@ class MemoryProjection:
         rows = (await self.db.execute(stmt.limit(200))).scalars().all()
         changed = 0
         for row in rows:
+            before = item_to_dict(row)
             row.status = "active"
             row.review_status = "auto_accepted"
             row.version = int(row.version or 1) + 1
@@ -660,6 +665,15 @@ class MemoryProjection:
             await self._append_trace(
                 row.tenant_id, actor=actor, op="auto_accept_candidate", item=row
             )
+            if track is not None:
+                track.append(
+                    {
+                        "op": "auto_accept",
+                        "item_id": row.id,
+                        "before": before,
+                        "after_version": int(row.version or 1),
+                    }
+                )
             changed += 1
         if changed:
             await self.db.commit()
@@ -773,6 +787,58 @@ class MemoryProjection:
             )
         ).scalars().all()
         return {"items": [item_to_dict(r) for r in rows], "total": total}
+
+    async def timeline(
+        self,
+        tenant_id: int,
+        *,
+        space: str = "relationship:amy",
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """Relationship / shared-episode timeline ordered by occurrence date."""
+        from sqlalchemy import or_  # noqa: PLC0415
+
+        from .typed import normalize_space  # noqa: PLC0415
+
+        relation_types = ("relationship", "episode", "ritual", "promise", "commitment")
+        filters = [
+            PersonalMemoryItem.tenant_id == int(tenant_id),
+            PersonalMemoryItem.status.notin_(("candidate", "rejected", "retracted")),
+        ]
+        clean_space = (space or "").strip()
+        if clean_space:
+            try:
+                clean_space = normalize_space(clean_space)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            filters.append(
+                or_(
+                    PersonalMemoryItem.space == clean_space,
+                    PersonalMemoryItem.memory_type.in_(relation_types),
+                )
+            )
+        else:
+            filters.append(PersonalMemoryItem.memory_type.in_(relation_types))
+        rows = (
+            await self.db.execute(
+                select(PersonalMemoryItem)
+                .where(*filters)
+                .order_by(
+                    func.coalesce(
+                        PersonalMemoryItem.valid_from,
+                        PersonalMemoryItem.observed_at,
+                        PersonalMemoryItem.created_at,
+                    ).desc(),
+                    PersonalMemoryItem.created_at.desc(),
+                    PersonalMemoryItem.id.desc(),
+                )
+                .limit(max(1, min(int(limit), 300)))
+            )
+        ).scalars().all()
+        return {
+            "items": [item_to_dict(row, public_evidence=True) for row in rows],
+            "total": len(rows),
+        }
 
     async def get_detail(self, tenant_id: int, item_id: str) -> dict[str, Any]:
         row = await self._get_owned(tenant_id, item_id)

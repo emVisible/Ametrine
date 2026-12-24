@@ -107,8 +107,10 @@ class PersonalService:
         if before is not None:
             query = query.where(PersonalLedger.seq < before)
         if human_only:
+            # Internal memory projection traces carry snapshots of past states (including
+            # forgotten text); they are never part of the human-visible ledger listing.
             query = query.where(PersonalLedger.kind.not_in(
-                ("label", "retract", "expiry", "day", "diary", "pref")))
+                ("label", "retract", "expiry", "day", "diary", "pref", "memory")))
         if limit is not None:
             query = query.limit(limit)
         result = await self.relation_db.execute(query)
@@ -671,7 +673,7 @@ class PersonalService:
             select(PersonalLedger)
             .where(PersonalLedger.tenant_id == tenant_id,
                    PersonalLedger.kind.not_in(
-                       ("label", "retract", "expiry", "day", "diary", "pref")),
+                       ("label", "retract", "expiry", "day", "diary", "pref", "memory")),
                    PersonalLedger.text.ilike(f"%{escaped}%", escape="\\"))
             .order_by(PersonalLedger.occurred_at.desc())
             .limit(limit)

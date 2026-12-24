@@ -480,6 +480,16 @@ export const personalAPI = {
       { method: "POST", body: { event_id: eventId } },
     ),
   memoryDigest: () => apiClient<MemoryDigest>("/personal/memory/digest"),
+  memoryTimeline: (params: { space?: string; limit?: number } = {}) => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== "") query.set(key, String(value));
+    }
+    const suffix = query.toString();
+    return apiClient<{ items: MemoryCard[]; total: number }>(
+      `/personal/memory/timeline${suffix ? `?${suffix}` : ""}`,
+    );
+  },
   memoryItems: (params: {
     status?: string;
     space?: string;
@@ -545,6 +555,11 @@ export const personalAPI = {
       `/personal/memory/items/${encodeURIComponent(id)}/restore-withheld`,
       { method: "POST" },
     ),
+  restoreArchivedMemory: (id: string) =>
+    apiClient<{ item: MemoryCard; message: string }>(
+      `/personal/memory/items/${encodeURIComponent(id)}/restore-archived`,
+      { method: "POST" },
+    ),
   memoryFeedback: (id: string, signal: "helpful" | "stale" | "wrong" | "corrected", note = "") =>
     apiClient<{ item: MemoryCard; ok: boolean }>(
       `/personal/memory/items/${encodeURIComponent(id)}/feedback`,
@@ -576,6 +591,16 @@ export const personalAPI = {
   memoryHealth: () => apiClient<MemoryHealth>("/personal/memory/health"),
   memoryJobs: (limit = 20) =>
     apiClient<{ items: MemoryJob[] }>(`/personal/memory/jobs?limit=${limit}`),
+  rollbackMaintenance: (jobId: string) =>
+    apiClient<{
+      ok: boolean;
+      job_id: string;
+      rolled_back: number;
+      skipped: string[];
+      rolled_back_at: string;
+    }>(`/personal/memory/jobs/${encodeURIComponent(jobId)}/rollback`, {
+      method: "POST",
+    }),
   memorySettings: () => apiClient<MemoryPreferences>("/personal/memory/settings"),
   updateMemorySettings: (body: MemoryPreferences) =>
     apiClient<MemoryPreferences>("/personal/memory/settings", {

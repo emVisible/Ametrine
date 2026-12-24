@@ -32,6 +32,8 @@ from .pipeline import (
     extract_candidates,
     ingest_candidates,
 )
+from src.user.preferences import user_memory_preferences
+
 from .projection import MemoryProjection
 from .typed import ensure_aware, now_utc
 
@@ -126,6 +128,8 @@ async def schedule_turn_extract(
     commit: bool = True,
 ) -> PersonalMemoryJob | None:
     """Debounced per-conversation idle job: reschedules existing pending job."""
+    if not user_memory_preferences(user)["auto_maintenance"]:
+        return None
     projection = MemoryProjection(db)
     try:
         tenant_id = await projection.tenant_for_user(user)
@@ -185,6 +189,8 @@ async def enqueue_task_reflect(
     source_id: str | None = None,
     commit: bool = True,
 ) -> PersonalMemoryJob | None:
+    if not user_memory_preferences(user)["auto_maintenance"]:
+        return None
     projection = MemoryProjection(db)
     try:
         tenant_id = await projection.tenant_for_user(user)
@@ -319,6 +325,10 @@ async def _process_turn_extract(
         return {"skipped": "not_idle", "rescheduled": _iso(job.run_after)}
     if not sources or conversation is None or latest is None:
         return {"skipped": "no_messages"}
+    owner = await db.get(User, job.user_id)
+    prefs = user_memory_preferences(owner)
+    if not prefs["auto_maintenance"]:
+        return {"skipped": "auto_maintenance_off"}
     projection = MemoryProjection(db)
     existing = await _active_existing(projection, job.tenant_id)
     candidates, meta = await extract_candidates(
@@ -330,6 +340,7 @@ async def _process_turn_extract(
         actor=f"user:{job.user_id}",
         sources=sources,
         candidates=candidates,
+        auto_accept_ttl=int(prefs["auto_accept_hours"]),
     )
     conversation.meta = {
         **dict(conversation.meta or {}),
@@ -413,6 +424,10 @@ async def _process_task_reflect(
                 )
     if not sources:
         return {"skipped": "no_task_content"}
+    owner = await db.get(User, job.user_id)
+    prefs = user_memory_preferences(owner)
+    if not prefs["auto_maintenance"]:
+        return {"skipped": "auto_maintenance_off"}
     projection = MemoryProjection(db)
     existing = await _active_existing(projection, job.tenant_id)
     candidates, meta = await extract_candidates(
@@ -425,6 +440,7 @@ async def _process_task_reflect(
         actor=f"user:{job.user_id}",
         sources=sources,
         candidates=candidates,
+        auto_accept_ttl=int(prefs["auto_accept_hours"]),
     )
     return {
         "sources": len(sources),
@@ -457,9 +473,13 @@ async def process_job(
         elif job.job_type == "task_reflect":
             result = await _process_task_reflect(db, job, llm_call=llm_call, use_llm=use_llm)
         elif job.job_type in ("daily_maintain", "manual_maintain"):
-            result = await run_maintenance(
-                db, job.tenant_id, actor=f"user:{job.user_id}", user_id=job.user_id, now=now
-            )
+            owner = await db.get(User, job.user_id)
+            if job.job_type == "daily_maintain" and not user_memory_preferences(owner)["auto_maintenance"]:
+                result = {"skipped": "auto_maintenance_off"}
+            else:
+                result = await run_maintenance(
+                    db, job.tenant_id, actor=f"user:{job.user_id}", user_id=job.user_id, now=now
+                )
             result["job_type"] = job.job_type
         else:
             result = {"skipped": f"unknown_job:{job.job_type}"}

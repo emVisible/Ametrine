@@ -19,7 +19,7 @@ from src.user.preferences import (
 )
 
 from . import pipeline
-from .maintenance import memory_health
+from .maintenance import memory_health, public_job_summary, rollback_maintenance
 from .memory_dto import (
     CandidateAcceptIn,
     CommandIn,
@@ -53,7 +53,7 @@ def _job_dict(job: PersonalMemoryJob) -> dict[str, Any]:
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "finished_at": job.finished_at.isoformat() if job.finished_at else None,
         "last_error": job.last_error,
-        "result_summary": job.result_summary or {},
+        "result_summary": public_job_summary(job.result_summary),
     }
 
 
@@ -68,6 +68,17 @@ async def get_memory_digest(
     db: AsyncSession = Depends(get_relation_db),
 ):
     return await digest_for_user(db, current_user)
+
+
+@route_memory.get("/timeline", summary="[Memory] 关系与共同经历时间线")
+async def memory_timeline(
+    space: str = Query("relationship:amy", max_length=64),
+    limit: int = Query(100, ge=1, le=300),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    tenant_id = await _tenant(db, current_user)
+    return await MemoryProjection(db).timeline(tenant_id, space=space, limit=limit)
 
 
 @route_memory.get("/items", summary="[Memory] 类型化记忆条目列表")
@@ -182,6 +193,19 @@ async def restore_withheld_memory(
     projection = MemoryProjection(db)
     actor = await projection.actor_name(current_user, tenant_id)
     row = await projection.restore_withheld(tenant_id, item_id, actor=actor)
+    return {"item": item_to_dict(row, public_evidence=True), "message": "已恢复"}
+
+
+@route_memory.post("/items/{item_id}/restore-archived", summary="[Memory] 恢复已归档的记忆")
+async def restore_archived_memory(
+    item_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    tenant_id = await _tenant(db, current_user)
+    projection = MemoryProjection(db)
+    actor = await projection.actor_name(current_user, tenant_id)
+    row = await projection.restore_archived(tenant_id, item_id, actor=actor)
     return {"item": item_to_dict(row, public_evidence=True), "message": "已恢复"}
 
 
@@ -324,6 +348,23 @@ async def memory_jobs(
         )
     ).scalars().all()
     return {"items": [_job_dict(row) for row in rows]}
+
+
+@route_memory.post("/jobs/{job_id}/rollback", summary="[Memory] 回滚已完成的记忆整理任务")
+async def rollback_memory_maintenance(
+    job_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    tenant_id = await _tenant(db, current_user)
+    job = await db.get(PersonalMemoryJob, job_id)
+    if job is None or int(job.tenant_id) != int(tenant_id):
+        raise HTTPException(status_code=404, detail="整理任务不存在")
+    projection = MemoryProjection(db)
+    actor = await projection.actor_name(current_user, tenant_id)
+    result = await rollback_maintenance(db, tenant_id, job, actor=actor)
+    result.pop("changes", None)
+    return result
 
 
 @route_memory.get("/health", summary="[Memory] 记忆健康/最近整理摘要")

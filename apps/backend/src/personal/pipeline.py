@@ -418,8 +418,14 @@ async def ingest_candidates(
     sources: list[dict[str, Any]],
     candidates: list[dict[str, Any]],
     use_llm: bool = False,
+    auto_accept_ttl: int | None = None,
 ) -> dict[str, Any]:
     """Validate + apply write policy. Returns counts and item summaries."""
+    ttl = (
+        AUTO_ACCEPT_HOURS
+        if auto_accept_ttl is None
+        else max(0, min(720, int(auto_accept_ttl)))
+    )
     projection = MemoryProjection(db)
     summary: dict[str, Any] = {
         "accepted": 0,
@@ -484,7 +490,11 @@ async def ingest_candidates(
                 review_status = "pending"
                 confidence = max(0.0, min(1.0, float(raw.get("confidence") or 0.6)))
                 critical = mtype in CRITICAL_INFERRED_TYPES or origin == "imported"
-                auto_accept = None if critical or confidence < 0.55 else AUTO_ACCEPT_HOURS
+                auto_accept = (
+                    None
+                    if critical or confidence < 0.55 or ttl <= 0
+                    else ttl
+                )
         entity_key = str(raw.get("entity_key") or "").strip() or None
         # Same entity key + different value: explicit user correction supersedes; inferred conflicts freeze.
         conflict_old: list[PersonalMemoryItem] = []

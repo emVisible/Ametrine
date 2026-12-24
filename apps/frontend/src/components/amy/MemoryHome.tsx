@@ -46,6 +46,7 @@ function MemoryCardView({
   const { t } = useI18n();
   const isCandidate = item.status === "candidate";
   const isWithheld = item.status === "withheld";
+  const isArchived = item.status === "archived";
   const isActive = item.status === "active";
   return (
     <li className="rounded-[--radius-lg] border border-line-subtle bg-surface px-3 py-3">
@@ -161,6 +162,16 @@ function MemoryCardView({
               {t("memoryHome.restore")}
             </button>
           )}
+          {isArchived && (
+            <button
+              type="button"
+              className="a-btn a-btn-ghost !px-2 !py-0.5 text-[11px]"
+              disabled={mutation.isPending}
+              onClick={() => mutation.mutate({ kind: "restore_archived", id: item.id })}
+            >
+              {t("memoryHome.restore")}
+            </button>
+          )}
           {item.status !== "retracted" && (
             <button
               type="button"
@@ -232,6 +243,11 @@ export function MemoryHome() {
     queryFn: () => personalAPI.memoryDigest(),
     staleTime: 15_000,
   });
+  const timelineQuery = useQuery({
+    queryKey: ["personal", "memory-home", "timeline"],
+    queryFn: () => personalAPI.memoryTimeline({ space: "relationship:amy", limit: 100 }),
+    staleTime: 15_000,
+  });
   const itemsQuery = useQuery({
     queryKey: ["personal", "memory-home", "items", q, statusFilter],
     queryFn: () =>
@@ -273,6 +289,8 @@ export function MemoryHome() {
           return personalAPI.withholdMemory(body.id);
         case "restore":
           return personalAPI.restoreWithheldMemory(body.id);
+        case "restore_archived":
+          return personalAPI.restoreArchivedMemory(body.id);
         case "forget":
           return personalAPI.forgetMemory(body.id);
         case "edit":
@@ -308,11 +326,45 @@ export function MemoryHome() {
     },
     onError: (error: Error) => toast(t("memoryHome.actionFailed", { msg: error.message }), "error"),
   });
+  const rollback = useMutation({
+    mutationFn: (jobId: string) => personalAPI.rollbackMaintenance(jobId),
+    onSuccess: (result) => {
+      const skipped = Array.isArray(result.skipped) ? result.skipped.length : 0;
+      const base = t("memoryHome.rollbackDone", { n: result.rolled_back });
+      toast(
+        skipped ? `${base} ${t("memoryHome.rollbackSkipped", { n: skipped })}` : base,
+        "success",
+      );
+      invalidate();
+    },
+    onError: (error: Error) => toast(t("memoryHome.actionFailed", { msg: error.message }), "error"),
+  });
 
   const items = itemsQuery.data?.items ?? [];
   const candidates = candidatesQuery.data?.items ?? [];
   const conflicts = conflictsQuery.data?.conflicts ?? [];
   const health = healthQuery.data;
+  const timelineItems = timelineQuery.data?.items ?? [];
+  const lastJob = (health?.last_job ?? null) as {
+    id?: string;
+    job_type?: string;
+    status?: string;
+    summary?: Record<string, unknown>;
+  } | null;
+  const lastSummary =
+    lastJob?.summary && typeof lastJob.summary === "object"
+      ? (lastJob.summary as Record<string, unknown>)
+      : {};
+  const canRollback = Boolean(
+    lastJob?.id &&
+      lastJob.status === "done" &&
+      lastSummary.rollback_available === true,
+  );
+  const lastStats = ["auto_accepted", "merged", "archived", "expired"].some(
+    (key) => Number(lastSummary[key] || 0) > 0,
+  );
+  const timelineDate = (item: MemoryCard) =>
+    (item.observed_at || item.valid_from || item.created_at || "").slice(0, 10);
   const healthLabel = useMemo(() => {
     if (!health) return "";
     if (health.status === "empty") return t("memoryHome.statusEmpty");
@@ -344,6 +396,37 @@ export function MemoryHome() {
           </div>
         ) : (
           <EmptyState title={t("memoryHome.digestEmpty")} />
+        )}
+      </Panel>
+
+      <Panel title={t("memoryHome.timelineTitle")} description={t("memoryHome.timelineDesc")}>
+        {timelineQuery.isLoading ? (
+          <Loading />
+        ) : timelineQuery.isError ? (
+          <ErrorState error={timelineQuery.error} onRetry={() => void timelineQuery.refetch()} />
+        ) : timelineItems.length ? (
+          <ol className="relative space-y-3 px-4 py-3 before:absolute before:bottom-2 before:left-[1.22rem] before:top-2 before:w-px before:bg-line-subtle">
+            {timelineItems.map((item) => (
+              <li key={item.id} className="relative pl-5">
+                <span
+                  aria-hidden
+                  className="absolute left-[0.09rem] top-1.5 h-2 w-2 rounded-full bg-accent"
+                />
+                <div className="flex flex-wrap items-center gap-2 text-[10px] text-ink-subtle">
+                  <span className="font-mono tnum">
+                    {timelineDate(item) || t("memoryHome.timelineUnknownDate")}
+                  </span>
+                  <StatusBadge tone={statusTone(item.status)}>{item.memory_type}</StatusBadge>
+                  {item.status !== "active" && <span>{item.status}</span>}
+                </div>
+                <p className="mt-1 whitespace-pre-wrap text-[--text-sm] leading-relaxed text-ink">
+                  {item.summary || item.text}
+                </p>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p className="px-4 py-3 text-[11px] text-ink-subtle">{t("memoryHome.timelineEmpty")}</p>
         )}
       </Panel>
 
@@ -455,19 +538,43 @@ export function MemoryHome() {
               {t("memoryHome.memoryCount", { n: health.total })}
             </span>
           )}
-          {health?.last_job && (
+          {lastJob && (
             <span className="text-[11px] text-ink-subtle">
-              {t("memoryHome.lastJob", { type: String(health.last_job.job_type || ""), status: String(health.last_job.status || "") })}
+              {t("memoryHome.lastJob", { type: String(lastJob.job_type || ""), status: String(lastJob.status || "") })}
             </span>
           )}
-          <button
-            type="button"
-            className="a-btn a-btn-outline ml-auto !py-1 text-[11px]"
-            disabled={maintain.isPending}
-            onClick={() => maintain.mutate()}
-          >
-            {maintain.isPending ? t("memoryHome.maintaining") : t("memoryHome.maintain")}
-          </button>
+          {lastJob && lastStats && (
+            <span className="w-full text-[11px] text-ink-subtle">
+              {t("memoryHome.lastJobStats", {
+                accepted: Number(lastSummary.auto_accepted || 0),
+                merged: Number(lastSummary.merged || 0),
+                archived: Number(lastSummary.archived || 0),
+                expired: Number(lastSummary.expired || 0),
+              })}
+            </span>
+          )}
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            {canRollback && lastJob?.id && (
+              <button
+                type="button"
+                className="a-btn a-btn-ghost !py-1 text-[11px]"
+                disabled={rollback.isPending}
+                onClick={() => rollback.mutate(lastJob.id as string)}
+              >
+                {rollback.isPending
+                  ? t("memoryHome.rollingBack")
+                  : t("memoryHome.rollbackLast")}
+              </button>
+            )}
+            <button
+              type="button"
+              className="a-btn a-btn-outline !py-1 text-[11px]"
+              disabled={maintain.isPending}
+              onClick={() => maintain.mutate()}
+            >
+              {maintain.isPending ? t("memoryHome.maintaining") : t("memoryHome.maintain")}
+            </button>
+          </div>
         </div>
       </Panel>
     </div>

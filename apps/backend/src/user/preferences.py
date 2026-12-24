@@ -131,6 +131,15 @@ def normalize_memory_preferences_for_response(raw: Any) -> dict[str, Any]:
     except ValueError:
         return MemoryPreferences().model_dump()
 
+
+def user_memory_preferences(user: Any) -> dict[str, Any]:
+    """Lenient read of a user's memory prefs for background/chat paths."""
+    if user is None:
+        return MemoryPreferences().model_dump()
+    raw = getattr(user, "preferences", None)
+    mem = raw.get("memory") if isinstance(raw, dict) else None
+    return normalize_memory_preferences_for_response(mem)
+
 Language = Literal["", "zh", "en"]
 Length = Literal["", "concise", "balanced", "detailed"]
 Format = Literal["", "prose", "bullets", "mixed"]

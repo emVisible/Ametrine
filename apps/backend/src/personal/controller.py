@@ -209,11 +209,12 @@ async def ledger_verify(
 
 @route_personal.get("/ledger/export")
 async def ledger_export(
+    include_machine: bool = Query(False),
     current_user=Depends(get_current_user),
     service: PersonalService = Depends(get_personal_service),
 ):
     tenant_id = await service.tenant_id(current_user)
-    rows = await service.payloads(tenant_id)
+    rows = await service.payloads(tenant_id, human_only=not include_machine)
 
     def lines():
         for row in rows:
