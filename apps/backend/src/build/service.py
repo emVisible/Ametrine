@@ -616,23 +616,28 @@ class BuildService:
         allowed_roots = [
             str(p) for p in await root_policy.allowed_roots_for_db(self.relation_db, user)
         ]
-        try:
-            override = capabilities.normalize_capabilities(
-                capabilities_raw,
-                base=existing_override,
-                allowed_project_roots=allowed_roots,
-                partial=True,
-                validate_paths=True,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc))
-        for extra_root in override.get("extra_read_roots") or []:
-            if lock.is_foreign_managed_path(extra_root, user.id):
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"extra_read_roots 不能指向其他用户托管项目：{extra_root}",
+        cleared = not capabilities_raw
+        if cleared:
+            override = {}
+            meta.pop("capabilities", None)
+        else:
+            try:
+                override = capabilities.normalize_capabilities(
+                    capabilities_raw,
+                    base=existing_override,
+                    allowed_project_roots=allowed_roots,
+                    partial=True,
+                    validate_paths=True,
                 )
-        meta["capabilities"] = override
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc))
+            for extra_root in override.get("extra_read_roots") or []:
+                if lock.is_foreign_managed_path(extra_root, user.id):
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"extra_read_roots 不能指向其他用户托管项目：{extra_root}",
+                    )
+            meta["capabilities"] = override
         session.meta = meta
         self.relation_db.add(
             PluginAudit(
@@ -642,7 +647,7 @@ class BuildService:
                 action="session_capabilities",
                 target=str(session.id),
                 status="ok",
-                detail={"capabilities": override, "confirm": True},
+                detail={"capabilities": override, "cleared": cleared, "confirm": True},
             )
         )
         await activity.record(

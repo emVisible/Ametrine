@@ -8,6 +8,7 @@ import {
   type BuildEvent,
   type BuildEventsResponse,
   type BuildInteraction,
+  type BuildSession,
   type BuildWorkspace,
 } from "../api/build";
 import {
@@ -21,6 +22,8 @@ import { ErrorState, Loading, Modal, StatusBadge } from "../components/ui";
 import PluginStudio from "../components/build/PluginStudio";
 import { ArtifactFinderButton } from "../components/build/ArtifactFinderButton";
 import { WorkspaceFilesModal } from "../components/build/WorkspaceFilesModal";
+import { BuildPermissionEditor } from "../components/build/BuildPermissionEditor";
+import { BuildPermissionsModal, type PermissionScope } from "../components/build/BuildPermissionsModal";
 import { AclButton } from "../components/AclDialog";
 import { ArtifactTrash, ArtifactVersions } from "../components/build/ArtifactVersions";
 import { LocalRefsPicker } from "../components/build/LocalRefsPicker";
@@ -65,11 +68,11 @@ import type { MsgKey } from "../i18n";
 import {
   buildCapabilityPayload,
   capabilityFormFrom,
-  capabilitySummary,
   chooseActiveWorkspace,
+  effectiveCapabilities,
   filterWorkspaces,
   formatProjectRoots,
-  toNetworkMode,
+  presetFromForm,
   type CapabilityForm,
 } from "../utils/buildProjects";
 import {
@@ -104,6 +107,13 @@ import {
   gitStatusTone,
   resolveWorkspaceFileLink,
 } from "../utils/buildFiles";
+
+const PERMISSION_PRESET_LABEL_KEY: Record<ReturnType<typeof presetFromForm>, MsgKey> = {
+  offline: "build.presetOffline",
+  standard: "build.presetStandard",
+  full: "build.presetFull",
+  custom: "build.presetCustom",
+};
 
 const EFFORT_LABEL_KEY: Record<string, MsgKey> = {
   minimal: "build.effortMinimal",
@@ -562,12 +572,11 @@ export default function BuildPage() {
   const [settingsProject, setSettingsProject] = useState<BuildWorkspace | null>(null);
   const [deleteProjectFiles, setDeleteProjectFiles] = useState(false);
   const [capForm, setCapForm] = useState<CapabilityForm>(() => capabilityFormFrom(undefined));
-  const [sessionCapsOpen, setSessionCapsOpen] = useState(false);
-  const [sessionCapForm, setSessionCapForm] = useState<CapabilityForm>(() =>
-    capabilityFormFrom(undefined),
-  );
-  const [gitHost, setGitHost] = useState("github.com");
-  const [gitToken, setGitToken] = useState("");
+  const [permissionsModal, setPermissionsModal] = useState<{
+    workspace: BuildWorkspace;
+    session: BuildSession | null;
+    scope: PermissionScope;
+  } | null>(null);
   const [olderState, setOlderState] = useState<{
     sessionId: string;
     events: BuildEvent[];
@@ -629,11 +638,6 @@ export default function BuildPage() {
     queryKey: ["build", "project-roots"],
     queryFn: buildAPI.projectRoots,
     staleTime: 60_000,
-  });
-  const gitCredentials = useQuery({
-    queryKey: ["build", "git-credentials"],
-    queryFn: buildAPI.gitCredentials,
-    staleTime: 30_000,
   });
   const detail = useQuery({
     queryKey: ["build", "session", sessionId],
@@ -888,21 +892,6 @@ export default function BuildPage() {
       if (activeWorkspace?.id === variables.id) navigate("/build");
     },
   });
-  const saveSessionCaps = useMutation({
-    mutationFn: ({
-      id,
-      capabilities,
-    }: {
-      id: string;
-      capabilities: ReturnType<typeof buildCapabilityPayload>;
-    }) =>
-      buildAPI.patchSessionCapabilities(id, { capabilities, confirm: true }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["build", "session", sessionId] });
-      queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
-      setSessionCapsOpen(false);
-    },
-  });
   const saveSessionModel = useMutation({
     mutationFn: ({
       id,
@@ -918,20 +907,6 @@ export default function BuildPage() {
       queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
       queryClient.invalidateQueries({ queryKey: ["build", "status"] });
       queryClient.invalidateQueries({ queryKey: ["build", "models"] });
-    },
-  });
-  const saveGitCred = useMutation({
-    mutationFn: (body: { host: string; token: string }) =>
-      buildAPI.saveGitCredential(body),
-    onSuccess: () => {
-      setGitToken("");
-      queryClient.invalidateQueries({ queryKey: ["build", "git-credentials"] });
-    },
-  });
-  const deleteGitCred = useMutation({
-    mutationFn: (id: number) => buildAPI.deleteGitCredential(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["build", "git-credentials"] });
     },
   });
   const confirm = useConfirm();
@@ -1069,6 +1044,20 @@ export default function BuildPage() {
   const visibleProjects = filterWorkspaces(projectList, projectFilter);
   const visibleArchivedProjects = filterWorkspaces(archivedProjects, projectFilter);
   const activeSession = detail.data?.session;
+  const activeCapabilities = activeWorkspace
+    ? effectiveCapabilities(activeWorkspace.capabilities, activeSession?.capabilities_override)
+    : undefined;
+  const activePreset = activeCapabilities
+    ? presetFromForm(capabilityFormFrom(activeCapabilities))
+    : "offline";
+  const openPermissions = (scope: PermissionScope = activeSession ? "session" : "project") => {
+    if (!activeWorkspace) return;
+    setPermissionsModal({
+      workspace: activeWorkspace,
+      session: activeSession ?? null,
+      scope,
+    });
+  };
   const createInWorkspace = (kind: "build" | "creator", workspaceId?: string) =>
     create.mutate({ kind, workspace_id: workspaceId ?? activeWorkspace?.id });
   const switchProject = (project: BuildWorkspace) => {
@@ -1085,20 +1074,6 @@ export default function BuildPage() {
     renameProject.reset();
     setCapForm(capabilityFormFrom(project.capabilities));
     setProjectOpen(false);
-  };
-  const openSessionCaps = () => {
-    const base = capabilityFormFrom(activeWorkspace?.capabilities);
-    const override = (activeSession as (typeof activeSession & {
-      capabilities_override?: {
-        network?: { mode: "off" | "allowlist" | "full"; hosts: string[] };
-      };
-    }))?.capabilities_override;
-    if (override?.network) {
-      base.mode = toNetworkMode(override.network.mode);
-      base.hostsText = (override.network.hosts ?? []).join("\n");
-    }
-    setSessionCapForm(base);
-    setSessionCapsOpen(true);
   };
   const submitProjectArchive = async () => {
     if (!settingsProject) return;
@@ -1139,31 +1114,13 @@ export default function BuildPage() {
     const ok = await confirm({
       title: t("build.capsConfirmTitle"),
       message: t("build.capsConfirmMessage", {
-        summary: capabilitySummary(payload),
+        summary: `${t(PERMISSION_PRESET_LABEL_KEY[presetFromForm(capForm)])}${capForm.gitEnabled ? " · Git" : ""}`,
       }),
       confirmLabel: t("build.capsSave"),
       tone: "accent",
     });
     if (ok) {
       saveProjectCaps.mutate({ id: settingsProject.id, capabilities: payload });
-    }
-  };
-  const submitSessionCaps = async () => {
-    if (!activeSession) return;
-    const payload = buildCapabilityPayload(sessionCapForm);
-    const ok = await confirm({
-      title: t("build.capsConfirmTitle"),
-      message: t("build.capsConfirmMessage", {
-        summary: capabilitySummary(payload),
-      }),
-      confirmLabel: t("build.capsSave"),
-      tone: "accent",
-    });
-    if (ok) {
-      saveSessionCaps.mutate({
-        id: activeSession.id,
-        capabilities: { network: payload.network },
-      });
     }
   };
 
@@ -1188,8 +1145,9 @@ export default function BuildPage() {
       });
     }
   };
+  const activeWorkspaceRoot = activeWorkspace?.root_path;
   const fileLinks = useMemo<MarkdownFileLinks | undefined>(() => {
-    const root = activeWorkspace?.root_path;
+    const root = activeWorkspaceRoot;
     if (!root) return undefined;
     return {
       resolve: (href) => resolveWorkspaceFileLink(root, href),
@@ -1198,7 +1156,7 @@ export default function BuildPage() {
         setFilesOpen(true);
       },
     };
-  }, [activeWorkspace?.root_path]);
+  }, [activeWorkspaceRoot]);
   const runs = useMemo(() => detail.data?.runs ?? [], [detail.data]);
   const ready = status.data?.ready !== false;
   const busy = activeSession?.status === "running" || activeSession?.status === "waiting";
@@ -1716,15 +1674,15 @@ export default function BuildPage() {
               </div>
             </details>
           )}
-          {activeSession && (
+          {activeWorkspace && (
             <button
               type="button"
               className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] text-ink-subtle transition-colors hover:bg-surface hover:text-ink"
-              title={t("build.capsSessionDesc")}
-              onClick={openSessionCaps}
+              title={t("build.permissionsDesc")}
+              onClick={() => openPermissions()}
             >
               <ShieldIcon className="h-3.5 w-3.5" />
-              {t("build.capsSession")}
+              {t("build.permissions")} · {t(PERMISSION_PRESET_LABEL_KEY[activePreset])}
             </button>
           )}
         </div>
@@ -2274,7 +2232,9 @@ export default function BuildPage() {
                             {project.root_path}
                           </p>
                           <p className="mt-0.5 truncate text-[10px] text-ink-subtle">
-                            {capabilitySummary(project.capabilities)}
+                            {t(PERMISSION_PRESET_LABEL_KEY[presetFromForm(capabilityFormFrom(project.capabilities))])}
+                            {project.capabilities?.git?.enabled ? " · Git" : ""}
+                            {project.capabilities?.write === false ? ` · ${t("build.permReadonly")}` : ""}
                           </p>
                         </div>
                         {project.can_manage !== false && (
@@ -2530,157 +2490,7 @@ export default function BuildPage() {
           {renameProject.isError && (
             <ErrorNotice message={(renameProject.error as Error).message} />
           )}
-          <label className="block text-[11px] text-ink-subtle">
-            {t("build.capsNetworkMode")}
-            <select
-              className="a-input mt-1"
-              value={capForm.mode}
-              onChange={(event) =>
-                setCapForm((f) => ({
-                  ...f,
-                  mode: toNetworkMode(event.target.value),
-                }))
-              }
-            >
-              <option value="off">{t("build.capsNetworkOff")}</option>
-              <option value="allowlist">{t("build.capsNetworkAllowlist")}</option>
-              <option value="full">{t("build.capsNetworkFull")}</option>
-            </select>
-          </label>
-          {capForm.mode === "allowlist" && (
-            <div>
-              <textarea
-                className="a-input min-h-[5rem] font-mono text-[11px]"
-                placeholder={t("build.capsHosts")}
-                value={capForm.hostsText}
-                onChange={(event) =>
-                  setCapForm((f) => ({ ...f, hostsText: event.target.value }))
-                }
-              />
-              <p className="mt-1 text-[11px] text-ink-subtle">{t("build.capsHostsHint")}</p>
-            </div>
-          )}
-          {capForm.mode === "full" && (
-            <p className="text-[11px] text-ink-subtle">{t("build.capsFullHint")}</p>
-          )}
-          <div>
-            <textarea
-              className="a-input min-h-[4rem] font-mono text-[11px]"
-              placeholder={t("build.capsExtraRoots")}
-              value={capForm.extraRootsText}
-              onChange={(event) =>
-                setCapForm((f) => ({ ...f, extraRootsText: event.target.value }))
-              }
-            />
-            <p className="mt-1 text-[11px] text-ink-subtle">{t("build.capsExtraHint")}</p>
-          </div>
-          <label className="flex items-center gap-2 text-[--text-sm] text-ink">
-            <input
-              type="checkbox"
-              checked={capForm.write}
-              onChange={(event) =>
-                setCapForm((f) => ({ ...f, write: event.target.checked }))
-              }
-            />
-            {t("build.capsWrite")}
-          </label>
-          <label className="flex items-center gap-2 text-[--text-sm] text-ink">
-            <input
-              type="checkbox"
-              checked={capForm.gitEnabled}
-              onChange={(event) =>
-                setCapForm((f) => ({ ...f, gitEnabled: event.target.checked }))
-              }
-            />
-            {t("build.capsGit")}
-          </label>
-          {capForm.gitEnabled && (
-            <input
-              className="a-input"
-              placeholder={t("build.capsGitScopes")}
-              value={capForm.gitScopesText}
-              onChange={(event) =>
-                setCapForm((f) => ({ ...f, gitScopesText: event.target.value }))
-              }
-            />
-          )}
-          {capForm.gitEnabled && (
-            <div className="rounded-[--radius-md] border border-line-subtle p-3">
-              <p className="text-[--text-sm] font-medium text-ink">
-                {t("build.gitCredTitle")}
-              </p>
-              <p className="mt-0.5 text-[11px] text-ink-subtle">
-                {t("build.gitCredDesc")}
-              </p>
-              {(gitCredentials.data ?? []).length > 0 && (
-                <ul className="mt-2 divide-y divide-line-subtle rounded-[--radius-sm] border border-line-subtle">
-                  {(gitCredentials.data ?? []).map((cred) => (
-                    <li key={cred.id} className="flex items-center gap-2 px-2 py-1.5 text-[11px]">
-                      <span className="min-w-0 flex-1 truncate font-mono">
-                        {cred.host} · {cred.credential_hint || "…"}
-                      </span>
-                      <button
-                        type="button"
-                        className="a-btn a-btn-ghost !px-2 !py-0.5 text-danger"
-                        disabled={deleteGitCred.isPending}
-                        onClick={async () => {
-                          const ok = await confirm({
-                            title: t("build.gitCredDeleteTitle", { host: cred.host }),
-                            message: t("build.gitCredDeleteMessage"),
-                            confirmLabel: t("build.gitCredDelete"),
-                            tone: "danger",
-                          });
-                          if (ok) deleteGitCred.mutate(cred.id);
-                        }}
-                      >
-                        {t("build.gitCredDelete")}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {(gitCredentials.data ?? []).length === 0 && (
-                <p className="mt-2 text-[11px] text-ink-subtle">{t("build.gitCredEmpty")}</p>
-              )}
-              <div className="mt-2 flex flex-col gap-2">
-                <input
-                  className="a-input font-mono text-[11px]"
-                  placeholder={t("build.gitCredHost")}
-                  value={gitHost}
-                  onChange={(event) => setGitHost(event.target.value)}
-                />
-                <input
-                  className="a-input font-mono text-[11px]"
-                  type="password"
-                  autoComplete="off"
-                  placeholder={t("build.gitCredToken")}
-                  value={gitToken}
-                  onChange={(event) => setGitToken(event.target.value)}
-                />
-                <p className="text-[11px] text-ink-subtle">{t("build.gitCredTokenHint")}</p>
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    className="a-btn a-btn-outline !py-1 text-[11px]"
-                    disabled={saveGitCred.isPending || !gitHost.trim() || !gitToken.trim()}
-                    onClick={() =>
-                      saveGitCred.mutate({ host: gitHost.trim(), token: gitToken.trim() })
-                    }
-                  >
-                    {saveGitCred.isPending
-                      ? t("build.gitCredSaving")
-                      : t("build.gitCredSave")}
-                  </button>
-                </div>
-                {saveGitCred.isError && (
-                  <ErrorNotice message={(saveGitCred.error as Error).message} />
-                )}
-                {deleteGitCred.isError && (
-                  <ErrorNotice message={(deleteGitCred.error as Error).message} />
-                )}
-              </div>
-            </div>
-          )}
+          <BuildPermissionEditor value={capForm} onChange={setCapForm} />
           <p className="text-[11px] text-ink-subtle">{t("build.capsDesc")}</p>
           {saveProjectCaps.isError && (
             <ErrorNotice message={(saveProjectCaps.error as Error).message} />
@@ -2688,72 +2498,16 @@ export default function BuildPage() {
         </div>
       </Modal>
 
-      <Modal
-        open={sessionCapsOpen}
-        onClose={() => setSessionCapsOpen(false)}
-        title={t("build.capsSession")}
-        description={activeSession?.title}
-        width="max-w-lg"
-        footer={
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              className="a-btn a-btn-outline"
-              onClick={() => setSessionCapsOpen(false)}
-            >
-              {t("build.projectCancel")}
-            </button>
-            <button
-              type="button"
-              className="a-btn a-btn-primary"
-              disabled={saveSessionCaps.isPending}
-              onClick={() => void submitSessionCaps()}
-            >
-              {saveSessionCaps.isPending ? t("build.capsSaving") : t("build.capsSave")}
-            </button>
-          </div>
-        }
-      >
-        <div className="flex flex-col gap-3">
-          <p className="text-[11px] text-ink-subtle">{t("build.capsSessionDesc")}</p>
-          <label className="block text-[11px] text-ink-subtle">
-            {t("build.capsNetworkMode")}
-            <select
-              className="a-input mt-1"
-              value={sessionCapForm.mode}
-              onChange={(event) =>
-                setSessionCapForm((f) => ({
-                  ...f,
-                  mode: toNetworkMode(event.target.value),
-                }))
-              }
-            >
-              <option value="off">{t("build.capsNetworkOff")}</option>
-              <option value="allowlist">{t("build.capsNetworkAllowlist")}</option>
-              <option value="full">{t("build.capsNetworkFull")}</option>
-            </select>
-          </label>
-          {sessionCapForm.mode === "allowlist" && (
-            <div>
-              <textarea
-                className="a-input min-h-[5rem] font-mono text-[11px]"
-                placeholder={t("build.capsHosts")}
-                value={sessionCapForm.hostsText}
-                onChange={(event) =>
-                  setSessionCapForm((f) => ({ ...f, hostsText: event.target.value }))
-                }
-              />
-              <p className="mt-1 text-[11px] text-ink-subtle">{t("build.capsHostsHint")}</p>
-            </div>
-          )}
-          {sessionCapForm.mode === "full" && (
-            <p className="text-[11px] text-ink-subtle">{t("build.capsFullHint")}</p>
-          )}
-          {saveSessionCaps.isError && (
-            <ErrorNotice message={(saveSessionCaps.error as Error).message} />
-          )}
-        </div>
-      </Modal>
+      {permissionsModal && (
+        <BuildPermissionsModal
+          key={`${permissionsModal.workspace.id}:${permissionsModal.session?.id ?? "no-session"}:${permissionsModal.scope}`}
+          open
+          onClose={() => setPermissionsModal(null)}
+          workspace={permissionsModal.workspace}
+          session={permissionsModal.session}
+          initialScope={permissionsModal.scope}
+        />
+      )}
 
       {filesOpen && (
         <WorkspaceFilesModal

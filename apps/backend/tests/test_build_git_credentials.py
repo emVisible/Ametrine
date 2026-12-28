@@ -70,6 +70,19 @@ def test_authorize_git_access_requires_git_capability_and_allowlist():
         _caps(hosts=["*.github.com:443"]), protocol="https", host="api.github.com"
     ) == "api.github.com"
 
+    # full 联网允许已保存的 GitHub 凭据；off 仍拒绝
+    full = {
+        "network": {"mode": "full", "hosts": []},
+        "extra_read_roots": [],
+        "git": {"enabled": True, "provider": "github", "scopes": ["repo"]},
+        "write": True,
+    }
+    assert git_broker.authorize_git_access(full, protocol="https", host="github.com") == "github.com"
+    off = {**full, "network": {"mode": "off", "hosts": []}}
+    with pytest.raises(HTTPException) as exc:
+        git_broker.authorize_git_access(off, protocol="https", host="github.com")
+    assert exc.value.status_code == 403
+
 
 def test_helper_script_and_runtime_env_contain_no_secret(monkeypatch, tmp_path):
     monkeypatch.setattr(lock, "user_build_home", lambda uid: tmp_path / "home" / f"u{uid}")
@@ -92,6 +105,9 @@ def test_helper_script_and_runtime_env_contain_no_secret(monkeypatch, tmp_path):
     )
     assert "ghp_envleak_should_never_appear" not in blob
     assert "AMETRINE_GIT_BROKER_URL" in helper.read_text(encoding="utf-8")
+    config_text = config.read_text(encoding="utf-8")
+    assert "insteadOf = git@github.com:" in config_text
+    assert "insteadOf = ssh://git@github.com/" in config_text
 
 
 class _StubBroker:

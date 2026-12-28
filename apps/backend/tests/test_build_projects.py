@@ -391,3 +391,52 @@ def test_m1_migrations_single_head_and_revises_previous_head():
     assert revisions["c8f3d5e9a2b4"] == "b7e2c4d8f1a3"
     assert revisions["b7e2c4d8f1a3"] == "a9b0c1d2e3f4"
     assert revisions["a9b0c1d2e3f4"] == "e1c2d3f4a5b6"
+
+
+def test_empty_session_capabilities_clear_override(monkeypatch):
+    from src.build import service as service_module
+
+    async def noop_record(**kwargs):
+        return None
+
+    monkeypatch.setattr(service_module.activity, "record", noop_record)
+
+    async def fake_allowed_roots(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(service_module.root_policy, "allowed_roots_for_db", fake_allowed_roots)
+    session = SimpleNamespace(
+        id=uuid.uuid4(),
+        title="s",
+        meta={"capabilities": {"network": {"mode": "full", "hosts": []}}},
+        updated_at=None,
+    )
+
+    async def fake_get_session(self, user, session_id):
+        return session
+
+    monkeypatch.setattr(BuildService, "get_session", fake_get_session)
+
+    class _Db:
+        def __init__(self):
+            self.added = []
+
+        def add(self, item):
+            self.added.append(item)
+
+        async def commit(self):
+            return None
+
+        async def refresh(self, item):
+            return None
+
+    db = _Db()
+    row = asyncio.run(
+        BuildService(db).update_session_capabilities(
+            _user(), str(session.id), {}, confirm=True
+        )
+    )
+    assert "capabilities" not in row.meta
+    audits = [item for item in db.added if isinstance(item, PluginAudit)]
+    assert audits and audits[0].action == "session_capabilities"
+    assert audits[0].detail.get("cleared") is True

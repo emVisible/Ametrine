@@ -1,15 +1,19 @@
 import { describe, expect, it } from "vitest";
 import type { BuildWorkspace } from "../api/build";
 import {
+  applyPresetToForm,
   buildCapabilityPayload,
   capabilityFormFrom,
   capabilitySummary,
   chooseActiveWorkspace,
+  effectiveCapabilities,
   filterWorkspaces,
   formatProjectRoots,
   isPathWithinRoot,
   normalizePath,
   parseLineList,
+  presetFromForm,
+  STANDARD_DEV_HOSTS,
   toNetworkMode,
 } from "./buildProjects";
 
@@ -147,5 +151,56 @@ describe("capability form payload", () => {
     expect(form.mode).toBe("full");
     const payload = buildCapabilityPayload(form);
     expect(payload.network).toEqual({ mode: "full", hosts: [] });
+  });
+});
+
+describe("permission presets and effective capabilities", () => {
+  it("maps forms to presets and applies standard dev defaults", () => {
+    const base = capabilityFormFrom(undefined);
+    expect(presetFromForm(base)).toBe("offline");
+    expect(STANDARD_DEV_HOSTS).toContain("github.com");
+    expect(STANDARD_DEV_HOSTS).toContain("registry.npmjs.org");
+
+    const standard = applyPresetToForm(base, "standard");
+    expect(standard.mode).toBe("allowlist");
+    expect(standard.gitEnabled).toBe(true);
+    expect(standard.hostsText.split("\n")).toContain("github.com");
+    expect(presetFromForm(standard)).toBe("standard");
+
+    const full = applyPresetToForm(standard, "full");
+    expect(full.mode).toBe("full");
+    expect(full.gitEnabled).toBe(true);
+    expect(presetFromForm(full)).toBe("full");
+    expect(presetFromForm({ ...full, write: false })).toBe("custom");
+    expect(presetFromForm({ ...standard, extraRootsText: "/tmp/x" })).toBe("standard");
+    expect(presetFromForm({ ...standard, hostsText: "github.com" })).toBe("custom");
+
+    const offline = applyPresetToForm(full, "offline");
+    expect(offline.mode).toBe("off");
+    expect(offline.gitEnabled).toBe(false);
+    expect(offline.write).toBe(true);
+  });
+
+  it("merges session overrides onto project capabilities like the backend", () => {
+    const project = {
+      network: { mode: "allowlist" as const, hosts: ["github.com", "registry.npmjs.org"] },
+      extra_read_roots: ["/tmp/shared"],
+      git: { enabled: true, provider: "github", scopes: ["repo"] },
+      write: true,
+    };
+    const effective = effectiveCapabilities(project, {
+      network: { mode: "full", hosts: [] },
+    });
+    expect(effective.network).toEqual({ mode: "full", hosts: [] });
+    expect(effective.git.enabled).toBe(true);
+    expect(effective.write).toBe(true);
+
+    const off = effectiveCapabilities(project, {
+      network: { mode: "off", hosts: [] },
+      git: { enabled: false, provider: "github", scopes: [] },
+    });
+    expect(off.network.mode).toBe("off");
+    expect(off.git.enabled).toBe(false);
+    expect(effectiveCapabilities(project, null)).toEqual(project);
   });
 });

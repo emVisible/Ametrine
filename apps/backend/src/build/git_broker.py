@@ -81,13 +81,15 @@ def authorize_git_access(
     if not git.get("enabled") or git.get("provider", PROVIDER_GITHUB) != PROVIDER_GITHUB:
         raise HTTPException(status_code=403, detail="项目未开启 git 凭据能力")
     network = effective_caps.get("network") or {}
-    if network.get("mode") != "allowlist":
-        raise HTTPException(status_code=403, detail="项目未开启网络 allowlist")
-    entries = proxy.parse_allowlist(network.get("hosts") or [])
-    hostname, explicit_port = _split_host_port(normalized)
-    port = explicit_port if explicit_port is not None else (443 if proto == "https" else 80)
-    if not proxy.host_matches(hostname, port, entries):
-        raise HTTPException(status_code=403, detail=f"域名不在网络 allowlist 内：{hostname}")
+    mode = network.get("mode")
+    if mode == "off" or mode not in ("allowlist", "full"):
+        raise HTTPException(status_code=403, detail="项目未开启网络访问")
+    if mode == "allowlist":
+        entries = proxy.parse_allowlist(network.get("hosts") or [])
+        hostname, explicit_port = _split_host_port(normalized)
+        port = explicit_port if explicit_port is not None else (443 if proto == "https" else 80)
+        if not proxy.host_matches(hostname, port, entries):
+            raise HTTPException(status_code=403, detail=f"域名不在网络 allowlist 内：{hostname}")
     return normalized
 
 
@@ -453,6 +455,9 @@ def ensure_git_helper(build_home: Path) -> Path:
         "\thelper =\n"
         f"\thelper = {target}\n"
         "\tinteractive = false\n"
+        "[url \"https://github.com/\"]\n"
+        "\tinsteadOf = git@github.com:\n"
+        "\tinsteadOf = ssh://git@github.com/\n"
     )
     if not config.exists() or config.read_text(encoding="utf-8") != config_text:
         config.write_text(config_text, encoding="utf-8")
