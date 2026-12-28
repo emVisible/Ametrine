@@ -396,7 +396,7 @@ export const zh = {
     cmdGoal: "/goal 目标",
     commandLabel: "命令",
     contextUsage: "上下文 {used} / {window} · {percent}%",
-    contextUsageTitle: "最近一次模型调用的输入 tokens / 上下文窗口（{model}）",
+    contextUsageTitle: "最近一次模型调用的上下文 tokens（含缓存命中）/ 上下文窗口（{model}）",
     compactNow: "压缩上下文",
     retrySend: "重试",
     editLast: "编辑",

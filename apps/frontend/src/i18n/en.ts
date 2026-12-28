@@ -404,7 +404,7 @@ export const en: Messages = {
     cmdGoal: "/goal goal",
     commandLabel: "Command",
     contextUsage: "Context {used} / {window} · {percent}%",
-    contextUsageTitle: "Input tokens of the latest model call / context window ({model})",
+    contextUsageTitle: "Context tokens of the latest model call (including cache hits) / context window ({model})",
     compactNow: "Compact context",
     retrySend: "Retry",
     editLast: "Edit",

@@ -42,6 +42,26 @@ describe("build context utils", () => {
     expect(latestContextUsage([event("status", {})], "model-a", 32000)).toBeNull();
   });
 
+  it("counts dsh cached prompt tokens in context usage", () => {
+    const events = [
+      event("assistant/message", {
+        usage: {
+          inputTokens: 508,
+          outputTokens: 175,
+          cacheReadTokens: 895744,
+          totalTokens: 896427,
+        },
+      }),
+    ];
+    const usage = latestContextUsage(events, "deepseek-v4.1-flash", 1_000_000);
+    expect(usage).toEqual({
+      used: 896252,
+      window: 1_000_000,
+      model: "deepseek-v4.1-flash",
+      percent: 90,
+    });
+  });
+
   it("recognizes only native slash commands", () => {
     expect(slashCommandOf("/compact")).toBe("/compact");
     expect(slashCommandOf("/compact extra")).toBeNull();

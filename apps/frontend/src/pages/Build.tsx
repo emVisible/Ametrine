@@ -345,6 +345,13 @@ function ContextMeter({
   title: string;
 }) {
   const bounded = Math.max(0, Math.min(100, percent));
+  const tone = bounded >= 80 ? "bg-warning" : "bg-accent";
+  const percentLabel =
+    contextWindow > 0
+      ? percent === 0 && used > 0
+        ? "<1%"
+        : `${percent}%`
+      : "—";
   return (
     <span
       title={title}
@@ -353,16 +360,14 @@ function ContextMeter({
       }`}
     >
       <span className="relative h-1.5 w-12 overflow-hidden rounded-full bg-surface-sunken">
-        {bounded > 0 && (
+        {(bounded > 0 || used > 0) && contextWindow > 0 && (
           <span
-            className={`absolute inset-y-0 left-0 rounded-full ${bounded >= 80 ? "bg-warning" : "bg-accent"}`}
+            className={`absolute inset-y-0 left-0 rounded-full ${tone}`}
             style={{ width: `${Math.min(100, Math.max(3, bounded))}%` }}
           />
         )}
       </span>
-      <span className="font-semibold text-ink">
-        {contextWindow > 0 ? `${percent}%` : "—"}
-      </span>
+      <span className="font-semibold text-ink">{percentLabel}</span>
       <span className="hidden sm:inline">
         {formatContextTokens(used)}
         {contextWindow > 0 ? ` / ${formatContextTokens(contextWindow)}` : ""}

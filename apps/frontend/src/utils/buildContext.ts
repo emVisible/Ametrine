@@ -14,6 +14,30 @@ function tokenNumber(value: unknown): number | null {
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
+function promptTokensFromUsage(record: Record<string, unknown>): number | null {
+  // OpenAI 风格：prompt_tokens / input_tokens 已是完整输入（含缓存命中）。
+  const fullPrompt =
+    tokenNumber(record.prompt_tokens) ?? tokenNumber(record.input_tokens);
+  if (fullPrompt != null) return fullPrompt;
+  // dsh / pi-ai 风格：inputTokens 只计未命中缓存的部分，cacheReadTokens/cacheWriteTokens
+  // 是同一请求前缀的其余输入；只看 inputTokens 会把 ~896k 上下文误报成 1.5k。
+  const input = tokenNumber(record.inputTokens);
+  if (input != null) {
+    const cacheRead =
+      tokenNumber(record.cacheReadTokens) ??
+      tokenNumber(record.cache_read_input_tokens) ??
+      tokenNumber(record.cache_read_tokens) ??
+      0;
+    const cacheWrite =
+      tokenNumber(record.cacheWriteTokens) ??
+      tokenNumber(record.cache_creation_input_tokens) ??
+      tokenNumber(record.cache_write_tokens) ??
+      0;
+    return input + cacheRead + cacheWrite;
+  }
+  return tokenNumber(record.totalTokens) ?? tokenNumber(record.total_tokens);
+}
+
 export function latestContextUsage(
   events: BuildEvent[],
   model: string,
@@ -25,12 +49,7 @@ export function latestContextUsage(
     const usage = event.data?.usage;
     if (!usage || typeof usage !== "object") continue;
     const record = usage as Record<string, unknown>;
-    let used =
-      tokenNumber(record.inputTokens) ??
-      tokenNumber(record.input_tokens) ??
-      tokenNumber(record.prompt_tokens) ??
-      tokenNumber(record.totalTokens) ??
-      tokenNumber(record.total_tokens);
+    let used = promptTokensFromUsage(record);
     if (used == null) continue;
     // /compact 之后，压缩事件记录了被替换掉的历史 token 数；在下一次模型调用
     // 产生新的 usage 之前，用它扣减上一次的 inputTokens，避免状态栏一直显示压缩前的大小。
