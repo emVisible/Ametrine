@@ -62,6 +62,26 @@ describe("build context utils", () => {
     });
   });
 
+  it("adds Anthropic snake cache fields to input tokens", () => {
+    const events = [
+      event("assistant/message", {
+        usage: {
+          input_tokens: 9,
+          output_tokens: 1,
+          cache_read_input_tokens: 300,
+          cache_creation_input_tokens: 20,
+        },
+      }),
+    ];
+    const usage = latestContextUsage(events, "claude", 1000);
+    expect(usage).toEqual({
+      used: 329,
+      window: 1000,
+      model: "claude",
+      percent: 33,
+    });
+  });
+
   it("recognizes only native slash commands", () => {
     expect(slashCommandOf("/compact")).toBe("/compact");
     expect(slashCommandOf("/compact extra")).toBeNull();

@@ -87,11 +87,17 @@ def normalize_usage(raw: Any) -> tuple[Optional[dict], str]:
             c_details.get("reasoning_tokens") if isinstance(c_details, dict) else None
         )
     elif has_anthropic_cache or (not has_canonical_cache and "input_tokens" in raw):
-        prompt = _int_or_none(raw.get("input_tokens"))
+        # Anthropic 的 input_tokens 只计未命中缓存的部分；缓存读/写是同一请求输入的
+        # 其余部分。规范口径 input_tokens 是总输入（与 OpenAI prompt_tokens 对齐），
+        # 否则配额与成本都会漏掉缓存命中的绝大部分上下文。
+        raw_input = _int_or_none(raw.get("input_tokens"))
         completion = _int_or_none(raw.get("output_tokens"))
         cache_read = _int_or_none(raw.get("cache_read_input_tokens"))
         cache_write = _int_or_none(raw.get("cache_creation_input_tokens"))
         reasoning = _int_or_none(raw.get("reasoning_tokens"))
+        prompt = None
+        if raw_input is not None or cache_read is not None or cache_write is not None:
+            prompt = (raw_input or 0) + (cache_read or 0) + (cache_write or 0)
         out = {
             "input_tokens": prompt,
             "output_tokens": completion,

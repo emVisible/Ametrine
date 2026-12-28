@@ -15,6 +15,23 @@ function tokenNumber(value: unknown): number | null {
 }
 
 function promptTokensFromUsage(record: Record<string, unknown>): number | null {
+  // Anthropic 风格（snake）：input_tokens 只计未命中缓存的部分，cache_* 另计。
+  const anthropicCacheRead =
+    tokenNumber(record.cache_read_input_tokens) ??
+    tokenNumber(record.cache_read_tokens) ??
+    tokenNumber(record.cacheReadTokens);
+  const anthropicCacheWrite =
+    tokenNumber(record.cache_creation_input_tokens) ??
+    tokenNumber(record.cache_write_tokens) ??
+    tokenNumber(record.cacheWriteTokens);
+  if (
+    record.cache_read_input_tokens !== undefined ||
+    record.cache_creation_input_tokens !== undefined
+  ) {
+    const base =
+      tokenNumber(record.input_tokens) ?? tokenNumber(record.inputTokens) ?? 0;
+    return base + (anthropicCacheRead ?? 0) + (anthropicCacheWrite ?? 0);
+  }
   // OpenAI 风格：prompt_tokens / input_tokens 已是完整输入（含缓存命中）。
   const fullPrompt =
     tokenNumber(record.prompt_tokens) ?? tokenNumber(record.input_tokens);
