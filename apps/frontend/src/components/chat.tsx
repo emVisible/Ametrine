@@ -447,16 +447,12 @@ export function Composer({
             </button>
           ) : null}
         </div>
+        </div>
         {footer && (
-          <div
-            className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-line-subtle ${
-              studio ? "px-3 py-2" : "px-2 py-1.5"
-            }`}
-          >
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-0.5">
             {footer}
           </div>
         )}
-        </div>
         <span id="chat-composer-hint" className="sr-only">
           {hint}
         </span>

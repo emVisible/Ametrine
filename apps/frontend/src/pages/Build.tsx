@@ -54,6 +54,7 @@ import {
   GaugeIcon,
   GitBranchIcon,
   LayersIcon,
+  MoreHorizontalIcon,
   PackageIcon,
   PlusIcon,
   RefreshIcon,
@@ -67,7 +68,6 @@ import {
 import { useCurrentUser } from "../hooks/useAuth";
 import { useConfirm } from "../hooks/useConfirm";
 import { useI18n } from "../i18n/context";
-import { projectSyncText } from "../utils/pa";
 import type { MsgKey } from "../i18n";
 import {
   buildCapabilityPayload,
@@ -247,49 +247,54 @@ function ToolbarButton({
   );
 }
 
-function IconAction({
+function MenuRow({
   icon: Icon,
   label,
+  detail,
   to,
-  onClick,
-  disabled = false,
   danger = false,
+  onClick,
 }: {
   icon: ToolbarIcon;
   label: string;
+  detail?: string;
   to?: string;
-  onClick?: () => void;
-  disabled?: boolean;
   danger?: boolean;
+  onClick?: () => void;
 }) {
-  const className = `inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
+  const className = `flex w-full items-center gap-2 rounded-[--radius-md] px-2 py-1.5 text-left text-[11px] transition-colors ${
     danger
-      ? "text-ink-subtle hover:bg-danger-soft hover:text-danger"
-      : "text-ink-subtle hover:bg-surface-sunken hover:text-ink"
+      ? "text-danger hover:bg-danger-soft"
+      : "text-ink-muted hover:bg-surface-hover hover:text-ink"
   }`;
+  const content = (
+    <>
+      <Icon className="h-3.5 w-3.5 shrink-0" />
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {detail && (
+        <span className="max-w-[7rem] truncate text-[10px] text-ink-subtle">
+          {detail}
+        </span>
+      )}
+    </>
+  );
   if (to) {
     return (
-      <Link to={to} title={label} aria-label={label} className={className}>
-        <Icon className="h-3.5 w-3.5" />
+      <Link to={to} className={className} onClick={onClick} role="menuitem">
+        {content}
       </Link>
     );
   }
   return (
-    <button
-      type="button"
-      title={label}
-      aria-label={label}
-      disabled={disabled}
-      onClick={onClick}
-      className={className}
-    >
-      <Icon className="h-3.5 w-3.5" />
+    <button type="button" className={className} onClick={onClick} role="menuitem">
+      {content}
     </button>
   );
 }
 
 function PillSelect({
   icon: Icon,
+  iconClassName = "text-accent",
   label,
   title,
   value,
@@ -298,6 +303,7 @@ function PillSelect({
   children,
 }: {
   icon: ToolbarIcon;
+  iconClassName?: string;
   label: string;
   title?: string;
   value: string;
@@ -312,7 +318,7 @@ function PillSelect({
         disabled ? "opacity-50" : ""
       }`}
     >
-      <Icon className="h-3.5 w-3.5 shrink-0 text-accent" />
+      <Icon className={`h-3.5 w-3.5 shrink-0 ${iconClassName}`} />
       <select
         aria-label={label}
         value={value}
@@ -563,6 +569,10 @@ export default function BuildPage() {
   const [projectOpen, setProjectOpen] = useState(false);
   const [paPanelOpen, setPaPanelOpen] = useState(false);
   const [taskCreate, setTaskCreate] = useState<{ goal: string; title?: string } | null>(null);
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const headerMenuRef = useRef<HTMLDivElement>(null);
+  const toolsMenuRef = useRef<HTMLDivElement>(null);
   const [projectFilter, setProjectFilter] = useState("");
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(() => {
     try {
@@ -610,6 +620,37 @@ export default function BuildPage() {
   >(() => browserNotificationPermission());
   const lastSeqRef = useRef(0);
   const hasRunningJobsRef = useRef(false);
+  useEffect(() => {
+    if (!headerMenuOpen && !toolsMenuOpen) return;
+    const onDoc = (event: MouseEvent) => {
+      if (
+        headerMenuOpen &&
+        headerMenuRef.current &&
+        !headerMenuRef.current.contains(event.target as Node)
+      ) {
+        setHeaderMenuOpen(false);
+      }
+      if (
+        toolsMenuOpen &&
+        toolsMenuRef.current &&
+        !toolsMenuRef.current.contains(event.target as Node)
+      ) {
+        setToolsMenuOpen(false);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setHeaderMenuOpen(false);
+        setToolsMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [headerMenuOpen, toolsMenuOpen]);
   const {
     attachments,
     uploading,
@@ -750,6 +791,7 @@ export default function BuildPage() {
     [baseEvents, tail.data],
   );
   const backgroundJobs = useMemo(() => summarizeBackgroundJobs(events), [events]);
+  const runningBackgroundJobs = backgroundJobs.filter(isBackgroundJobRunning).length;
   const hasRunningBackgroundJobs = useMemo(
     () => backgroundJobs.some(isBackgroundJobRunning),
     [backgroundJobs],
@@ -1631,22 +1673,17 @@ export default function BuildPage() {
 
   return (
     <div className="flex h-full flex-col bg-canvas">
-      <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line-subtle bg-surface-sunken px-4 py-1.5">
+      <header className="flex shrink-0 items-center gap-2 border-b border-line-subtle bg-surface px-4 py-2">
         <button
           type="button"
-          className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full bg-surface px-2.5 text-[11px] font-medium text-ink shadow-card transition-colors hover:bg-surface-hover"
+          className="inline-flex h-7 min-w-0 max-w-[13rem] shrink-0 items-center gap-1.5 rounded-full bg-surface-sunken px-2.5 text-[11px] font-medium text-ink transition-colors hover:bg-surface-hover"
           title={activeWorkspace?.root_path}
           onClick={() => setProjectOpen(true)}
         >
           <FolderIcon className="h-3.5 w-3.5 shrink-0 text-accent" />
-          <span className="max-w-[12rem] truncate">
+          <span className="truncate">
             {activeWorkspace?.name ?? t("build.projectNone")}
           </span>
-          {activeWorkspace && (
-            <span className="hidden max-w-[24rem] truncate font-mono text-[10px] font-normal text-ink-subtle lg:inline">
-              {activeWorkspace.root_path}
-            </span>
-          )}
         </button>
         {activeSession && (
           <>
@@ -1655,48 +1692,19 @@ export default function BuildPage() {
               {t(statusLabelKey(activeSession.status))}
             </StatusBadge>
             <span
-              className="min-w-0 max-w-[24rem] truncate text-[--text-sm] font-medium text-ink"
+              className="min-w-0 flex-1 truncate text-[--text-sm] font-medium text-ink"
               title={activeSession.title}
             >
               {activeSession.title}
             </span>
-            {paCheckpoint && (
-              <span
-                className="hidden max-w-[18rem] truncate rounded-full bg-surface px-2 py-0.5 text-[10px] text-ink-muted xl:inline"
-                title={t("build.paSessionCheckpoint", { summary: paCheckpoint.summary })}
-              >
-                {t("build.paSessionCheckpoint", { summary: paCheckpoint.summary })}
-              </span>
-            )}
-            {paRevision > 0 && (
-              <span
-                className="hidden shrink-0 rounded-full bg-accent-soft px-2 py-0.5 text-[10px] text-accent-ink 2xl:inline"
-                title={t("build.paPanelHint")}
-              >
-                {t("build.paBriefHint", { rev: paRevision })}
-              </span>
-            )}
-            {paProject.data && (
-              <span
-                className={`hidden shrink-0 rounded-full px-2 py-0.5 text-[10px] xl:inline ${
-                  paPendingSync > 0
-                    ? "bg-warning-soft text-warning"
-                    : "bg-surface-sunken text-ink-subtle"
-                }`}
-                title={paSync?.last_synced_at ? t("build.paLastSynced", { time: new Date(paSync.last_synced_at).toLocaleString() }) : undefined}
-                data-testid="pa-sync-chip"
-              >
-                {projectSyncText(paSync, t)}
-              </span>
-            )}
           </>
         )}
-        <div className="ms-auto flex min-w-0 items-center gap-1.5">
+        <div className={`${activeSession ? "" : "ms-auto "}flex shrink-0 items-center gap-1`}>
           {activeSession && (
             <div
               role="tablist"
               aria-label={t("build.viewMode")}
-              className="inline-flex h-7 shrink-0 items-center rounded-full border border-line-subtle bg-surface p-0.5 text-[11px]"
+              className="inline-flex h-7 shrink-0 items-center rounded-full border border-line-subtle bg-surface-sunken p-0.5 text-[11px]"
             >
               {(["dialogue", "process"] as const).map((mode) => {
                 const active = viewMode === mode;
@@ -1708,7 +1716,7 @@ export default function BuildPage() {
                     aria-selected={active}
                     className={`h-6 rounded-full px-2.5 font-medium transition-ui ${
                       active
-                        ? "bg-accent text-ink-inverse"
+                        ? "bg-surface text-ink shadow-card"
                         : "text-ink-subtle hover:text-ink"
                     }`}
                     onClick={() => setViewMode(mode)}
@@ -1719,53 +1727,174 @@ export default function BuildPage() {
               })}
             </div>
           )}
-          {buildDegraded && (
-            <details className="relative">
-              <summary
-                title={degradedReason}
-                className="inline-flex h-7 cursor-pointer list-none items-center gap-1 rounded-full border border-warning-border bg-warning-soft px-2.5 text-[11px] font-medium text-warning transition-ui hover:brightness-105 [&::-webkit-details-marker]:hidden"
-              >
-                <WarningIcon className="h-3.5 w-3.5" />
-                {t("build.modelDegradedBadge")}
-              </summary>
-              <div className="absolute right-0 top-full z-30 mt-1.5 w-80 max-w-[calc(100vw-2rem)] rounded-[--radius-lg] border border-warning-border bg-surface p-3 text-[11px] leading-relaxed text-ink-muted shadow-pop">
-                <p className="font-medium text-ink">{t("build.modelDegradedBadge")}</p>
-                <p className="mt-1">{degradedReason}</p>
-                {user?.permissions?.includes("admin") && (
-                  <Link
-                    to="/admin/inference"
-                    className="mt-2 inline-block text-accent-ink hover:underline"
-                  >
-                    {t("build.adminInference")}
-                  </Link>
-                )}
-              </div>
-            </details>
-          )}
           {activeWorkspace && (
             <button
               type="button"
-              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] text-ink-subtle transition-colors hover:bg-surface hover:text-ink"
-              title={t("build.paPanelHint")}
+              className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-2.5 text-[11px] text-ink-muted transition-colors hover:border-line-strong hover:text-ink"
+              title={[
+                paCheckpoint
+                  ? t("build.paSessionCheckpoint", { summary: paCheckpoint.summary })
+                  : "",
+                paSync?.last_synced_at
+                  ? t("build.paLastSynced", {
+                      time: new Date(paSync.last_synced_at).toLocaleString(),
+                    })
+                  : "",
+                t("build.paPanelHint"),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
               onClick={() => setPaPanelOpen(true)}
+              data-testid="pa-sync-chip"
             >
-              <SparkIcon className="h-3.5 w-3.5" />
-              {t("build.paPanelButton")}
+              <SparkIcon className="h-3.5 w-3.5 shrink-0 text-accent" />
+              <span className="truncate">
+                {paRevision > 0
+                  ? t("build.paContextRevision", { rev: paRevision })
+                  : t("build.paContext")}
+              </span>
+              {paPendingSync > 0 ? (
+                <span className="rounded-full bg-warning-soft px-1.5 py-0.5 text-[10px] font-medium text-warning">
+                  {t("build.paSyncPending", { n: paPendingSync })}
+                </span>
+              ) : (
+                <span
+                  aria-hidden
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    paSync?.last_synced_at ? "bg-success" : "bg-ink-subtle/40"
+                  }`}
+                />
+              )}
             </button>
           )}
-          {activeWorkspace && (
-            <button
-              type="button"
-              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] text-ink-subtle transition-colors hover:bg-surface hover:text-ink"
-              title={t("build.permissionsDesc")}
-              onClick={() => openPermissions()}
-            >
-              <ShieldIcon className="h-3.5 w-3.5" />
-              {t("build.permissions")} · {t(PERMISSION_PRESET_LABEL_KEY[activePreset])}
-            </button>
+          {(activeSession || activeWorkspace) && (
+            <div ref={headerMenuRef} className="relative">
+              <button
+                type="button"
+                aria-label={t("build.moreActions")}
+                title={t("build.moreActions")}
+                aria-expanded={headerMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => {
+                  setHeaderMenuOpen((open) => !open);
+                  setToolsMenuOpen(false);
+                }}
+                className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-ink-subtle transition-colors hover:bg-surface-sunken hover:text-ink ${
+                  headerMenuOpen ? "bg-surface-sunken text-ink" : ""
+                }`}
+              >
+                <MoreHorizontalIcon className="h-4 w-4" />
+              </button>
+              {headerMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-full z-40 mt-1.5 w-64 rounded-[--radius-xl] border border-line bg-surface p-1.5 shadow-pop"
+                >
+                  <MenuRow
+                    icon={LayersIcon}
+                    label={t("build.workbenchLink")}
+                    to="/dashboard/workbench"
+                    onClick={() => setHeaderMenuOpen(false)}
+                  />
+                  {activeWorkspace && (
+                    <MenuRow
+                      icon={ShieldIcon}
+                      label={t("build.permissions")}
+                      detail={t(PERMISSION_PRESET_LABEL_KEY[activePreset])}
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        openPermissions();
+                      }}
+                    />
+                  )}
+                  {activeSession && notifyPermission === "default" && (
+                    <MenuRow
+                      icon={BellIcon}
+                      label={t("build.enableNotify")}
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        void requestBrowserNotify();
+                      }}
+                    />
+                  )}
+                  {activeSession && (
+                    <MenuRow
+                      icon={RefreshIcon}
+                      label={t("build.refresh")}
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        void detail.refetch();
+                      }}
+                    />
+                  )}
+                  {isAdmin && (
+                    <MenuRow
+                      icon={PlusIcon}
+                      label={t("build.creator")}
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        createInWorkspace("creator");
+                      }}
+                    />
+                  )}
+                  {user?.permissions?.includes("admin") && (
+                    <MenuRow
+                      icon={SettingsIcon}
+                      label={t("build.pluginsLink")}
+                      to="/build/plugins"
+                      onClick={() => setHeaderMenuOpen(false)}
+                    />
+                  )}
+                  {buildDegraded && (
+                    <div className="mx-1 my-1 rounded-[--radius-md] border border-warning-border bg-warning-soft px-2 py-1.5 text-[10px] leading-relaxed text-warning">
+                      <p className="flex items-center gap-1.5 font-medium">
+                        <WarningIcon className="h-3 w-3 shrink-0" />
+                        {t("build.modelDegradedBadge")}
+                      </p>
+                      <p className="mt-0.5 text-ink-muted">{degradedReason}</p>
+                      {user?.permissions?.includes("admin") && (
+                        <Link
+                          to="/admin/inference"
+                          onClick={() => setHeaderMenuOpen(false)}
+                          className="mt-1 inline-block text-accent-ink hover:underline"
+                        >
+                          {t("build.adminInference")}
+                        </Link>
+                      )}
+                    </div>
+                  )}
+                  {activeSession && (
+                    <>
+                      <div className="my-1 h-px bg-line-subtle" />
+                      <MenuRow
+                        icon={TrashIcon}
+                        label={t("nav.deleteSession", {
+                          title: activeSession.title || activeSession.id.slice(0, 8),
+                        })}
+                        danger
+                        onClick={() => {
+                          setHeaderMenuOpen(false);
+                          void (async () => {
+                            const ok = await confirm({
+                              title: t("nav.deleteSession", {
+                                title:
+                                  activeSession.title ||
+                                  activeSession.id.slice(0, 8),
+                              }),
+                              tone: "danger",
+                            });
+                            if (ok) remove.mutate();
+                          })();
+                        }}
+                      />
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           )}
         </div>
-      </div>
+      </header>
       <MessageList
         messages={transcript}
         empty={empty}
@@ -1864,7 +1993,7 @@ export default function BuildPage() {
         }
         footer={
           <>
-            <div className="flex min-w-0 flex-wrap items-center gap-0.5">
+            <div className="flex min-w-0 items-center gap-1">
               {activeSession && (
                 <>
                   <ToolbarButton
@@ -1874,223 +2003,202 @@ export default function BuildPage() {
                     active={contextRefs.length > 0}
                     onClick={() => setRefsModalOpen(true)}
                   />
-                  <ToolbarButton
-                    icon={FileIcon}
-                    label={t("build.files")}
-                    onClick={() => {
-                      setSelectedFilePath(null);
-                      setFilesOpen(true);
-                    }}
-                  />
-                  {activeWorkspace && (
-                    <ToolbarButton
-                      icon={GitBranchIcon}
-                      label={t("build.changes")}
+                  <div ref={toolsMenuRef} className="relative">
+                    <button
+                      type="button"
+                      aria-haspopup="menu"
+                      aria-expanded={toolsMenuOpen}
                       onClick={() => {
-                        setDiffPath(null);
-                        setGitOpen(true);
+                        setToolsMenuOpen((open) => !open);
+                        setHeaderMenuOpen(false);
                       }}
-                    />
-                  )}
-                  <ToolbarButton
-                    icon={PackageIcon}
-                    label={t("build.artifacts")}
-                    count={artifacts.length}
-                    onClick={() => setArtifactsOpen(true)}
-                  />
-                  {backgroundJobs.length > 0 && (
-                    <ToolbarButton
-                      icon={ClockIcon}
-                      label={t("build.jobs")}
-                      count={`${backgroundJobs.filter(isBackgroundJobRunning).length}/${backgroundJobs.length}`}
-                      active={backgroundJobs.some(isBackgroundJobRunning)}
-                      onClick={() => setJobsOpen(true)}
-                    />
-                  )}
-                  <span className="mx-0.5 h-4 w-px shrink-0 bg-line-subtle" />
-                  <ToolbarButton
-                    icon={TerminalIcon}
-                    label={t("build.commands")}
-                    active={slashOpen}
-                    disabled={busy}
-                    onClick={() => setSlashOpen((open) => !open)}
-                  />
+                      className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2 text-[11px] font-medium transition-colors ${
+                        toolsMenuOpen || slashOpen
+                          ? "bg-accent-soft text-accent-ink"
+                          : "text-ink-muted hover:bg-surface-sunken hover:text-ink"
+                      }`}
+                    >
+                      <PlusIcon className="h-3.5 w-3.5 shrink-0" />
+                      <span>{t("build.tools")}</span>
+                      <ChevronDownIcon
+                        className={`h-3 w-3 shrink-0 text-ink-subtle transition-transform ${
+                          toolsMenuOpen ? "rotate-180" : ""
+                        }`}
+                      />
+                      {runningBackgroundJobs > 0 && (
+                        <span
+                          aria-hidden
+                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning"
+                        />
+                      )}
+                    </button>
+                    {toolsMenuOpen && (
+                      <div
+                        role="menu"
+                        className="absolute bottom-full left-0 z-30 mb-1.5 w-56 rounded-[--radius-xl] border border-line bg-surface p-1.5 shadow-pop"
+                      >
+                        <MenuRow
+                          icon={FileIcon}
+                          label={t("build.files")}
+                          onClick={() => {
+                            setToolsMenuOpen(false);
+                            setSelectedFilePath(null);
+                            setFilesOpen(true);
+                          }}
+                        />
+                        {activeWorkspace && (
+                          <MenuRow
+                            icon={GitBranchIcon}
+                            label={t("build.changes")}
+                            onClick={() => {
+                              setToolsMenuOpen(false);
+                              setDiffPath(null);
+                              setGitOpen(true);
+                            }}
+                          />
+                        )}
+                        <MenuRow
+                          icon={PackageIcon}
+                          label={t("build.artifacts")}
+                          detail={String(artifacts.length)}
+                          onClick={() => {
+                            setToolsMenuOpen(false);
+                            setArtifactsOpen(true);
+                          }}
+                        />
+                        {backgroundJobs.length > 0 && (
+                          <MenuRow
+                            icon={ClockIcon}
+                            label={t("build.jobs")}
+                            detail={`${runningBackgroundJobs}/${backgroundJobs.length}`}
+                            onClick={() => {
+                              setToolsMenuOpen(false);
+                              setJobsOpen(true);
+                            }}
+                          />
+                        )}
+                        <MenuRow
+                          icon={TerminalIcon}
+                          label={t("build.commands")}
+                          onClick={() => {
+                            setToolsMenuOpen(false);
+                            setSlashOpen((open) => !open);
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
                 </>
               )}
             </div>
-            <div className="ms-auto flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
+            <div className="ms-auto flex min-w-0 items-center gap-1.5">
               {activeSession && (
                 <>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {contextUsage && (
-                      <ContextMeter
-                        used={contextUsage.used}
-                        window={contextUsage.window}
-                        percent={contextUsage.percent}
-                        title={t("build.contextUsageTitle", {
-                          model: contextUsage.model || activeSession.model || "—",
-                        })}
-                      />
+                  {contextUsage && (
+                    <ContextMeter
+                      used={contextUsage.used}
+                      window={contextUsage.window}
+                      percent={contextUsage.percent}
+                      title={t("build.contextUsageTitle", {
+                        model: contextUsage.model || activeSession.model || "—",
+                      })}
+                    />
+                  )}
+                  <PillSelect
+                    icon={
+                      selectedModelOption?.degraded ? WarningIcon : SparkIcon
+                    }
+                    iconClassName={
+                      selectedModelOption?.degraded ? "text-warning" : "text-accent"
+                    }
+                    label={t("build.modelSelect")}
+                    title={
+                      selectedModelOption
+                        ? `${buildModelMetaLabel(selectedModelOption.metadata)}${
+                            selectedModelOption.degraded
+                              ? ` · ${selectedModelOption.degraded_reason}`
+                              : ""
+                          }`
+                        : undefined
+                    }
+                    value={selectedModelValue}
+                    disabled={modelSwitchDisabled || modelOptions.length === 0}
+                    onChange={(value) =>
+                      saveSessionModel.mutate({
+                        id: activeSession.id,
+                        model: value,
+                        variant: "",
+                      })
+                    }
+                  >
+                    {modelOptions.length === 0 ? (
+                      <option value={selectedModelValue}>
+                        {selectedModelValue || t("build.modelNone")}
+                      </option>
+                    ) : (
+                      modelOptions.map((option) => (
+                        <option key={option.id} value={option.id}>
+                          {option.id}
+                          {option.provider_name ? ` · ${option.provider_name}` : ""}
+                          {option.degraded ? ` · ${t("build.modelDegradedBadge")}` : ""}
+                        </option>
+                      ))
                     )}
-                    {selectedModelOption?.degraded && (
-                      <span
-                        title={selectedModelOption.degraded_reason}
-                        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-warning-border bg-warning-soft px-2 text-[10px] font-medium text-warning"
-                      >
-                        <WarningIcon className="h-3 w-3" />
-                        {t("build.modelDegradedBadge")}
-                      </span>
-                    )}
+                  </PillSelect>
+                  {hasModelVariants ? (
                     <PillSelect
-                      icon={SparkIcon}
-                      label={t("build.modelSelect")}
-                      title={
-                        selectedModelOption
-                          ? `${buildModelMetaLabel(selectedModelOption.metadata)}${
-                              selectedModelOption.degraded
-                                ? ` · ${selectedModelOption.degraded_reason}`
-                                : ""
-                            }`
-                          : undefined
-                      }
-                      value={selectedModelValue}
-                      disabled={modelSwitchDisabled || modelOptions.length === 0}
+                      icon={LayersIcon}
+                      label={t("build.variantSelect")}
+                      value={activeSession.variant || ""}
+                      disabled={modelSwitchDisabled}
                       onChange={(value) =>
                         saveSessionModel.mutate({
                           id: activeSession.id,
-                          model: value,
-                          variant: "",
+                          variant: value,
                         })
                       }
                     >
-                      {modelOptions.length === 0 ? (
-                        <option value={selectedModelValue}>
-                          {selectedModelValue || t("build.modelNone")}
+                      <option value="">
+                        {selectedModelOption?.default_variant
+                          ? t("build.variantDefaultNamed", {
+                              name: selectedModelOption.default_variant,
+                            })
+                          : t("build.variantDefault")}
+                      </option>
+                      {modelVariants.map((variant) => (
+                        <option key={variant.id} value={variant.id}>
+                          {variant.id}
+                          {variant.reasoning_effort &&
+                          variant.reasoning_effort !== variant.id
+                            ? ` · ${variant.reasoning_effort}`
+                            : ""}
                         </option>
-                      ) : (
-                        modelOptions.map((option) => (
-                          <option key={option.id} value={option.id}>
-                            {option.id}
-                            {option.provider_name ? ` · ${option.provider_name}` : ""}
-                            {option.degraded ? ` · ${t("build.modelDegradedBadge")}` : ""}
-                          </option>
-                        ))
-                      )}
+                      ))}
                     </PillSelect>
-                    {hasModelVariants ? (
-                      <PillSelect
-                        icon={LayersIcon}
-                        label={t("build.variantSelect")}
-                        value={activeSession.variant || ""}
-                        disabled={modelSwitchDisabled}
-                        onChange={(value) =>
-                          saveSessionModel.mutate({
-                            id: activeSession.id,
-                            variant: value,
-                          })
-                        }
-                      >
-                        <option value="">
-                          {selectedModelOption?.default_variant
-                            ? t("build.variantDefaultNamed", {
-                                name: selectedModelOption.default_variant,
-                              })
-                            : t("build.variantDefault")}
+                  ) : (
+                    <PillSelect
+                      icon={GaugeIcon}
+                      label={t("build.effortSelect")}
+                      value={activeSession.reasoning_effort || ""}
+                      disabled={modelSwitchDisabled}
+                      onChange={(value) =>
+                        saveSessionModel.mutate({
+                          id: activeSession.id,
+                          reasoning_effort: value,
+                        })
+                      }
+                    >
+                      {effortOptions.map((effort) => (
+                        <option key={effort} value={effort}>
+                          {effort
+                            ? t(EFFORT_LABEL_KEY[effort] ?? "build.effortSelect")
+                            : t("build.effortDefault")}
                         </option>
-                        {modelVariants.map((variant) => (
-                          <option key={variant.id} value={variant.id}>
-                            {variant.id}
-                            {variant.reasoning_effort &&
-                            variant.reasoning_effort !== variant.id
-                              ? ` · ${variant.reasoning_effort}`
-                              : ""}
-                          </option>
-                        ))}
-                      </PillSelect>
-                    ) : (
-                      <PillSelect
-                        icon={GaugeIcon}
-                        label={t("build.effortSelect")}
-                        value={activeSession.reasoning_effort || ""}
-                        disabled={modelSwitchDisabled}
-                        onChange={(value) =>
-                          saveSessionModel.mutate({
-                            id: activeSession.id,
-                            reasoning_effort: value,
-                          })
-                        }
-                      >
-                        {effortOptions.map((effort) => (
-                          <option key={effort} value={effort}>
-                            {effort
-                              ? t(EFFORT_LABEL_KEY[effort] ?? "build.effortSelect")
-                              : t("build.effortDefault")}
-                          </option>
-                        ))}
-                      </PillSelect>
-                    )}
-                  </div>
-                  <span
-                    aria-hidden
-                    className="hidden h-4 w-px shrink-0 bg-line-subtle sm:inline-block"
-                  />
+                      ))}
+                    </PillSelect>
+                  )}
                 </>
               )}
-              <div className="flex items-center gap-0.5">
-                {activeSession && notifyPermission === "default" && (
-                  <IconAction
-                    icon={BellIcon}
-                    label={t("build.enableNotify")}
-                    onClick={() => void requestBrowserNotify()}
-                  />
-                )}
-                {isAdmin && (
-                  <IconAction
-                    icon={PlusIcon}
-                    label={t("build.creator")}
-                    disabled={create.isPending}
-                    onClick={() => createInWorkspace("creator")}
-                  />
-                )}
-                <IconAction
-                  icon={LayersIcon}
-                  label={t("build.workbenchLink")}
-                  to="/dashboard/workbench"
-                />
-                {user?.permissions?.includes("admin") && (
-                  <IconAction
-                    icon={SettingsIcon}
-                    label={t("build.pluginsLink")}
-                    to="/build/plugins"
-                  />
-                )}
-                {activeSession && (
-                  <IconAction
-                    icon={RefreshIcon}
-                    label={t("build.refresh")}
-                    onClick={() => detail.refetch()}
-                  />
-                )}
-                {activeSession && (
-                  <IconAction
-                    icon={TrashIcon}
-                    label={t("nav.deleteSession", {
-                      title: activeSession.title || activeSession.id.slice(0, 8),
-                    })}
-                    danger
-                    disabled={remove.isPending}
-                    onClick={async () => {
-                      const ok = await confirm({
-                        title: t("nav.deleteSession", {
-                          title: activeSession.title || activeSession.id.slice(0, 8),
-                        }),
-                        tone: "danger",
-                      });
-                      if (ok) remove.mutate();
-                    }}
-                  />
-                )}
-              </div>
             </div>
           </>
         }
