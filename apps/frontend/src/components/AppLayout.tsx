@@ -3,7 +3,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import brandIcon from "../assets/icon.png";
-import amyLogo from "../assets/amy-logo.svg";
 import useAuthStore from "../stores/useAuthStore";
 import { useCurrentUser, useMyTenants, useSwitchTenant } from "../hooks/useAuth";
 import { useTheme } from "../hooks/useTheme";
@@ -15,6 +14,7 @@ import { applyDocumentTitle, pageTitleForPath } from "../utils/pageTitles";
 import { pageLoaders, preloadRoute } from "../pageLoaders";
 import { buildAPI, type BuildSession } from "../api/build";
 import CommandPalette from "./CommandPalette";
+import { CompanionAvatar } from "./amy/CompanionAvatar";
 import {
   ArchiveIcon,
   ChatIcon,
@@ -589,13 +589,11 @@ function SidebarBody({
           >
             {({ isActive }) => (
               <>
-                <span
-                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface ring-1 ${
-                    isActive ? "ring-accent-border" : "ring-line-subtle"
-                  }`}
-                >
-                  <img src={amyLogo} alt="" className="h-5 w-5 dark:invert" />
-                </span>
+                <CompanionAvatar
+                  companion={{ id: "amy", name: "Amy", color: "rose", is_default: true }}
+                  size="lg"
+                  ringClassName={isActive ? "ring-accent-border" : "ring-line-subtle"}
+                />
                 <span className="min-w-0 flex-1">
                   <span className="block text-[--text-sm] font-semibold leading-tight">
                     {t("page.amy")}

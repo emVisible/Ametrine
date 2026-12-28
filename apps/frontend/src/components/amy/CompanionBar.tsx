@@ -4,16 +4,8 @@ import { personalAPI, type PersonalCompanion } from "../../api/personal";
 import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n/context";
 import { Panel, Select } from "../ui";
-
-const COLORS = ["rose", "amber", "emerald", "sky", "violet", "slate"];
-const COLOR_HEX: Record<string, string> = {
-  rose: "#e11d48",
-  amber: "#d97706",
-  emerald: "#059669",
-  sky: "#0284c7",
-  violet: "#7c3aed",
-  slate: "#64748b",
-};
+import { COMPANION_COLORS as COLORS } from "../../utils/companion";
+import { CompanionAvatar } from "./CompanionAvatar";
 
 export function CompanionBar({
   companions,
@@ -163,13 +155,7 @@ export function CompanionBar({
                   </div>
                 ) : (
                   <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      aria-hidden
-                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white"
-                      style={{ backgroundColor: COLOR_HEX[c.color] || COLOR_HEX.rose }}
-                    >
-                      {(c.name || c.id).slice(0, 1).toUpperCase()}
-                    </span>
+                    <CompanionAvatar companion={c} size="sm" />
                     <div className="min-w-0 flex-1">
                       <p className="flex flex-wrap items-center gap-1.5 text-[12px] font-medium text-ink">
                         <span>{c.name}</span>

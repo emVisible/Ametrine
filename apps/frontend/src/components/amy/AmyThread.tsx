@@ -20,7 +20,6 @@ import {
 } from "../../api/amy";
 import { paAPI, type PaTaskSpec } from "../../api/pa";
 import { useCurrentUser } from "../../hooks/useAuth";
-import amyLogo from "../../assets/amy-logo.svg";
 import { documentAPI } from "../../api/rag";
 import { useI18n } from "../../i18n/context";
 import type { MsgKey } from "../../i18n";
@@ -28,8 +27,10 @@ import Markdown from "../Markdown";
 import { Composer, ErrorNotice } from "../chat";
 import { TaskSpecCard } from "../pa/TaskSpecCard";
 import { InlineTaskCard, TaskExecutionDrawer } from "./AmyTaskExecution";
+import { CompanionAvatar } from "./CompanionAvatar";
 import {
   BookIcon,
+  ChatIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -59,14 +60,6 @@ const STARTERS: { key: "qa" | "task" | "memory"; labelKey: MsgKey }[] = [
   { key: "memory", labelKey: "amy.thread.starterMemory" },
 ];
 const STARTER_ICONS = { qa: BookIcon, task: LayersIcon, memory: EditIcon } as const;
-const COMPANION_COLOR_HEX: Record<string, string> = {
-  rose: "#e11d48",
-  amber: "#d97706",
-  emerald: "#059669",
-  sky: "#0284c7",
-  violet: "#7c3aed",
-  slate: "#64748b",
-};
 const MEMORY_MODES: { value: AmyMemoryMode; labelKey: MsgKey }[] = [
   { value: "auto", labelKey: "amy.thread.memoryModeAuto" },
   { value: "inject_only", labelKey: "amy.thread.memoryModeInjectOnly" },
@@ -768,6 +761,13 @@ export function AmyThread() {
     const cid = id || "amy";
     return companions.find((c) => c.id === cid)?.name || (cid === "amy" ? "Amy" : cid);
   };
+  const activeCompanion = companions.find((c) => c.id === activeCompanionId) ?? {
+    id: activeCompanionId,
+    name: companionName(activeCompanionId),
+    color: activeCompanionId === "amy" ? "rose" : "slate",
+    is_default: activeCompanionId === "amy",
+  };
+  const activeCompanionName = activeCompanion.name;
   const [memoryMenuOpen, setMemoryMenuOpen] = useState(false);
   const memoryMenuRef = useRef<HTMLDivElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -1180,14 +1180,9 @@ export function AmyThread() {
               onClick={() => setHistoryOpen((value) => !value)}
               aria-expanded={historyOpen}
               aria-haspopup="listbox"
-              className="inline-flex max-w-full items-center gap-2 rounded-full py-1 pl-1 pr-2 text-left transition-ui hover:bg-surface-hover"
+              className="inline-flex max-w-full items-center gap-1.5 rounded-full py-1 pl-2 pr-2 text-left transition-ui hover:bg-surface-hover"
             >
-              <span
-                aria-hidden
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-surface ring-1 ring-line-subtle"
-              >
-                <img src={amyLogo} alt="" className="h-4 w-4 dark:invert" />
-              </span>
+              <ChatIcon className="h-3.5 w-3.5 shrink-0 text-ink-subtle" />
               <span className="min-w-0 truncate text-[13px] font-semibold text-ink">
                 {activeTitle}
               </span>
@@ -1204,7 +1199,7 @@ export function AmyThread() {
                 </p>
                 {amyThreads.length === 0 ? (
                   <p className="px-2 py-2 text-[11px] text-ink-subtle">
-                    {t("amy.thread.emptyTitle")}
+                    {t("amy.thread.emptyTitle", { name: activeCompanionName })}
                   </p>
                 ) : (
                   <ul className="max-h-72 space-y-0.5 overflow-y-auto overscroll-contain">
@@ -1242,32 +1237,26 @@ export function AmyThread() {
               </div>
             )}
           </div>
-          <span
-            aria-hidden
-            className="hidden h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold text-white sm:flex"
-            style={{
-              backgroundColor:
-                COMPANION_COLOR_HEX[
-                  companions.find((c) => c.id === activeCompanionId)?.color || "rose"
-                ] || COMPANION_COLOR_HEX.rose,
-            }}
-            title={companionName(activeCompanionId)}
-          >
-            {(companionName(activeCompanionId) || "A").slice(0, 1).toUpperCase()}
-          </span>
-          <select
-            aria-label={t("amy.thread.companionLabel")}
-            title={t("amy.thread.companionLabel")}
-            value={activeCompanionId}
-            onChange={(event) => switchCompanion(event.target.value)}
-            className="a-input !w-auto max-w-[8.5rem] shrink-0 !py-1 text-[11px]"
-          >
-            {companionChoices.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
+          {companionChoices.length > 1 && (
+            <>
+              <span className="hidden shrink-0 sm:block">
+                <CompanionAvatar companion={activeCompanion} size="sm" />
+              </span>
+              <select
+                aria-label={t("amy.thread.companionLabel")}
+                title={t("amy.thread.companionLabel")}
+                value={activeCompanionId}
+                onChange={(event) => switchCompanion(event.target.value)}
+                className="a-input !w-auto max-w-[8.5rem] shrink-0 !py-1 text-[11px]"
+              >
+                {companionChoices.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
           <div ref={memoryMenuRef} className="relative shrink-0">
             <button
               type="button"
@@ -1333,14 +1322,12 @@ export function AmyThread() {
             />
           ) : messages.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center px-2 py-10 text-center">
-              <span className="flex h-14 w-14 items-center justify-center rounded-full bg-surface shadow-card ring-1 ring-line-subtle">
-                <img src={amyLogo} alt="" className="h-9 w-9 dark:invert" />
-              </span>
+              <CompanionAvatar companion={activeCompanion} size="xl" className="shadow-card" />
               <h3 className="mt-4 text-[16px] font-semibold tracking-tight text-ink">
-                {t("amy.thread.emptyTitle")}
+                {t("amy.thread.emptyTitle", { name: activeCompanionName })}
               </h3>
               <p className="mx-auto mt-1.5 max-w-sm text-[12px] leading-relaxed text-ink-subtle">
-                {t("amy.thread.emptyDesc")}
+                {t("amy.thread.emptyDesc", { name: activeCompanionName })}
               </p>
               <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
                 {STARTERS.map((starter) => {
@@ -1388,15 +1375,16 @@ export function AmyThread() {
                 const memoryChange = turn.memory_change;
                 return (
                   <article key={message.key} className="flex items-start gap-3">
-                    <span
-                      aria-hidden
-                      className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-line-subtle bg-surface"
-                    >
-                      <img src={amyLogo} alt="" className="h-[18px] w-[18px] dark:invert" />
-                    </span>
+                    <CompanionAvatar
+                      companion={activeCompanion}
+                      size="md"
+                      className="mt-0.5"
+                    />
                     <div className="min-w-0 flex-1 pt-0.5">
                       <header className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                        <span className="text-[12px] font-semibold text-ink">Amy</span>
+                        <span className="text-[12px] font-semibold text-ink">
+                          {activeCompanionName}
+                        </span>
                       </header>
 
                       {message.content ? (

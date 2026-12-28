@@ -82,10 +82,8 @@ export default function AmyPage() {
 
   return (
     <div className="mx-auto flex h-full min-h-0 w-full max-w-7xl flex-col px-4 pb-4 pt-4 md:px-6">
-      <div className="flex shrink-0 items-end gap-3 md:gap-5">
-        <h1 className="shrink-0 pb-2 text-[--text-lg] font-semibold leading-none tracking-tight text-ink md:text-[--text-xl]">
-          Amy
-        </h1>
+      <h1 className="sr-only">{t("amy.title")}</h1>
+      <div className="flex shrink-0 items-center">
         <Tabs
           value={tab}
           onChange={setTab}
