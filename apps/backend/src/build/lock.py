@@ -1,4 +1,4 @@
-"""DSH 集成路径与锁文件。所有与版本相关的路径只有这一处来源。"""
+"""DSH 集成路径与锁文件。版本解析统一走内核层（``src.kernel``）。"""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ import os
 import shutil
 from pathlib import Path
 from typing import Any
+
+from src.kernel import service as kernel_service
 
 ROOT = Path(__file__).resolve().parents[4]
 LOCK_PATH = ROOT / "config" / "dsh-lock.json"
@@ -24,8 +26,8 @@ def home() -> Path:
 
 
 def runtime_dir(version: str | None = None) -> Path:
-    version = version or _LOCK["version"]
-    return Path(os.path.expanduser(_LOCK["runtime"]["root"])) / version
+    resolved = version or kernel_service.active_version()
+    return kernel_service.runtime_dir(resolved)
 
 
 def runtime_bin() -> Path:
@@ -49,7 +51,7 @@ def bundle_name() -> str:
 
 
 def version() -> str:
-    return _LOCK["version"]
+    return kernel_service.active_version()
 
 
 def gateway_base() -> str:

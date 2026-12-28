@@ -133,13 +133,15 @@ apps/backend/.venv/bin/python scripts/backup_ametrine.py restore <BACKUP_DIR>
 4. 前端重新构建：`cd apps/frontend && pnpm check && pnpm build`。
 5. 重启：`bash scripts/launchd_ametrine.sh restart`；确认 `/health` 200、生产页面可打开、日志无异常。
 6. 体检：`apps/backend/.venv/bin/python scripts/doctor.py --live`，FAIL 逐条修复后再算升级完成。
-7. dsh 运行时升级单独走 `config/dsh-lock.json` → `scripts/install_dsh.py` → `scripts/selfcheck_dsh.py` →
-   切换指针，细节见 `docs/compat/DSH_INTEGRATION.md`。
+7. dsh 内核升级走管理员界面「设置 → Agent 内核」或 `/api/kernel/dsh`（自动/手动更新、回滚），
+   或 CLI 改 `config/dsh-lock.json` → `scripts/install_dsh.py` → `scripts/selfcheck_dsh.py`；
+   两种路径都以自检通过为切换指针前提，细节见 `docs/compat/DSH_INTEGRATION.md` 与
+   `docs/compat/ARCHITECTURE_LAYERS.md`。
 
 ### 回滚
 
 - 代码：切回上一版 tag/commit，重新 `uv sync` / `pnpm build` / 重启服务。
 - 数据库迁移：优先用备份恢复（§4.2）而不是手写 down migration；若只是代码回滚且迁移兼容，先用
   `alembic current` 确认当前版本与旧代码匹配，不匹配就走备份恢复。
-- dsh：把指针切回上一运行时版本并重跑 `selfcheck_dsh.py`。
+- dsh：`POST /api/kernel/dsh/rollback`（或界面「回滚」）切回上一已安装版本并确认自检状态。
 - 任何回滚后都跑 `doctor.py` 与一条真实 Build 会话冒烟，确认审批/会话/项目数据正常。

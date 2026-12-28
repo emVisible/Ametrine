@@ -22,7 +22,7 @@ from src.build.controller import SessionCreateIn, build_session_create
 from src.build.dsh import (EngineSupervisor, build_approval_payload,
                            sanitized_env)
 from src.build.gateway import GatewayGrant
-from src.build.preset_guard import guarded_preset_block
+from src.build.preset_overlay import preset_block
 from src.build.service import (BuildService, _scan_workspace,
                                enforce_active_run_limit, enforce_session_limit,
                                max_active_runs, max_sessions)
@@ -64,15 +64,17 @@ def test_create_session_route_rejects_creator_for_non_admin():
     assert called is False
 
 
-def test_guarded_presets_drop_plugin_manager_tools():
+def test_preset_overlay_keeps_all_native_plugins_and_enables_market():
     for preset in ("standard", "cordis"):
-        block = guarded_preset_block(lock.runtime_dir(), preset)
+        block = preset_block(lock.runtime_dir(), preset)
         assert f"- id: preset-{preset}" in block
-        assert "id: tool-plugin-manager" not in block
-        assert "id: tool-plugin-market" not in block
-        # 其它工具与 !!js 表达式必须原样保留，否则 preset 会少东西。
+        assert "id: tool-plugin-manager" in block
+        assert "id: tool-plugin-market" in block
+        # 不删除任何 dsh 原生工具；其它工具与 !!js 表达式原样保留。
         assert "id: tool-bash" in block
         assert "!!js" in block
+        # 插件管理与市场工具不因 disabled 条件在会话里被隐藏。
+        assert "disabled: true" not in block
 
 
 def test_session_overlay_uses_native_dsh_permission_presets(tmp_path):

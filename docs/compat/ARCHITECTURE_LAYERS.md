@@ -1,0 +1,55 @@
+# 架构分层：dsh 内核 / 接入层 / Ametrine 产品层
+
+一句话：**dsh 是内核，Ametrine 只是它上面的一层——在接入层之上补 KB（知识库/记忆）与个人 PA 模块。**
+Ametrine 不实现、不替换、也不裁剪 dsh 的原生能力；内核更新与能力开放都按这条边界处理。
+
+## 1. 三层与依赖方向
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ 3. Ametrine 产品层                                            │
+│    KB（知识库/记忆/检索）、PA（Amy、任务、工作台）、聊天、       │
+│    认证/租户/权限/审计、界面                                     │
+├──────────────────────────────────────────────────────────────┤
+│ 2. Ametrine 接入层（只做桥接，不重造内核能力）                   │
+│    src/build：runtime 进程托管、SDK JSON-RPC、模型网关、        │
+│      审批/问答桥、每用户 DSH_HOME/profile 同步、控制桥          │
+│    apps/dsh-bundle：out-of-tree bundle，把上下文、流事件、       │
+│      KB/PA 工具与任务桥接进 dsh；不改 dsh 源码/安装目录          │
+├──────────────────────────────────────────────────────────────┤
+│ 1. dsh 内核层（上游依赖）                                      │
+│    ~/.ametrine/dsh/runtimes/<version>                          │
+│    agent loop、工具、skills、MCP、子代理/工作流、schedule/jobs、  │
+│    session 持久化、权限 presets、沙箱、审批、插件管理/市场         │
+│    生命周期管理：src/kernel（安装/检查/更新/回滚/自动更新）        │
+└──────────────────────────────────────────────────────────────┘
+       依赖方向单向：产品层 → 接入层 → 内核层
+```
+
+| 层 | 代码位置 | 只负责 | 明确不负责 |
+| --- | --- | --- | --- |
+| dsh 内核层 | `@deepseek-ai/dsh`（安装于 `~/.ametrine/dsh/runtimes/<version>/`）；生命周期管理在 `apps/backend/src/kernel/` | 全部 agent/build 原生能力与内核版本更新 | KB、PA、Ametrine 用户/租户业务 |
+| 接入层 | `apps/backend/src/build/`、`apps/dsh-bundle/` | 进程与协议适配、模型路由网关、审批/问答桥、上下文与事件对接、KB/PA 工具注入、profile 管理 | 自建沙箱/网络代理/Git 凭据库；删改 dsh preset 自带工具；复制 dsh 插件管理逻辑 |
+| 产品层 | `apps/backend/src/pa/`、`src/personal/`、`src/chat/`、`apps/frontend/` 等 | KB 与个人 PA 能力、界面、账号/租户/配额/审计 | 代替 dsh 执行工具、持久化会话或管理插件 |
+
+## 2. 边界规则
+
+1. **内核能力只走原生入口。** 权限用 dsh 原生 `read-only` / `workspace-write` / `danger-full-access` preset；插件管理/市场、skills、MCP、schedule、subagents、workflow 等原生工具在 Build 会话里完整保留（只注入 Ametrine 技能目录与插件市场索引，`preset_overlay.py` 不再删除任何原生工具）。
+2. **接入层只加不改。** 会话 overlay 只设置模型 provider、`plugin-market` 索引、原生 permission preset 与技能目录；不改 dsh 安装目录、不 fork；`apps/dsh-bundle` 只通过公开扩展点挂载。
+3. **内核生命周期归内核层。** 版本指针、安装、更新自检、回滚、自动更新策略都在 `src/kernel/` 与 `~/.ametrine/dsh/kernel.json`；`build.lock` 只读取当前生效版本，不自己解析更新状态；不依赖 KB/PA/Build 业务代码。
+4. **产品层只加自己的东西。** KB 与 PA 通过接入层的工具/上下文桥（`ametrine-kb`、`ametrine-pa-task` 等）进入 Build，不在 dsh 里另造第二套执行、权限或会话系统。
+
+## 3. 内核更新（自动与手动）
+
+- **状态与指针**：`config/dsh-lock.json` 定义仓库默认锁定版本；实际生效版本由 `~/.ametrine/dsh/kernel.json` 的 `active_version` 指针决定（缺失或失效时回落锁定版本）。
+- **检查**：`GET /api/kernel/dsh` 查看当前/最新/已安装版本与最近检查结果；`POST /api/kernel/dsh/check` 从 npm registry 查询 `@deepseek-ai/dsh` 的 `latest`。
+- **手动更新**：`POST /api/kernel/dsh/update`（`version` 可指定，缺省最新；需 `confirm: true`）后台执行：npm 安装到 `.install-<version>-*` 临时目录 → `dsh --version` 核对 → `scripts/selfcheck_dsh.py --runtime-dir ... --expected-version ...` 接入自检 → 通过后才移动到 `runtimes/<version>` 并切换指针；失败清理临时目录、指针不动、原因写到 `last_update`。
+- **回滚**：`POST /api/kernel/dsh/rollback` 切回 `previous_version`（或指定已安装版本），不重新安装。
+- **自动更新**：`PUT /api/kernel/dsh/settings` 的 `auto_update` 开关写入 `kernel.json`；开启后立即触发一次检查并在后台循环中定期检查（默认 6 小时，`AMETRINE_KERNEL_AUTO_UPDATE_INTERVAL_SECONDS` 可调）；新版本要经同一自检门禁才会切换，同一版本失败后 24 小时内不重复自动尝试。
+- **切换后**：内核层通知接入层（`EngineSupervisor.invalidate_profiles()`）重新确认 profile 就绪；已运行的会话进程继续用旧二进制，新进程用新二进制。
+
+## 4. 证据
+
+- 后端：`pytest tests/test_kernel_update.py`（版本比较、指针回落、更新/失败清理/后台任务、回滚、自动更新退避、路由注册）、`tests/test_build_security.py::test_preset_overlay_keeps_all_native_plugins_and_enables_market`。
+- 自检：`scripts/selfcheck_dsh.py` 对标准/Creator preset 都断言 `plugin_manager` / `plugin_market` 工具在内；`--runtime-dir` 可验证任意已安装版本（0.3.0-rc.2 与 0.4.0-rc.1 均实测通过）。
+- 前端：设置 →「Agent 内核」面板（仅管理员可见），显示当前/最新/已安装版本、检查更新、指定版本安装切换、回滚与自动更新开关。

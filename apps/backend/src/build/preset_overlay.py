@@ -1,12 +1,15 @@
-"""从 dsh 安装目录生成「去掉插件管理工具」的 preset 覆盖层。
+"""从 dsh 安装目录生成完整保留原生能力的 preset 覆盖层。
 
-dsh 的 standard / cordis preset 把 `tool-plugin-manager` / `tool-plugin-market`
-声明在 `preset-*` 行的 `config.plugins` 里。Loader patch 对 `config` 是整块替换，
-不能只改嵌套子行，所以这里读取已安装 preset 的原始 YAML，按行提取 `plugins`
-列表、剔除两个条目，再原样输出成顶层覆盖行。这样不需要 fork dsh，也不改安装目录。
+dsh 的 ``standard`` / ``cordis`` preset 把全部原生工具声明在 ``preset-*`` 行的
+``config.plugins`` 里。Loader patch 对 ``config`` 是整块替换，所以这里读取已安装
+preset 的原始 YAML，完整保留所有插件，只做两件接入层的事：
 
-如果在预期位置找不到 preset 或找不到要剔除的行，直接报错（fail-closed），
-而不是生成一个悄悄保留插件管理工具的 overlay。
+1. 把 Ametrine 的只读技能目录追加进 ``skill-filesystem.customSkillDirs``；
+2. 去掉 ``tool-plugin-manager`` / ``tool-plugin-market`` 的 ``disabled`` 条件，
+   让 Build 会话拿到 dsh 原生插件管理与插件市场工具（不删任何 dsh 工具）。
+
+找不到 preset 或预期结构时直接报错（fail-closed），不生成悄悄缺失能力的 overlay。
+不 fork dsh，也不修改安装目录。
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ import json
 from pathlib import Path
 from typing import Iterable
 
-DROPPED_PLUGIN_ROW_IDS = {"tool-plugin-manager", "tool-plugin-market"}
+FORCE_ENABLED_PLUGIN_ROW_IDS = {"tool-plugin-manager", "tool-plugin-market"}
 
 
 def preset_patch_path(runtime_dir: Path, preset: str) -> Path:
@@ -36,7 +39,7 @@ def _entry_id(entry: list[str]) -> str | None:
     return first.split("id:", 1)[1].strip()
 
 
-def guarded_preset_block(
+def preset_block(
     runtime_dir: Path,
     preset: str,
     *,
@@ -88,20 +91,12 @@ def guarded_preset_block(
     if current is not None:
         entries.append(current)
 
-    dropped: set[str] = set()
     kept: list[list[str]] = []
     for entry in entries:
         entry_id = _entry_id(entry)
-        if entry_id in DROPPED_PLUGIN_ROW_IDS:
-            dropped.add(entry_id)
-            continue
+        if entry_id in FORCE_ENABLED_PLUGIN_ROW_IDS:
+            entry = [line for line in entry if not line.strip().startswith("disabled:")]
         kept.append(entry)
-
-    missing = DROPPED_PLUGIN_ROW_IDS - dropped
-    if missing:
-        raise RuntimeError(
-            f"preset {preset} 里没有找到要剔除的插件行：{', '.join(sorted(missing))}"
-        )
 
     result = row[: plugins_index + 1]
     for entry in kept:
@@ -118,4 +113,4 @@ def guarded_preset_block(
         indent = len(header) - len(header.lstrip()) + 2
         injected = [f'{" " * indent}- {json.dumps(path)}' for path in extra]
         result[skill_index + 1 : skill_index + 1] = injected
-    return "\n".join(result).rstrip() + "\n"
+    return "\n".join(result)

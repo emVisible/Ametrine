@@ -161,8 +161,9 @@ Notes:
 
 ## Build (DeepSeek Harness)
 
-The **Build** entry runs a pinned `@deepseek-ai/dsh` runtime as a separate process and keeps
-Ametrine in charge of accounts, workspaces, personal context, KB/RAG, the model gateway and artifacts.
+The **Build** entry runs an upstream `@deepseek-ai/dsh` runtime as a separate process (the default
+version is pinned by `config/dsh-lock.json`; the active version is managed by the kernel layer) and
+keeps Ametrine in charge of accounts, workspaces, KB/personal PA context, the model gateway and artifacts.
 
 ```bash
 # 1. install the exact runtime named by config/dsh-lock.json (idempotent)
@@ -181,11 +182,14 @@ apps/backend/.venv/bin/python scripts/selfcheck_dsh.py
 - Ametrine's dsh integration is an out-of-tree bundle at `apps/dsh-bundle`; the dsh installation is
   never edited. See `docs/compat/DSH_INTEGRATION.md` for the verified contract, known upstream
   limits and upgrade/rollback procedure.
-- **Platform**: Build runs inside an outer OS sandbox. macOS uses Seatbelt (`/usr/bin/sandbox-exec`).
-  **Linux/WSL2 is not supported for Build in this round** and fails closed at startup with an
-  explicit error: `bwrap --unshare-all` creates an isolated network namespace that cannot reach the
-  host loopback model gateway (`127.0.0.1`), and no relay dependency is installed. Use Build on
-  macOS until a Linux relay is designed and verified.
+- **Kernel updates**: admins manage the dsh kernel from Settings → Agent kernel (or `/api/kernel/dsh`):
+  check the latest npm version, install/switch manually to any version, roll back, or enable
+  auto-update. Every new runtime must pass `scripts/selfcheck_dsh.py` before the pointer switches;
+  failures keep the old version. State lives in `~/.ametrine/dsh/kernel.json`.
+- **Capabilities & permissions**: Build sessions keep the full dsh native tool surface (including
+  `plugin_manager` / `plugin_market`, skills, MCP, schedules, subagents, workflows) and use dsh's
+  native `read-only` / `workspace-write` / `danger-full-access` permission presets; Ametrine does not
+  wrap the runtime in an outer sandbox or proxy. See `docs/compat/ARCHITECTURE_LAYERS.md`.
 
 ## Checks
 

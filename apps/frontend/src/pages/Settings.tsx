@@ -18,6 +18,7 @@ import { TenantRootPolicyPanel } from "../components/TenantRootPolicyPanel";
 import { TenantRolesPanel } from "../components/TenantRolesPanel";
 import { OfflinePanel } from "../components/OfflinePanel";
 import { ShareContractsPanel } from "../components/ShareContractsPanel";
+import { KernelPanel } from "../components/KernelPanel";
 import { useCurrentUser, useIsAdmin } from "../hooks/useAuth";
 import { CheckIcon, InfoIcon, MoonIcon, SunIcon, WarningIcon } from "../components/icons";
 import { getAmyScope, type AmyDefaults, type AmySourceRef, type MemoryPreferences } from "../api/amy";
@@ -28,7 +29,7 @@ import {
   CAP_SETTINGS_MANAGE,
 } from "../utils/capabilities";
 
-type Tab = "general" | "quota" | "devices" | "offline" | "share" | "access";
+type Tab = "general" | "quota" | "devices" | "offline" | "share" | "kernel" | "access";
 
 /** 存文案键而不是文案：切语言时不必重建这张表 */
 const TABS: { key: Tab; labelKey: MsgKey }[] = [
@@ -641,10 +642,15 @@ export default function SettingsPage() {
       caps.includes(CAP_MEMBERS_MANAGE) ||
       caps.includes(CAP_BREAK_GLASS_APPROVE),
   );
-  const tabs =
-    isAdmin || hasTenantGovernance
-      ? [...TABS, { key: "access" as const, labelKey: "settings.tabAccess" as const }]
-      : TABS;
+  const tabs = [
+    ...TABS,
+    ...(isAdmin
+      ? [{ key: "kernel" as const, labelKey: "settings.tabKernel" as const }]
+      : []),
+    ...(isAdmin || hasTenantGovernance
+      ? [{ key: "access" as const, labelKey: "settings.tabAccess" as const }]
+      : []),
+  ];
 
   const { data: user, isLoading } = useQuery<User>({
     queryKey: ["user", storedUser?.id],
@@ -683,6 +689,8 @@ export default function SettingsPage() {
         <OfflinePanel />
       ) : activeTab === "share" ? (
         <ShareContractsPanel />
+      ) : activeTab === "kernel" ? (
+        <KernelPanel />
       ) : (
         <div className="space-y-4">
           <TenantRolesPanel />

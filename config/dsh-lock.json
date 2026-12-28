@@ -20,7 +20,7 @@
   },
   "bundle": {
     "name": "@ametrine/dsh-bundle",
-    "engines_dsh": "0.3.0-rc.2"
+    "engines_dsh": "^0.3.0-rc.2 || ^0.4.0-rc.1"
   },
   "sdk": {
     "profile": "sdk-preset",

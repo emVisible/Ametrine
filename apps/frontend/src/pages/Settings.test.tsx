@@ -113,6 +113,18 @@ describe("SettingsPage", () => {
     expect(html).toContain("偏好设置");
   });
 
+  it("shows the agent kernel tab only to admins", () => {
+    const nonAdmin = renderSettings();
+    expect(nonAdmin).not.toContain("Agent 内核");
+    fixture.currentUser.permissions = ["admin"];
+    try {
+      const admin = renderSettings();
+      expect(admin).toContain("Agent 内核");
+    } finally {
+      fixture.currentUser.permissions = [];
+    }
+  });
+
   it("defaults every memory preference switch to on", () => {
     const html = renderSettings();
     const start = html.indexOf("记忆偏好");

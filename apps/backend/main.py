@@ -27,6 +27,8 @@ from src.build.dsh import get_supervisor
 from src.build.gateway import route_gateway
 from src.build.service import reconcile_orphaned_build_state
 from src.build.plugin_controller import route_plugins
+from src.kernel.controller import route_kernel
+from src.kernel.service import get_kernel as get_dsh_kernel
 from src.chat.controller import route_chat
 from src.client import (
     async_session,
@@ -202,6 +204,21 @@ async def lifespan(app: FastAPI):
                 config_logger.warning("dsh build profiles not ready: %s", exc)
 
         build_warmer = asyncio.create_task(warm_build_engine())
+        dsh_kernel = get_dsh_kernel()
+
+        async def refresh_profiles_after_kernel_switch(version: str) -> None:
+            supervisor = get_supervisor()
+            supervisor.invalidate_profiles()
+            try:
+                await supervisor.ensure_profiles()
+                config_logger.critical("dsh kernel switched to %s; profiles refreshed", version)
+            except Exception as exc:  # noqa: BLE001 切换已提交，profile 刷新失败留给状态页暴露
+                config_logger.warning(
+                    "dsh kernel switched to %s but profiles refresh failed: %s", version, exc
+                )
+
+        dsh_kernel.add_switch_listener(refresh_profiles_after_kernel_switch)
+        kernel_updater = asyncio.create_task(dsh_kernel.auto_update_loop())
         try:
             yield
         finally:
@@ -211,6 +228,7 @@ async def lifespan(app: FastAPI):
             memory_worker.cancel()
             mobile_pusher.cancel()
             build_warmer.cancel()
+            kernel_updater.cancel()
             # 先收掉 dsh runtime 与控制桥，再关数据库/GPU 资源；它们是子进程，不能随 uvicorn 一起失控。
             try:
                 await get_supervisor().close()
@@ -285,6 +303,7 @@ app.include_router(route_chat, prefix=route_prefix)
 app.include_router(route_activity, prefix=route_prefix)
 app.include_router(route_build, prefix=route_prefix)
 app.include_router(route_plugins, prefix=route_prefix)
+app.include_router(route_kernel, prefix=route_prefix)
 app.include_router(route_gateway, prefix=route_prefix)
 app.include_router(route_llm, prefix=route_prefix)
 app.include_router(route_conversation, prefix=route_prefix)

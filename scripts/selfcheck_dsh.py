@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import select
@@ -38,10 +39,10 @@ ROOT = Path(__file__).resolve().parent.parent
 LOCK = json.loads((ROOT / "config" / "dsh-lock.json").read_text(encoding="utf-8"))
 RUNTIME_DIR = Path(os.path.expanduser(LOCK["runtime"]["dir"]))
 RUNTIME_BIN = RUNTIME_DIR / LOCK["runtime"]["bin"]
+EXPECTED_VERSION = LOCK["version"]
 
 sys.path.insert(0, str(ROOT / "apps" / "backend"))
-from src.build import lock  # noqa: E402
-from src.build.preset_guard import guarded_preset_block  # noqa: E402
+from src.build.preset_overlay import preset_block  # noqa: E402
 
 FAILS: list[str] = []
 
@@ -505,7 +506,7 @@ def event_types(events: list[dict]) -> list[str]:
     return [str(ev.get("type")) for ev in events]
 
 
-def write_overlay(path: Path, port: int, *, creator: bool = False, guard: bool = True) -> None:
+def write_overlay(path: Path, port: int, *, creator: bool = False) -> None:
     lines = [
         "- insert:",
         "    - id: llm-pi-ai-ametrine",
@@ -528,14 +529,17 @@ def write_overlay(path: Path, port: int, *, creator: bool = False, guard: bool =
                 "- id: agent-preset-registry",
                 "  config:",
                 "    default: cordis",
-                "- insert:",
-                "    - id: plugin-market",
-                "      name: '@deepseek-ai/dsh-plugin-market'",
             ]
         )
-    if guard:
-        preset = "cordis" if creator else "standard"
-        lines.append(guarded_preset_block(RUNTIME_DIR, preset).rstrip())
+    lines.extend(
+        [
+            "- insert:",
+            "    - id: plugin-market",
+            "      name: '@deepseek-ai/dsh-plugin-market'",
+        ]
+    )
+    preset = "cordis" if creator else "standard"
+    lines.append(preset_block(RUNTIME_DIR, preset).rstrip())
     # 与生产 overlay 一致：使用 dsh 原生 permission presets。
     lines += [
         "- id: permission",
@@ -566,8 +570,8 @@ def write_spike_bundle(path: Path) -> None:
                 "type": "module",
                 "main": "index.js",
                 "exports": {".": "./index.js"},
-                "engines": {"dsh": LOCK["version"]},
-                "peerDependencies": {"@deepseek-ai/dsh": LOCK["version"]},
+                "engines": {"dsh": EXPECTED_VERSION},
+                "peerDependencies": {"@deepseek-ai/dsh": EXPECTED_VERSION},
                 "dsh": {"bundle": {"patch": "./cordis.patch.yml"}},
             },
             indent=2,
@@ -623,6 +627,16 @@ export async function apply(ctx) {
 
 
 def main() -> int:
+    global RUNTIME_DIR, RUNTIME_BIN, EXPECTED_VERSION
+    parser = argparse.ArgumentParser(description="dsh 集成自检")
+    parser.add_argument("--runtime-dir", help="要验证的 dsh 运行时目录（默认锁文件版本）")
+    parser.add_argument("--expected-version", help="期望的 dsh 版本（默认锁文件版本）")
+    args = parser.parse_args()
+    if args.runtime_dir:
+        RUNTIME_DIR = Path(args.runtime_dir).expanduser().resolve()
+        RUNTIME_BIN = RUNTIME_DIR / LOCK["runtime"]["bin"]
+    if args.expected_version:
+        EXPECTED_VERSION = args.expected_version
     gateway = FakeGateway()
     tmp_root = Path(tempfile.mkdtemp(prefix="ametrine-dsh-selfcheck-"))
     home = tmp_root / "dsh-home"
@@ -636,9 +650,8 @@ def main() -> int:
     approval_overlay = tmp_root / "overlay-approval.yml"
     write_overlay(overlay, gateway.port)
     write_overlay(creator_overlay, gateway.port, creator=True)
-    # 审批通道本身仍需要一个会请求审批的工具；这里用未加 guard 的 overlay 单独验证，
-    # 不让「工具面已移除」与「审批协议可用」互相绑死。
-    write_overlay(approval_overlay, gateway.port, guard=False)
+    # 审批通道用完整原生工具面验证（plugin_manager 调用触发 approval/request）。
+    write_overlay(approval_overlay, gateway.port)
     write_spike_bundle(bundle_dir)
     pm_out = tmp_root / "plugin-manager.json"
     runtimes: list[DshRuntime] = []
@@ -653,7 +666,11 @@ def main() -> int:
             print(f"  缺少 runtime：先安装 @deepseek-ai/dsh@{LOCK['version']} 到 {RUNTIME_BIN.parent.parent}")
             return 1
         ver = run_dsh(home, "--version")
-        check("dsh --version == lock.version", ver.returncode == 0 and ver.stdout.strip() == LOCK["version"], ver.stdout.strip())
+        check(
+            "dsh --version == 期望版本",
+            ver.returncode == 0 and ver.stdout.strip() == EXPECTED_VERSION,
+            f"{ver.stdout.strip()} vs {EXPECTED_VERSION}",
+        )
         init = run_dsh(home, "--profile", "ametrine-build-spike", "--from-default-profile", "sdk-preset", "--dump-config")
         check("sdk-preset profile 可从模板初始化并 dump-config", init.returncode == 0, (init.stderr or "")[:120])
         check(
@@ -718,10 +735,10 @@ def main() -> int:
             extra_env={"DSH_PERMISSION_MODE": "danger-full-access"},
         )
         check(
-            "DSH_PERMISSION_MODE=danger-full-access 时 overlay 仍固定 workspace-write + ask",
+            "DSH_PERMISSION_MODE=danger-full-access 时默认 preset 仍固定 workspace-write（原生 permission）",
             dangerous_dump.returncode == 0
-            and "mode: workspace-write" in dangerous_dump.stdout
-            and "policy: ask" in dangerous_dump.stdout,
+            and "defaultPreset: workspace-write" in dangerous_dump.stdout
+            and "sandbox: workspace-write" in dangerous_dump.stdout,
             (dangerous_dump.stderr or "")[:120],
         )
 
@@ -775,8 +792,8 @@ def main() -> int:
             <= first_tools,
         )
         check(
-            "Standard preset 不暴露 plugin_manager / plugin_market",
-            "plugin_manager" not in first_tools and "plugin_market" not in first_tools,
+            "Standard preset 完整暴露 dsh 原生工具（含 plugin_manager / plugin_market）",
+            "plugin_manager" in first_tools and "plugin_market" in first_tools,
             f"plugin_manager={'plugin_manager' in first_tools}, plugin_market={'plugin_market' in first_tools}",
         )
 
@@ -900,9 +917,9 @@ def main() -> int:
         creator_req = gateway.requests[before_req]["payload"] if len(gateway.requests) > before_req else {}
         creator_tools = {t.get("function", {}).get("name") for t in (creator_req.get("tools") or [])}
         check(
-            "Creator preset 不暴露 plugin_market / plugin_manager 工具",
-            "plugin_market" not in creator_tools and "plugin_manager" not in creator_tools,
-            f"plugin_market={'plugin_market' in creator_tools}, tool_count={len(creator_tools)}",
+            "Creator preset 完整暴露 plugin_market / plugin_manager 工具",
+            "plugin_market" in creator_tools and "plugin_manager" in creator_tools,
+            f"plugin_market={'plugin_market' in creator_tools}, plugin_manager={'plugin_manager' in creator_tools}, tool_count={len(creator_tools)}",
         )
         rt5.shutdown()
 

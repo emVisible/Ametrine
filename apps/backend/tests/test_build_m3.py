@@ -21,7 +21,7 @@ from src.build import controller as build_controller
 from src.build import files, kb_import, lock
 from src.build.context import ContextResolver, kb_list, kb_search, list_ref_candidates
 from src.build.dsh import DshRuntime, EngineSupervisor, _assistant_payload
-from src.build.preset_guard import guarded_preset_block
+from src.build.preset_overlay import preset_block
 from src.build.service import BuildService
 from src.config import postgre_addr
 from src.models import (
@@ -1255,12 +1255,13 @@ def test_asset_roots_skill_dirs_overlay_and_agents_sync(monkeypatch, tmp_path):
     assert (skills / "local").resolve() in dirs
     assert (skills / "community").resolve() in dirs
 
-    block = guarded_preset_block(
+    block = preset_block(
         lock.runtime_dir(), "standard", extra_skill_dirs=lock.skill_dirs()
     )
     assert f'- "{skills.resolve()}"' in block
     assert f'- "{(skills / "local").resolve()}"' in block
-    assert "id: tool-plugin-manager" not in block
+    assert "id: tool-plugin-manager" in block
+    assert "id: tool-plugin-market" in block
     assert "id: tool-skill" in block
 
     monkeypatch.setattr(lock, "home", lambda: tmp_path / "dsh-home")

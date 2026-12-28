@@ -1,8 +1,10 @@
 # DSH 集成契约（Phase 0 实测版）
 
-状态：**已验证**，2026-12-15。
-锁定版本：`@deepseek-ai/dsh@0.3.0-rc.2`（`config/dsh-lock.json`）。
-自检入口：`apps/backend/.venv/bin/python scripts/selfcheck_dsh.py`（不需要真模型、不碰真实 `DSH_HOME`）。
+状态：**已验证**，2026-12-15；内核更新与全量能力开放更新于 2026-12-28。
+默认锁定版本：`@deepseek-ai/dsh@0.3.0-rc.2`（`config/dsh-lock.json`）；运行中实际生效版本由
+`~/.ametrine/dsh/kernel.json` 的指针决定（分层与更新设计见 `docs/compat/ARCHITECTURE_LAYERS.md`）。
+自检入口：`apps/backend/.venv/bin/python scripts/selfcheck_dsh.py`（不需要真模型、不碰真实 `DSH_HOME`；
+`--runtime-dir <dir> --expected-version <ver>` 可验证任意已安装版本）。
 
 这里是 Ametrine Build 与 DeepSeek Harness（dsh）之间的**契约**，不是设计愿景。
 每条结论都有对应的自检项；升级 dsh 前先跑自检，任何一条变了都先改这里再改代码。
@@ -11,7 +13,8 @@
 
 dsh 是上游依赖，**不是 vendor、不是 fork**：
 
-- 运行时安装到 `~/.ametrine/dsh/runtimes/<version>/`，版本由 `config/dsh-lock.json` 锁定。
+- 运行时安装到 `~/.ametrine/dsh/runtimes/<version>/`：`config/dsh-lock.json` 是仓库默认锁定版本，
+  实际生效版本由内核层（`apps/backend/src/kernel/`）维护的 `~/.ametrine/dsh/kernel.json` 指针决定。
 - 全局 `DSH_HOME` 为 `~/.ametrine/dsh/home`（装 profile / 控制桥 / 管理员插件管理）；
   会话 runtime 使用每用户 `~/.ametrine/dsh/home/users/u{id}`（与个人日常 `~/.dsh` 隔离）：
   `sessions/`、`attachments/`、`storages/` 落在用户目录内；`profiles/<name>/` 为全局 profile
@@ -19,8 +22,9 @@ dsh 是上游依赖，**不是 vendor、不是 fork**：
   旧共享 DSH_HOME 下全局 `attachments/`、`storages/` **不迁移**（保留原位只读，不做破坏性移动）：
   新会话只写每用户目录；旧带图会话 resume 若仍引用旧全局附件，引用可能失效。
 - 不修改安装目录里的 dsh 源码；Ametrine 的能力全部通过 **out-of-tree dsh bundle** 注入。
-- 升级只有一条路：换锁文件版本 → 安装新运行时到新目录 → 跑 `scripts/selfcheck_dsh.py` → 切换指针；
-  失败就指回旧目录。禁止在旧运行时目录上原地打补丁。
+- 升级入口有两条、门禁只有一条：内核管理 API/界面（自动或手动）或 CLI 手动流程，都是
+  安装新运行时到新目录 → 跑 `scripts/selfcheck_dsh.py` → 通过后才切换指针；失败保持旧指针并清理临时目录。
+  禁止在旧运行时目录上原地打补丁。
 
 ## 2. 运行时与配置
 
@@ -188,11 +192,25 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
 
 ## 8. 升级流程
 
+### 8.1 应用内（推荐）：手动 / 自动更新内核
+
+- 管理员界面：设置 →「Agent 内核」；API：`/api/kernel/dsh`（`GET` 状态、`POST /check` 检查、
+  `POST /update` 安装并切换、`POST /rollback` 回滚、`PUT /settings` 自动更新开关）。
+- 手动更新：指定版本或最新版本 → 后台 npm 安装到临时目录 → `dsh --version` 核对 →
+  `scripts/selfcheck_dsh.py --runtime-dir ... --expected-version ...` → 通过后移入
+  `runtimes/<version>` 并切换 `kernel.json` 指针与 `previous_version`。
+- 自动更新：`auto_update=true` 时后端启动/定期检查 npm `latest`；新版通过同一自检门禁才切换，
+  同一版本失败后 24 小时内不重复自动尝试。
+- 切换后接入层刷新 profile 状态；已运行会话保留旧进程，新会话/新进程使用新版本。回滚用
+  `POST /rollback`（切回上一已安装版本，不重新安装）。旧运行时目录保留用于回滚。
+
+### 8.2 CLI 手动流程（改仓库锁文件）
+
 1. 改 `config/dsh-lock.json` 的 `version` 与 `runtime.dir`（新目录）。
-2. 安装：`apps/backend/.venv/bin/python scripts/install_dsh.py`（读锁文件，幂等；换版本时先改 `runtime.root` 或直接改版本）。
+2. 安装：`apps/backend/.venv/bin/python scripts/install_dsh.py`（读锁文件，幂等）。
 3. 跑 `scripts/selfcheck_dsh.py`；任何一项失败就停，不改指针。
 4. 通过后重启后端；`/api/build/status` 应报告新版本与 `ready`。
-5. 保留旧运行时目录至少一个版本，回滚 = 改锁文件 + 重启。
+5. 保留旧运行时目录至少一个版本，回滚 = 改锁文件 / 清指针 + 重启。
 
 ## 9. 安全边界
 
@@ -216,12 +234,17 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
   注入本次会话的 `AMETRINE_BUILD_TOKEN`/URLs；不再有 `sanitized_env` 子进程 allowlist。
   - 证据：pytest `test_runtime_env_inherits_host_terminal_env`、
     `test_sanitized_env_uses_allowlist_and_home_override`（仅供非 runtime 辅助命令）。
-- **Creator 仅管理员、会话工具面移除插件管理**：standard / `cordis` preset 都不含
-  `tool-plugin-manager` / `tool-plugin-market`；普通用户建 Creator 会话 403。
-  - 证据：pytest `test_non_admin_cannot_create_creator_session`、
-    `test_create_session_route_rejects_creator_for_non_admin`、
-    `test_guarded_presets_drop_plugin_manager_tools`；`selfcheck_dsh.py` 两个 preset 的
-    模型工具列表断言。
+- **全量原生工具面**：standard / `cordis` preset 完整保留 dsh 原生插件与工具（含
+  `tool-plugin-manager` / `tool-plugin-market` 且不带 disabled 屏蔽）；会话 overlay 挂载
+  dsh 原生 `plugin-market` 服务与索引；`preset_overlay.py` 只追加技能目录，不删除任何工具。
+  Creator 会话（插件工坊 preset）创建仍仅管理员可建。
+  - 证据：pytest `test_preset_overlay_keeps_all_native_plugins_and_enables_market`、
+    `test_non_admin_cannot_create_creator_session`、
+    `test_create_session_route_rejects_creator_for_non_admin`；`selfcheck_dsh.py` 两个 preset 的
+    模型工具列表断言（均要求 `plugin_manager` / `plugin_market` 在场）。
+- **内核更新门禁**：任何新版本都要先通过 `scripts/selfcheck_dsh.py` 才切换 `kernel.json` 指针；
+  失败保留旧版本并清理临时安装目录；自动更新失败后 24 小时内不重复尝试同一版本。
+  - 证据：pytest `tests/test_kernel_update.py`。
 - **审批展示真实动作**：后端用 `approval/request.callId` 从 `build_event` 的
   `tool/call` 取回并解析参数写入 `payload.details`（`arguments`/`requested_mode`/`summary`）；
   前端卡片展示 command/file_path 与模式徽标，模型 justification 单列；缺 details 时

@@ -33,7 +33,7 @@ from src.models import BuildSession, BuildWorkspace, User
 from . import (build_models, capabilities, jobs_bridge, live, lock,
                notify)
 from .gateway import GatewayGrant, issue_grant, revoke_grant
-from .preset_guard import guarded_preset_block
+from .preset_overlay import preset_block
 from .service import BuildService, reason_of
 
 KEEP_EVENTS = {
@@ -627,6 +627,11 @@ class EngineSupervisor:
             self._profiles_ready = True
             self._profile_error = None
 
+    def invalidate_profiles(self) -> None:
+        """内核版本切换后让 profile 检查重跑（新会话/新进程用新运行时）。"""
+        self._profiles_ready = False
+        self._profile_error = None
+
     async def status(self) -> dict:
         binary = lock.runtime_bin()
         installed_version = None
@@ -737,27 +742,29 @@ class EngineSupervisor:
                 "  config:",
                 "    default: cordis",
             ]
-            try:
-                indexes = json.loads(lock.market_file().read_text(encoding="utf-8")).get("indexes") or []
-            except Exception:  # noqa: BLE001
-                indexes = []
-            lines += [
-                "- insert:",
-                "    - id: plugin-market",
-                "      name: '@deepseek-ai/dsh-plugin-market'",
-                "      config:",
-                f"        indexes: {json.dumps(indexes)}",
-            ]
         else:
             lines += [
                 "- id: agent-preset-registry",
                 "  config:",
                 "    default: standard",
             ]
+        try:
+            indexes = json.loads(lock.market_file().read_text(encoding="utf-8")).get("indexes") or []
+        except Exception:  # noqa: BLE001
+            indexes = []
+        # plugin-market 是 dsh 原生插件市场服务；Build 与 Creator 会话都挂载，
+        # 让 preset 里的 plugin_market 工具在本会话可用（不是 Ametrine 自造能力）。
+        lines += [
+            "- insert:",
+            "    - id: plugin-market",
+            "      name: '@deepseek-ai/dsh-plugin-market'",
+            "      config:",
+            f"        indexes: {json.dumps(indexes)}",
+        ]
         if not control:
             preset = "cordis" if kind == "creator" else "standard"
             lines.append(
-                guarded_preset_block(
+                preset_block(
                     lock.runtime_dir(),
                     preset,
                     extra_skill_dirs=lock.skill_dirs(),

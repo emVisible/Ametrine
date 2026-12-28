@@ -15,6 +15,7 @@ class ControllerTag(Enum):
     personal = "Personal"
     activity = "Activity"
     build = "Build"
+    kernel = "Kernel"
 
 
 class LoggerTag(Enum):
