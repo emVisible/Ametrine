@@ -31,6 +31,7 @@ from .dto import (
     MODEL_TYPES,
     AutostartBody,
     BindingBody,
+    BuildCatalogIn,
     CostSettingsIn,
     InferenceModeBody,
     LaunchBody,
@@ -340,6 +341,132 @@ async def put_binding(
         await _reset_idle_build_runtimes(f"build binding={model}")
     # 换完立刻把新值回给界面：省一次往返，也让「界面显示的就是库里的」这件事可断言
     return bindings.snapshot()
+
+
+@route_inference.get("/build-models", summary="Build 可用模型、默认模型与变体")
+async def get_build_models(
+    db: AsyncSession = Depends(get_relation_db),
+) -> Dict[str, Any]:
+    await _fresh_bindings(db)
+    from src.build import build_models  # noqa: PLC0415
+
+    return await build_models.list_build_models(db)
+
+
+@route_inference.put("/build-models", summary="保存 Build 可用模型、默认模型与变体")
+async def put_build_models(
+    body: BuildCatalogIn,
+    db: AsyncSession = Depends(get_relation_db),
+    current_user=Depends(get_admin_user),
+) -> Dict[str, Any]:
+    from src.build import build_models  # noqa: PLC0415
+
+    await _fresh_bindings(db)
+    mode = bindings.current_mode()
+    try:
+        normalized = build_models.normalize_catalog_models(
+            [item.model_dump() for item in body.models]
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    default_model = (body.default_model or "").strip()
+    if default_model not in {item["model"] for item in normalized}:
+        raise HTTPException(status_code=422, detail="默认模型必须在可用模型列表中")
+
+    resolved_entries: List[Dict[str, Any]] = []
+    default_provider = None
+    for entry in normalized:
+        pid = entry.get("provider_id")
+        if pid is None:
+            if mode == "local":
+                provider = await _default_xinference_provider(db)
+            else:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"模型「{entry['model']}」需要指定 Provider",
+                )
+        else:
+            provider = await providers.get_provider_row(db, int(pid))
+            if provider is None:
+                raise HTTPException(status_code=404, detail=f"Provider {pid} 不存在")
+        if not bool(getattr(provider, "enabled", True)):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Provider「{provider.name}」已停用，不能加入 Build 可用模型",
+            )
+        if mode == "local" and provider.kind != "xinference":
+            raise HTTPException(
+                status_code=422,
+                detail="本地模式只能选择本地 Xinference 模型；要使用远端 Provider 请先切到远端模式。",
+            )
+        if mode == "remote" and provider.kind == "xinference":
+            raise HTTPException(
+                status_code=422,
+                detail="远端模式只能选择远端 Provider 模型；本地 Xinference 请在本地模式下使用。",
+            )
+        stored = {**entry, "provider_id": int(provider.id)}
+        resolved_entries.append(stored)
+        if entry["model"] == default_model:
+            default_provider = provider
+    if default_provider is None:
+        raise HTTPException(status_code=422, detail="默认模型不在可用模型列表中")
+
+    old_spec = bindings.current_spec("build")
+    was_degraded = bool(
+        old_spec is not None
+        and providers.is_opencode_go_target(old_spec.provider_kind, old_spec.base_url or "")
+    )
+    if (
+        providers.is_opencode_go_target(
+            default_provider.kind, default_provider.base_url or ""
+        )
+        and not was_degraded
+        and not body.acknowledge_degraded
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "OpenCode Go 会把工具调用历史压平成文本，Build 工具循环会降级，"
+                "不能静默作为默认模型。若确认使用，请传 acknowledge_degraded=true。"
+            ),
+        )
+
+    old_params = dict(old_spec.params or {}) if old_spec is not None else {}
+    same_default = (
+        old_spec is not None
+        and old_spec.model == default_model
+        and old_spec.provider_id == int(default_provider.id)
+    )
+    preserved = (
+        {
+            key: value
+            for key, value in old_params.items()
+            if key not in build_models._CATALOG_KEYS
+        }
+        if same_default
+        else {}
+    )
+    default_entry = next(
+        item for item in resolved_entries if item["model"] == default_model
+    )
+    params = {**preserved, "models": resolved_entries}
+    await bindings.set_binding(
+        db,
+        "build",
+        default_entry["model"],
+        default_entry.get("name") or default_entry["model"],
+        user_id=current_user.id,
+        provider_id=int(default_provider.id),
+        params=params,
+    )
+    config_logger.info(
+        "build model catalog updated default=%s count=%s by=%s",
+        default_model,
+        len(resolved_entries),
+        current_user.id,
+    )
+    await _reset_idle_build_runtimes(f"build catalog={default_model}")
+    return await build_models.list_build_models(db)
 
 
 async def _default_xinference_provider(db: AsyncSession):

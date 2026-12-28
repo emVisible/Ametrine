@@ -896,11 +896,13 @@ export default function BuildPage() {
       id,
       model,
       reasoning_effort,
+      variant,
     }: {
       id: string;
       model?: string;
       reasoning_effort?: string;
-    }) => buildAPI.patchSessionModel(id, { model, reasoning_effort }),
+      variant?: string;
+    }) => buildAPI.patchSessionModel(id, { model, reasoning_effort, variant }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["build", "session", sessionId] });
       queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
@@ -1164,6 +1166,8 @@ export default function BuildPage() {
     ? selectedBuildModel(activeSession.model, modelOptions)
     : "";
   const selectedModelOption = modelOptions.find((item) => item.id === selectedModelValue);
+  const modelVariants = selectedModelOption?.variants ?? [];
+  const hasModelVariants = modelVariants.length > 0;
   const effortOptions = buildEffortOptions(buildModels.data?.efforts);
   const modelSwitchDisabled = !activeSession || busy || saveSessionModel.isPending;
   const contextUsage = latestContextUsage(
@@ -1879,6 +1883,7 @@ export default function BuildPage() {
                         saveSessionModel.mutate({
                           id: activeSession.id,
                           model: value,
+                          variant: "",
                         })
                       }
                     >
@@ -1896,26 +1901,58 @@ export default function BuildPage() {
                         ))
                       )}
                     </PillSelect>
-                    <PillSelect
-                      icon={GaugeIcon}
-                      label={t("build.effortSelect")}
-                      value={activeSession.reasoning_effort || ""}
-                      disabled={modelSwitchDisabled}
-                      onChange={(value) =>
-                        saveSessionModel.mutate({
-                          id: activeSession.id,
-                          reasoning_effort: value,
-                        })
-                      }
-                    >
-                      {effortOptions.map((effort) => (
-                        <option key={effort} value={effort}>
-                          {effort
-                            ? t(EFFORT_LABEL_KEY[effort] ?? "build.effortSelect")
-                            : t("build.effortDefault")}
+                    {hasModelVariants ? (
+                      <PillSelect
+                        icon={LayersIcon}
+                        label={t("build.variantSelect")}
+                        value={activeSession.variant || ""}
+                        disabled={modelSwitchDisabled}
+                        onChange={(value) =>
+                          saveSessionModel.mutate({
+                            id: activeSession.id,
+                            variant: value,
+                          })
+                        }
+                      >
+                        <option value="">
+                          {selectedModelOption?.default_variant
+                            ? t("build.variantDefaultNamed", {
+                                name: selectedModelOption.default_variant,
+                              })
+                            : t("build.variantDefault")}
                         </option>
-                      ))}
-                    </PillSelect>
+                        {modelVariants.map((variant) => (
+                          <option key={variant.id} value={variant.id}>
+                            {variant.id}
+                            {variant.reasoning_effort &&
+                            variant.reasoning_effort !== variant.id
+                              ? ` · ${variant.reasoning_effort}`
+                              : ""}
+                          </option>
+                        ))}
+                      </PillSelect>
+                    ) : (
+                      <PillSelect
+                        icon={GaugeIcon}
+                        label={t("build.effortSelect")}
+                        value={activeSession.reasoning_effort || ""}
+                        disabled={modelSwitchDisabled}
+                        onChange={(value) =>
+                          saveSessionModel.mutate({
+                            id: activeSession.id,
+                            reasoning_effort: value,
+                          })
+                        }
+                      >
+                        {effortOptions.map((effort) => (
+                          <option key={effort} value={effort}>
+                            {effort
+                              ? t(EFFORT_LABEL_KEY[effort] ?? "build.effortSelect")
+                              : t("build.effortDefault")}
+                          </option>
+                        ))}
+                      </PillSelect>
+                    )}
                   </div>
                   <span
                     aria-hidden

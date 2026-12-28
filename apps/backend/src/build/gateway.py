@@ -616,12 +616,36 @@ def _has_tool_history(messages: list) -> bool:
     return False
 
 
+_VARIANT_PROTECTED_KEYS = {"model", "messages", "stream", "tools", "tool_choice"}
+
+
+def _apply_variant(payload: dict, variant: Optional[dict]) -> dict:
+    """把模型变体（命名请求预设）叠加到上游请求体上；变体优先于会话级参数。"""
+    if not isinstance(variant, dict):
+        return payload
+    extra = variant.get("body")
+    if isinstance(extra, dict):
+        for key, value in extra.items():
+            if not isinstance(key, str) or key in _VARIANT_PROTECTED_KEYS:
+                continue
+            payload[key] = value
+    if "reasoning_effort" in variant:
+        effort = variant.get("reasoning_effort")
+        if isinstance(effort, str):
+            if effort:
+                payload["reasoning_effort"] = effort
+            else:
+                payload.pop("reasoning_effort", None)
+    return payload
+
+
 def _upstream_payload(
     body: dict,
     spec: bindings.BindingSpec,
     *,
     reasoning_effort: Optional[str] = None,
     flatten_opencode_go: bool = False,
+    variant: Optional[dict] = None,
 ) -> dict:
     payload = {k: body[k] for k in _FORWARD_FIELDS if k in body}
     raw_messages = body.get("messages") or []
@@ -644,7 +668,7 @@ def _upstream_payload(
     payload.setdefault("stream", False)
     if payload.get("stream"):
         payload.setdefault("stream_options", {"include_usage": True})
-    return payload
+    return _apply_variant(payload, variant)
 
 
 def _upstream_payload_variants(
@@ -652,9 +676,12 @@ def _upstream_payload_variants(
     spec: bindings.BindingSpec,
     *,
     reasoning_effort: Optional[str] = None,
+    variant: Optional[dict] = None,
 ) -> list[dict]:
     """OpenCode Go 有工具历史时：先原生回放，再准备一份有损文字降级后备。"""
-    native = _upstream_payload(body, spec, reasoning_effort=reasoning_effort)
+    native = _upstream_payload(
+        body, spec, reasoning_effort=reasoning_effort, variant=variant
+    )
     if (
         providers.is_opencode_go_target(spec.provider_kind, spec.base_url or "")
         and _has_tool_history(native.get("messages") or [])
@@ -666,6 +693,7 @@ def _upstream_payload_variants(
                 spec,
                 reasoning_effort=reasoning_effort,
                 flatten_opencode_go=True,
+                variant=variant,
             ),
         ]
     return [native]
@@ -985,7 +1013,10 @@ async def chat_completions(request: Request):
                 return _openai_error(503, str(exc), kind="service_unavailable")
             url = f"{base}/chat/completions"
             payloads = _upstream_payload_variants(
-                body, target.spec, reasoning_effort=reasoning_effort
+                body,
+                target.spec,
+                reasoning_effort=reasoning_effort,
+                variant=chain.variant if target is chain.selected else None,
             )
             payload = payloads[0]
             _note_attempt(target, index, "selected")

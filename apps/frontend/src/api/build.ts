@@ -53,6 +53,7 @@ export interface BuildSession {
   pinned?: boolean;
   archived?: boolean;
   reasoning_effort?: string;
+  variant?: string;
   restarted?: boolean;
   capabilities_override?: Partial<BuildCapabilities>;
   last_message: string;
@@ -69,8 +70,17 @@ export interface BuildModelMetadata {
   native_tools: boolean;
 }
 
+/** 模型变体：附着在模型上的命名请求预设（如推理强度档位）。 */
+export interface BuildVariant {
+  id: string;
+  reasoning_effort?: string;
+  body?: Record<string, unknown>;
+}
+
 export interface BuildModelOption {
   id: string;
+  model?: string;
+  name?: string;
   provider_id: number | null;
   provider_name: string;
   provider_kind: string;
@@ -78,12 +88,15 @@ export interface BuildModelOption {
   degraded: boolean;
   degraded_reason: string;
   metadata: BuildModelMetadata;
+  variants?: BuildVariant[];
+  default_variant?: string;
 }
 
 export interface BuildModelsResponse {
   bound: boolean;
   degraded: boolean;
   degraded_reason: string;
+  default_model?: string;
   models: BuildModelOption[];
   efforts: string[];
   metadata: BuildModelMetadata;
@@ -460,7 +473,7 @@ export const buildAPI = {
     }),
   patchSessionModel: (
     sessionId: string,
-    body: { model?: string; reasoning_effort?: string },
+    body: { model?: string; reasoning_effort?: string; variant?: string },
   ) =>
     apiClient<BuildSession>(`/build/sessions/${sessionId}/model`, {
       method: "PATCH",

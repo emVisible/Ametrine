@@ -67,6 +67,7 @@ import {
 } from "../hooks/queries";
 import { useI18n } from "../i18n/context";
 import { InferenceProviders } from "../components/InferenceProviders";
+import { BuildModelsPanel } from "../components/BuildModelsPanel";
 import { InferenceCosts } from "../components/InferenceCosts";
 import type { ProviderInfo } from "../api/inference";
 import type { MsgKey } from "../i18n";
@@ -1615,7 +1616,7 @@ export default function AdminInference() {
           )}
           bodyClass="divide-y divide-line-subtle"
         >
-          {ROLES.map((role) => {
+          {ROLES.filter((role) => role !== "build").map((role) => {
             const b = bindings.find((x) => x.role === role);
             return (
               <BindingRow
@@ -1647,6 +1648,8 @@ export default function AdminInference() {
             );
           })}
         </Panel>
+
+        <BuildModelsPanel mode={mode} providers={providers} runningModels={models} />
 
         {/* 活性探测：这条面板存在的唯一理由是「绑定在表里、注册表里有」都不等于「能出字」。
             本机那次 CUDA sticky 事故里，总览与 /health 全程绿灯，而请求成片回空回答。 */}

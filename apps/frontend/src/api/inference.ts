@@ -7,6 +7,7 @@
 //     `{progress, stage, download_files, replicas:[{replica_id, replica_model_uid, progress, stage}]}`。
 //   · autostart 条目实测是 `{enabled, priority, max_retries, retry_interval_seconds, launch:{…}}`。
 import { apiClient } from "./client";
+import type { BuildModelMetadata, BuildVariant } from "./build";
 
 export type InferenceRole = "llm" | "embedding" | "rerank" | "build";
 
@@ -154,6 +155,43 @@ export interface PriceBody {
   input_price: number;
   output_price: number;
   cache_read_price: number | null;
+}
+
+export interface BuildCatalogModel {
+  id: string;
+  model: string;
+  name: string;
+  provider_id: number | null;
+  provider_name: string;
+  provider_kind: string;
+  is_primary: boolean;
+  degraded: boolean;
+  degraded_reason: string;
+  metadata: BuildModelMetadata;
+  variants: BuildVariant[];
+  default_variant: string;
+}
+
+export interface BuildCatalogResponse {
+  bound: boolean;
+  degraded: boolean;
+  degraded_reason: string;
+  default_model: string;
+  models: BuildCatalogModel[];
+  efforts: string[];
+  metadata: BuildModelMetadata;
+}
+
+export interface BuildCatalogSaveBody {
+  default_model: string;
+  models: {
+    provider_id?: number | null;
+    model: string;
+    name?: string;
+    variants: BuildVariant[];
+    default_variant?: string;
+  }[];
+  acknowledge_degraded?: boolean;
 }
 
 export interface ProviderBody {
@@ -340,6 +378,15 @@ export const inferenceAPI = {
 
   bindPayload: (role: InferenceRole, body: BindPayload) =>
     apiClient<BindingSnapshot>(`/inference/bindings/${role}`, {
+      method: "PUT",
+      body,
+    }),
+
+  buildModels: () =>
+    apiClient<BuildCatalogResponse>("/inference/build-models"),
+
+  saveBuildModels: (body: BuildCatalogSaveBody) =>
+    apiClient<BuildCatalogResponse>("/inference/build-models", {
       method: "PUT",
       body,
     }),

@@ -38,11 +38,13 @@ class SessionCreateIn(BaseModel):
     workspace_id: Optional[str] = Field(None, max_length=64)
     model: Optional[str] = Field(None, max_length=100)
     reasoning_effort: Optional[str] = Field(None, max_length=32)
+    variant: Optional[str] = Field(None, max_length=32)
 
 
 class SessionModelIn(BaseModel):
     model: Optional[str] = Field(None, max_length=100)
     reasoning_effort: Optional[str] = Field(None, max_length=32)
+    variant: Optional[str] = Field(None, max_length=32)
 
 
 class SessionPatchIn(BaseModel):
@@ -343,6 +345,7 @@ async def build_session_create(
         workspace_id=body.workspace_id,
         model=body.model,
         reasoning_effort=body.reasoning_effort,
+        variant=body.variant,
     )
     return service.serialize_session(row)
 
@@ -371,7 +374,7 @@ async def build_session_patch(
 
 @route_build.patch(
     "/sessions/{session_id}/model",
-    summary="[Build] 切换会话模型/推理强度（持久化并重置空闲 runtime）",
+    summary="[Build] 切换会话模型/变体/推理强度（持久化并重置空闲 runtime）",
 )
 async def build_session_model(
     session_id: str,
@@ -380,13 +383,16 @@ async def build_session_model(
     service: BuildService = Depends(get_build_service),
     supervisor: EngineSupervisor = Depends(get_supervisor),
 ):
-    if body.model is None and body.reasoning_effort is None:
-        raise HTTPException(status_code=422, detail="至少需要提供 model 或 reasoning_effort")
+    if body.model is None and body.reasoning_effort is None and body.variant is None:
+        raise HTTPException(
+            status_code=422, detail="至少需要提供 model、variant 或 reasoning_effort"
+        )
     row, changed = await service.update_session_model(
         user,
         session_id,
         model=body.model,
         reasoning_effort=body.reasoning_effort,
+        variant=body.variant,
     )
     restarted = await supervisor.reset_session_runtime(session_id) if changed else False
     data = service.serialize_session(row)

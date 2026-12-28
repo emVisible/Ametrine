@@ -538,6 +538,7 @@ class BuildService:
         *,
         model: Optional[str] = None,
         reasoning_effort: Optional[str] = None,
+        variant: Optional[str] = None,
     ) -> tuple[BuildSession, bool]:
         session = await self.get_session(user, session_id)
         meta = dict(session.meta or {})
@@ -549,6 +550,14 @@ class BuildService:
             cleaned = await self._validate_model_id(model)
             if cleaned != current_model:
                 new_model = cleaned
+                changed = True
+                if variant is None and new_meta.get("variant", "") != "":
+                    # 换模型后旧变体不再适用；显式传 variant 时由下面校验新值
+                    new_meta["variant"] = ""
+        if variant is not None:
+            cleaned_variant = await self._validate_variant_id(new_model, variant)
+            if new_meta.get("variant", "") != cleaned_variant:
+                new_meta["variant"] = cleaned_variant
                 changed = True
         if reasoning_effort is not None:
             effort = self._normalize_effort_input(reasoning_effort)
@@ -674,6 +683,27 @@ class BuildService:
 
     # ── 会话 ────────────────────────────────────────────────────────────
 
+    async def _validate_variant_id(self, model: str, variant: str) -> str:
+        cleaned = (variant or "").strip()
+        if not cleaned:
+            return ""
+        info = await build_models.list_build_models(self.relation_db)
+        option = next(
+            (item for item in info.get("models") or [] if item.get("id") == model),
+            None,
+        )
+        allowed = {
+            str(item.get("id"))
+            for item in (option or {}).get("variants") or []
+            if isinstance(item, dict) and item.get("id")
+        }
+        if cleaned not in allowed:
+            raise HTTPException(
+                status_code=422,
+                detail=f"模型「{model}」没有变体「{cleaned}」",
+            )
+        return cleaned
+
     async def _validate_model_id(self, model: str) -> str:
         cleaned = (model or "").strip()
         if not cleaned:
@@ -716,6 +746,7 @@ class BuildService:
         workspace_id: Optional[str] = None,
         model: Optional[str] = None,
         reasoning_effort: Optional[str] = None,
+        variant: Optional[str] = None,
     ) -> BuildSession:
         if kind not in ("build", "creator"):
             raise HTTPException(status_code=422, detail="kind 只能是 build 或 creator")
@@ -743,6 +774,10 @@ class BuildService:
             effort = self._normalize_effort_input(reasoning_effort)
             if effort:
                 meta["reasoning_effort"] = effort
+        if variant is not None:
+            chosen_variant = await self._validate_variant_id(chosen_model, variant)
+            if chosen_variant:
+                meta["variant"] = chosen_variant
         explicit_title = (title or "").strip()
         try:
             await self._lock_user(user.id)
@@ -896,6 +931,7 @@ class BuildService:
             "pinned": bool(getattr(row, "pinned", False)),
             "archived": bool(getattr(row, "archived", False)),
             "reasoning_effort": meta.get("reasoning_effort", ""),
+            "variant": meta.get("variant", ""),
             "capabilities_override": (
                 capabilities.normalize_capabilities(meta.get("capabilities") or {}, partial=True)
                 if meta.get("capabilities")

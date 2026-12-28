@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -172,6 +172,26 @@ class BindingBody(BaseModel):
             raise ValueError(f"model 最长 {UID_MAX_LEN} 字符")
         self.model = chosen
         return self
+
+
+class BuildVariantIn(BaseModel):
+    id: str = Field(..., min_length=1, max_length=32)
+    reasoning_effort: Optional[str] = Field(None, max_length=32)
+    body: Optional[Dict[str, Any]] = None
+
+
+class BuildCatalogModelIn(BaseModel):
+    provider_id: Optional[int] = None
+    model: str = Field(..., min_length=1, max_length=160)
+    name: Optional[str] = Field(None, max_length=160)
+    variants: List[BuildVariantIn] = Field(default_factory=list, max_length=32)
+    default_variant: Optional[str] = Field(None, max_length=32)
+
+
+class BuildCatalogIn(BaseModel):
+    default_model: str = Field(..., min_length=1, max_length=160)
+    models: List[BuildCatalogModelIn] = Field(..., min_length=1, max_length=100)
+    acknowledge_degraded: bool = False
 
 
 class CostSettingsIn(BaseModel):

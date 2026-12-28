@@ -26,6 +26,8 @@ import {
   type ProviderTestResult,
   type GoUsageReport,
   type UsageSummary,
+  type BuildCatalogResponse,
+  type BuildCatalogSaveBody,
 } from "../api/inference";
 import {
   isTerminalProgress,
@@ -75,6 +77,7 @@ export const qk = {
   tenantOverview: ["access", "tenant-overview"] as const,
   unresolved: ["conversation", "unresolved"] as const,
   inferenceOverview: ["inference", "overview"] as const,
+  inferenceBuildModels: ["inference", "build-models"] as const,
   // 前缀键：一次加载/卸载会让**所有型号**的目录缓存变旧（权重从「要下载」变成「已在盘上」），
   // 而 staleTime 是 5/10 分钟 —— 没有这两个前缀，界面会在几分钟里对新卸下的模型说「需下载」。
   inferenceCatalogAll: ["inference", "catalog"] as const,
@@ -871,6 +874,33 @@ export type BindArgs = {
   acknowledge_degraded?: boolean;
   params?: Record<string, unknown>;
 };
+
+export function useBuildCatalog() {
+  return useQuery<BuildCatalogResponse>({
+    queryKey: qk.inferenceBuildModels,
+    queryFn: inferenceAPI.buildModels,
+    staleTime: 15_000,
+  });
+}
+
+export function useSaveBuildCatalog() {
+  const queryClient = useQueryClient();
+  const { t } = useI18n();
+  const { toast } = useToast();
+  return useMutation<BuildCatalogResponse, Error, BuildCatalogSaveBody>({
+    mutationFn: (body) => inferenceAPI.saveBuildModels(body),
+    onSuccess: (data) => {
+      queryClient.setQueryData(qk.inferenceBuildModels, data);
+      queryClient.invalidateQueries({ queryKey: qk.inferenceOverview });
+      queryClient.invalidateQueries({ queryKey: qk.systemOverview });
+      queryClient.invalidateQueries({ queryKey: ["build", "models"] });
+      queryClient.invalidateQueries({ queryKey: ["build", "status"] });
+      toast(t("admin.inference.buildCatalogSaved"), "success");
+    },
+    onError: (error: Error) =>
+      toast(t("admin.inference.buildCatalogFailed", { msg: error.message }), "error"),
+  });
+}
 
 export function useBindModel() {
   return useInferenceMutation({
