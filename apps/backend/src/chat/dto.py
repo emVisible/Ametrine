@@ -53,6 +53,7 @@ class ChatRequest(BaseModel):
     scope: Optional[AmyScopeIn] = None
     memory_mode: Optional[Literal["auto", "inject_only", "off"]] = None
     companion_id: Optional[str] = Field(None, max_length=32)
+    project_id: Optional[str] = Field(None, max_length=64)
     # 入侧预算：与 /api/llm/* 同一组上限（同一个配置键，不另立口径）
     message: str = Field(..., min_length=1, max_length=max_prompt_chars)
     chat_history: list[ChatMessage] = Field(

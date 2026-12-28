@@ -40,6 +40,7 @@ RUNTIME_BASE_SCOPES = (
     "build:jobs",
 )
 PA_AGENT_SCOPE = "pa:agent"
+BUILD_PROJECT_SCOPE = "build:project"
 
 
 def _now() -> datetime:

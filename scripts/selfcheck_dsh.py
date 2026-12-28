@@ -792,6 +792,10 @@ def main() -> int:
             <= first_tools,
         )
         check(
+            "项目状态工具注册（ametrine_project_state / ametrine_project_update）",
+            {"ametrine_project_state", "ametrine_project_update"} <= first_tools,
+        )
+        check(
             "Standard preset 完整暴露 dsh 原生工具（含 plugin_manager / plugin_market）",
             "plugin_manager" in first_tools and "plugin_market" in first_tools,
             f"plugin_manager={'plugin_manager' in first_tools}, plugin_market={'plugin_market' in first_tools}",

@@ -142,6 +142,57 @@ function MemoryContextBlock({ items }: { items: AmyMemoryContext[] }) {
   );
 }
 
+export function ProjectContextBlock({ context }: { context: AmyTurnMeta["project_context"] }) {
+  const { t } = useI18n();
+  const projects = context?.projects ?? [];
+  if (!projects.length) return null;
+  return (
+    <div
+      className="mt-2 rounded-[--radius-lg] border border-accent-border/50 bg-accent-soft/40 px-3 py-2"
+      data-testid="amy-project-context"
+    >
+      <p className="text-[10px] font-medium text-ink-muted">
+        {t("amy.projectContextTitle")}
+      </p>
+      <ul className="mt-1.5 space-y-1.5">
+        {projects.map((project) => {
+          const firstCheckpoint = project.checkpoint_ids[0];
+          const firstSession = project.session_ids[0];
+          return (
+          <li key={project.id} className="text-[11px] leading-relaxed text-ink-muted">
+            <span className="font-medium text-ink">{project.name}</span>
+            <span className="ml-1.5 text-[10px] text-ink-subtle">
+              {t("amy.projectContextRevision", { rev: project.revision })}
+            </span>
+            {firstCheckpoint !== undefined && (
+              <span className="ml-1.5 text-[10px] text-ink-subtle">
+                {t("amy.projectContextCheckpoint", { id: firstCheckpoint })}
+              </span>
+            )}
+            <span className="mt-1 flex flex-wrap gap-3">
+              {firstSession && (
+                <Link
+                  to={`/build/${firstSession}`}
+                  className="text-[10px] text-accent-ink hover:underline"
+                >
+                  {t("amy.projectContextOpenBuild")}
+                </Link>
+              )}
+              <Link
+                to="/dashboard/workbench"
+                className="text-[10px] text-accent-ink hover:underline"
+              >
+                {t("amy.projectContextOpenWorkbench")}
+              </Link>
+            </span>
+          </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
 function TraceDetails({ trace }: { trace?: Record<string, unknown> | null }) {
   const { t } = useI18n();
   if (!trace) return null;
@@ -671,6 +722,7 @@ export function AmyThread() {
   const { data: currentUser } = useCurrentUser();
   const [searchParams, setSearchParams] = useSearchParams();
   const threadParam = searchParams.get("thread");
+  const projectParam = searchParams.get("project_id") || undefined;
   // null = 跟随用户的“新对话默认”；用户在当前线程里手动改过才写 override。
   const [newCompanionId, setNewCompanionId] = useState(
     () => searchParams.get("companion") || "amy",
@@ -697,6 +749,12 @@ export function AmyThread() {
   const workspacesQuery = useQuery({
     queryKey: ["build", "workspaces"],
     queryFn: buildAPI.workspaces,
+    staleTime: 30_000,
+  });
+  const projectQuery = useQuery({
+    queryKey: ["pa", "project", projectParam],
+    queryFn: () => paAPI.getProject(projectParam!),
+    enabled: !!projectParam,
     staleTime: 30_000,
   });
   const activeThreadId = useMemo(() => {
@@ -900,6 +958,7 @@ export function AmyThread() {
           // Existing threads keep their bound companion server-side; only new threads choose one.
           companion_id: conversationId ? undefined : activeCompanionId,
           memory_mode: memoryMode,
+          ...(projectParam ? { project_id: projectParam } : {}),
           scope: scopePayload,
         },
         (event: AmyEvent) => {
@@ -1078,6 +1137,7 @@ export function AmyThread() {
       memoryMode,
       mutateMessages,
       patchAssistant,
+      projectParam,
       queryClient,
       scopeChoice,
       sending,
@@ -1300,6 +1360,28 @@ export function AmyThread() {
               </div>
             )}
           </div>
+          {projectParam && (
+            <span className="inline-flex max-w-[13rem] shrink-0 items-center gap-1 rounded-full border border-accent-border bg-accent-soft px-2.5 py-1 text-[11px] text-accent-ink">
+              <span className="truncate">
+                {t("amy.projectContextActive", {
+                  name: projectQuery.data?.project?.name || t("amy.projectContextUnknown"),
+                })}
+              </span>
+              <button
+                type="button"
+                aria-label={t("amy.projectContextClear")}
+                title={t("amy.projectContextClear")}
+                className="shrink-0 rounded-full px-0.5 leading-none hover:text-ink"
+                onClick={() => {
+                  const next = new URLSearchParams(searchParams);
+                  next.delete("project_id");
+                  setSearchParams(next, { replace: true });
+                }}
+              >
+                ×
+              </button>
+            </span>
+          )}
           <button
             type="button"
             onClick={() => startNewThread()}
@@ -1414,6 +1496,9 @@ export function AmyThread() {
 
                       {turn.memory_context && turn.memory_context.length > 0 && (
                         <MemoryContextBlock items={turn.memory_context} />
+                      )}
+                      {turn.project_context && turn.project_context.projects?.length > 0 && (
+                        <ProjectContextBlock context={turn.project_context} />
                       )}
 
                       {kind === "memory_proposal" && turn.memory_proposal && (

@@ -190,6 +190,13 @@ apps/backend/.venv/bin/python scripts/selfcheck_dsh.py
   `plugin_manager` / `plugin_market`, skills, MCP, schedules, subagents, workflows) and use dsh's
   native `read-only` / `workspace-write` / `danger-full-access` permission presets; Ametrine does not
   wrap the runtime in an outer sandbox or proxy. See `docs/compat/ARCHITECTURE_LAYERS.md`.
+- **PA × Build continuous work**: every Build session (task-linked or not) emits deterministic
+  checkpoints into a project log; confirmed project state (focus/decisions/constraints/open loops)
+  is injected into new turns as a budgeted `<project_state>` brief and exposed to dsh through the
+  `ametrine-project` runtime tools (`build:project` scope). Agent decisions/constraints stay pending
+  candidates until the user confirms them; confirmed project entries can be explicitly promoted to
+  personal Memory Core with source + audit, never auto-injected back. PA dispatch defaults to
+  continuing the project main session, with `new_session` / `new_worktree` as explicit targets.
 
 ## Checks
 

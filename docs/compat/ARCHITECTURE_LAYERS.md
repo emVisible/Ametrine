@@ -37,7 +37,7 @@ Ametrine 不实现、不替换、也不裁剪 dsh 的原生能力；内核更新
 1. **内核能力只走原生入口。** 权限用 dsh 原生 `read-only` / `workspace-write` / `danger-full-access` preset；插件管理/市场、skills、MCP、schedule、subagents、workflow 等原生工具在 Build 会话里完整保留（只注入 Ametrine 技能目录与插件市场索引，`preset_overlay.py` 不再删除任何原生工具）。
 2. **接入层只加不改。** 会话 overlay 只设置模型 provider、`plugin-market` 索引、原生 permission preset 与技能目录；不改 dsh 安装目录、不 fork；`apps/dsh-bundle` 只通过公开扩展点挂载。
 3. **内核生命周期归内核层。** 版本指针、安装、更新自检、回滚、自动更新策略都在 `src/kernel/` 与 `~/.ametrine/dsh/kernel.json`；`build.lock` 只读取当前生效版本，不自己解析更新状态；不依赖 KB/PA/Build 业务代码。
-4. **产品层只加自己的东西。** KB 与 PA 通过接入层的工具/上下文桥（`ametrine-kb`、`ametrine-pa-task` 等）进入 Build，不在 dsh 里另造第二套执行、权限或会话系统。
+4. **产品层只加自己的东西。** KB 与 PA 通过接入层的工具/上下文桥（`ametrine-kb`、`ametrine-pa-task`、`ametrine-project` 等）进入 Build，不在 dsh 里另造第二套执行、权限或会话系统；项目连续工作态（ProjectState/Log）由 PA 产品层维护，经 brief 与 runtime token 工具回注 Build。
 
 ## 3. 内核更新（自动与手动）
 
@@ -53,3 +53,4 @@ Ametrine 不实现、不替换、也不裁剪 dsh 的原生能力；内核更新
 - 后端：`pytest tests/test_kernel_update.py`（版本比较、指针回落、更新/失败清理/后台任务、回滚、自动更新退避、路由注册）、`tests/test_build_security.py::test_preset_overlay_keeps_all_native_plugins_and_enables_market`。
 - 自检：`scripts/selfcheck_dsh.py` 对标准/Creator preset 都断言 `plugin_manager` / `plugin_market` 工具在内；`--runtime-dir` 可验证任意已安装版本（0.3.0-rc.2 与 0.4.0-rc.1 均实测通过）。
 - 前端：设置 →「Agent 内核」面板（仅管理员可见），显示当前/最新/已安装版本、检查更新、指定版本安装切换、回滚与自动更新开关。
+- PA × Build 连续工作：`tests/test_pa_project_sync.py` / `test_pa_project_fusion.py` / `test_pa_project_m4.py` 覆盖全会话 checkpoint、项目 brief、`build:project` scope、多任务工具路由、项目回顾与 Memory Core 显式提升；设计见 `docs/plans/2026-12-28-pa-build-continuous-fusion-blueprint.md`。

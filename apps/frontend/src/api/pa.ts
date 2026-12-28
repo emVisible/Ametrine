@@ -25,7 +25,12 @@ export interface PaTaskReport {
 
 export interface PaAttention {
   id: string;
-  task_id: string;
+  task_id: string | null;
+  workspace_id?: string | null;
+  session_id?: string | null;
+  source_type?: "task" | "session" | string;
+  project_name?: string;
+  session_title?: string;
   user_id: number;
   kind: "question" | "approval" | "review" | "blocked" | "failed" | "proactive_candidate" | string;
   human_action: string;
@@ -40,6 +45,110 @@ export interface PaAttention {
   task_title?: string;
   task_stage?: string;
   build_session_id?: string | null;
+}
+
+export interface PaProjectStateEntry {
+  log_id: number;
+  text: string;
+  source: Record<string, unknown>;
+  actor: string;
+  created_at: string;
+}
+
+export interface PaProjectState {
+  schema_version?: number;
+  focus: string;
+  brief: string;
+  decisions: PaProjectStateEntry[];
+  constraints: PaProjectStateEntry[];
+  open_loops: PaProjectStateEntry[];
+  next_steps: PaProjectStateEntry[];
+  notes?: PaProjectStateEntry[];
+  recent_changes: {
+    log_id: number;
+    session_id: string;
+    run_id?: string | null;
+    summary: string;
+    changed_files?: string[];
+    artifacts_count?: number;
+    open_interactions?: number;
+    at?: string;
+  }[];
+  links?: {
+    primary_session_id?: string | null;
+    sessions?: { session_id: string; last_checkpoint_log_id?: number; last_seq?: number | null; summary?: string; at?: string }[];
+    work_items?: Record<string, unknown>[];
+  };
+  last_review?: { log_id: number; summary: string; created_at?: string } | null;
+}
+
+export interface PaProjectLog {
+  id: number;
+  workspace_id: string;
+  session_id: string | null;
+  run_id?: string | null;
+  task_id?: string | null;
+  kind: string;
+  status: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  source: Record<string, unknown>;
+  actor: string;
+  target_log_id?: number | null;
+  created_at: string | null;
+}
+
+export interface PaProjectCheckpointBrief {
+  log_id: number;
+  session_id: string | null;
+  summary: string;
+  to_seq?: number | null;
+  changed_files: string[];
+  created_at: string | null;
+}
+
+export interface PaProjectSummary {
+  id: string;
+  name: string;
+  slug: string;
+  root_path: string;
+  archived?: boolean;
+  state: {
+    revision: number;
+    focus: string;
+    open_loops: number;
+    decisions: number;
+    constraints: number;
+    pending_candidates: number;
+    updated_at: string | null;
+  };
+  latest_checkpoint: PaProjectCheckpointBrief | null;
+  pending_attention_count: number;
+}
+
+export interface PaProjectDetail {
+  project: {
+    id: string;
+    name: string;
+    slug: string;
+    root_path: string;
+    archived_at?: string | null;
+    primary_session_id?: string | null;
+  };
+  state: { workspace_id: string; revision: number; updated_at: string | null; state: PaProjectState };
+  candidates: PaProjectLog[];
+  sessions: {
+    id: string;
+    title: string;
+    kind: string;
+    status: string;
+    archived?: boolean;
+    updated_at: string | null;
+    task_id?: string | null;
+    latest_checkpoint: PaProjectCheckpointBrief | null;
+  }[];
+  checkpoints: PaProjectLog[];
+  tasks: PaTask[];
 }
 
 export interface PaDeliverableContract {
@@ -86,7 +195,11 @@ export interface PaTaskSpec {
   proactive?: Record<string, unknown> | null;
   deliverable_preset?: string | null;
   task_profile?: "standard" | "deep_research";
+  dispatch_mode?: PaDispatchMode;
+  session_id?: string | null;
 }
+
+export type PaDispatchMode = "auto" | "existing_session" | "new_session" | "new_worktree";
 
 export interface PaTask {
   id: string;
@@ -110,6 +223,8 @@ export interface PaTask {
   stage_detail: string;
   allowed_actions: string[];
   build_session_id: string | null;
+  workspace_id?: string | null;
+  session_id?: string | null;
   build_session_status: string | null;
   prompt_revision?: number | null;
   latest_report: PaTaskReport | null;
@@ -297,7 +412,7 @@ export interface PaEffect {
 }
 
 export const paAPI = {
-  listTasks: (params: { stage?: string; project_id?: string; q?: string; limit?: number; offset?: number } = {}) => {
+  listTasks: (params: { stage?: string; project_id?: string; workspace_id?: string; session_id?: string; q?: string; limit?: number; offset?: number } = {}) => {
     const search = new URLSearchParams();
     for (const [key, value] of Object.entries(params)) {
       if (value !== undefined && value !== "") search.set(key, String(value));
@@ -402,6 +517,73 @@ export const paAPI = {
     apiClient<{ ok: boolean; event: PersonalLedgerRow }>("/pa/amy/memory", {
       method: "POST",
       body,
+    }),
+  listProjects: () => apiClient<{ items: PaProjectSummary[]; total: number }>("/pa/projects"),
+  getProject: (workspaceId: string) =>
+    apiClient<PaProjectDetail>(`/pa/projects/${encodeURIComponent(workspaceId)}`),
+  projectCheckpoints: (
+    workspaceId: string,
+    sessionId: string,
+    params: { limit?: number; offset?: number } = {},
+  ) => {
+    const search = new URLSearchParams();
+    if (params.limit != null) search.set("limit", String(params.limit));
+    if (params.offset != null) search.set("offset", String(params.offset));
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return apiClient<{ items: PaProjectLog[]; has_more: boolean; limit: number; offset: number }>(
+      `/pa/projects/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/checkpoints${suffix}`,
+    );
+  },
+  projectState: (workspaceId: string) =>
+    apiClient<{ workspace_id: string; revision: number; updated_at: string | null; state: PaProjectState; candidates: PaProjectLog[] }>(
+      `/pa/projects/${encodeURIComponent(workspaceId)}/state`,
+    ),
+  addProjectEntry: (
+    workspaceId: string,
+    body: { kind: "note" | "decision" | "constraint" | "open_loop" | "next_step"; text: string; status?: "applied" | "candidate" },
+  ) =>
+    apiClient<{ entry: PaProjectLog; state: { workspace_id: string; revision: number; state: PaProjectState } }>(
+      `/pa/projects/${encodeURIComponent(workspaceId)}/entries`,
+      { method: "POST", body },
+    ),
+  confirmProjectLog: (workspaceId: string, logId: number, text?: string) =>
+    apiClient<{ entry: PaProjectLog; state: { workspace_id: string; revision: number; state: PaProjectState } }>(
+      `/pa/projects/${encodeURIComponent(workspaceId)}/log/${logId}/confirm`,
+      { method: "POST", body: text ? { text } : {} },
+    ),
+  rejectProjectLog: (workspaceId: string, logId: number) =>
+    apiClient<{ entry: PaProjectLog; state: { workspace_id: string; revision: number; state: PaProjectState } }>(
+      `/pa/projects/${encodeURIComponent(workspaceId)}/log/${logId}/reject`,
+      { method: "POST" },
+    ),
+  rebuildProject: (workspaceId: string) =>
+    apiClient<{ workspace_id: string; revision: number; state: PaProjectState }>(
+      `/pa/projects/${encodeURIComponent(workspaceId)}/rebuild`,
+      { method: "POST" },
+    ),
+  syncProject: (workspaceId: string) =>
+    apiClient<{ queued: string[]; sessions: number }>(
+      `/pa/projects/${encodeURIComponent(workspaceId)}/sync`,
+      { method: "POST" },
+    ),
+  setPrimarySession: (workspaceId: string, sessionId: string) =>
+    apiClient<{ workspace_id: string; primary_session_id: string }>(
+      `/pa/projects/${encodeURIComponent(workspaceId)}/primary-session`,
+      { method: "PUT", body: { session_id: sessionId } },
+    ),
+  promoteProjectLog: (workspaceId: string, logId: number, confirm = true, memoryType?: string) =>
+    apiClient<{ ok: boolean; item: Record<string, unknown>; source: Record<string, unknown> }>(
+      `/pa/projects/${encodeURIComponent(workspaceId)}/log/${logId}/memory`,
+      { method: "POST", body: { confirm, ...(memoryType ? { memory_type: memoryType } : {}) } },
+    ),
+  reviewProject: (workspaceId: string, period?: string) =>
+    apiClient<{
+      review: PaProjectLog;
+      state: { workspace_id: string; revision: number; updated_at: string | null; state: PaProjectState };
+      created: boolean;
+    }>(`/pa/projects/${encodeURIComponent(workspaceId)}/review`, {
+      method: "POST",
+      body: period ? { period } : {},
     }),
   listAttention: (params: { status?: string; task_id?: string; limit?: number } = {}) => {
     const search = new URLSearchParams();

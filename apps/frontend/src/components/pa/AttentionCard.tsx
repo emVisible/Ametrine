@@ -53,7 +53,12 @@ export function AttentionCard({
           {t(paAttentionKindKey(attention.kind))}
         </span>
         <span className="min-w-0 flex-1 truncate text-[11px] text-ink-subtle">
-          {attention.task_title || attention.task_id}
+          {[
+            attention.project_name,
+            attention.task_title || attention.session_title || attention.task_id || "",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </span>
       </div>
       <p className="mt-2 whitespace-pre-wrap text-[--text-sm] text-ink">

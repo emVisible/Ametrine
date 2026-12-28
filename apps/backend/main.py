@@ -75,6 +75,7 @@ from src.personal.memory_controller import route_memory
 from src.personal.worker import memory_worker_loop
 from src.pa.controller import route_pa
 from src.pa.proactive import source_poll_loop
+from src.pa.project_sync import project_sync_loop
 from src.production import (
     acquire_single_worker_lock,
     production_mode,
@@ -191,6 +192,7 @@ async def lifespan(app: FastAPI):
         refresher = asyncio.create_task(keep_bindings_fresh())
         usage_flusher = asyncio.create_task(inference_usage.flush_loop())
         pa_source_poller = asyncio.create_task(source_poll_loop())
+        pa_project_syncer = asyncio.create_task(project_sync_loop())
         memory_worker = asyncio.create_task(memory_worker_loop())
         # 未配置 VAPID / 间隔 <=0 时循环自行快速返回，不伪造送达。
         mobile_pusher = asyncio.create_task(mobile_push.mobile_push_loop())
@@ -225,6 +227,7 @@ async def lifespan(app: FastAPI):
             refresher.cancel()
             usage_flusher.cancel()
             pa_source_poller.cancel()
+            pa_project_syncer.cancel()
             memory_worker.cancel()
             mobile_pusher.cancel()
             build_warmer.cancel()

@@ -1351,6 +1351,18 @@ class PaTask(Base):
     proactive = Column(JSONB, nullable=True)
     stage = Column(String(24), nullable=False, default="queued", index=True)
     build_session_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("build_workspace.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    session_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("build_session.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     ended_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(
@@ -1450,7 +1462,19 @@ class PaAttention(Base):
     task_id = Column(
         UUID(as_uuid=True),
         ForeignKey("pa_task.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
+        index=True,
+    )
+    workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("build_workspace.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    session_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("build_session.id", ondelete="SET NULL"),
+        nullable=True,
         index=True,
     )
     user_id = Column(
@@ -1470,6 +1494,127 @@ class PaAttention(Base):
     answered_at = Column(DateTime(timezone=True), nullable=True)
     updated_at = Column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class PaProjectState(Base):
+    """项目（BuildWorkspace）级 PA 状态投影；由 pa_project_log 重放得到。"""
+
+    __tablename__ = "pa_project_state"
+
+    workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("build_workspace.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    revision = Column(Integer, nullable=False, default=1, server_default=text("1"))
+    state = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    updated_by = Column(
+        Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class PaProjectLog(Base):
+    """项目级 append-only 日志：checkpoint/笔记/决策/约束/确认/回顾等的唯一事实源。"""
+
+    __tablename__ = "pa_project_log"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("build_workspace.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    session_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("build_session.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    run_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("build_run.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    task_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("pa_task.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    kind = Column(String(32), nullable=False, default="checkpoint", index=True)
+    status = Column(String(16), nullable=False, default="applied", index=True)
+    summary = Column(Text, nullable=True)
+    payload = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    source = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    actor = Column(String(32), nullable=False, default="system")
+    target_log_id = Column(BigInteger, nullable=True, index=True)
+    dedupe_key = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id", "dedupe_key", name="uq_pa_project_log_workspace_dedupe"
+        ),
+        Index("ix_pa_project_log_workspace_created", "workspace_id", "created_at"),
+    )
+
+
+class PaProjectJob(Base):
+    """PA 项目同步/摘要/回顾的持久任务队列。"""
+
+    __tablename__ = "pa_project_job"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("build_workspace.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    session_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("build_session.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    kind = Column(String(32), nullable=False, default="checkpoint", index=True)
+    dedupe_key = Column(String(255), nullable=False)
+    payload = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    status = Column(String(16), nullable=False, default="pending", index=True)
+    attempts = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    max_attempts = Column(Integer, nullable=False, default=3, server_default=text("3"))
+    available_at = Column(DateTime(timezone=True), server_default=func.now())
+    locked_at = Column(DateTime(timezone=True), nullable=True)
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+    last_error = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id", "dedupe_key", name="uq_pa_project_job_workspace_dedupe"
+        ),
+        Index("ix_pa_project_job_status_available", "status", "available_at"),
     )
 
 

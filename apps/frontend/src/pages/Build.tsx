@@ -22,6 +22,8 @@ import { ErrorState, Loading, Modal, StatusBadge } from "../components/ui";
 import PluginStudio from "../components/build/PluginStudio";
 import { ArtifactFinderButton } from "../components/build/ArtifactFinderButton";
 import { WorkspaceFilesModal } from "../components/build/WorkspaceFilesModal";
+import { ProjectStatePanel } from "../components/pa/ProjectStatePanel";
+import { paAPI } from "../api/pa";
 import { BuildPermissionEditor } from "../components/build/BuildPermissionEditor";
 import { BuildPermissionsModal, type PermissionScope } from "../components/build/BuildPermissionsModal";
 import { AclButton } from "../components/AclDialog";
@@ -557,6 +559,7 @@ export default function BuildPage() {
   const [respondingId, setRespondingId] = useState<string | null>(null);
   const [artifactsOpen, setArtifactsOpen] = useState(false);
   const [projectOpen, setProjectOpen] = useState(false);
+  const [paPanelOpen, setPaPanelOpen] = useState(false);
   const [projectFilter, setProjectFilter] = useState("");
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(() => {
     try {
@@ -651,6 +654,12 @@ export default function BuildPage() {
     },
   });
   const activeWorkspaceId = detail.data?.session.workspace_id ?? null;
+  const paProject = useQuery({
+    queryKey: ["pa", "project", activeWorkspaceId],
+    queryFn: () => paAPI.getProject(activeWorkspaceId!),
+    enabled: !!activeWorkspaceId && !isPlugins,
+    refetchInterval: 20_000,
+  });
   const refCandidates = useQuery({
     queryKey: ["build", "ref-candidates", activeWorkspaceId, refQuery],
     queryFn: () => buildAPI.refCandidates(activeWorkspaceId ?? undefined, refQuery),
@@ -1045,6 +1054,11 @@ export default function BuildPage() {
   const visibleProjects = filterWorkspaces(projectList, projectFilter);
   const visibleArchivedProjects = filterWorkspaces(archivedProjects, projectFilter);
   const activeSession = detail.data?.session;
+  const paRevision = paProject.data?.state?.revision ?? 0;
+  const paSessionInfo = paProject.data?.sessions?.find(
+    (item) => item.id === activeSession?.id,
+  );
+  const paCheckpoint = paSessionInfo?.latest_checkpoint ?? null;
   const activeCapabilities = activeWorkspace
     ? effectiveCapabilities(activeWorkspace.capabilities, activeSession?.capabilities_override)
     : undefined;
@@ -1624,6 +1638,22 @@ export default function BuildPage() {
             >
               {activeSession.title}
             </span>
+            {paCheckpoint && (
+              <span
+                className="hidden max-w-[18rem] truncate rounded-full bg-surface px-2 py-0.5 text-[10px] text-ink-muted xl:inline"
+                title={t("build.paSessionCheckpoint", { summary: paCheckpoint.summary })}
+              >
+                {t("build.paSessionCheckpoint", { summary: paCheckpoint.summary })}
+              </span>
+            )}
+            {paRevision > 0 && (
+              <span
+                className="hidden shrink-0 rounded-full bg-accent-soft px-2 py-0.5 text-[10px] text-accent-ink 2xl:inline"
+                title={t("build.paPanelHint")}
+              >
+                {t("build.paBriefHint", { rev: paRevision })}
+              </span>
+            )}
           </>
         )}
         <div className="ms-auto flex min-w-0 items-center gap-1.5">
@@ -1676,6 +1706,17 @@ export default function BuildPage() {
                 )}
               </div>
             </details>
+          )}
+          {activeWorkspace && (
+            <button
+              type="button"
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] text-ink-subtle transition-colors hover:bg-surface hover:text-ink"
+              title={t("build.paPanelHint")}
+              onClick={() => setPaPanelOpen(true)}
+            >
+              <SparkIcon className="h-3.5 w-3.5" />
+              {t("build.paPanelButton")}
+            </button>
           )}
           {activeWorkspace && (
             <button
@@ -2900,6 +2941,12 @@ export default function BuildPage() {
           )}
         </div>
       </Modal>
+      {paPanelOpen && activeWorkspace && (
+        <ProjectStatePanel
+          workspaceId={activeWorkspace.id}
+          onClose={() => setPaPanelOpen(false)}
+        />
+      )}
     </div>
   );
 }

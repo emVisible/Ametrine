@@ -1,9 +1,13 @@
-"""Build ↔ PA 桥接钩子：不改 Build 事件语义，只把任务相关事实投影到 PA 台账。"""
+"""Build ↔ PA 桥接钩子：所有 Build 会话都同步项目 checkpoint 与注意力。
+
+不依赖 `session.task_id`：没有 PA 任务的普通 Build 会话也会生成项目日志、
+审批/提问进入统一注意力；有关联任务时保留旧 task 事件兼容。
+"""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Optional
 from uuid import UUID
 
 from sqlalchemy import select
@@ -18,7 +22,8 @@ from src.models import (
     User,
 )
 
-from .service import PaTaskService
+from . import project_sync
+from .service import PaTaskService, resolve_active_task
 
 
 def _build_attention_payload(interaction: BuildInteraction) -> dict[str, Any]:
@@ -47,25 +52,34 @@ def _build_attention_payload(interaction: BuildInteraction) -> dict[str, Any]:
     }
 
 
+async def _task_for_session(db: Any, session: BuildSession) -> Optional[PaTask]:
+    return await resolve_active_task(db, session)
+
+
+async def _session(db: Any, session_id: UUID | str) -> Optional[BuildSession]:
+    try:
+        sid = UUID(str(session_id))
+    except ValueError:
+        return None
+    return await db.get(BuildSession, sid)
+
+
 async def on_interaction_created(session_id: UUID | str, interaction: BuildInteraction) -> None:
     try:
         async with async_session() as db:
-            session = await db.get(BuildSession, UUID(str(session_id)))
-            if session is None or not getattr(session, "task_id", None):
-                return
-            task = await db.get(PaTask, session.task_id)
-            if task is None:
+            session = await _session(db, session_id)
+            if session is None:
                 return
             existing = (
                 await db.execute(
                     select(PaAttention).where(
-                        PaAttention.task_id == task.id,
-                        PaAttention.reply_to == str(interaction.id),
+                        PaAttention.reply_to == str(interaction.id)
                     )
                 )
             ).scalar_one_or_none()
             if existing is not None:
                 return
+            task = await _task_for_session(db, session)
             service = PaTaskService(db)
             spec = _build_attention_payload(interaction)
             await service._create_attention_row(
@@ -75,6 +89,10 @@ async def on_interaction_created(session_id: UUID | str, interaction: BuildInter
                 details=spec["details"],
                 options=spec["options"],
                 reply_to=str(interaction.id),
+                user_id=session.user_id,
+                workspace_id=session.workspace_id,
+                session_id=session.id,
+                title=task.title if task is not None else session.title,
             )
     except Exception as exc:  # noqa: BLE001 桥接失败不影响 Build 审批/提问主流程
         config_logger.warning("pa bridge on_interaction_created failed: %s", exc)
@@ -131,16 +149,20 @@ async def on_run_finished(
 ) -> None:
     try:
         async with async_session() as db:
+            session = await _session(db, session_id)
+            if session is None:
+                return
             service = PaTaskService(db)
-            await service.record_run_finished(
-                session_id, run_id, status=status, error=error
+            task = await _task_for_session(db, session)
+            if task is not None:
+                await service.record_run_finished(
+                    session_id, run_id, status=status, error=error
+                )
+            job = await project_sync.enqueue_checkpoint_for_session(
+                db, session, reason=f"run:{status}", run_id=run_id
             )
-            session = await db.get(BuildSession, UUID(str(session_id)))
-            task = (
-                await db.get(PaTask, session.task_id)
-                if session is not None and getattr(session, "task_id", None)
-                else None
-            )
+            _ = job
+            task = await _task_for_session(db, session)
             if task is not None and supervisor is not None:
                 user = await db.get(User, task.user_id)
                 if user is not None:
@@ -156,37 +178,38 @@ async def on_job_event(
     *,
     supervisor: Any = None,
 ) -> None:
-    """后台 job 占槽：job/registered 占用，job/settled 释放并触发排队任务。"""
+    """后台 job 占槽：所有会话触发 checkpoint；有关联任务时同步占槽计数。"""
     try:
         job_id = str(data.get("jobId") or data.get("job_id") or "")
-        if not job_id:
-            return
         async with async_session() as db:
-            session = await db.get(BuildSession, UUID(str(session_id)))
-            if session is None or not getattr(session, "task_id", None):
-                return
-            task = await db.get(PaTask, session.task_id)
-            if task is None:
+            session = await _session(db, session_id)
+            if session is None:
                 return
             service = PaTaskService(db)
-            meta = dict(task.meta or {})
-            holders = list(meta.get("running_job_ids") or [])
-            if event_type == "job/registered":
-                if job_id not in holders:
-                    holders.append(job_id)
-            elif event_type == "job/settled":
-                holders = [item for item in holders if item != job_id]
-            meta["running_job_ids"] = holders
-            meta["running_jobs"] = len(holders)
-            task.meta = meta
-            await db.commit()
-            await service._append_event(
-                task.id,
-                "task/job",
-                {"event": event_type, "job_id": job_id, "running_jobs": len(holders)},
-            )
-            await service._refresh_stage(task, reason=f"job:{event_type}")
-            if event_type == "job/settled" and not holders and supervisor is not None:
+            task = await _task_for_session(db, session)
+            if task is not None and job_id:
+                meta = dict(task.meta or {})
+                holders = list(meta.get("running_job_ids") or [])
+                if event_type == "job/registered":
+                    if job_id not in holders:
+                        holders.append(job_id)
+                elif event_type == "job/settled":
+                    holders = [item for item in holders if item != job_id]
+                meta["running_job_ids"] = holders
+                meta["running_jobs"] = len(holders)
+                task.meta = meta
+                await db.commit()
+                await service._append_event(
+                    task.id,
+                    "task/job",
+                    {"event": event_type, "job_id": job_id, "running_jobs": len(holders)},
+                )
+                await service._refresh_stage(task, reason=f"job:{event_type}")
+            if event_type in ("job/registered", "job/settled"):
+                await project_sync.enqueue_checkpoint_for_session(
+                    db, session, reason=f"job:{event_type}"
+                )
+            if event_type == "job/settled" and task is not None and supervisor is not None:
                 user = await db.get(User, task.user_id)
                 if user is not None:
                     await service.drain_queued_tasks(user, supervisor=supervisor)
@@ -199,34 +222,48 @@ async def on_session_cancelled(
 ) -> None:
     try:
         async with async_session() as db:
-            session = await db.get(BuildSession, UUID(str(session_id)))
-            if session is None or not getattr(session, "task_id", None):
+            session = await _session(db, session_id)
+            if session is None:
                 return
-            task = await db.get(PaTask, session.task_id)
-            if task is None:
-                return
+            task = await _task_for_session(db, session)
             service = PaTaskService(db)
-            for row in await service._pending_attentions(task.id):
+            pending = (
+                await db.execute(
+                    select(PaAttention).where(
+                        PaAttention.status == "pending",
+                        (
+                            (PaAttention.session_id == session.id)
+                            if task is None
+                            else (PaAttention.task_id == task.id)
+                        ),
+                    )
+                )
+            ).scalars().all()
+            for row in pending:
                 await service.mark_attention_closed(
                     row.id, status="cancelled", response={"reason": reason}
                 )
-            meta = dict(task.meta or {})
-            if meta.get("control_stopped"):
-                await service._refresh_stage(task, reason="session_cancelled")
-                return
-            meta["control_stopped"] = True
-            meta["awaiting_new_report"] = False
-            meta["running_jobs"] = 0
-            meta["running_job_ids"] = []
-            task.meta = meta
-            task.ended_at = task.ended_at or datetime.now(timezone.utc)
-            task.stage = "cancelled"
-            await db.commit()
-            await service._append_event(
-                task.id, "task/cancelled", {"reason": reason, "source": "build"}
+            if task is not None:
+                meta = dict(task.meta or {})
+                if meta.get("control_stopped"):
+                    await service._refresh_stage(task, reason="session_cancelled")
+                else:
+                    meta["control_stopped"] = True
+                    meta["awaiting_new_report"] = False
+                    meta["running_jobs"] = 0
+                    meta["running_job_ids"] = []
+                    task.meta = meta
+                    task.ended_at = task.ended_at or datetime.now(timezone.utc)
+                    task.stage = "cancelled"
+                    await db.commit()
+                    await service._append_event(
+                        task.id, "task/cancelled", {"reason": reason, "source": "build"}
+                    )
+                    await service._refresh_stage(task, reason="session_cancelled")
+            await project_sync.enqueue_checkpoint_for_session(
+                db, session, reason="cancelled"
             )
-            await service._refresh_stage(task, reason="session_cancelled")
-            if supervisor is not None:
+            if task is not None and supervisor is not None:
                 user = await db.get(User, task.user_id)
                 if user is not None:
                     await service.drain_queued_tasks(user, supervisor=supervisor)
@@ -237,20 +274,34 @@ async def on_session_cancelled(
 async def on_session_interrupted(session_id: UUID | str, reason: str) -> None:
     try:
         async with async_session() as db:
-            session = await db.get(BuildSession, UUID(str(session_id)))
-            if session is None or not getattr(session, "task_id", None):
+            session = await _session(db, session_id)
+            if session is None:
                 return
-            task = await db.get(PaTask, session.task_id)
-            if task is None:
-                return
+            task = await _task_for_session(db, session)
             service = PaTaskService(db)
-            for row in await service._pending_attentions(task.id):
+            pending = (
+                await db.execute(
+                    select(PaAttention).where(
+                        PaAttention.status == "pending",
+                        (
+                            (PaAttention.session_id == session.id)
+                            if task is None
+                            else (PaAttention.task_id == task.id)
+                        ),
+                    )
+                )
+            ).scalars().all()
+            for row in pending:
                 await service.mark_attention_closed(
                     row.id, status="cancelled", response={"reason": reason}
                 )
-            await service._append_event(
-                task.id, "task/interrupted", {"reason": reason}
+            if task is not None:
+                await service._append_event(
+                    task.id, "task/interrupted", {"reason": reason}
+                )
+                await service._refresh_stage(task, reason="session_interrupted")
+            await project_sync.enqueue_checkpoint_for_session(
+                db, session, reason="interrupted"
             )
-            await service._refresh_stage(task, reason="session_interrupted")
     except Exception as exc:  # noqa: BLE001
         config_logger.warning("pa bridge on_session_interrupted failed: %s", exc)

@@ -86,6 +86,16 @@ export interface AmyTaskProposal {
   };
 }
 
+export interface AmyProjectContext {
+  projects: {
+    id: string;
+    name: string;
+    revision: number;
+    checkpoint_ids: number[];
+    session_ids: string[];
+  }[];
+}
+
 export interface AmyTurnMeta {
   turn_id?: string;
   route?: string;
@@ -107,6 +117,7 @@ export interface AmyTurnMeta {
   retrieval_trace_summary?: Record<string, unknown>;
   task_proposal?: AmyTaskProposal;
   task_id?: string;
+  project_context?: AmyProjectContext;
   memory_proposal?: { text: string; why?: string };
   error?: { code?: string; message?: string };
 }
@@ -123,6 +134,7 @@ export interface AmyTurnRequest {
   conversation_id?: string;
   companion_id?: string;
   memory_mode?: AmyMemoryMode;
+  project_id?: string;
   scope?: {
     mode: "auto" | "explicit" | "off";
     sources: AmySourceRef[];
@@ -182,6 +194,7 @@ export async function streamAmyTurn(
         conversation_id: dto.conversation_id,
         companion_id: dto.companion_id,
         memory_mode: dto.memory_mode,
+        ...(dto.project_id ? { project_id: dto.project_id } : {}),
         scope: dto.scope,
         attachments: [],
         options: { stream: true },

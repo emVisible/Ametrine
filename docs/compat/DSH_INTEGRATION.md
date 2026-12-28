@@ -121,7 +121,9 @@ manifest 使用 `dsh.bundle.patch`，只通过 profile 安装，不写进 dsh �
 
 | 行 id | 作用 |
 |---|---|
-| `ametrine-context` | 注册 `ametrine_context` 工具，向 Ametrine 后端读取个人 brief / 今日活动 |
+| `ametrine-context` | 注册 `ametrine_context` 工具，向 Ametrine 后端读取个人 brief / 今日活动 / 可选 `project` 段（项目状态 brief） |
+| `ametrine-pa-task` | 注册 `pa_task_report` / `pa_task_attention` / `pa_context_read` / `pa_evidence_add`，把 PA 工作项状态转发到 `/api/pa/tools/*`；payload 可带 `task_id`，缺省解析当前会话活跃任务（无则明确 404）；需要 runtime token 的 `pa:agent` scope |
+| `ametrine-project` | 注册 `ametrine_project_state` / `ametrine_project_update`，读写当前 Build 会话所属项目的状态与候选；需要 runtime token 的 `build:project` scope；`decision`/`constraint` 一律写候选，`note`/`open_loop`/`next_step` 才直接 applied |
 | `ametrine-control` | 回环控制桥：把 `pluginManager` / `pluginMarket` 暴露给 Ametrine 后端（仅 127.0.0.1 + 每进程 token，仅管理员 Plugin Studio 调用；每步写操作服务端要求 `confirm=true` 并写审计） |
 | `ametrine-stream` | 订阅 `agent/assistant-stream`，把 token/推理增量批量回传 `/api/build/stream`；只做显示，不落库 |
 | `llm-pi-ai-ametrine` | 由 launch patch 注入的 pi-ai provider 行（不在 bundle 内写死地址） |
@@ -145,6 +147,13 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
   服务端强制校验并把确认标记写入 `PluginAudit.detail`。
 - 会话 runtime 的 standard / Creator (`cordis`) preset 均通过 overlay 移除
   `tool-plugin-manager` / `tool-plugin-market`；Creator 会话仅管理员可建，不再在会话内自装插件。
+
+### 5.1 项目连续工作桥（PA × Build）
+
+- runtime token 绑定 `(user_id, session_id, workspace_id)`，非 Creator Build 会话的 grant 带 `build:project` scope；`/api/build/project-state` 与 `/api/build/project-update` 只接受 `build:project`，无 scope 403，跨会话/跨用户/跨项目 404。
+- `/api/build/context` 的 `project` 段与 `/api/build/project-state` 只返回已确认项目 brief（`<project_state>` 数据包装，含 revision），不包含候选；Build 会话首轮及 revision 变化时由 `project_context.brief_for_session` 注入并记录 `session.meta["pa_state_revision_injected"]`。
+- `/api/pa/tools/*` 可用 `task_id` 明确归属同一会话内的历史/其他工作项；不传时优先 `session.meta["pa_active_task_id"]` 或最新非终态任务，不把工具结果误绑到已终态任务。
+- 项目状态与个人 Memory Core 分离：只有显式确认的「记住到个人记忆」调用现有 MemoryProjection 写入并留审计，来源记录为 `project:<workspace_uuid>:log:<log_id>`；brief 不自动回灌个人记忆。
 
 ## 6. 会话生命周期（Ametrine 侧）
 
@@ -299,3 +308,5 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
   dsh 只看到本地网关地址与绑定 user/session 的短期 token。
   - 证据：`selfcheck_dsh.py` 的 Bearer token 与控制桥 token 断言；pytest
     `test_approval_payload_without_tool_call_has_no_details` 等网关与路由回归。
+- **PA 项目桥边界**：项目内容以数据包装（非指令）进入 brief/Amy 上下文；候选条目不进 brief，agent 的 decision/constraint 只写候选、用户确认后才应用；checkpoint 仅存摘要与结构化事实并脱敏凭据，不复制完整 transcript；项目内容提升到个人记忆必须 `confirm=true` 并写审计。
+  - 证据：pytest `tests/test_pa_project_fusion.py`、`tests/test_pa_project_sync.py`、`tests/test_pa_project_m4.py`；`selfcheck_dsh.py` 断言 `ametrine_project_state` / `ametrine_project_update` 注册。

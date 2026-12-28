@@ -412,8 +412,19 @@ def test_pa_task_create_context_control_report_and_auto_report(monkeypatch, tmp_
             auto = await service.record_run_finished(
                 s4.id, run4.id, status="done"
             )
-            assert auto is not None and auto["state"] == "ready" and auto["source"] == "adapter"
-            assert auto["summary"] == "auto report summary"
+            # 新规则：每轮 run 结束只记进度事件，不自动产出 ready 报告/不推 review_ready
+            assert auto is None
+            detail4 = await service.get_task(user, str(task4.id))
+            assert detail4["stage"] == "working"
+            assert all(
+                row["state"] != "ready" for row in detail4["reports"]
+            )
+            # 显式提交 ready 报告之后才进入待审阅
+            await service.submit_report(
+                task4,
+                TaskReportIn(state="ready", summary="auto report summary"),
+                source="worker",
+            )
             detail4 = await service.get_task(user, str(task4.id))
             assert detail4["stage"] == "review_ready"
 

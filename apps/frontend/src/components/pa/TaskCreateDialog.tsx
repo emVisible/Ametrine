@@ -11,10 +11,12 @@ import { useI18n } from "../../i18n/context";
 import type { MemoryRecallItem } from "../../api/pa";
 import {
   PA_DELIVERY_PRESETS,
+  PA_DISPATCH_MODES,
   buildTaskCreateSpec,
   memoryRecallRefs,
   paDeliveryPreset,
   paDeliveryPresetLabel,
+  type PaDispatchMode,
   type TaskCreateDraft,
 } from "../../utils/pa";
 
@@ -64,6 +66,7 @@ export function TaskCreateForm({
   const [approvalPolicy, setApprovalPolicy] = useState<"standard" | "strict">(
     "standard",
   );
+  const [dispatchMode, setDispatchMode] = useState<PaDispatchMode>("auto");
   // 新召回结果默认全选；这里只记用户取消掉的条目，目标一变就清空。
   const [excludedMemoryIds, setExcludedMemoryIds] = useState<Set<string>>(
     () => new Set(),
@@ -78,6 +81,7 @@ export function TaskCreateForm({
     (item) => item.id === activeProjectId,
   );
   const currentPreset = paDeliveryPreset(preset);
+  const currentDispatch = PA_DISPATCH_MODES.find((item) => item.id === dispatchMode) ?? PA_DISPATCH_MODES[0]!;
   const summary = t("workbench.summary", {
     project: selectedProject?.name || t("workbench.projectDefault"),
     preset: paDeliveryPresetLabel(preset, t),
@@ -106,6 +110,7 @@ export function TaskCreateForm({
       preset,
       approvalPolicy,
       contextRefs: memoryRecallRefs(memoryItems, excludedMemoryIds),
+      dispatchMode,
     };
     const spec = buildTaskCreateSpec(draft);
     if (spec) onSubmit(spec);
@@ -253,6 +258,20 @@ export function TaskCreateForm({
             { value: "standard", label: t("workbench.approvalStandard") },
             { value: "strict", label: t("workbench.approvalStrict") },
           ]}
+          disabled={busy}
+        />
+      </div>
+
+      <div className="grid gap-1.5">
+        <Select
+          label={t("workbench.dispatchLabel")}
+          value={dispatchMode}
+          onChange={(value) => setDispatchMode(String(value) as PaDispatchMode)}
+          options={PA_DISPATCH_MODES.map((item) => ({
+            value: item.id,
+            label: t(item.labelKey as never),
+          }))}
+          hint={`${t(currentDispatch.hintKey as never)} · ${t("workbench.briefHint")}`}
           disabled={busy}
         />
       </div>

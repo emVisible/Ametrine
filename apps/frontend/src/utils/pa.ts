@@ -71,6 +71,8 @@ export const DEFAULT_TASK_ACCEPTANCE = [
   "说明验证方式与产出",
 ];
 
+export type PaDispatchMode = "auto" | "existing_session" | "new_session" | "new_worktree";
+
 export interface TaskCreateDraft {
   goal: string;
   title: string;
@@ -79,7 +81,37 @@ export interface TaskCreateDraft {
   preset: string;
   approvalPolicy: "standard" | "strict";
   contextRefs?: BuildContextRef[];
+  dispatchMode?: PaDispatchMode;
+  sessionId?: string | null;
 }
+
+export type ProjectEntryKind =
+  | "note"
+  | "decision"
+  | "constraint"
+  | "open_loop"
+  | "next_step";
+
+/** 项目状态条目提交 payload；空文本返回 null，由调用方阻止提交。 */
+export function buildProjectEntryPayload(
+  kind: ProjectEntryKind,
+  text: string,
+): { kind: ProjectEntryKind; text: string } | null {
+  const clean = text.trim();
+  if (!clean) return null;
+  return { kind, text: clean.slice(0, 4000) };
+}
+
+export const PA_DISPATCH_MODES: {
+  id: PaDispatchMode;
+  labelKey: string;
+  hintKey: string;
+}[] = [
+  { id: "auto", labelKey: "workbench.dispatchAuto", hintKey: "workbench.dispatchAutoHint" },
+  { id: "existing_session", labelKey: "workbench.dispatchExisting", hintKey: "workbench.dispatchExistingHint" },
+  { id: "new_session", labelKey: "workbench.dispatchNew", hintKey: "workbench.dispatchNewHint" },
+  { id: "new_worktree", labelKey: "workbench.dispatchWorktree", hintKey: "workbench.dispatchWorktreeHint" },
+];
 
 /** 勾选的召回记忆 → personal_quote 引用；只携带用户没取消的条目。 */
 export function memoryRecallRefs(
@@ -118,6 +150,10 @@ export function buildTaskCreateSpec(draft: TaskCreateDraft): PaTaskSpec | null {
     budget: {},
     approval_policy: draft.approvalPolicy === "strict" ? "strict" : "standard",
     deliverable_preset: (draft.preset || "standard").trim(),
+    dispatch_mode: draft.dispatchMode || "auto",
+    ...(draft.dispatchMode === "existing_session" && draft.sessionId
+      ? { session_id: draft.sessionId }
+      : {}),
   };
 }
 
@@ -128,13 +164,20 @@ export function confirmedTaskSpec(
   projectId: string,
   preset: string,
   network: PaTaskNetwork | null | undefined,
+  dispatch?: { mode?: PaDispatchMode; sessionId?: string | null },
 ): PaTaskSpec {
   const next: PaTaskSpec = {
     ...spec,
     context_refs: contextRefs,
     project_ref: { ...spec.project_ref, project_id: projectId || undefined },
     deliverable_preset: preset,
+    ...(dispatch?.mode ? { dispatch_mode: dispatch.mode } : {}),
   };
+  if (dispatch?.mode === "existing_session" && dispatch.sessionId) {
+    next.session_id = dispatch.sessionId;
+  } else if (dispatch) {
+    delete next.session_id;
+  }
   if (network) next.network = network;
   else delete next.network;
   return next;

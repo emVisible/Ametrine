@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router";
 import { buildAPI } from "../../api/build";
 import { paAPI, type PaAttentionRespond, type PaTaskSpec } from "../../api/pa";
 import { PaWorkbenchView } from "../pa/PaWorkbenchView";
+import { AttentionCard } from "../pa/AttentionCard";
 import { TaskCreateDialog } from "../pa/TaskCreateDialog";
-import { PageHeader } from "../ui";
+import { PageHeader, Panel } from "../ui";
 import { PlusIcon } from "../icons";
 import { ErrorNotice } from "../chat";
 import { useI18n } from "../../i18n/context";
@@ -44,12 +46,24 @@ export function AmyWorkbench() {
     enabled: !!activeId,
     refetchInterval: 2500,
   });
+  const projects = useQuery({
+    queryKey: ["pa", "projects"],
+    queryFn: paAPI.listProjects,
+    refetchInterval: 5000,
+  });
+  const pendingAttention = useQuery({
+    queryKey: ["pa", "attention", "pending", "workbench"],
+    queryFn: () => paAPI.listAttention({ status: "pending", limit: 100 }),
+    refetchInterval: 2500,
+  });
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["pa", "tasks"] });
     queryClient.invalidateQueries({ queryKey: ["pa", "task"] });
     queryClient.invalidateQueries({ queryKey: ["pa", "timeline"] });
     queryClient.invalidateQueries({ queryKey: ["pa", "health"] });
+    queryClient.invalidateQueries({ queryKey: ["pa", "projects"] });
+    queryClient.invalidateQueries({ queryKey: ["pa", "attention"] });
   };
   const control = useMutation({
     mutationFn: ({
@@ -117,6 +131,15 @@ export function AmyWorkbench() {
       invalidate();
     },
   });
+  const respondAttention = useMutation({
+    mutationFn: ({ id, body }: { id: string; body: Parameters<typeof paAPI.respondAttention>[1] }) =>
+      paAPI.respondAttention(id, body),
+    onSuccess: () => invalidate(),
+    onError: (error: Error) =>
+      toast(t("amy.taskFailed", { msg: error.message }), "error"),
+  });
+  const projectItems = projects.data?.items ?? [];
+  const attentionItems = pendingAttention.data?.items ?? [];
 
   const openCreate = () => {
     createTask.reset();
@@ -150,6 +173,98 @@ export function AmyWorkbench() {
       {detail.isError && (
         <ErrorNotice message={(detail.error as Error).message} />
       )}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Panel
+          title={t("amy.projectActivityTitle")}
+          description={t("amy.projectActivityEmpty")}
+          bodyClass="divide-y divide-line-subtle"
+        >
+          {projects.isError ? (
+            <div className="px-4 py-4">
+              <ErrorNotice
+                message={(projects.error as Error).message}
+                onRetry={() => void projects.refetch()}
+              />
+            </div>
+          ) : projectItems.length === 0 ? (
+            <p className="px-4 py-4 text-[11px] text-ink-subtle">
+              {t("amy.projectActivityEmpty")}
+            </p>
+          ) : (
+            projectItems.map((item) => (
+              <div key={item.id} className="px-4 py-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="min-w-0 flex-1 truncate text-[--text-sm] font-medium text-ink">
+                    {item.name}
+                  </p>
+                  {item.pending_attention_count > 0 && (
+                    <span className="rounded-full bg-warning-soft px-2 py-0.5 text-[10px] font-medium text-warning">
+                      {t("amy.projectPendingAttention", { n: item.pending_attention_count })}
+                    </span>
+                  )}
+                  <Link
+                    to={`/amy?project_id=${encodeURIComponent(item.id)}`}
+                    className="text-[10px] text-accent-ink hover:underline"
+                  >
+                    {t("amy.projectAskAmy")}
+                  </Link>
+                  {item.latest_checkpoint?.session_id && (
+                    <Link
+                      to={`/build/${item.latest_checkpoint.session_id}`}
+                      className="text-[10px] text-accent-ink hover:underline"
+                    >
+                      {t("amy.projectOpenBuild")}
+                    </Link>
+                  )}
+                </div>
+                <p className="mt-0.5 text-[11px] text-ink-muted">
+                  {item.state.focus || t("amy.projectNoFocus")}
+                </p>
+                {item.latest_checkpoint ? (
+                  <div className="mt-1 rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-2.5 py-1.5 text-[11px] text-ink-muted">
+                    <span className="mr-1.5 text-[10px] text-ink-subtle">
+                      {t("amy.projectLatestCheckpoint")}
+                    </span>
+                    {item.latest_checkpoint.summary}
+                    {item.latest_checkpoint.changed_files.length > 0 && (
+                      <span className="ml-1.5 font-mono text-[10px] text-ink-subtle">
+                        {item.latest_checkpoint.changed_files.slice(0, 4).join(" · ")}
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <p className="mt-1 text-[10px] text-ink-subtle">
+                    {t("amy.projectNoCheckpoint")}
+                  </p>
+                )}
+              </div>
+            ))
+          )}
+        </Panel>
+        <Panel
+          title={t("amy.projectAttentionTitle")}
+          description={t("amy.projectAttentionEmpty")}
+          bodyClass="space-y-2.5 px-4 py-3"
+        >
+          {pendingAttention.isError ? (
+            <ErrorNotice
+              message={(pendingAttention.error as Error).message}
+              onRetry={() => void pendingAttention.refetch()}
+            />
+          ) : attentionItems.length === 0 ? (
+            <p className="text-[11px] text-ink-subtle">{t("amy.projectAttentionEmpty")}</p>
+          ) : (
+            attentionItems.map((item) => (
+              <AttentionCard
+                key={item.id}
+                attention={item}
+                busy={respondAttention.isPending}
+                onRespond={(body) => respondAttention.mutate({ id: item.id, body })}
+              />
+            ))
+          )}
+        </Panel>
+      </div>
       <PaWorkbenchView
         tasks={items}
         health={health.data}

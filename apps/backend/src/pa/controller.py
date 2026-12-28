@@ -4,7 +4,7 @@ from typing import Any, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.build import gateway
@@ -23,6 +23,11 @@ from .dto import (
     AmyMemoryIn,
     AmyProposeIn,
     PolicyIn,
+    ProjectEntryIn,
+    ProjectMemoryPromoteIn,
+    ProjectPrimarySessionIn,
+    ProjectResolveIn,
+    ProjectReviewIn,
     PromptPreviewIn,
     PromptRollbackIn,
     PromptVersionIn,
@@ -32,14 +37,181 @@ from .dto import (
     TaskReportIn,
     TaskSpecIn,
 )
+from . import project_sync
 from .proactive import PaSourceService
-from .service import PaTaskService
+from .project_service import PaProjectService
+from .service import PaTaskService, resolve_active_task
 
 route_pa = APIRouter(prefix="/pa", tags=[ControllerTag.agent])
 
 
 def get_pa_service(relation_db: AsyncSession = Depends(get_relation_db)) -> PaTaskService:
     return PaTaskService(relation_db)
+
+
+def get_pa_project_service(relation_db: AsyncSession = Depends(get_relation_db)) -> PaProjectService:
+    return PaProjectService(relation_db)
+
+
+@route_pa.get("/projects", summary="[PA] 项目列表与最近同步摘要")
+async def pa_list_projects(
+    user: User = Depends(get_current_user),
+    service: PaProjectService = Depends(get_pa_project_service),
+):
+    return await service.list_projects(user)
+
+
+@route_pa.get("/projects/{workspace_id}", summary="[PA] 项目详情：状态/会话/检查点/任务")
+async def pa_get_project(
+    workspace_id: str,
+    user: User = Depends(get_current_user),
+    service: PaProjectService = Depends(get_pa_project_service),
+):
+    return await service.get_project(user, workspace_id)
+
+
+@route_pa.get(
+    "/projects/{workspace_id}/sessions/{session_id}/checkpoints",
+    summary="[PA] 会话检查点分页",
+)
+async def pa_session_checkpoints(
+    workspace_id: str,
+    session_id: str,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: User = Depends(get_current_user),
+    service: PaProjectService = Depends(get_pa_project_service),
+):
+    return await service.list_session_checkpoints(
+        user, workspace_id, session_id, limit=limit, offset=offset
+    )
+
+
+@route_pa.get("/projects/{workspace_id}/state", summary="[PA] 项目状态投影与候选")
+async def pa_project_state(
+    workspace_id: str,
+    user: User = Depends(get_current_user),
+    service: PaProjectService = Depends(get_pa_project_service),
+):
+    return await service.state(user, workspace_id)
+
+
+@route_pa.post("/projects/{workspace_id}/entries", summary="[PA] 追加项目笔记/决策/约束/未决项/下一步")
+async def pa_project_add_entry(
+    workspace_id: str,
+    body: ProjectEntryIn,
+    user: User = Depends(get_current_user),
+    service: PaProjectService = Depends(get_pa_project_service),
+):
+    return await service.add_entry(
+        user, workspace_id, kind=body.kind, text=body.text, status=body.status
+    )
+
+
+@route_pa.post("/projects/{workspace_id}/log/{log_id}/confirm", summary="[PA] 确认项目候选条目")
+async def pa_project_confirm_log(
+    workspace_id: str,
+    log_id: int,
+    body: Optional[ProjectResolveIn] = None,
+    user: User = Depends(get_current_user),
+    service: PaProjectService = Depends(get_pa_project_service),
+):
+    return await service.resolve_log(
+        user, workspace_id, log_id, action="confirm", text=body.text if body else None
+    )
+
+
+@route_pa.post("/projects/{workspace_id}/log/{log_id}/reject", summary="[PA] 拒绝项目候选条目")
+async def pa_project_reject_log(
+    workspace_id: str,
+    log_id: int,
+    user: User = Depends(get_current_user),
+    service: PaProjectService = Depends(get_pa_project_service),
+):
+    return await service.resolve_log(user, workspace_id, log_id, action="reject")
+
+
+@route_pa.post("/projects/{workspace_id}/rebuild", summary="[PA] 从项目日志重建状态投影")
+async def pa_project_rebuild(
+    workspace_id: str,
+    user: User = Depends(get_current_user),
+    service: PaProjectService = Depends(get_pa_project_service),
+):
+    return await service.rebuild(user, workspace_id)
+
+
+@route_pa.put(
+    "/projects/{workspace_id}/primary-session",
+    summary="[PA] 设置项目主会话（持续工作默认派发目标）",
+)
+async def pa_set_primary_session(
+    workspace_id: str,
+    body: ProjectPrimarySessionIn,
+    user: User = Depends(get_current_user),
+    service: PaProjectService = Depends(get_pa_project_service),
+):
+    return await service.set_primary_session(user, workspace_id, body.session_id)
+
+
+@route_pa.post("/projects/{workspace_id}/review", summary="[PA] 生成项目回顾（可带 period 幂等）")
+async def pa_project_review(
+    workspace_id: str,
+    body: Optional[ProjectReviewIn] = None,
+    user: User = Depends(get_current_user),
+    service: PaProjectService = Depends(get_pa_project_service),
+):
+    return await service.review(
+        user, workspace_id, period=body.period if body else None
+    )
+
+
+@route_pa.post(
+    "/projects/{workspace_id}/log/{log_id}/memory",
+    summary="[PA] 把已确认项目条目显式存入个人记忆",
+)
+async def pa_project_log_to_memory(
+    workspace_id: str,
+    log_id: int,
+    body: ProjectMemoryPromoteIn,
+    user: User = Depends(get_current_user),
+    service: PaProjectService = Depends(get_pa_project_service),
+):
+    return await service.promote_to_memory(
+        user,
+        workspace_id,
+        log_id,
+        confirm=body.confirm,
+        memory_type=body.memory_type,
+    )
+
+
+@route_pa.post("/projects/{workspace_id}/sync", summary="[PA] 手动触发项目会话 checkpoint 同步")
+async def pa_project_sync(
+    workspace_id: str,
+    user: User = Depends(get_current_user),
+    service: PaProjectService = Depends(get_pa_project_service),
+):
+    workspace = await service._workspace(user, workspace_id, permission="read")
+    sessions = (
+        await service.db.execute(
+            select(BuildSession)
+            .where(
+                BuildSession.workspace_id == workspace.id,
+                BuildSession.kind != "creator",
+                BuildSession.archived.is_(False),
+            )
+            .order_by(BuildSession.updated_at.desc())
+            .limit(20)
+        )
+    ).scalars().all()
+    queued: list[str] = []
+    for session in sessions:
+        job = await project_sync.enqueue_checkpoint_for_session(
+            service.db, session, reason="manual"
+        )
+        if job is not None:
+            queued.append(str(job.id))
+    return {"queued": queued, "sessions": len(sessions)}
 
 
 @route_pa.get("/deliverable-presets", summary="[PA] 交付契约预设（版本化只读）")
@@ -64,6 +236,8 @@ async def pa_create_task(
 async def pa_list_tasks(
     stage: Optional[str] = Query(None, max_length=32),
     project_id: Optional[str] = Query(None, max_length=64),
+    workspace_id: Optional[str] = Query(None, max_length=64),
+    session_id: Optional[str] = Query(None, max_length=64),
     model: Optional[str] = Query(None, max_length=32),
     q: str = Query("", max_length=200),
     since: Optional[str] = Query(None, max_length=64),
@@ -77,6 +251,8 @@ async def pa_list_tasks(
         user,
         stage=stage,
         project_id=project_id,
+        workspace_id=workspace_id,
+        session_id=session_id,
         model=model,
         q=q,
         since=since,
@@ -406,7 +582,16 @@ def _grant_token(request: Request) -> Optional[str]:
     return raw[7:].strip() if raw.lower().startswith("bearer ") else None
 
 
-async def _agent_task(request: Request, db: AsyncSession) -> tuple[Any, User, BuildSession, PaTask]:
+def _task_belongs_to_session(task: PaTask, session: BuildSession, user: User) -> bool:
+    if task.user_id != user.id:
+        return False
+    if task.session_id == session.id or task.build_session_id == session.id:
+        return True
+    return getattr(session, "task_id", None) == task.id
+
+async def _agent_task(
+    request: Request, db: AsyncSession, task_id: Optional[str] = None
+) -> tuple[Any, User, BuildSession, PaTask]:
     token = _grant_token(request)
     grant = await gateway.authorize_grant(
         token,
@@ -427,11 +612,26 @@ async def _agent_task(request: Request, db: AsyncSession) -> tuple[Any, User, Bu
     except ValueError as exc:
         raise HTTPException(status_code=401, detail="构建会话 id 不合法") from exc
     session = await db.get(BuildSession, sid)
-    if session is None or not getattr(session, "task_id", None):
-        raise HTTPException(status_code=404, detail="当前构建会话不是 PA 任务")
-    task = await db.get(PaTask, session.task_id)
-    if task is None or task.user_id != user.id:
-        raise HTTPException(status_code=404, detail="PA 任务不存在")
+    if session is None or session.user_id != user.id:
+        raise HTTPException(status_code=404, detail="构建会话不存在")
+    task: PaTask | None = None
+    if task_id:
+        try:
+            tid = UUID(str(task_id))
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail="PA 任务不存在") from exc
+        task = await db.get(PaTask, tid)
+        if task is None or not _task_belongs_to_session(task, session, user):
+            raise HTTPException(status_code=404, detail="PA 任务不存在")
+    else:
+        task = await resolve_active_task(db, session)
+        if task is None and getattr(session, "task_id", None):
+            # 旧单任务数据/历史会话兼容：会话指针仍有效时回退
+            legacy = await db.get(PaTask, session.task_id)
+            if legacy is not None and _task_belongs_to_session(legacy, session, user):
+                task = legacy
+    if task is None:
+        raise HTTPException(status_code=404, detail="当前构建会话没有活跃的 PA 任务")
     return grant, user, session, task
 
 
@@ -452,7 +652,9 @@ async def pa_tool_task_report(
     request: Request,
     relation_db: AsyncSession = Depends(get_relation_db),
 ):
-    _grant, _user, session, task = await _agent_task(request, relation_db)
+    _grant, _user, session, task = await _agent_task(
+        request, relation_db, getattr(body, "task_id", None)
+    )
     service = PaTaskService(relation_db)
     report = await service.submit_report(
         task,
@@ -469,7 +671,9 @@ async def pa_tool_attention(
     request: Request,
     relation_db: AsyncSession = Depends(get_relation_db),
 ):
-    _grant, _user, _session, task = await _agent_task(request, relation_db)
+    _grant, _user, _session, task = await _agent_task(
+        request, relation_db, getattr(body, "task_id", None)
+    )
     return await PaTaskService(relation_db).create_attention(task, body)
 
 
@@ -479,7 +683,9 @@ async def pa_tool_context_read(
     request: Request,
     relation_db: AsyncSession = Depends(get_relation_db),
 ):
-    _grant, _user, _session, task = await _agent_task(request, relation_db)
+    _grant, _user, _session, task = await _agent_task(
+        request, relation_db, getattr(body, "task_id", None)
+    )
     return await PaTaskService(relation_db).context_read(task, body)
 
 
@@ -489,7 +695,9 @@ async def pa_tool_evidence(
     request: Request,
     relation_db: AsyncSession = Depends(get_relation_db),
 ):
-    _grant, _user, session, task = await _agent_task(request, relation_db)
+    _grant, _user, session, task = await _agent_task(
+        request, relation_db, getattr(body, "task_id", None)
+    )
     return await PaTaskService(relation_db).add_evidence(
         task,
         body,

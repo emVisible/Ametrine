@@ -30,6 +30,9 @@ class MobileTaskCreateIn(BaseModel):
     deliverable_preset: Optional[str] = Field(None, max_length=32)
     approval_policy: Literal["standard", "strict"] = "standard"
     memory_event_ids: list[str] = Field(default_factory=list, max_length=6)
+    # 派发目标白名单：默认继续项目主会话；移动端不开放 worktree 创建
+    dispatch_mode: Literal["auto", "existing_session", "new_session"] = "auto"
+    session_id: Optional[str] = Field(None, max_length=64)
 
     @field_validator("memory_event_ids")
     @classmethod

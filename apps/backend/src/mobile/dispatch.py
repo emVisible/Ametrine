@@ -188,6 +188,8 @@ async def create_mobile_task(
         context_refs=_memory_refs(body.memory_event_ids),
         deliverable_preset=body.deliverable_preset,
         approval_policy=body.approval_policy,
+        dispatch_mode=body.dispatch_mode,
+        session_id=(body.session_id or "").strip() or None,
     )
     task = await service._create_task(
         ctx.user, spec, start=True, supervisor=supervisor
@@ -210,6 +212,7 @@ async def create_mobile_task(
                 or (contract.get("preset") if isinstance(contract, dict) else None),
                 "approval_policy": detail.get("approval_policy")
                 or body.approval_policy,
+                "dispatch_mode": body.dispatch_mode,
                 "goal_chars": len(spec.goal),
                 "request_id": request_id,
                 "memory_refs": len(body.memory_event_ids),

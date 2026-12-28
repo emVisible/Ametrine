@@ -49,6 +49,8 @@ class TaskSpecIn(BaseModel):
     deliverable_preset: Optional[str] = Field(None, max_length=32)
     # Unified dispatch: deep research is a task profile, not a chat intent mode.
     task_profile: Literal["standard", "deep_research"] = "standard"
+    dispatch_mode: Literal["auto", "existing_session", "new_session", "new_worktree"] = "auto"
+    session_id: Optional[str] = Field(None, max_length=64)
 
     @model_validator(mode="after")
     def _defaults(self):
@@ -61,6 +63,25 @@ class TaskSpecIn(BaseModel):
             str(item).strip() for item in self.acceptance if str(item).strip()
         ]
         return self
+
+
+class ProjectEntryIn(BaseModel):
+    kind: Literal["note", "decision", "constraint", "open_loop", "next_step"]
+    text: str = Field(..., min_length=1, max_length=4000)
+    status: Literal["applied", "candidate"] = "applied"
+
+
+class ProjectResolveIn(BaseModel):
+    text: Optional[str] = Field(None, max_length=4000)
+
+
+class ProjectReviewIn(BaseModel):
+    period: Optional[str] = Field(None, max_length=80)
+
+
+class ProjectMemoryPromoteIn(BaseModel):
+    confirm: bool = False
+    memory_type: Optional[str] = Field(None, max_length=24)
 
 
 class TaskControlIn(BaseModel):
@@ -83,6 +104,7 @@ class TaskInputIn(BaseModel):
 
 
 class TaskReportIn(BaseModel):
+    task_id: Optional[str] = Field(None, max_length=64)
     state: Literal["progress", "waiting", "ready", "blocked", "failed", "dropped"]
     summary: str = Field("", max_length=20000)
     evidence: dict[str, Any] = Field(default_factory=dict)
@@ -92,6 +114,7 @@ class TaskReportIn(BaseModel):
 
 
 class AttentionToolIn(BaseModel):
+    task_id: Optional[str] = Field(None, max_length=64)
     kind: Literal[
         "question",
         "approval",
@@ -116,11 +139,13 @@ class AttentionRespondIn(BaseModel):
 
 
 class ContextReadIn(BaseModel):
+    task_id: Optional[str] = Field(None, max_length=64)
     offset: int = Field(0, ge=0)
     limit: int = Field(4000, ge=1, le=20000)
 
 
 class EvidenceIn(BaseModel):
+    task_id: Optional[str] = Field(None, max_length=64)
     kind: str = Field("note", max_length=32)
     ref: Optional[str] = Field(None, max_length=1024)
     hash: Optional[str] = Field(None, max_length=64)
@@ -175,3 +200,7 @@ class AmyMemoryIn(BaseModel):
     text: str = Field(..., min_length=1, max_length=4000)
     why: str = Field("", max_length=500)
     confirm: bool = False
+
+
+class ProjectPrimarySessionIn(BaseModel):
+    session_id: str = Field(..., min_length=1, max_length=64)

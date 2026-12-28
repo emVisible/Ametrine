@@ -1,18 +1,27 @@
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from uuid import UUID
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, model_validator
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.activity.service import ActivityService
 from src.attachments import (AttachmentIn, MAX_ATTACHMENTS,
                               validate_attachment_budget)
 from src.client import get_embedding_model, get_milvus_service, get_relation_db
+from src.middleware.logger import config_logger
 from src.middleware.tags import ControllerTag
-from src.models import Artifact, BuildWorkspace, User
+from src.models import (
+    Artifact,
+    BuildRun,
+    BuildSession,
+    BuildWorkspace,
+    PaProjectState,
+    User,
+)
 from src.personal.service import PersonalService
 from src.user.auth.service import get_current_user, is_admin
 from src.user.preferences import render_memory_preferences
@@ -142,6 +151,12 @@ class BuildStreamIn(BaseModel):
     text: str = Field("", max_length=8000)
     reasoning: str = Field("", max_length=8000)
     run_id: Optional[str] = Field(None, max_length=64)
+
+
+class BuildProjectUpdateIn(BaseModel):
+    kind: Literal["note", "open_loop", "next_step", "decision", "constraint"]
+    text: str = Field(..., min_length=1, max_length=4000)
+    task_id: Optional[str] = Field(None, max_length=64)
 
 
 @route_build.get("/status", summary="[Build] 引擎状态")
@@ -1025,6 +1040,169 @@ async def build_tool_kb_import(
     )
 
 
+async def _project_grant_context(
+    request: Request, relation_db: AsyncSession
+) -> tuple[Any, User, BuildSession, BuildWorkspace]:
+    raw = request.headers.get("authorization") or ""
+    token = raw[7:].strip() if raw.lower().startswith("bearer ") else None
+    grant = await gateway.authorize_grant(
+        token,
+        audience="build.runtime",
+        db=relation_db,
+    )
+    if grant is None or not grant.user_id or not grant.session_id:
+        raise HTTPException(status_code=401, detail="构建 token 无效")
+    from src.capability.service import scope_allowed  # noqa: PLC0415
+
+    if not scope_allowed(grant.scopes or (), "build:project"):
+        raise HTTPException(status_code=403, detail="构建 token 缺少项目权限：build:project")
+    user = await relation_db.get(User, grant.user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=403, detail="构建账号不可用")
+    try:
+        sid = UUID(str(grant.session_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail="构建会话 id 不合法") from exc
+    session = await relation_db.get(BuildSession, sid)
+    if session is None or int(session.user_id) != int(grant.user_id):
+        raise HTTPException(status_code=404, detail="构建会话不存在")
+    if getattr(session, "kind", "build") == "creator":
+        raise HTTPException(status_code=403, detail="Creator 会话不能读写项目状态")
+    workspace = await relation_db.get(BuildWorkspace, session.workspace_id)
+    if workspace is None:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    if getattr(grant, "workspace_id", None) and str(grant.workspace_id) != str(workspace.id):
+        raise HTTPException(status_code=403, detail="token 不属于该项目")
+    try:
+        from src.build import workspace_access  # noqa: PLC0415
+
+        if not await workspace_access.workspace_allowed(
+            relation_db, user, workspace, "read"
+        ):
+            raise HTTPException(status_code=404, detail="项目不存在")
+    except HTTPException:
+        raise
+    except Exception:  # noqa: BLE001
+        pass
+    return grant, user, session, workspace
+
+
+@route_build.get("/project-state", summary="[Build] dsh 工具读取项目状态（runtime token）")
+async def build_project_state(
+    request: Request,
+    section: str = Query("all"),
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    grant, user, session, workspace = await _project_grant_context(request, relation_db)
+    from src.pa import project_context, project_state  # noqa: PLC0415
+    from src.models import PaProjectLog  # noqa: PLC0415
+
+    state_row = await relation_db.get(PaProjectState, workspace.id)
+    state_out = project_state.serialize_state(state_row, workspace.id)
+    candidates = await project_state.pending_candidates(relation_db, workspace.id)
+    checkpoint_logs = (
+        await relation_db.execute(
+            select(PaProjectLog)
+            .where(
+                PaProjectLog.workspace_id == workspace.id,
+                PaProjectLog.kind == "checkpoint",
+            )
+            .order_by(PaProjectLog.id.desc())
+            .limit(5)
+        )
+    ).scalars().all()
+    brief = ""
+    if section in ("all", "brief"):
+        brief_result = await project_context.build_project_brief(
+            relation_db, workspace.id, workspace=workspace
+        )
+        brief = str(brief_result.get("text") or "")
+    payload: dict[str, Any] = {
+        "workspace": {"id": str(workspace.id), "name": workspace.name},
+        "session_id": str(session.id),
+        "section": section,
+        "revision": int(state_row.revision) if state_row is not None else 0,
+    }
+    if section in ("all", "brief"):
+        payload["brief"] = brief
+    if section in ("all", "state", "brief"):
+        payload["state"] = state_out["state"]
+    if section in ("all", "candidates"):
+        payload["candidates"] = [project_state.serialize_log(row) for row in candidates]
+    if section in ("all", "checkpoints"):
+        payload["checkpoints"] = [
+            project_state.serialize_log(row) for row in checkpoint_logs
+        ]
+    return payload
+
+
+@route_build.post("/project-update", summary="[Build] dsh 工具提交项目状态更新（runtime token）")
+async def build_project_update(
+    body: BuildProjectUpdateIn,
+    request: Request,
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    grant, user, session, workspace = await _project_grant_context(request, relation_db)
+    from src.pa import project_state  # noqa: PLC0415
+    from src.models import PaTask  # noqa: PLC0415
+
+    task = None
+    if body.task_id:
+        try:
+            task_uuid = UUID(body.task_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail="任务不存在") from exc
+        task = await relation_db.get(PaTask, task_uuid)
+        if (
+            task is None
+            or task.user_id != user.id
+            or (
+                task.session_id != session.id
+                and task.build_session_id != session.id
+            )
+        ):
+            raise HTTPException(status_code=404, detail="任务不存在")
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(status_code=422, detail="text 不能为空")
+    status = "candidate" if body.kind in ("decision", "constraint") else "applied"
+    latest_run_id = (
+        await relation_db.execute(
+            select(BuildRun.id)
+            .where(BuildRun.session_id == session.id)
+            .order_by(BuildRun.started_at.desc(), BuildRun.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    row, state_row = await project_state.append_project_log(
+        relation_db,
+        workspace_id=workspace.id,
+        user_id=user.id,
+        tenant_id=getattr(user, "tenant_id", None),
+        session_id=session.id,
+        run_id=latest_run_id,
+        task_id=task.id if task is not None else None,
+        kind=body.kind,
+        status=status,
+        summary=text,
+        payload={"text": text},
+        source={
+            "workspace_id": str(workspace.id),
+            "session_id": str(session.id),
+            "run_id": str(latest_run_id) if latest_run_id else None,
+            "via": "ametrine_project_update",
+        },
+        actor="agent",
+        updated_by=user.id,
+    )
+    return {
+        "status": status,
+        "log_id": int(row.id),
+        "state_revision": int(state_row.revision) if state_row is not None else 0,
+        "kind": body.kind,
+    }
+
+
 @route_build.get("/context", summary="[Build] 构建 runtime 上下文（token 鉴权）")
 async def build_context(
     request: Request,
@@ -1069,6 +1247,39 @@ async def build_context(
             }
             for item in activity_items
         ]
+    if section in ("all", "project"):
+        try:
+            from src.pa import project_context  # noqa: PLC0415
+            from src.models import BuildSession as _BuildSession  # noqa: PLC0415
+            from src.models import BuildWorkspace as _BuildWorkspace  # noqa: PLC0415
+
+            session = (
+                await relation_db.get(_BuildSession, UUID(str(grant.session_id)))
+                if grant.session_id
+                else None
+            )
+            workspace = (
+                await relation_db.get(_BuildWorkspace, session.workspace_id)
+                if session is not None
+                else None
+            )
+            if (
+                session is not None
+                and workspace is not None
+                and session.user_id == user.id
+                and getattr(session, "kind", "build") != "creator"
+            ):
+                brief = await project_context.build_project_brief(
+                    relation_db, workspace.id, workspace=workspace
+                )
+                out["project_context"] = brief.get("text") or ""
+                out["project_state"] = {
+                    "workspace_id": str(workspace.id),
+                    "name": workspace.name,
+                    "revision": int(brief.get("revision") or 0),
+                }
+        except Exception as exc:  # noqa: BLE001 项目上下文失败不拖垮通用 context
+            config_logger.warning("build context project section failed: %s", exc)
     if grant.session_id:
         out["session_id"] = grant.session_id
     return out

@@ -16,7 +16,9 @@ import {
 import {
   confirmedTaskSpec,
   PA_DELIVERY_PRESETS,
+  PA_DISPATCH_MODES,
   paDeliveryPreset,
+  type PaDispatchMode,
 } from "../../utils/pa";
 
 type TaskSpecProject = Pick<BuildWorkspace, "id" | "name" | "root_path"> & {
@@ -45,6 +47,10 @@ export function TaskSpecCard({
   const [taskProfile, setTaskProfile] = useState<"standard" | "deep_research">(
     () => spec.task_profile === "deep_research" ? "deep_research" : "standard",
   );
+  const [dispatchMode, setDispatchMode] = useState<PaDispatchMode>(
+    () => spec.dispatch_mode || "auto",
+  );
+  const currentDispatch = PA_DISPATCH_MODES.find((item) => item.id === dispatchMode) ?? PA_DISPATCH_MODES[0]!;
   const presetHintKey = paDeliveryPreset(preset).hintKey;
   const selectedProject = projects.find((item) => item.id === projectId);
   const [contextRefs, setContextRefs] = useState<BuildContextRef[]>(
@@ -75,6 +81,7 @@ export function TaskSpecCard({
         projectId,
         preset,
         undefined,
+        { mode: dispatchMode, sessionId: spec.session_id ?? null },
       ),
     );
   };
@@ -199,6 +206,28 @@ export function TaskSpecCard({
                   {selectedProject.root_path}
                 </p>
               )}
+            </dd>
+          </div>
+          <div className="grid gap-1 sm:grid-cols-[4.25rem_minmax(0,1fr)] sm:gap-3">
+            <dt className="pt-2 text-[11px] text-ink-subtle">
+              {t("workbench.dispatchLabel")}
+            </dt>
+            <dd className="min-w-0">
+              <select
+                aria-label={t("workbench.dispatchLabel")}
+                className="a-input !py-1.5 text-[12px]"
+                value={dispatchMode}
+                onChange={(event) => setDispatchMode(event.target.value as PaDispatchMode)}
+              >
+                {PA_DISPATCH_MODES.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {t(item.labelKey as never)}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-[10px] leading-relaxed text-ink-subtle">
+                {t(currentDispatch.hintKey as never)} · {t("workbench.briefHint")}
+              </p>
             </dd>
           </div>
           {memoryRefs.length > 0 && (

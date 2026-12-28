@@ -38,7 +38,7 @@ from src.models import (
 from src.user.auth.service import is_admin
 from src.user.preferences import apply_memory_preferences_to_prompt
 
-from . import worktree
+from . import project_state, worktree
 from .delivery import contract_prompt_lines, resolve_contract, run_preflight
 from .export import parse_export_records, redact, replay_summary
 from .dto import (
@@ -70,6 +70,55 @@ def _now() -> datetime:
 
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
+
+
+async def resolve_active_task(db: AsyncSession, session: BuildSession) -> Optional[PaTask]:
+    """会话当前活跃工作项：优先 meta 指针，其次最新非终态任务；不返回已终态任务。"""
+    raw = (session.meta or {}).get("pa_active_task_id")
+    if raw:
+        try:
+            tid = UUID(str(raw))
+        except (TypeError, ValueError):
+            tid = None
+        if tid is not None:
+            task = await db.get(PaTask, tid)
+            if (
+                task is not None
+                and task.user_id == session.user_id
+                and (task.session_id == session.id or task.build_session_id == session.id)
+                and task.stage not in TERMINAL_STAGES
+            ):
+                return task
+    task = (
+        await db.execute(
+            select(PaTask)
+            .where(
+                or_(
+                    PaTask.session_id == session.id,
+                    PaTask.build_session_id == session.id,
+                ),
+                PaTask.stage.not_in(tuple(TERMINAL_STAGES)),
+            )
+            .order_by(PaTask.created_at.desc(), PaTask.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if task is not None and task.user_id == session.user_id:
+        return task
+    legacy_id = getattr(session, "task_id", None)
+    if legacy_id is not None:
+        task = await db.get(PaTask, legacy_id)
+        if (
+            task is not None
+            and task.user_id == session.user_id
+            and task.stage not in TERMINAL_STAGES
+            and (
+                task.session_id in (None, session.id)
+                and task.build_session_id in (None, session.id)
+            )
+        ):
+            return task
+    return None
 
 
 def _env_int(name: str, default: int, *, minimum: int = 1) -> int:
@@ -261,7 +310,9 @@ def serialize_report(row: PaTaskReport) -> dict[str, Any]:
 def serialize_attention(row: PaAttention) -> dict[str, Any]:
     return {
         "id": str(row.id),
-        "task_id": str(row.task_id),
+        "task_id": str(row.task_id) if row.task_id else None,
+        "workspace_id": str(row.workspace_id) if getattr(row, "workspace_id", None) else None,
+        "session_id": str(row.session_id) if getattr(row, "session_id", None) else None,
         "user_id": row.user_id,
         "kind": row.kind,
         "human_action": row.human_action or "",
@@ -348,15 +399,20 @@ class PaTaskService:
         return row
 
     async def _session_for(self, task: PaTask) -> BuildSession | None:
-        if not task.build_session_id:
+        sid = getattr(task, "session_id", None) or task.build_session_id
+        if not sid:
             return None
-        return await self.db.get(BuildSession, task.build_session_id)
+        return await self.db.get(BuildSession, sid)
 
     async def _latest_report(self, task_id: UUID) -> PaTaskReport | None:
+        """最新有效报告；历史 adapter 自动 ready 行不再视为完成，只作进度兼容。"""
         return (
             await self.db.execute(
                 select(PaTaskReport)
-                .where(PaTaskReport.task_id == task_id)
+                .where(
+                    PaTaskReport.task_id == task_id,
+                    PaTaskReport.source != "adapter",
+                )
                 .order_by(PaTaskReport.created_at.desc(), PaTaskReport.id.desc())
                 .limit(1)
             )
@@ -457,6 +513,11 @@ class PaTaskService:
         if new_stage != old:
             task.stage = new_stage
             task.updated_at = _now()
+            if new_stage in TERMINAL_STAGES and session is not None:
+                meta = dict(session.meta or {})
+                if str(meta.get("pa_active_task_id") or "") == str(task.id):
+                    meta.pop("pa_active_task_id", None)
+                    session.meta = meta
             await self._append_event(
                 task.id,
                 "task/stage",
@@ -551,6 +612,10 @@ class PaTaskService:
             "stage_detail": stage_detail,
             "allowed_actions": actions,
             "build_session_id": str(task.build_session_id) if task.build_session_id else None,
+            "workspace_id": str(task.workspace_id) if getattr(task, "workspace_id", None) else None,
+            "session_id": str(task.session_id) if getattr(task, "session_id", None) else (
+                str(task.build_session_id) if task.build_session_id else None
+            ),
             "build_session_status": session.status if session else None,
             "prompt_revision": (task.meta or {}).get("prompt_revision"),
             "latest_report": serialize_report(latest_report) if latest_report else None,
@@ -717,6 +782,59 @@ class PaTaskService:
             row.updated_at = _now()
 
     # ── 任务创建与 Build 适配 ─────────────────────────────────────────
+    async def active_task_for_session(self, session: BuildSession) -> PaTask | None:
+        """同一会话最多一个活跃工作项：优先 meta 指针，否则取最新非终态任务。"""
+        return await resolve_active_task(self.db, session)
+
+    async def primary_session_for(self, workspace: BuildWorkspace) -> BuildSession | None:
+        primary_raw = (workspace.meta or {}).get("pa_primary_session_id")
+        if primary_raw:
+            try:
+                sid = UUID(str(primary_raw))
+            except ValueError:
+                sid = None
+            if sid is not None:
+                session = await self.db.get(BuildSession, sid)
+                if (
+                    session is not None
+                    and session.workspace_id == workspace.id
+                    and getattr(session, "kind", "build") != "creator"
+                    and not bool(getattr(session, "archived", False))
+                ):
+                    return session
+        return (
+            await self.db.execute(
+                select(BuildSession)
+                .where(
+                    BuildSession.workspace_id == workspace.id,
+                    BuildSession.kind != "creator",
+                    BuildSession.archived.is_(False),
+                )
+                .order_by(BuildSession.updated_at.desc(), BuildSession.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+    async def _resolve_dispatch_session(
+        self, user: User, workspace: BuildWorkspace, spec: TaskSpecIn
+    ) -> BuildSession | None:
+        raw_id = getattr(spec, "session_id", None)
+        if raw_id:
+            try:
+                sid = UUID(str(raw_id))
+            except ValueError as exc:
+                raise HTTPException(status_code=404, detail="会话不存在") from exc
+            session = await self.db.get(BuildSession, sid)
+            if (
+                session is None
+                or session.user_id != user.id
+                or session.workspace_id != workspace.id
+                or getattr(session, "kind", "build") == "creator"
+            ):
+                raise HTTPException(status_code=404, detail="会话不存在")
+            return session
+        return await self.primary_session_for(workspace)
+
     async def _resolve_workspace(self, user: User, project_ref: dict[str, Any]) -> BuildWorkspace:
         project_id = (project_ref or {}).get("project_id") or (project_ref or {}).get("workspace_id")
         if project_id:
@@ -980,13 +1098,36 @@ class PaTaskService:
                     "actor": row.get("actor") or "",
                     "date": str(row.get("occurred_at") or "")[:10],
                 })
+        dispatch_mode = str(getattr(spec, "dispatch_mode", "auto") or "auto")
+        legacy_workspace_mode = str((spec.project_ref or {}).get("workspace_mode") or "")
+        if dispatch_mode == "auto" and legacy_workspace_mode == "worktree":
+            dispatch_mode = "new_worktree"
+        if dispatch_mode not in ("auto", "existing_session", "new_session", "new_worktree"):
+            raise HTTPException(status_code=422, detail="dispatch_mode 不合法")
+        target_session: BuildSession | None = None
+        if dispatch_mode in ("auto", "existing_session"):
+            target_session = await self._resolve_dispatch_session(user, workspace, spec)
+            if target_session is not None:
+                active_task = await self.active_task_for_session(target_session)
+                if active_task is not None and active_task.stage not in TERMINAL_STAGES:
+                    if dispatch_mode == "existing_session" or getattr(spec, "session_id", None):
+                        raise HTTPException(
+                            status_code=409,
+                            detail="目标会话有进行中的工作项，请先完成或改用 new_session/new_worktree",
+                        )
+                    # auto：主会话已有活跃工作项时不抢占，回退到新建会话
+                    target_session = None
+            if target_session is None:
+                if dispatch_mode == "existing_session":
+                    raise HTTPException(status_code=422, detail="项目没有可继续的会话")
+                dispatch_mode = "new_session"
         project_ref = {
             **dict(spec.project_ref or {}),
             "project_id": str(workspace.id),
             "workspace_id": str(workspace.id),
             "project_name": workspace.name,
             "root_path": getattr(workspace, "root_path", "") or workspace.path,
-            "workspace_mode": (spec.project_ref or {}).get("workspace_mode") or "existing",
+            "workspace_mode": "worktree" if dispatch_mode == "new_worktree" else "existing",
         }
         task = PaTask(
             user_id=user.id,
@@ -1005,11 +1146,14 @@ class PaTaskService:
             approval_policy=spec.approval_policy,
             proactive=spec.proactive,
             stage="queued",
+            workspace_id=workspace.id,
+            session_id=target_session.id if target_session is not None else None,
             meta={
                 "context_truncated": context_truncated,
                 "project_id": str(workspace.id),
                 "workspace_id": str(workspace.id),
                 "workspace_mode": project_ref["workspace_mode"],
+                "dispatch_mode": dispatch_mode,
                 "deliverable_contract": delivery_contract,
                 "task_profile": spec.task_profile,
                 **(
@@ -1073,20 +1217,37 @@ class PaTaskService:
             return task
         from src.build.service import BuildService  # noqa: PLC0415
 
-        build = BuildService(self.db)
-        session = await build.create_session(
-            user,
-            title=task.title,
-            kind="build",
-            workspace_id=str(task_workspace.id),
-        )
-        session.task_id = task.id
-        session_meta = {
-            **(session.meta or {}),
-            "task_id": str(task.id),
-            "pa_task": True,
-        }
-        session.meta = session_meta
+        if target_session is not None:
+            session = await self.db.get(BuildSession, target_session.id)
+            if session is None:
+                raise HTTPException(status_code=404, detail="目标会话不存在")
+            session.task_id = task.id
+            session.meta = {
+                **(session.meta or {}),
+                "task_id": str(task.id),
+                "pa_task": True,
+                "pa_active_task_id": str(task.id),
+            }
+            await self.db.commit()
+        else:
+            build = BuildService(self.db)
+            session = await build.create_session(
+                user,
+                title=task.title,
+                kind="build",
+                workspace_id=str(task_workspace.id),
+            )
+            session.task_id = task.id
+            session_meta = {
+                **(session.meta or {}),
+                "task_id": str(task.id),
+                "pa_task": True,
+                "pa_active_task_id": str(task.id),
+            }
+            session.meta = session_meta
+            await self.db.commit()
+        task.workspace_id = workspace.id
+        task.session_id = session.id
         task.build_session_id = session.id
         prompt, memory_pref_meta = apply_memory_preferences_to_prompt(
             _task_prompt(task, prompt_extra), user
@@ -1117,6 +1278,30 @@ class PaTaskService:
                 "text_len": len(prompt),
                 "context_refs": context_refs,
             },
+        )
+        await project_state.append_project_log(
+            self.db,
+            workspace_id=workspace.id,
+            user_id=user.id,
+            tenant_id=getattr(user, "tenant_id", None),
+            session_id=session.id,
+            task_id=task.id,
+            kind="work_item_event",
+            status="applied",
+            summary=f"工作项「{task.title}」创建（{dispatch_mode}）"[:4000],
+            payload={
+                "event": "created",
+                "title": task.title,
+                "dispatch_mode": dispatch_mode,
+                "session_id": str(session.id),
+            },
+            source={
+                "workspace_id": str(workspace.id),
+                "session_id": str(session.id),
+                "task_id": str(task.id),
+            },
+            actor="user",
+            updated_by=user.id,
         )
         if start:
             active = await self._active_slot_count(user.id)
@@ -1244,6 +1429,8 @@ class PaTaskService:
         *,
         stage: str | None = None,
         project_id: str | None = None,
+        workspace_id: str | None = None,
+        session_id: str | None = None,
         model: str | None = None,
         q: str = "",
         since: str | None = None,
@@ -1268,6 +1455,16 @@ class PaTaskService:
                 conds.append(PaTask.project_ref["project_id"].astext == str(UUID(str(project_id))))
             except ValueError:
                 conds.append(PaTask.project_ref["project_id"].astext == str(project_id))
+        if workspace_id:
+            try:
+                conds.append(PaTask.workspace_id == UUID(str(workspace_id)))
+            except ValueError:
+                conds.append(PaTask.project_ref["workspace_id"].astext == str(workspace_id))
+        if session_id:
+            try:
+                conds.append(PaTask.session_id == UUID(str(session_id)))
+            except ValueError:
+                raise HTTPException(status_code=422, detail="session_id 不合法")
         if model:
             conds.append(PaTask.model_binding == model)
         for raw, op in ((since, "since"), (until, "until")):
@@ -1401,7 +1598,7 @@ class PaTaskService:
     # ── 报告 / 注意力 / 证据 ─────────────────────────────────────────
     async def _create_attention_row(
         self,
-        task: PaTask,
+        task: PaTask | None = None,
         *,
         kind: str,
         human_action: str,
@@ -1409,10 +1606,30 @@ class PaTaskService:
         options: list[Any] | None = None,
         reply_to: str | None = None,
         expires_at: datetime | None = None,
+        user_id: int | None = None,
+        workspace_id: UUID | None = None,
+        session_id: UUID | None = None,
+        title: str | None = None,
+        commit: bool = True,
     ) -> PaAttention:
+        owner_id = task.user_id if task is not None else user_id
+        if owner_id is None:
+            raise ValueError("attention 需要 user_id 或 task")
         row = PaAttention(
-            task_id=task.id,
-            user_id=task.user_id,
+            task_id=task.id if task is not None else None,
+            workspace_id=(
+                workspace_id
+                if workspace_id is not None
+                else (
+                    (task.project_ref or {}).get("workspace_id")
+                    if task is not None
+                    else None
+                )
+            ),
+            session_id=session_id if session_id is not None else (
+                task.build_session_id if task is not None else None
+            ),
+            user_id=owner_id,
             kind=kind[:32],
             human_action=(human_action or "").strip()[:4000] or "需要你的决定",
             details=dict(details or {}),
@@ -1421,24 +1638,39 @@ class PaTaskService:
             reply_to=reply_to,
             expires_at=expires_at,
         )
+        # task.project_ref 里的 workspace_id 是字符串；仅在确实是 UUID 时转换
+        if isinstance(row.workspace_id, str):
+            try:
+                row.workspace_id = UUID(row.workspace_id)
+            except ValueError:
+                row.workspace_id = None
         self.db.add(row)
         await self.db.commit()
         await self.db.refresh(row)
-        await self._append_event(
-            task.id, "task/attention", {"attention": serialize_attention(row)}
-        )
+        if task is not None:
+            await self._append_event(
+                task.id, "task/attention", {"attention": serialize_attention(row)}
+            )
         await self._ensure_notification(
-            user_id=task.user_id,
-            task_id=task.id,
+            user_id=owner_id,
+            task_id=task.id if task is not None else None,
             attention_id=row.id,
             kind=f"attention:{row.kind}",
             dedupe_key=f"attention:{row.id}",
-            title=f"需要你：{task.title}",
+            title=f"需要你：{(title or (task.title if task is not None else '会话'))[:180]}",
             body=row.human_action,
-            payload={"task_id": str(task.id), "attention_id": str(row.id), "kind": row.kind},
+            payload={
+                "task_id": str(task.id) if task is not None else None,
+                "workspace_id": str(row.workspace_id) if row.workspace_id else None,
+                "session_id": str(row.session_id) if row.session_id else None,
+                "attention_id": str(row.id),
+                "kind": row.kind,
+            },
         )
-        await self.db.commit()
-        await self._refresh_stage(task, reason="attention_created")
+        if commit:
+            await self.db.commit()
+            if task is not None:
+                await self._refresh_stage(task, reason="attention_created")
         return row
 
     async def _enqueue_memory_reflect(
@@ -1528,12 +1760,29 @@ class PaTaskService:
             latest_run = (
                 await self.db.execute(
                     select(BuildRun)
-                    .join(BuildSession, BuildSession.id == BuildRun.session_id)
-                    .where(BuildSession.task_id == task.id)
+                    .where(BuildRun.task_id == task.id)
                     .order_by(BuildRun.started_at.desc(), BuildRun.id.desc())
                     .limit(1)
                 )
             ).scalar_one_or_none()
+            if latest_run is None:
+                session_ids = [
+                    sid
+                    for sid in (
+                        getattr(task, "session_id", None),
+                        task.build_session_id,
+                    )
+                    if sid is not None
+                ]
+                if session_ids:
+                    latest_run = (
+                        await self.db.execute(
+                            select(BuildRun)
+                            .where(BuildRun.session_id.in_(session_ids))
+                            .order_by(BuildRun.started_at.desc(), BuildRun.id.desc())
+                            .limit(1)
+                        )
+                    ).scalar_one_or_none()
             if latest_run is not None:
                 run_id = latest_run.id
         row = PaTaskReport(
@@ -1580,112 +1829,32 @@ class PaTaskService:
         status: str,
         error: str | None = None,
     ) -> dict[str, Any] | None:
+        """一轮 Build 结束只记进度事件，不自动生成 ready 报告/不改完成态。
+
+        完成必须由显式 `pa_task_report(state=ready)` 或用户 `control_task(done)`
+        触发；普通长会话的每轮结束不应把任务推到 review_ready。
+        """
         sid = _uuid(session_id, "构建会话")
         session = await self.db.get(BuildSession, sid)
-        if session is None or not getattr(session, "task_id", None):
+        if session is None:
             return None
-        task = await self.db.get(PaTask, session.task_id)
+        task = await resolve_active_task(self.db, session)
         if task is None:
             return None
         rid = _uuid(run_id, "运行") if run_id else None
-        if rid is not None:
-            existing = (
-                await self.db.execute(
-                    select(PaTaskReport)
-                    .where(
-                        PaTaskReport.task_id == task.id,
-                        PaTaskReport.run_id == rid,
-                        PaTaskReport.source == "worker",
-                    )
-                    .order_by(PaTaskReport.created_at.desc())
-                    .limit(1)
-                )
-            ).scalar_one_or_none()
-            if existing is not None and existing.state in ("ready", "failed", "blocked"):
-                await self._refresh_stage(task, reason="run_finished_existing_report")
-                return serialize_report(existing)
-        artifacts = (
-            await self.db.execute(
-                select(Artifact)
-                .where(
-                    Artifact.session_id == sid,
-                    Artifact.deleted_at.is_(None),
-                )
-                .order_by(Artifact.created_at.desc())
-                .limit(50)
-            )
-        ).scalars().all()
-        latest_assistant = (
-            await self.db.execute(
-                select(BuildEvent)
-                .where(
-                    BuildEvent.session_id == sid,
-                    BuildEvent.type == "assistant/message",
-                )
-                .order_by(BuildEvent.seq.desc())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-        summary = str((session.meta or {}).get("last_assistant") or "")
-        usage: dict[str, Any] = {}
-        if latest_assistant is not None:
-            data = (latest_assistant.payload or {}).get("data") or {}
-            if isinstance(data, dict):
-                if not summary:
-                    summary = str(data.get("text") or "")
-                if isinstance(data.get("usage"), dict):
-                    usage = data["usage"]
-        if not summary:
-            summary = "任务已结束" if status == "done" else (error or "任务未成功结束")
-        success = status == "done"
-        meta = dict(task.meta or {})
-        meta.pop("awaiting_new_report", None)
-        meta.pop("recovering", None)
-        task.meta = meta
-        report = PaTaskReport(
-            task_id=task.id,
-            run_id=rid,
-            state="ready" if success else "failed",
-            summary=summary[:8000],
-            evidence={
-                "artifacts": [
-                    {
-                        "id": str(a.id),
-                        "path": a.path,
-                        "title": a.title,
-                        "kind": a.kind,
-                        "size": a.size,
-                        "sha256": a.sha256,
-                    }
-                    for a in artifacts
-                ]
-            },
-            usage=usage,
-            next_action=None if success else "查看失败原因后重试或继续",
-            source="adapter",
-        )
-        self.db.add(report)
-        await self.db.commit()
-        await self.db.refresh(report)
+        summary = str((session.meta or {}).get("last_assistant") or "")[:400]
         await self._append_event(
-            task.id, "task/report", {"report": serialize_report(report)}
+            task.id,
+            "task/run_finished",
+            {
+                "run_id": str(rid) if rid else None,
+                "status": status,
+                "error": (error or "")[:500] or None,
+                "summary_excerpt": summary,
+            },
         )
-        await self._ensure_notification(
-            user_id=task.user_id,
-            task_id=task.id,
-            attention_id=None,
-            kind=f"report:{report.state}",
-            dedupe_key=f"report:{report.id}",
-            title=f"任务{'完成' if success else '失败'}：{task.title}",
-            body=report.summary,
-            payload={"task_id": str(task.id), "report_id": str(report.id), "state": report.state},
-        )
-        await self.db.commit()
         await self._refresh_stage(task, reason=f"run_finished:{status}")
-        await self._enqueue_memory_reflect(
-            task, report_id=str(report.id), source_kind="task_report"
-        )
-        return serialize_report(report)
+        return None
 
     async def create_attention(
         self,
@@ -1726,22 +1895,73 @@ class PaTaskService:
                 .limit(limit)
             )
         ).scalars().all()
-        tasks = {}
-        if rows:
+        tasks: dict[UUID, PaTask] = {}
+        task_ids = {row.task_id for row in rows if row.task_id is not None}
+        if task_ids:
             task_rows = (
-                await self.db.execute(
-                    select(PaTask).where(PaTask.id.in_({row.task_id for row in rows}))
-                )
+                await self.db.execute(select(PaTask).where(PaTask.id.in_(task_ids)))
             ).scalars().all()
             tasks = {row.id: row for row in task_rows}
+        workspace_ids = {row.workspace_id for row in rows if row.workspace_id is not None}
+        for task in tasks.values():
+            raw = (task.project_ref or {}).get("workspace_id")
+            if raw:
+                try:
+                    workspace_ids.add(UUID(str(raw)))
+                except ValueError:
+                    pass
+        workspaces: dict[UUID, BuildWorkspace] = {}
+        if workspace_ids:
+            ws_rows = (
+                await self.db.execute(
+                    select(BuildWorkspace).where(BuildWorkspace.id.in_(workspace_ids))
+                )
+            ).scalars().all()
+            workspaces = {row.id: row for row in ws_rows}
+        session_ids = {row.session_id for row in rows if row.session_id is not None}
+        for task in tasks.values():
+            if task.build_session_id is not None:
+                session_ids.add(task.build_session_id)
+        sessions: dict[UUID, BuildSession] = {}
+        if session_ids:
+            ss_rows = (
+                await self.db.execute(
+                    select(BuildSession).where(BuildSession.id.in_(session_ids))
+                )
+            ).scalars().all()
+            sessions = {row.id: row for row in ss_rows}
         items = []
         for row in rows:
             out = serialize_attention(row)
-            task = tasks.get(row.task_id)
+            task = tasks.get(row.task_id) if row.task_id else None
             if task is not None:
                 out["task_title"] = task.title
                 out["task_stage"] = task.stage
                 out["build_session_id"] = str(task.build_session_id) if task.build_session_id else None
+                out["source_type"] = "task"
+            else:
+                out["source_type"] = "session"
+            ws_id = row.workspace_id
+            if ws_id is None and task is not None:
+                raw = (task.project_ref or {}).get("workspace_id")
+                if raw:
+                    try:
+                        ws_id = UUID(str(raw))
+                    except ValueError:
+                        ws_id = None
+            workspace = workspaces.get(ws_id) if ws_id else None
+            if workspace is not None:
+                out["workspace_id"] = str(workspace.id)
+                out["project_name"] = workspace.name
+            session_id = row.session_id or (task.build_session_id if task is not None else None)
+            session = sessions.get(session_id) if session_id else None
+            if session is not None:
+                out["session_id"] = str(session.id)
+                out["session_title"] = session.title
+                if out.get("build_session_id") is None:
+                    out["build_session_id"] = str(session.id)
+                if out.get("task_stage") is None:
+                    out["task_stage"] = session.status
             items.append(out)
         return {"items": items, "total": len(items)}
 
@@ -1760,13 +1980,13 @@ class PaTaskService:
         row.response = response
         row.answered_at = _now()
         await self._withdraw_notification(f"attention:{row.id}")
-        await self._append_event(
-            row.task_id,
-            "task/attention_answered",
-            {"attention_id": str(row.id), "kind": row.kind, "response": response},
-        )
-        task = await self.db.get(PaTask, row.task_id)
+        task = await self.db.get(PaTask, row.task_id) if row.task_id else None
         if task is not None:
+            await self._append_event(
+                task.id,
+                "task/attention_answered",
+                {"attention_id": str(row.id), "kind": row.kind, "response": response},
+            )
             await self._refresh_stage(task, reason="attention_answered")
             await self._enqueue_memory_reflect(
                 task, attention_id=str(row.id), source_kind="attention"
@@ -1790,13 +2010,13 @@ class PaTaskService:
         row.response = response or {}
         row.answered_at = _now()
         await self._withdraw_notification(f"attention:{row.id}")
-        await self._append_event(
-            row.task_id,
-            "task/attention_closed",
-            {"attention_id": str(row.id), "kind": row.kind, "status": row.status},
-        )
-        task = await self.db.get(PaTask, row.task_id)
+        task = await self.db.get(PaTask, row.task_id) if row.task_id else None
         if task is not None:
+            await self._append_event(
+                task.id,
+                "task/attention_closed",
+                {"attention_id": str(row.id), "kind": row.kind, "status": row.status},
+            )
             await self._refresh_stage(task, reason=f"attention_{row.status}")
         else:
             await self.db.commit()
@@ -1861,10 +2081,11 @@ class PaTaskService:
             raise HTTPException(status_code=404, detail="注意力不存在")
         if row.status != "pending":
             raise HTTPException(status_code=409, detail="该注意力已处理")
-        task = await self.db.get(PaTask, row.task_id)
-        if task is None:
+        task = await self.db.get(PaTask, row.task_id) if row.task_id else None
+        if row.task_id and task is None:
             raise HTTPException(status_code=404, detail="任务不存在")
-        if row.reply_to and task.build_session_id:
+        session_id = row.session_id or (task.build_session_id if task is not None else None)
+        if row.reply_to and session_id:
             from src.build.dsh import get_supervisor  # noqa: PLC0415
 
             if supervisor is None:
@@ -1872,7 +2093,7 @@ class PaTaskService:
             normalized = self._normalize_attention_response(row, body)
             try:
                 await supervisor.respond_interaction(
-                    user, str(task.build_session_id), row.reply_to, normalized
+                    user, str(session_id), row.reply_to, normalized
                 )
             except RuntimeError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -1880,7 +2101,7 @@ class PaTaskService:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             await self.db.refresh(row)
             if row.status == "pending":
-                # hook 没跑（例如旧路径）时补一次落库
+                # hook 没跑（例如旧路径或测试）时补一次落库
                 await self.mark_attention_answered(row.id, normalized)
                 await self.db.refresh(row)
             return serialize_attention(row)

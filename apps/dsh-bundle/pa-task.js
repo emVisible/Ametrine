@@ -70,8 +70,9 @@ export function apply(ctx) {
   ctx.tools.register(
     textTool(
       'pa_task_report',
-      'Submit a structured TaskReport for the current PA task. Use state=progress for milestones, waiting when the user must act, ready when the goal is complete, blocked/failed when stuck.',
+      'Submit a structured TaskReport for the current PA task. Use state=progress for milestones, waiting when the user must act, ready when the goal is complete, blocked/failed when stuck. Optional task_id targets a specific work item in the same session; omit to use the active one.',
       {
+        task_id: { type: 'string', description: 'Optional PA task/work-item id in this session; omit for the active task.' },
         state: {
           type: 'string',
           enum: ['progress', 'waiting', 'ready', 'blocked', 'failed', 'dropped'],
@@ -91,8 +92,9 @@ export function apply(ctx) {
   ctx.tools.register(
     textTool(
       'pa_task_attention',
-      'Create a structured Attention item for the current PA task when the user must answer, approve, review, or unblock something. Provide a one-line human_action and structured details.',
+      'Create a structured Attention item for the current PA task when the user must answer, approve, review, or unblock something. Provide a one-line human_action and structured details. Optional task_id targets a specific work item in the same session.',
       {
+        task_id: { type: 'string', description: 'Optional PA task/work-item id in this session; omit for the active task.' },
         kind: {
           type: 'string',
           enum: ['question', 'approval', 'review', 'blocked', 'failed', 'proactive_candidate'],
@@ -110,8 +112,9 @@ export function apply(ctx) {
   ctx.tools.register(
     textTool(
       'pa_context_read',
-      'Read the current PA task explicit ContextRef snapshot in pages. Returns text plus source refs/hashes and has_more.',
+      'Read the current PA task explicit ContextRef snapshot in pages. Returns text plus source refs/hashes and has_more. Optional task_id targets a specific work item in the same session.',
       {
+        task_id: { type: 'string', description: 'Optional PA task/work-item id in this session; omit for the active task.' },
         offset: { type: 'integer', description: 'Character offset (default 0).' },
         limit: { type: 'integer', description: 'Characters per page (1-20000, default 4000).' },
       },
@@ -123,8 +126,9 @@ export function apply(ctx) {
   ctx.tools.register(
     textTool(
       'pa_evidence_add',
-      'Append structured evidence (artifact/diff/test/usage/note/url) to the current PA task. Store references, hashes and summaries only; never include secrets or full personal text.',
+      'Append structured evidence (artifact/diff/test/usage/note/url) to the current PA task. Store references, hashes and summaries only; never include secrets or full personal text. Optional task_id targets a specific work item in the same session.',
       {
+        task_id: { type: 'string', description: 'Optional PA task/work-item id in this session; omit for the active task.' },
         kind: { type: 'string', description: 'Evidence kind (artifact/diff/test/usage/note/url).' },
         ref: { type: 'string', description: 'Path, URL or reference id.' },
         hash: { type: 'string', description: 'Optional sha256/hash.' },

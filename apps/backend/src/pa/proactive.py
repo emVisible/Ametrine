@@ -469,6 +469,12 @@ class PaSourceService:
             capability_profile="full",
             model_binding="build",
             approval_policy=rule.get("approval_policy") or "standard",
+            dispatch_mode=(
+                rule.get("dispatch_mode")
+                if rule.get("dispatch_mode")
+                in ("auto", "existing_session", "new_session", "new_worktree")
+                else "auto"
+            ),
             proactive={
                 "rule_id": rule.get("id") if rule else None,
                 "observe_mode": policy.get("accept_mode") != "auto",

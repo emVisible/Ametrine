@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from json import dumps
 from time import perf_counter
@@ -77,6 +77,8 @@ class PreparedAmyTurn:
     companion_id: str = "amy"
     companion_name: str = "Amy"
     companion_profile: str = ""
+    project_context: str = ""
+    project_meta: dict[str, Any] = field(default_factory=dict)
 
 
 def sse(event_type: str, **payload) -> str:
@@ -200,6 +202,16 @@ async def prepare_amy_turn(
         except TypeError:  # legacy fixtures with context_for(user)
             personal = await personal_service.context_for(user)
 
+    project_context_text, project_meta = "", {}
+    try:
+        from src.pa.project_service import amy_project_context  # noqa: PLC0415
+
+        project_context_text, project_meta = await amy_project_context(
+            db, user, dto.message, getattr(dto, "project_id", None)
+        )
+    except Exception as exc:  # noqa: BLE001 项目上下文失败不阻塞回答
+        config_logger.warning("amy project context failed: %s", exc)
+
     turn_id = str(uuid4())
     user_meta: dict[str, Any] = {
         "mode": "amy",
@@ -256,6 +268,8 @@ async def prepare_amy_turn(
         companion_id=companion_id,
         companion_name=companion_name,
         companion_profile=render_companion_profile(companion_row),
+        project_context=project_context_text,
+        project_meta=project_meta,
     )
 
 
@@ -397,6 +411,8 @@ def _build_messages(
         parts.append(memory_pref_block)
     if memory_block:
         parts.append(memory_block)
+    if getattr(prepared, "project_context", ""):
+        parts.append(prepared.project_context)
     if has_citations:
         blocks = []
         for idx, citation in enumerate(citations):
@@ -480,6 +496,7 @@ async def stream_amy_turn(
         "memory_used_ids": [],
         "memory_ids": list(pc.personal.get("memory_ids") or []),
         "memory_version": pc.personal.get("version"),
+        "project_context": getattr(pc, "project_meta", {}) or {},
         "soul_version": soul.version,
         "soul_hash": soul.sha256,
         "task_policy_version": TASK_POLICY_VERSION,
@@ -781,6 +798,7 @@ async def stream_amy_turn(
             evidence_status=evidence_status,
             evidence_reason=evidence_reason,
             memory_context=pc.personal.get("references") or [],
+            project_context=getattr(pc, "project_meta", {}) or {},
         )
         saved_message = await _save_assistant(
             history_service,
