@@ -1,22 +1,30 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
+import { Link } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { personalAPI, type MemoryCard, type MemoryConflict } from "../../api/personal";
-import { CompanionBar } from "./CompanionBar";
-import { MemoryDataPanel } from "./MemoryDataPanel";
+import {
+  personalAPI,
+  type MemoryCard,
+  type MemoryConflict,
+} from "../../api/personal";
+import { CompanionAvatar } from "./CompanionAvatar";
 import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n/context";
 import {
   EmptyState,
   ErrorState,
   Loading,
+  Modal,
   Panel,
   SearchInput,
   Select,
   StatusBadge,
+  Tabs,
   TextArea,
 } from "../ui";
+import { PlusIcon, SettingsIcon } from "../icons";
 
 type ActionVars = { kind: string; id: string; text?: string; companion?: string };
+type MemoryView = "all" | "review" | "timeline";
 
 function statusTone(status: string) {
   if (status === "active") return "success";
@@ -249,6 +257,7 @@ export function MemoryHome() {
   const { t } = useI18n();
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const [view, setView] = useState<MemoryView>("all");
   const [q, setQ] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [spaceFilter, setSpaceFilter] = useState("all");
@@ -257,6 +266,7 @@ export function MemoryHome() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const [newText, setNewText] = useState("");
+  const [addOpen, setAddOpen] = useState(false);
 
   const companionsQuery = useQuery({
     queryKey: ["personal", "memory-home", "companions"],
@@ -268,6 +278,13 @@ export function MemoryHome() {
     companions.length > 0
       ? companions
       : [{ id: "amy", name: "Amy", tagline: "", color: "rose", space: "relationship:amy", is_default: true, archived: false }];
+  const activeCompanions = companionOptions.filter(
+    (companion) => !companion.archived || companion.id === selectedCompanion,
+  );
+  const selectedCompanionName =
+    companionOptions.find((companion) => companion.id === selectedCompanion)?.name ||
+    selectedCompanion;
+
   const digest = useQuery({
     queryKey: ["personal", "memory-home", "digest", selectedCompanion],
     queryFn: () => personalAPI.memoryDigest(selectedCompanion),
@@ -297,10 +314,6 @@ export function MemoryHome() {
   const conflictsQuery = useQuery({
     queryKey: ["personal", "memory-home", "conflicts"],
     queryFn: () => personalAPI.memoryConflicts(),
-  });
-  const healthQuery = useQuery({
-    queryKey: ["personal", "memory-home", "health"],
-    queryFn: () => personalAPI.memoryHealth(),
   });
 
   const invalidate = () => {
@@ -342,6 +355,7 @@ export function MemoryHome() {
     onSuccess: (_result, body) => {
       if (body.kind === "add") {
         setNewText("");
+        setAddOpen(false);
         toast(t("memoryHome.added"), "success");
       } else if (body.kind === "edit") {
         setEditingId(null);
@@ -358,79 +372,281 @@ export function MemoryHome() {
     onSuccess: invalidate,
     onError: (error: Error) => toast(t("memoryHome.actionFailed", { msg: error.message }), "error"),
   });
-  const maintain = useMutation({
-    mutationFn: () => personalAPI.maintainMemory(),
-    onSuccess: () => {
-      toast(t("memoryHome.maintainQueued"), "success");
-      invalidate();
-    },
-    onError: (error: Error) => toast(t("memoryHome.actionFailed", { msg: error.message }), "error"),
-  });
-  const rollback = useMutation({
-    mutationFn: (jobId: string) => personalAPI.rollbackMaintenance(jobId),
-    onSuccess: (result) => {
-      const skipped = Array.isArray(result.skipped) ? result.skipped.length : 0;
-      const base = t("memoryHome.rollbackDone", { n: result.rolled_back });
-      toast(
-        skipped ? `${base} ${t("memoryHome.rollbackSkipped", { n: skipped })}` : base,
-        "success",
-      );
-      invalidate();
-    },
-    onError: (error: Error) => toast(t("memoryHome.actionFailed", { msg: error.message }), "error"),
-  });
 
   const items = itemsQuery.data?.items ?? [];
   const candidates = candidatesQuery.data?.items ?? [];
   const conflicts = conflictsQuery.data?.conflicts ?? [];
-  const health = healthQuery.data;
   const timelineItems = timelineQuery.data?.items ?? [];
-  const lastJob = (health?.last_job ?? null) as {
-    id?: string;
-    job_type?: string;
-    status?: string;
-    summary?: Record<string, unknown>;
-  } | null;
-  const lastSummary =
-    lastJob?.summary && typeof lastJob.summary === "object"
-      ? (lastJob.summary as Record<string, unknown>)
-      : {};
-  const canRollback = Boolean(
-    lastJob?.id &&
-      lastJob.status === "done" &&
-      lastSummary.rollback_available === true,
-  );
-  const lastStats = ["auto_accepted", "merged", "archived", "expired"].some(
-    (key) => Number(lastSummary[key] || 0) > 0,
-  );
+  const reviewCount = candidates.length + conflicts.length;
   const timelineDate = (item: MemoryCard) =>
     (item.observed_at || item.valid_from || item.created_at || "").slice(0, 10);
-  const healthLabel = useMemo(() => {
-    if (!health) return "";
-    if (health.status === "empty") return t("memoryHome.statusEmpty");
-    if (health.status === "error") return t("memoryHome.statusError");
-    if (health.status === "attention") return t("memoryHome.statusAttention");
-    return t("memoryHome.statusOk");
-  }, [health, t]);
+
+  const selectCompanion = (id: string) => {
+    setSelectedCompanion(id);
+    if (spaceFilter === "all" || spaceFilter.startsWith("relationship:")) {
+      setSpaceFilter(`relationship:${id}`);
+    }
+  };
 
   return (
     <div className="space-y-4">
-      <CompanionBar
-        companions={companions}
-        selected={selectedCompanion}
-        onSelect={(id) => {
-          setSelectedCompanion(id);
-          if (spaceFilter === "all" || spaceFilter.startsWith("relationship:")) {
-            setSpaceFilter(`relationship:${id}`);
-          }
-        }}
-        onChanged={() => {
-          queryClient.invalidateQueries({ queryKey: ["amy", "threads"] });
-        }}
-      />
+      <div className="flex flex-wrap items-center gap-3 rounded-[--radius-xl] border border-line-subtle bg-surface px-3 py-2.5 shadow-card">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+          {activeCompanions.map((companion) => {
+            const selected = companion.id === selectedCompanion;
+            return (
+              <button
+                key={companion.id}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => selectCompanion(companion.id)}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-ui ${
+                  selected
+                    ? "border-accent-border bg-accent-soft font-medium text-accent-ink"
+                    : "border-line-subtle bg-surface text-ink-muted hover:border-line-strong hover:bg-surface-hover hover:text-ink"
+                }`}
+              >
+                <CompanionAvatar
+                  companion={companion}
+                  size="xs"
+                  ringClassName={selected ? "ring-accent-border" : "ring-line-subtle"}
+                />
+                <span className="max-w-[8rem] truncate">{companion.name}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Link
+            to="/amy?tab=system&section=memory"
+            className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
+          >
+            <SettingsIcon className="h-3.5 w-3.5" />
+            {t("memoryHome.manageCompanions")}
+          </Link>
+          <button
+            type="button"
+            className="a-btn a-btn-primary !px-3 !py-1.5 text-[12px]"
+            onClick={() => setAddOpen(true)}
+          >
+            <PlusIcon className="h-3.5 w-3.5" />
+            {t("memoryHome.quickAdd")}
+          </button>
+        </div>
+      </div>
 
-      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
-        <div className="order-2 min-w-0 space-y-4 xl:order-1">
+      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_20rem]">
+        <div className="min-w-0 space-y-4">
+          <Tabs
+            value={view}
+            onChange={setView}
+            ariaLabel={t("memoryHome.viewsAria")}
+            className="mb-0"
+            items={[
+              { key: "all", label: t("memoryHome.viewAll") },
+              {
+                key: "review",
+                label: t("memoryHome.viewReview"),
+                badge: reviewCount || undefined,
+              },
+              { key: "timeline", label: t("memoryHome.viewTimeline") },
+            ]}
+          />
+
+          {view === "all" && (
+            <Panel
+              title={t("memoryHome.allTitle")}
+              description={t("memoryHome.allDesc")}
+              actions={
+                items.length ? (
+                  <span className="rounded-full bg-surface px-2 py-0.5 text-[10px] font-medium text-ink-subtle ring-1 ring-line-subtle tnum">
+                    {t("memoryHome.memoryCount", { n: itemsQuery.data?.total ?? items.length })}
+                  </span>
+                ) : undefined
+              }
+            >
+              <div className="space-y-3 px-4 py-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <SearchInput value={q} onValueChange={setQ} placeholder={t("memoryHome.searchPlaceholder")} className="min-w-48 flex-1" />
+                  <Select
+                    aria-label={t("memoryHome.statusLabel")}
+                    value={statusFilter}
+                    onChange={(value) => setStatusFilter(String(value))}
+                    className="!w-auto"
+                    options={[
+                      { value: "all", label: t("memoryHome.filterAll") },
+                      { value: "active", label: t("memoryHome.filterActive") },
+                      { value: "candidate", label: t("memoryHome.filterCandidate") },
+                      { value: "archived", label: t("memoryHome.filterArchived") },
+                      { value: "withheld", label: t("memoryHome.filterWithheld") },
+                      { value: "retracted", label: t("memoryHome.filterRetracted") },
+                    ]}
+                  />
+                  <Select
+                    aria-label={t("memoryHome.spaceLabel")}
+                    value={spaceFilter}
+                    onChange={(value) => setSpaceFilter(String(value))}
+                    className="!w-auto"
+                    options={[
+                      { value: "all", label: `${t("memoryHome.spaceLabel")}: ${t("memoryHome.filterAll")}` },
+                      { value: "user_core", label: "user_core" },
+                      ...companionOptions.map((c) => ({
+                        value: c.space,
+                        label: `${c.name} · ${c.space}`,
+                      })),
+                    ]}
+                  />
+                  <Select
+                    aria-label={t("memoryHome.typeLabel")}
+                    value={typeFilter}
+                    onChange={(value) => setTypeFilter(String(value))}
+                    className="!w-auto"
+                    options={[
+                      { value: "all", label: `${t("memoryHome.typeLabel")}: ${t("memoryHome.filterAll")}` },
+                      ...["profile", "preference", "fact", "decision", "commitment", "lesson", "pattern", "relationship", "episode", "boundary", "ritual", "promise"].map((value) => ({ value, label: value })),
+                    ]}
+                  />
+                </div>
+                {itemsQuery.isLoading ? <Loading /> : itemsQuery.isError ? (
+                  <ErrorState error={itemsQuery.error} onRetry={() => void itemsQuery.refetch()} />
+                ) : items.length ? (
+                  <ul className="grid gap-2 md:grid-cols-2">
+                    {items.map((item) => (
+                      <MemoryCardView
+                        key={item.id}
+                        item={item}
+                        mutation={action}
+                        editing={editingId === item.id}
+                        editText={editText}
+                        setEditText={setEditText}
+                        onEdit={() => { setEditingId(item.id); setEditText(item.text); }}
+                        onSave={() => action.mutate({ kind: "edit", id: item.id, text: editText })}
+                        onCancel={() => setEditingId(null)}
+                      />
+                    ))}
+                  </ul>
+                ) : (
+                  <EmptyState title={t("memoryHome.empty")} />
+                )}
+              </div>
+            </Panel>
+          )}
+
+          {view === "review" && (
+            candidatesQuery.isLoading || conflictsQuery.isLoading ? (
+              <Panel>
+                <Loading />
+              </Panel>
+            ) : candidates.length === 0 &&
+              conflicts.length === 0 &&
+              !candidatesQuery.isError &&
+              !conflictsQuery.isError ? (
+              <Panel>
+                <EmptyState title={t("memoryHome.reviewEmpty")} />
+              </Panel>
+            ) : (
+              <div className="space-y-4">
+                {(candidates.length > 0 || candidatesQuery.isError) && (
+                  <Panel
+                    title={t("memoryHome.pendingTitle")}
+                    description={t("memoryHome.pendingDesc")}
+                    actions={
+                      candidates.length ? (
+                        <StatusBadge tone="warning">{candidates.length}</StatusBadge>
+                      ) : undefined
+                    }
+                  >
+                    {candidatesQuery.isError ? (
+                      <ErrorState error={candidatesQuery.error} onRetry={() => void candidatesQuery.refetch()} />
+                    ) : (
+                      <ul className="space-y-2 px-4 py-3">
+                        {candidates.map((item) => (
+                          <MemoryCardView
+                            key={item.id}
+                            item={item}
+                            mutation={action}
+                            editing={editingId === item.id}
+                            editText={editText}
+                            setEditText={setEditText}
+                            onEdit={() => { setEditingId(item.id); setEditText(item.text); }}
+                            onSave={() => action.mutate({ kind: "accept", id: item.id, text: editText })}
+                            onCancel={() => setEditingId(null)}
+                          />
+                        ))}
+                      </ul>
+                    )}
+                  </Panel>
+                )}
+                {(conflicts.length > 0 || conflictsQuery.isError) && (
+                  <Panel
+                    title={t("memoryHome.conflictsTitle")}
+                    description={t("memoryHome.conflictsDesc")}
+                    actions={
+                      conflicts.length ? (
+                        <StatusBadge tone="warning">{conflicts.length}</StatusBadge>
+                      ) : undefined
+                    }
+                  >
+                    {conflictsQuery.isError ? (
+                      <ErrorState error={conflictsQuery.error} onRetry={() => void conflictsQuery.refetch()} />
+                    ) : (
+                      <div className="space-y-2 px-4 py-3">
+                        {conflicts.map((conflict) => (
+                          <ConflictCard key={conflict.id} conflict={conflict} resolve={resolve} />
+                        ))}
+                      </div>
+                    )}
+                  </Panel>
+                )}
+              </div>
+            )
+          )}
+
+          {view === "timeline" && (
+            <Panel
+              title={t("memoryHome.timelineTitle")}
+              description={t("memoryHome.timelineDesc")}
+              actions={
+                timelineItems.length ? (
+                  <span className="rounded-full bg-surface px-2 py-0.5 text-[10px] font-medium text-ink-subtle ring-1 ring-line-subtle tnum">
+                    {timelineItems.length}
+                  </span>
+                ) : undefined
+              }
+            >
+              {timelineQuery.isLoading ? (
+                <Loading />
+              ) : timelineQuery.isError ? (
+                <ErrorState error={timelineQuery.error} onRetry={() => void timelineQuery.refetch()} />
+              ) : timelineItems.length ? (
+                <ol className="relative space-y-3 px-4 py-3 before:absolute before:bottom-2 before:left-[1.22rem] before:top-2 before:w-px before:bg-line-subtle">
+                  {timelineItems.map((item) => (
+                    <li key={item.id} className="relative pl-5">
+                      <span
+                        aria-hidden
+                        className="absolute left-[0.09rem] top-1.5 h-2 w-2 rounded-full bg-accent"
+                      />
+                      <div className="flex flex-wrap items-center gap-2 text-[10px] text-ink-subtle">
+                        <span className="font-mono tnum">
+                          {timelineDate(item) || t("memoryHome.timelineUnknownDate")}
+                        </span>
+                        <StatusBadge tone={statusTone(item.status)}>{item.memory_type}</StatusBadge>
+                        {item.status !== "active" && <span>{item.status}</span>}
+                      </div>
+                      <p className="mt-1 whitespace-pre-wrap text-[--text-sm] leading-relaxed text-ink">
+                        {item.summary || item.text}
+                      </p>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="px-4 py-3 text-[11px] text-ink-subtle">{t("memoryHome.timelineEmpty")}</p>
+              )}
+            </Panel>
+          )}
+        </div>
+
+        <aside className="min-w-0 xl:sticky xl:top-4">
           <Panel
             title={t("memoryHome.digestTitle")}
             description={t("memoryHome.digestDesc")}
@@ -447,7 +663,7 @@ export function MemoryHome() {
             ) : digest.isError ? (
               <ErrorState error={digest.error} onRetry={() => void digest.refetch()} />
             ) : digest.data?.items?.length ? (
-              <ul className="grid gap-x-4 gap-y-1.5 px-4 py-3 md:grid-cols-2">
+              <ul className="space-y-2 px-4 py-3">
                 {digest.data.items.map((item) => (
                   <li key={item.id} className="text-[--text-sm] leading-relaxed text-ink">
                     <span className="mr-1.5 font-mono text-[10px] text-ink-subtle">{item.memory_type}</span>
@@ -459,267 +675,49 @@ export function MemoryHome() {
               <EmptyState title={t("memoryHome.digestEmpty")} />
             )}
           </Panel>
-
-          <Panel
-            title={t("memoryHome.allTitle")}
-            description={t("memoryHome.allDesc")}
-            actions={
-              items.length ? (
-                <span className="rounded-full bg-surface px-2 py-0.5 text-[10px] font-medium text-ink-subtle ring-1 ring-line-subtle tnum">
-                  {t("memoryHome.memoryCount", { n: itemsQuery.data?.total ?? items.length })}
-                </span>
-              ) : undefined
-            }
-          >
-            <div className="space-y-3 px-4 py-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <SearchInput value={q} onValueChange={setQ} placeholder={t("memoryHome.searchPlaceholder")} className="min-w-48 flex-1" />
-                <Select
-                  aria-label={t("memoryHome.statusLabel")}
-                  value={statusFilter}
-                  onChange={(value) => setStatusFilter(String(value))}
-                  className="!w-auto"
-                  options={[
-                    { value: "all", label: t("memoryHome.filterAll") },
-                    { value: "active", label: t("memoryHome.filterActive") },
-                    { value: "candidate", label: t("memoryHome.filterCandidate") },
-                    { value: "archived", label: t("memoryHome.filterArchived") },
-                    { value: "withheld", label: t("memoryHome.filterWithheld") },
-                    { value: "retracted", label: t("memoryHome.filterRetracted") },
-                  ]}
-                />
-                <Select
-                  aria-label={t("memoryHome.spaceLabel")}
-                  value={spaceFilter}
-                  onChange={(value) => setSpaceFilter(String(value))}
-                  className="!w-auto"
-                  options={[
-                    { value: "all", label: `${t("memoryHome.spaceLabel")}: ${t("memoryHome.filterAll")}` },
-                    { value: "user_core", label: "user_core" },
-                    ...companionOptions.map((c) => ({
-                      value: c.space,
-                      label: `${c.name} · ${c.space}`,
-                    })),
-                  ]}
-                />
-                <Select
-                  aria-label={t("memoryHome.typeLabel")}
-                  value={typeFilter}
-                  onChange={(value) => setTypeFilter(String(value))}
-                  className="!w-auto"
-                  options={[
-                    { value: "all", label: `${t("memoryHome.typeLabel")}: ${t("memoryHome.filterAll")}` },
-                    ...["profile", "preference", "fact", "decision", "commitment", "lesson", "pattern", "relationship", "episode", "boundary", "ritual", "promise"].map((value) => ({ value, label: value })),
-                  ]}
-                />
-              </div>
-              {itemsQuery.isLoading ? <Loading /> : itemsQuery.isError ? (
-                <ErrorState error={itemsQuery.error} onRetry={() => void itemsQuery.refetch()} />
-              ) : items.length ? (
-                <ul className="grid gap-2 md:grid-cols-2">
-                  {items.map((item) => (
-                    <MemoryCardView
-                      key={item.id}
-                      item={item}
-                      mutation={action}
-                      editing={editingId === item.id}
-                      editText={editText}
-                      setEditText={setEditText}
-                      onEdit={() => { setEditingId(item.id); setEditText(item.text); }}
-                      onSave={() => action.mutate({ kind: "edit", id: item.id, text: editText })}
-                      onCancel={() => setEditingId(null)}
-                    />
-                  ))}
-                </ul>
-              ) : (
-                <EmptyState title={t("memoryHome.empty")} />
-              )}
-            </div>
-          </Panel>
-
-          <Panel
-            title={t("memoryHome.timelineTitle")}
-            description={t("memoryHome.timelineDesc")}
-            actions={
-              timelineItems.length ? (
-                <span className="rounded-full bg-surface px-2 py-0.5 text-[10px] font-medium text-ink-subtle ring-1 ring-line-subtle tnum">
-                  {timelineItems.length}
-                </span>
-              ) : undefined
-            }
-          >
-            {timelineQuery.isLoading ? (
-              <Loading />
-            ) : timelineQuery.isError ? (
-              <ErrorState error={timelineQuery.error} onRetry={() => void timelineQuery.refetch()} />
-            ) : timelineItems.length ? (
-              <ol className="relative space-y-3 px-4 py-3 before:absolute before:bottom-2 before:left-[1.22rem] before:top-2 before:w-px before:bg-line-subtle">
-                {timelineItems.map((item) => (
-                  <li key={item.id} className="relative pl-5">
-                    <span
-                      aria-hidden
-                      className="absolute left-[0.09rem] top-1.5 h-2 w-2 rounded-full bg-accent"
-                    />
-                    <div className="flex flex-wrap items-center gap-2 text-[10px] text-ink-subtle">
-                      <span className="font-mono tnum">
-                        {timelineDate(item) || t("memoryHome.timelineUnknownDate")}
-                      </span>
-                      <StatusBadge tone={statusTone(item.status)}>{item.memory_type}</StatusBadge>
-                      {item.status !== "active" && <span>{item.status}</span>}
-                    </div>
-                    <p className="mt-1 whitespace-pre-wrap text-[--text-sm] leading-relaxed text-ink">
-                      {item.summary || item.text}
-                    </p>
-                  </li>
-                ))}
-              </ol>
-            ) : (
-              <p className="px-4 py-3 text-[11px] text-ink-subtle">{t("memoryHome.timelineEmpty")}</p>
-            )}
-          </Panel>
-        </div>
-
-        <aside className="order-1 min-w-0 space-y-4 xl:order-2">
-          <Panel
-            title={t("memoryHome.pendingTitle")}
-            description={t("memoryHome.pendingDesc")}
-            actions={
-              candidates.length ? (
-                <StatusBadge tone="warning">{candidates.length}</StatusBadge>
-              ) : undefined
-            }
-          >
-            {candidatesQuery.isLoading ? <Loading /> : candidates.length ? (
-              <ul className="space-y-2 px-4 py-3">
-                {candidates.map((item) => (
-                  <MemoryCardView
-                    key={item.id}
-                    item={item}
-                    mutation={action}
-                    editing={editingId === item.id}
-                    editText={editText}
-                    setEditText={setEditText}
-                    onEdit={() => { setEditingId(item.id); setEditText(item.text); }}
-                    onSave={() => action.mutate({ kind: "accept", id: item.id, text: editText })}
-                    onCancel={() => setEditingId(null)}
-                  />
-                ))}
-              </ul>
-            ) : (
-              <p className="px-4 py-3 text-[11px] text-ink-subtle">{t("memoryHome.pendingEmpty")}</p>
-            )}
-          </Panel>
-
-          <Panel
-            title={t("memoryHome.conflictsTitle")}
-            description={t("memoryHome.conflictsDesc")}
-            actions={
-              conflicts.length ? (
-                <StatusBadge tone="warning">{conflicts.length}</StatusBadge>
-              ) : undefined
-            }
-          >
-            {conflictsQuery.isLoading ? <Loading /> : conflicts.length ? (
-              <div className="space-y-2 px-4 py-3">
-                {conflicts.map((conflict) => (
-                  <ConflictCard key={conflict.id} conflict={conflict} resolve={resolve} />
-                ))}
-              </div>
-            ) : (
-              <p className="px-4 py-3 text-[11px] text-ink-subtle">{t("memoryHome.conflictsEmpty")}</p>
-            )}
-          </Panel>
-
-          <Panel title={t("memoryHome.healthTitle")} description={t("memoryHome.healthDesc")}>
-            <div className="space-y-2 px-4 py-3 text-[11px] text-ink-subtle">
-              <div className="flex flex-wrap items-center gap-2">
-                <StatusBadge tone={health?.status === "error" ? "danger" : health?.status === "attention" ? "warning" : "success"} dot>
-                  {healthLabel}
-                </StatusBadge>
-                {health && (
-                  <span>{t("memoryHome.memoryCount", { n: health.total })}</span>
-                )}
-              </div>
-              {lastJob && (
-                <p>{t("memoryHome.lastJob", { type: String(lastJob.job_type || ""), status: String(lastJob.status || "") })}</p>
-              )}
-              {lastJob && lastStats && (
-                <p>
-                  {t("memoryHome.lastJobStats", {
-                    accepted: Number(lastSummary.auto_accepted || 0),
-                    merged: Number(lastSummary.merged || 0),
-                    archived: Number(lastSummary.archived || 0),
-                    expired: Number(lastSummary.expired || 0),
-                  })}
-                </p>
-              )}
-              {health?.llm && (
-                <p>
-                  {health.llm.enabled
-                    ? t("memoryHome.llmUsage", {
-                        used: health.llm.used_today,
-                        limit: health.llm.daily_limit,
-                        day: health.llm.day,
-                      })
-                    : t("memoryHome.llmDisabled")}
-                </p>
-              )}
-              <div className="flex flex-wrap items-center gap-2 border-t border-line-subtle pt-2">
-                {canRollback && lastJob?.id && (
-                  <button
-                    type="button"
-                    className="a-btn a-btn-ghost !px-2 !py-0.5 text-[11px]"
-                    disabled={rollback.isPending}
-                    onClick={() => rollback.mutate(lastJob.id as string)}
-                  >
-                    {rollback.isPending
-                      ? t("memoryHome.rollingBack")
-                      : t("memoryHome.rollbackLast")}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="a-btn a-btn-outline !px-2.5 !py-0.5 text-[11px]"
-                  disabled={maintain.isPending}
-                  onClick={() => maintain.mutate()}
-                >
-                  {maintain.isPending ? t("memoryHome.maintaining") : t("memoryHome.maintain")}
-                </button>
-              </div>
-            </div>
-          </Panel>
-
-          <Panel title={t("memoryHome.addTitle")}>
-            <div className="space-y-2 px-4 py-3">
-              <TextArea value={newText} onChange={(event) => setNewText(event.target.value)} placeholder={t("memoryHome.addPlaceholder")} rows={2} />
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  className="a-btn a-btn-primary !py-1 text-[11px]"
-                  disabled={!newText.trim() || action.isPending}
-                  onClick={() =>
-                    action.mutate({
-                      kind: "add",
-                      id: "new",
-                      text: newText,
-                      companion: selectedCompanion,
-                    })
-                  }
-                >
-                  {t("memoryHome.add")}
-                </button>
-              </div>
-            </div>
-          </Panel>
         </aside>
       </div>
 
-      <div className="grid items-start gap-4 lg:grid-cols-2">
-        <MemoryDataPanel
-          onRollback={(jobId) => rollback.mutate(jobId)}
-          rollbackPending={rollback.isPending}
+      <Modal
+        open={addOpen}
+        onClose={() => setAddOpen(false)}
+        title={t("memoryHome.addTitle")}
+        description={t("memoryHome.addModalDesc", { name: selectedCompanionName })}
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              className="a-btn a-btn-ghost"
+              onClick={() => setAddOpen(false)}
+            >
+              {t("memoryHome.cancel")}
+            </button>
+            <button
+              type="button"
+              className="a-btn a-btn-primary"
+              disabled={!newText.trim() || action.isPending}
+              onClick={() =>
+                action.mutate({
+                  kind: "add",
+                  id: "new",
+                  text: newText,
+                  companion: selectedCompanion,
+                })
+              }
+            >
+              {action.isPending ? t("common.saving") : t("memoryHome.add")}
+            </button>
+          </div>
+        }
+      >
+        <TextArea
+          value={newText}
+          onChange={(event) => setNewText(event.target.value)}
+          placeholder={t("memoryHome.addPlaceholder")}
+          rows={4}
+          autoFocus
         />
-      </div>
+      </Modal>
     </div>
   );
 }

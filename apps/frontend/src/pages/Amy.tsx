@@ -35,6 +35,7 @@ export default function AmyPage() {
     const nextParams = new URLSearchParams(params);
     if (next === "workflow") nextParams.delete("tab");
     else nextParams.set("tab", next);
+    nextParams.delete("section");
     setParams(nextParams, { replace: true });
   };
 
