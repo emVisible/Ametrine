@@ -78,23 +78,27 @@ export function CompanionBar({
   ];
 
   return (
-    <Panel title={t("memoryHome.companionsTitle")} description={t("memoryHome.companionsDesc")}>
-      <div className="space-y-3 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] text-ink-subtle">{t("memoryHome.companionCurrent")}</span>
+    <Panel
+      title={t("memoryHome.companionsTitle")}
+      description={t("memoryHome.companionsDesc")}
+      actions={
+        <div className="flex items-center gap-1.5">
+          <span className="text-[10px] text-ink-subtle">{t("memoryHome.companionCurrent")}</span>
           <Select
             aria-label={t("memoryHome.companionCurrent")}
             value={selected}
             onChange={(value) => onSelect(String(value))}
-            className="!w-auto min-w-36"
+            className="!w-auto min-w-32"
             options={active.map((c) => ({
               value: c.id,
               label: `${c.name}${c.archived ? ` · ${t("memoryHome.companionArchivedBadge")}` : ""}`,
             }))}
           />
         </div>
-
-        <ul className="space-y-2">
+      }
+    >
+      <div className="space-y-3 px-4 py-3">
+        <ul className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
           {active.map((c) => {
             const editing = editingId === c.id;
             return (

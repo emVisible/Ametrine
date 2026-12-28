@@ -428,147 +428,170 @@ export function MemoryHome() {
           queryClient.invalidateQueries({ queryKey: ["amy", "threads"] });
         }}
       />
-      <Panel title={t("memoryHome.digestTitle")} description={t("memoryHome.digestDesc")}>
-        {digest.isLoading ? (
-          <Loading />
-        ) : digest.isError ? (
-          <ErrorState error={digest.error} onRetry={() => void digest.refetch()} />
-        ) : digest.data?.items?.length ? (
-          <div className="space-y-2 px-4 py-3">
-            <div className="flex items-center gap-2 text-[10px] text-ink-subtle">
-              <StatusBadge tone="accent" dot>{t("memoryHome.digestVersion", { version: digest.data.version })}</StatusBadge>
-            </div>
-            <ul className="space-y-1.5">
-              {digest.data.items.map((item) => (
-                <li key={item.id} className="text-[--text-sm] leading-relaxed text-ink">
-                  <span className="mr-1.5 font-mono text-[10px] text-ink-subtle">{item.memory_type}</span>
-                  {item.summary || item.text}
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : (
-          <EmptyState title={t("memoryHome.digestEmpty")} />
-        )}
-      </Panel>
 
-      <Panel title={t("memoryHome.timelineTitle")} description={t("memoryHome.timelineDesc")}>
-        {timelineQuery.isLoading ? (
-          <Loading />
-        ) : timelineQuery.isError ? (
-          <ErrorState error={timelineQuery.error} onRetry={() => void timelineQuery.refetch()} />
-        ) : timelineItems.length ? (
-          <ol className="relative space-y-3 px-4 py-3 before:absolute before:bottom-2 before:left-[1.22rem] before:top-2 before:w-px before:bg-line-subtle">
-            {timelineItems.map((item) => (
-              <li key={item.id} className="relative pl-5">
-                <span
-                  aria-hidden
-                  className="absolute left-[0.09rem] top-1.5 h-2 w-2 rounded-full bg-accent"
+      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
+        <div className="order-2 min-w-0 space-y-4 xl:order-1">
+          <Panel
+            title={t("memoryHome.digestTitle")}
+            description={t("memoryHome.digestDesc")}
+            actions={
+              digest.data?.items?.length ? (
+                <StatusBadge tone="accent" dot>
+                  {t("memoryHome.digestVersion", { version: digest.data.version })}
+                </StatusBadge>
+              ) : undefined
+            }
+          >
+            {digest.isLoading ? (
+              <Loading />
+            ) : digest.isError ? (
+              <ErrorState error={digest.error} onRetry={() => void digest.refetch()} />
+            ) : digest.data?.items?.length ? (
+              <ul className="grid gap-x-4 gap-y-1.5 px-4 py-3 md:grid-cols-2">
+                {digest.data.items.map((item) => (
+                  <li key={item.id} className="text-[--text-sm] leading-relaxed text-ink">
+                    <span className="mr-1.5 font-mono text-[10px] text-ink-subtle">{item.memory_type}</span>
+                    {item.summary || item.text}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <EmptyState title={t("memoryHome.digestEmpty")} />
+            )}
+          </Panel>
+
+          <Panel
+            title={t("memoryHome.allTitle")}
+            description={t("memoryHome.allDesc")}
+            actions={
+              items.length ? (
+                <span className="rounded-full bg-surface px-2 py-0.5 text-[10px] font-medium text-ink-subtle ring-1 ring-line-subtle tnum">
+                  {t("memoryHome.memoryCount", { n: itemsQuery.data?.total ?? items.length })}
+                </span>
+              ) : undefined
+            }
+          >
+            <div className="space-y-3 px-4 py-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <SearchInput value={q} onValueChange={setQ} placeholder={t("memoryHome.searchPlaceholder")} className="min-w-48 flex-1" />
+                <Select
+                  aria-label={t("memoryHome.statusLabel")}
+                  value={statusFilter}
+                  onChange={(value) => setStatusFilter(String(value))}
+                  className="!w-auto"
+                  options={[
+                    { value: "all", label: t("memoryHome.filterAll") },
+                    { value: "active", label: t("memoryHome.filterActive") },
+                    { value: "candidate", label: t("memoryHome.filterCandidate") },
+                    { value: "archived", label: t("memoryHome.filterArchived") },
+                    { value: "withheld", label: t("memoryHome.filterWithheld") },
+                    { value: "retracted", label: t("memoryHome.filterRetracted") },
+                  ]}
                 />
-                <div className="flex flex-wrap items-center gap-2 text-[10px] text-ink-subtle">
-                  <span className="font-mono tnum">
-                    {timelineDate(item) || t("memoryHome.timelineUnknownDate")}
-                  </span>
-                  <StatusBadge tone={statusTone(item.status)}>{item.memory_type}</StatusBadge>
-                  {item.status !== "active" && <span>{item.status}</span>}
-                </div>
-                <p className="mt-1 whitespace-pre-wrap text-[--text-sm] leading-relaxed text-ink">
-                  {item.summary || item.text}
-                </p>
-              </li>
-            ))}
-          </ol>
-        ) : (
-          <p className="px-4 py-3 text-[11px] text-ink-subtle">{t("memoryHome.timelineEmpty")}</p>
-        )}
-      </Panel>
+                <Select
+                  aria-label={t("memoryHome.spaceLabel")}
+                  value={spaceFilter}
+                  onChange={(value) => setSpaceFilter(String(value))}
+                  className="!w-auto"
+                  options={[
+                    { value: "all", label: `${t("memoryHome.spaceLabel")}: ${t("memoryHome.filterAll")}` },
+                    { value: "user_core", label: "user_core" },
+                    ...companionOptions.map((c) => ({
+                      value: c.space,
+                      label: `${c.name} · ${c.space}`,
+                    })),
+                  ]}
+                />
+                <Select
+                  aria-label={t("memoryHome.typeLabel")}
+                  value={typeFilter}
+                  onChange={(value) => setTypeFilter(String(value))}
+                  className="!w-auto"
+                  options={[
+                    { value: "all", label: `${t("memoryHome.typeLabel")}: ${t("memoryHome.filterAll")}` },
+                    ...["profile", "preference", "fact", "decision", "commitment", "lesson", "pattern", "relationship", "episode", "boundary", "ritual", "promise"].map((value) => ({ value, label: value })),
+                  ]}
+                />
+              </div>
+              {itemsQuery.isLoading ? <Loading /> : itemsQuery.isError ? (
+                <ErrorState error={itemsQuery.error} onRetry={() => void itemsQuery.refetch()} />
+              ) : items.length ? (
+                <ul className="grid gap-2 md:grid-cols-2">
+                  {items.map((item) => (
+                    <MemoryCardView
+                      key={item.id}
+                      item={item}
+                      mutation={action}
+                      editing={editingId === item.id}
+                      editText={editText}
+                      setEditText={setEditText}
+                      onEdit={() => { setEditingId(item.id); setEditText(item.text); }}
+                      onSave={() => action.mutate({ kind: "edit", id: item.id, text: editText })}
+                      onCancel={() => setEditingId(null)}
+                    />
+                  ))}
+                </ul>
+              ) : (
+                <EmptyState title={t("memoryHome.empty")} />
+              )}
+            </div>
+          </Panel>
 
-      <Panel title={t("memoryHome.pendingTitle")} description={t("memoryHome.pendingDesc")}>
-        {candidatesQuery.isLoading ? <Loading /> : candidates.length ? (
-          <ul className="space-y-2 px-4 py-3">
-            {candidates.map((item) => (
-              <MemoryCardView
-                key={item.id}
-                item={item}
-                mutation={action}
-                editing={editingId === item.id}
-                editText={editText}
-                setEditText={setEditText}
-                onEdit={() => { setEditingId(item.id); setEditText(item.text); }}
-                onSave={() => action.mutate({ kind: "accept", id: item.id, text: editText })}
-                onCancel={() => setEditingId(null)}
-              />
-            ))}
-          </ul>
-        ) : (
-          <p className="px-4 py-3 text-[11px] text-ink-subtle">{t("memoryHome.pendingEmpty")}</p>
-        )}
-      </Panel>
+          <Panel
+            title={t("memoryHome.timelineTitle")}
+            description={t("memoryHome.timelineDesc")}
+            actions={
+              timelineItems.length ? (
+                <span className="rounded-full bg-surface px-2 py-0.5 text-[10px] font-medium text-ink-subtle ring-1 ring-line-subtle tnum">
+                  {timelineItems.length}
+                </span>
+              ) : undefined
+            }
+          >
+            {timelineQuery.isLoading ? (
+              <Loading />
+            ) : timelineQuery.isError ? (
+              <ErrorState error={timelineQuery.error} onRetry={() => void timelineQuery.refetch()} />
+            ) : timelineItems.length ? (
+              <ol className="relative space-y-3 px-4 py-3 before:absolute before:bottom-2 before:left-[1.22rem] before:top-2 before:w-px before:bg-line-subtle">
+                {timelineItems.map((item) => (
+                  <li key={item.id} className="relative pl-5">
+                    <span
+                      aria-hidden
+                      className="absolute left-[0.09rem] top-1.5 h-2 w-2 rounded-full bg-accent"
+                    />
+                    <div className="flex flex-wrap items-center gap-2 text-[10px] text-ink-subtle">
+                      <span className="font-mono tnum">
+                        {timelineDate(item) || t("memoryHome.timelineUnknownDate")}
+                      </span>
+                      <StatusBadge tone={statusTone(item.status)}>{item.memory_type}</StatusBadge>
+                      {item.status !== "active" && <span>{item.status}</span>}
+                    </div>
+                    <p className="mt-1 whitespace-pre-wrap text-[--text-sm] leading-relaxed text-ink">
+                      {item.summary || item.text}
+                    </p>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <p className="px-4 py-3 text-[11px] text-ink-subtle">{t("memoryHome.timelineEmpty")}</p>
+            )}
+          </Panel>
+        </div>
 
-      <Panel title={t("memoryHome.conflictsTitle")} description={t("memoryHome.conflictsDesc")}>
-        {conflictsQuery.isLoading ? <Loading /> : conflicts.length ? (
-          <div className="space-y-2 px-4 py-3">
-            {conflicts.map((conflict) => (
-              <ConflictCard key={conflict.id} conflict={conflict} resolve={resolve} />
-            ))}
-          </div>
-        ) : (
-          <p className="px-4 py-3 text-[11px] text-ink-subtle">{t("memoryHome.conflictsEmpty")}</p>
-        )}
-      </Panel>
-
-      <Panel title={t("memoryHome.allTitle")} description={t("memoryHome.allDesc")}>
-        <div className="space-y-3 px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <SearchInput value={q} onValueChange={setQ} placeholder={t("memoryHome.searchPlaceholder")} className="min-w-48 flex-1" />
-            <Select
-              aria-label={t("memoryHome.statusLabel")}
-              value={statusFilter}
-              onChange={(value) => setStatusFilter(String(value))}
-              className="!w-auto"
-              options={[
-                { value: "all", label: t("memoryHome.filterAll") },
-                { value: "active", label: t("memoryHome.filterActive") },
-                { value: "candidate", label: t("memoryHome.filterCandidate") },
-                { value: "archived", label: t("memoryHome.filterArchived") },
-                { value: "withheld", label: t("memoryHome.filterWithheld") },
-                { value: "retracted", label: t("memoryHome.filterRetracted") },
-              ]}
-            />
-            <Select
-              aria-label={t("memoryHome.spaceLabel")}
-              value={spaceFilter}
-              onChange={(value) => setSpaceFilter(String(value))}
-              className="!w-auto"
-              options={[
-                { value: "all", label: `${t("memoryHome.spaceLabel")}: ${t("memoryHome.filterAll")}` },
-                { value: "user_core", label: "user_core" },
-                ...companionOptions.map((c) => ({
-                  value: c.space,
-                  label: `${c.name} · ${c.space}`,
-                })),
-              ]}
-            />
-            <Select
-              aria-label={t("memoryHome.typeLabel")}
-              value={typeFilter}
-              onChange={(value) => setTypeFilter(String(value))}
-              className="!w-auto"
-              options={[
-                { value: "all", label: `${t("memoryHome.typeLabel")}: ${t("memoryHome.filterAll")}` },
-                ...["profile", "preference", "fact", "decision", "commitment", "lesson", "pattern", "relationship", "episode", "boundary", "ritual", "promise"].map((value) => ({ value, label: value })),
-              ]}
-            />
-          </div>
-          {itemsQuery.isLoading ? <Loading /> : itemsQuery.isError ? (
-            <ErrorState error={itemsQuery.error} onRetry={() => void itemsQuery.refetch()} />
-          ) : items.length ? (
-            <>
-              <p className="text-[11px] text-ink-subtle">
-                {t("memoryHome.memoryCount", { n: itemsQuery.data?.total ?? items.length })}
-              </p>
-              <ul className="space-y-2">
-                {items.map((item) => (
+        <aside className="order-1 min-w-0 space-y-4 xl:order-2">
+          <Panel
+            title={t("memoryHome.pendingTitle")}
+            description={t("memoryHome.pendingDesc")}
+            actions={
+              candidates.length ? (
+                <StatusBadge tone="warning">{candidates.length}</StatusBadge>
+              ) : undefined
+            }
+          >
+            {candidatesQuery.isLoading ? <Loading /> : candidates.length ? (
+              <ul className="space-y-2 px-4 py-3">
+                {candidates.map((item) => (
                   <MemoryCardView
                     key={item.id}
                     item={item}
@@ -577,106 +600,126 @@ export function MemoryHome() {
                     editText={editText}
                     setEditText={setEditText}
                     onEdit={() => { setEditingId(item.id); setEditText(item.text); }}
-                    onSave={() => action.mutate({ kind: "edit", id: item.id, text: editText })}
+                    onSave={() => action.mutate({ kind: "accept", id: item.id, text: editText })}
                     onCancel={() => setEditingId(null)}
                   />
                 ))}
               </ul>
-            </>
-          ) : (
-            <EmptyState title={t("memoryHome.empty")} />
-          )}
-        </div>
-      </Panel>
-
-      <Panel title={t("memoryHome.addTitle")}>
-        <div className="space-y-2 px-4 py-3">
-          <TextArea value={newText} onChange={(event) => setNewText(event.target.value)} placeholder={t("memoryHome.addPlaceholder")} rows={2} />
-          <div className="flex justify-end">
-            <button
-              type="button"
-              className="a-btn a-btn-primary !py-1 text-[11px]"
-              disabled={!newText.trim() || action.isPending}
-              onClick={() =>
-                action.mutate({
-                  kind: "add",
-                  id: "new",
-                  text: newText,
-                  companion: selectedCompanion,
-                })
-              }
-            >
-              {t("memoryHome.add")}
-            </button>
-          </div>
-        </div>
-      </Panel>
-
-      <Panel title={t("memoryHome.healthTitle")} description={t("memoryHome.healthDesc")}>
-        <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-          <StatusBadge tone={health?.status === "error" ? "danger" : health?.status === "attention" ? "warning" : "success"} dot>
-            {healthLabel}
-          </StatusBadge>
-          {health && (
-            <span className="text-[11px] text-ink-subtle">
-              {t("memoryHome.memoryCount", { n: health.total })}
-            </span>
-          )}
-          {lastJob && (
-            <span className="text-[11px] text-ink-subtle">
-              {t("memoryHome.lastJob", { type: String(lastJob.job_type || ""), status: String(lastJob.status || "") })}
-            </span>
-          )}
-          {lastJob && lastStats && (
-            <span className="w-full text-[11px] text-ink-subtle">
-              {t("memoryHome.lastJobStats", {
-                accepted: Number(lastSummary.auto_accepted || 0),
-                merged: Number(lastSummary.merged || 0),
-                archived: Number(lastSummary.archived || 0),
-                expired: Number(lastSummary.expired || 0),
-              })}
-            </span>
-          )}
-          {health?.llm && (
-            <span className="w-full text-[11px] text-ink-subtle">
-              {health.llm.enabled
-                ? t("memoryHome.llmUsage", {
-                    used: health.llm.used_today,
-                    limit: health.llm.daily_limit,
-                    day: health.llm.day,
-                  })
-                : t("memoryHome.llmDisabled")}
-            </span>
-          )}
-          <div className="ml-auto flex flex-wrap items-center gap-2">
-            {canRollback && lastJob?.id && (
-              <button
-                type="button"
-                className="a-btn a-btn-ghost !py-1 text-[11px]"
-                disabled={rollback.isPending}
-                onClick={() => rollback.mutate(lastJob.id as string)}
-              >
-                {rollback.isPending
-                  ? t("memoryHome.rollingBack")
-                  : t("memoryHome.rollbackLast")}
-              </button>
+            ) : (
+              <p className="px-4 py-3 text-[11px] text-ink-subtle">{t("memoryHome.pendingEmpty")}</p>
             )}
-            <button
-              type="button"
-              className="a-btn a-btn-outline !py-1 text-[11px]"
-              disabled={maintain.isPending}
-              onClick={() => maintain.mutate()}
-            >
-              {maintain.isPending ? t("memoryHome.maintaining") : t("memoryHome.maintain")}
-            </button>
-          </div>
-        </div>
-      </Panel>
+          </Panel>
 
-      <MemoryDataPanel
-        onRollback={(jobId) => rollback.mutate(jobId)}
-        rollbackPending={rollback.isPending}
-      />
+          <Panel
+            title={t("memoryHome.conflictsTitle")}
+            description={t("memoryHome.conflictsDesc")}
+            actions={
+              conflicts.length ? (
+                <StatusBadge tone="warning">{conflicts.length}</StatusBadge>
+              ) : undefined
+            }
+          >
+            {conflictsQuery.isLoading ? <Loading /> : conflicts.length ? (
+              <div className="space-y-2 px-4 py-3">
+                {conflicts.map((conflict) => (
+                  <ConflictCard key={conflict.id} conflict={conflict} resolve={resolve} />
+                ))}
+              </div>
+            ) : (
+              <p className="px-4 py-3 text-[11px] text-ink-subtle">{t("memoryHome.conflictsEmpty")}</p>
+            )}
+          </Panel>
+
+          <Panel title={t("memoryHome.healthTitle")} description={t("memoryHome.healthDesc")}>
+            <div className="space-y-2 px-4 py-3 text-[11px] text-ink-subtle">
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusBadge tone={health?.status === "error" ? "danger" : health?.status === "attention" ? "warning" : "success"} dot>
+                  {healthLabel}
+                </StatusBadge>
+                {health && (
+                  <span>{t("memoryHome.memoryCount", { n: health.total })}</span>
+                )}
+              </div>
+              {lastJob && (
+                <p>{t("memoryHome.lastJob", { type: String(lastJob.job_type || ""), status: String(lastJob.status || "") })}</p>
+              )}
+              {lastJob && lastStats && (
+                <p>
+                  {t("memoryHome.lastJobStats", {
+                    accepted: Number(lastSummary.auto_accepted || 0),
+                    merged: Number(lastSummary.merged || 0),
+                    archived: Number(lastSummary.archived || 0),
+                    expired: Number(lastSummary.expired || 0),
+                  })}
+                </p>
+              )}
+              {health?.llm && (
+                <p>
+                  {health.llm.enabled
+                    ? t("memoryHome.llmUsage", {
+                        used: health.llm.used_today,
+                        limit: health.llm.daily_limit,
+                        day: health.llm.day,
+                      })
+                    : t("memoryHome.llmDisabled")}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-2 border-t border-line-subtle pt-2">
+                {canRollback && lastJob?.id && (
+                  <button
+                    type="button"
+                    className="a-btn a-btn-ghost !px-2 !py-0.5 text-[11px]"
+                    disabled={rollback.isPending}
+                    onClick={() => rollback.mutate(lastJob.id as string)}
+                  >
+                    {rollback.isPending
+                      ? t("memoryHome.rollingBack")
+                      : t("memoryHome.rollbackLast")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="a-btn a-btn-outline !px-2.5 !py-0.5 text-[11px]"
+                  disabled={maintain.isPending}
+                  onClick={() => maintain.mutate()}
+                >
+                  {maintain.isPending ? t("memoryHome.maintaining") : t("memoryHome.maintain")}
+                </button>
+              </div>
+            </div>
+          </Panel>
+
+          <Panel title={t("memoryHome.addTitle")}>
+            <div className="space-y-2 px-4 py-3">
+              <TextArea value={newText} onChange={(event) => setNewText(event.target.value)} placeholder={t("memoryHome.addPlaceholder")} rows={2} />
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  className="a-btn a-btn-primary !py-1 text-[11px]"
+                  disabled={!newText.trim() || action.isPending}
+                  onClick={() =>
+                    action.mutate({
+                      kind: "add",
+                      id: "new",
+                      text: newText,
+                      companion: selectedCompanion,
+                    })
+                  }
+                >
+                  {t("memoryHome.add")}
+                </button>
+              </div>
+            </div>
+          </Panel>
+        </aside>
+      </div>
+
+      <div className="grid items-start gap-4 lg:grid-cols-2">
+        <MemoryDataPanel
+          onRollback={(jobId) => rollback.mutate(jobId)}
+          rollbackPending={rollback.isPending}
+        />
+      </div>
     </div>
   );
 }

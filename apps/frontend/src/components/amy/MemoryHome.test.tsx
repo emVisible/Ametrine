@@ -40,5 +40,7 @@ describe("MemoryHome", () => {
     expect(html).toContain("数据与迁移");
     expect(html).toContain("导出记忆 JSON");
     expect(html).toContain("搜索记忆正文");
+    expect(html).toContain("xl:grid-cols-[minmax(0,1fr)_22rem]");
+    expect(html).toContain("sm:grid-cols-2 xl:grid-cols-3");
   });
 });
