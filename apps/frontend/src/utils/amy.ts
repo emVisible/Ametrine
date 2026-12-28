@@ -1,6 +1,4 @@
-import type { BuildCapabilities } from "../api/build";
-import type { PaNetworkMode, PaTask, PaTaskNetwork } from "../api/pa";
-import type { MsgKey } from "../i18n";
+import type { PaTask } from "../api/pa";
 
 export type AmyTab =
   | "workflow"
@@ -43,59 +41,3 @@ export function splitAmyTasks<T extends Pick<PaTask, "stage">>(
   };
 }
 
-export type TaskNetworkChoice = "inherit" | PaNetworkMode;
-
-export function toTaskNetworkChoice(value: unknown): TaskNetworkChoice {
-  return value === "off" || value === "allowlist" || value === "full"
-    ? value
-    : "inherit";
-}
-
-export function taskNetworkDraft(network: PaTaskNetwork | null | undefined): {
-  choice: TaskNetworkChoice;
-  hostsText: string;
-} {
-  if (!network) return { choice: "inherit", hostsText: "" };
-  return {
-    choice: toTaskNetworkChoice(network.mode),
-    hostsText: (network.hosts ?? []).join("\n"),
-  };
-}
-
-export function taskNetworkPayload(
-  choice: TaskNetworkChoice,
-  hostsText: string,
-): PaTaskNetwork | null {
-  if (choice === "inherit") return null;
-  if (choice !== "allowlist") return { mode: choice, hosts: [] };
-  const hosts: string[] = [];
-  for (const line of hostsText.split(/[\n,]+/)) {
-    const host = line.trim().toLowerCase();
-    if (host && !hosts.includes(host)) hosts.push(host);
-  }
-  return { mode: "allowlist", hosts };
-}
-
-export function taskNetworkValid(
-  choice: TaskNetworkChoice,
-  hostsText: string,
-): boolean {
-  if (choice !== "allowlist") return true;
-  return (taskNetworkPayload(choice, hostsText)?.hosts.length ?? 0) > 0;
-}
-
-type NetworkTranslate = (
-  key: MsgKey,
-  vars?: Record<string, string | number>,
-) => string;
-
-export function networkSummary(
-  network: Pick<PaTaskNetwork, "mode" | "hosts"> | BuildCapabilities["network"] | null | undefined,
-  t: NetworkTranslate,
-): string {
-  if (!network || network.mode === "off") return t("amy.netOff");
-  if (network.mode === "full") return t("amy.netFull");
-  const hosts = network.hosts ?? [];
-  if (!hosts.length) return t("amy.netOff");
-  return t("amy.netAllowlistValue", { hosts: hosts.join(", ") });
-}

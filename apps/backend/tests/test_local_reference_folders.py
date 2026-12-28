@@ -439,15 +439,13 @@ def test_context_resolver_local_file_dir_untrusted_wrap_and_errors(monkeypatch, 
                     await resolver.resolve(user, [ref])
                 assert revoked.value.status_code == 403
 
-            # 本地根不进入默认引用候选，也不能加入 Build extra_read_roots
+            # 本地根不进入默认引用候选；Build 原生权限也不再接受自定义 extra_read_roots
             candidates = await list_ref_candidates(db, user)
             assert "local_roots" not in candidates and "local_files" not in candidates
             assert "refs-root" not in json.dumps(candidates, ensure_ascii=False)
-            with pytest.raises(ValueError):
-                capabilities.normalize_capabilities(
-                    {"extra_read_roots": [str(root)]},
-                    allowed_project_roots=[str(tmp_path / "allowed-project-root")],
-                )
+            assert capabilities.normalize_capabilities(
+                {"extra_read_roots": [str(root)]}
+            ) == {"permission": "workspace-write"}
 
     _with_db(run)
     assert _tree(root) == before

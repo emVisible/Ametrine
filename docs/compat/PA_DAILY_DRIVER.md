@@ -7,7 +7,7 @@
 - [ ] 管理台「模型推理」手动绑定 `build` 角色；确认不是静默回退到 `llm`。
 - [ ] 启动 Isla（`/isla`）与 Build 工作台（`/build/workbench`）；确认 personal 模式默认入口为 Isla。
 - [ ] 配置至少一个本地文件/定时主动 Source；先以 `accept_mode=observe` 运行一周观察。
-- [ ] 跑一遍 `pnpm check` / `pnpm build`、`scripts/selfcheck_dsh.py`、`scripts/probe_build_sandbox.py`、`scripts/doctor.py`。
+- [ ] 跑一遍 `pnpm check` / `pnpm build`、`scripts/selfcheck_dsh.py`、`scripts/doctor.py`。
 - [ ] 确认备份可用（M4 生产化未完成前先手工备份 Postgres 与项目目录）。
 
 ## 1 周真实使用记录（每天一行）

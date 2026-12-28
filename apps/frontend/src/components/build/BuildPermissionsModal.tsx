@@ -22,14 +22,10 @@ import type { MsgKey } from "../../i18n";
 
 export type PermissionScope = "session" | "project";
 
-const PRESET_LABEL_KEY: Record<
-  ReturnType<typeof presetFromForm>,
-  MsgKey
-> = {
-  offline: "build.presetOffline",
-  standard: "build.presetStandard",
-  full: "build.presetFull",
-  custom: "build.presetCustom",
+const PRESET_LABEL_KEY: Record<ReturnType<typeof presetFromForm>, MsgKey> = {
+  "read-only": "build.permReadOnly",
+  "workspace-write": "build.permWorkspaceWrite",
+  "danger-full-access": "build.permFullAccess",
 };
 
 export function BuildPermissionsModal({
@@ -140,7 +136,7 @@ export function BuildPermissionsModal({
         ? "build.permissionsScopeProject"
         : "build.permissionsScopeSession",
     );
-    const summary = `${t(PRESET_LABEL_KEY[presetFromForm(draft)])}${draft.gitEnabled ? " · Git" : ""}`;
+    const summary = t(PRESET_LABEL_KEY[presetFromForm(draft)]);
     const ok = await confirm({
       title: t("build.capsConfirmTitle"),
       message: t("build.permissionsConfirmMessage", {

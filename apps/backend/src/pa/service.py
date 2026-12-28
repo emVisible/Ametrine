@@ -14,7 +14,6 @@ from fastapi import HTTPException
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.build import capabilities as build_capabilities
 from src.build import lock
 from src.build import projects as build_projects
 from src.inference import bindings as inference_bindings
@@ -116,25 +115,27 @@ def _clean_lines(values: list[Any] | None) -> list[str]:
 
 
 def _normalize_task_network(raw: TaskNetworkIn | None) -> dict[str, Any] | None:
-    """任务级网络覆盖：None=继承项目；显式 off/full/allowlist 统一走 build 能力校验。"""
+    """兼容旧任务 payload 的字段校验；dsh 原生权限不再消费网络 allowlist。"""
     if raw is None:
         return None
-    try:
-        normalized = build_capabilities.normalize_capabilities(
-            {"network": raw.model_dump()}, partial=True
-        )["network"]
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    mode = normalized["mode"]
-    hosts = list(normalized.get("hosts") or [])
+    mode = raw.mode
+    if mode not in ("off", "full", "allowlist"):
+        raise HTTPException(status_code=422, detail="network.mode 只能是 off、full 或 allowlist")
+    hosts = [str(item).strip() for item in (raw.hosts or []) if str(item).strip()]
+    for host in hosts:
+        if any(token in host for token in ("://", "/", " ", "@")):
+            raise HTTPException(status_code=422, detail=f"network.hosts 主机不合法：{host}")
     if mode == "allowlist" and not hosts:
         raise HTTPException(
             status_code=422,
             detail="network.hosts 在 allowlist 模式下至少需要一个主机",
         )
-    if mode in ("off", "full"):
-        hosts = []
-    return {"mode": mode, "hosts": hosts}
+    cleaned: list[str] = []
+    for host in hosts:
+        lowered = host.lower().rstrip(".")
+        if lowered and lowered not in cleaned:
+            cleaned.append(lowered)
+    return {"mode": mode, "hosts": [] if mode in ("off", "full") else cleaned[:64]}
 
 
 def _task_prompt(task: PaTask, extra_prompt: str = "") -> str:
@@ -1085,8 +1086,6 @@ class PaTaskService:
             "task_id": str(task.id),
             "pa_task": True,
         }
-        if network is not None:
-            session_meta["capabilities"] = {"network": dict(network)}
         session.meta = session_meta
         task.build_session_id = session.id
         prompt, memory_pref_meta = apply_memory_preferences_to_prompt(

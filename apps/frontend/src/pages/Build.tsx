@@ -109,10 +109,9 @@ import {
 } from "../utils/buildFiles";
 
 const PERMISSION_PRESET_LABEL_KEY: Record<ReturnType<typeof presetFromForm>, MsgKey> = {
-  offline: "build.presetOffline",
-  standard: "build.presetStandard",
-  full: "build.presetFull",
-  custom: "build.presetCustom",
+  "read-only": "build.permReadOnly",
+  "workspace-write": "build.permWorkspaceWrite",
+  "danger-full-access": "build.permFullAccess",
 };
 
 const EFFORT_LABEL_KEY: Record<string, MsgKey> = {
@@ -1049,7 +1048,7 @@ export default function BuildPage() {
     : undefined;
   const activePreset = activeCapabilities
     ? presetFromForm(capabilityFormFrom(activeCapabilities))
-    : "offline";
+    : "workspace-write";
   const openPermissions = (scope: PermissionScope = activeSession ? "session" : "project") => {
     if (!activeWorkspace) return;
     setPermissionsModal({
@@ -1114,7 +1113,7 @@ export default function BuildPage() {
     const ok = await confirm({
       title: t("build.capsConfirmTitle"),
       message: t("build.capsConfirmMessage", {
-        summary: `${t(PERMISSION_PRESET_LABEL_KEY[presetFromForm(capForm)])}${capForm.gitEnabled ? " · Git" : ""}`,
+        summary: t(PERMISSION_PRESET_LABEL_KEY[presetFromForm(capForm)]),
       }),
       confirmLabel: t("build.capsSave"),
       tone: "accent",
@@ -2233,8 +2232,6 @@ export default function BuildPage() {
                           </p>
                           <p className="mt-0.5 truncate text-[10px] text-ink-subtle">
                             {t(PERMISSION_PRESET_LABEL_KEY[presetFromForm(capabilityFormFrom(project.capabilities))])}
-                            {project.capabilities?.git?.enabled ? " · Git" : ""}
-                            {project.capabilities?.write === false ? ` · ${t("build.permReadonly")}` : ""}
                           </p>
                         </div>
                         {project.can_manage !== false && (

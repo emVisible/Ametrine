@@ -909,9 +909,7 @@ def test_pa_task_network_override_validation_and_persistence(monkeypatch, tmp_pa
             await db.refresh(full_task)
             assert full_task.network == {"mode": "full", "hosts": []}
             full_session = await db.get(BuildSession, full_task.build_session_id)
-            assert full_session.meta["capabilities"] == {
-                "network": {"mode": "full", "hosts": []}
-            }
+            assert "capabilities" not in (full_session.meta or {})
             detail = await service.get_task(user, str(full_task.id))
             assert detail["network"] == {"mode": "full", "hosts": []}
 
@@ -973,16 +971,16 @@ def test_pa_task_network_override_validation_and_persistence(monkeypatch, tmp_pa
                 "hosts": ["example.com", "docs.example.com:443"],
             }
             allow_session = await db.get(BuildSession, allow_task.build_session_id)
-            assert allow_session.meta["capabilities"]["network"] == allow_task.network
+            # dsh 原生权限下任务网络字段仅作为历史字段保存在任务上，不再覆盖会话权限
+            assert "capabilities" not in (allow_session.meta or {})
 
             # Amy propose 返回 project.capabilities，spec.network 默认 None
             proposed = await service.amy_propose_task(
                 user, AmyProposeIn(message="找几篇文章")
             )
             assert proposed["spec"]["network"] is None
-            assert proposed["project"]["capabilities"]["network"] == {
-                "mode": "off",
-                "hosts": [],
+            assert proposed["project"]["capabilities"] == {
+                "permission": "workspace-write",
             }
 
     _with_db(monkeypatch, run)

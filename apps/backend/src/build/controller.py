@@ -18,7 +18,7 @@ from src.user.auth.service import get_current_user, is_admin
 from src.user.preferences import render_memory_preferences
 from src.user.quota import enforce_user_quota
 
-from . import (build_models, files, gateway, git_broker, jobs_bridge, kb_import,
+from . import (build_models, files, gateway, jobs_bridge, kb_import,
                live, local_refs)
 from . import context as build_context_service
 from .dsh import EngineSupervisor, get_supervisor
@@ -114,18 +114,6 @@ class WorkspacePatchIn(BaseModel):
 class SessionCapabilitiesIn(BaseModel):
     capabilities: dict
     confirm: bool = False
-
-
-class GitCredentialIn(BaseModel):
-    provider: str = Field("github", max_length=32)
-    host: str = Field("github.com", max_length=255)
-    token: str = Field(..., min_length=1, max_length=4096)
-
-
-class GitCredentialBrokerIn(BaseModel):
-    protocol: str = Field("", max_length=16)
-    host: str = Field("", max_length=255)
-    path: str = Field("", max_length=512)
 
 
 class PromptIn(BaseModel):
@@ -707,82 +695,6 @@ async def build_artifact_reveal(
         )
     except files.WorkspaceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
-
-
-@route_build.get("/git-credentials", summary="[Build] 我的 Git 凭据列表（不含 token）")
-async def build_git_credentials(
-    user: User = Depends(get_current_user),
-    relation_db: AsyncSession = Depends(get_relation_db),
-):
-    return await git_broker.list_credentials(relation_db, user)
-
-
-@route_build.put("/git-credentials", summary="[Build] 保存/轮换 Git 凭据（加密存储）")
-async def build_git_credential_set(
-    body: GitCredentialIn,
-    user: User = Depends(get_current_user),
-    relation_db: AsyncSession = Depends(get_relation_db),
-):
-    return await git_broker.set_credential(
-        relation_db,
-        user,
-        provider=body.provider,
-        host=body.host,
-        token=body.token,
-    )
-
-
-@route_build.delete(
-    "/git-credentials/{credential_id}", summary="[Build] 删除 Git 凭据"
-)
-async def build_git_credential_delete(
-    credential_id: int,
-    user: User = Depends(get_current_user),
-    relation_db: AsyncSession = Depends(get_relation_db),
-):
-    return await git_broker.delete_credential(relation_db, user, credential_id)
-
-
-@route_build.post(
-    "/git/credential",
-    summary="[Build] Git 凭据 broker（会话 token 鉴权；响应不缓存不落日志）",
-)
-async def build_git_credential_broker(
-    body: GitCredentialBrokerIn,
-    request: Request,
-    relation_db: AsyncSession = Depends(get_relation_db),
-):
-    raw = request.headers.get("authorization") or ""
-    token = raw[7:].strip() if raw.lower().startswith("bearer ") else None
-    grant = await gateway.authorize_grant(
-        token,
-        audience="build.runtime",
-        required_scopes=("build:git",),
-        db=relation_db,
-    )
-    if grant is None or not grant.session_id:
-        raise HTTPException(status_code=401, detail="构建会话 token 无效")
-    user = await relation_db.get(User, grant.user_id)
-    if user is None or not user.is_active:
-        raise HTTPException(status_code=403, detail="构建账号不可用")
-    from src.user.auth.service import bind_grant_tenant  # noqa: PLC0415
-
-    await bind_grant_tenant(relation_db, user, grant.tenant_id)
-    result = await git_broker.broker_credential(
-        relation_db,
-        user,
-        session_id=grant.session_id,
-        protocol=body.protocol,
-        host=body.host,
-        path=body.path,
-    )
-    return JSONResponse(
-        content=result,
-        headers={
-            "Cache-Control": "no-store",
-            "Pragma": "no-cache",
-        },
-    )
 
 
 @route_build.post(

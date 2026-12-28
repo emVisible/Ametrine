@@ -14,14 +14,6 @@ import {
   removeContextRef,
 } from "../../utils/buildContext";
 import {
-  networkSummary,
-  taskNetworkDraft,
-  taskNetworkPayload,
-  taskNetworkValid,
-  toTaskNetworkChoice,
-  type TaskNetworkChoice,
-} from "../../utils/amy";
-import {
   confirmedTaskSpec,
   PA_DELIVERY_PRESETS,
   paDeliveryPreset,
@@ -47,12 +39,6 @@ export function TaskSpecCard({
   const { t } = useI18n();
   const initialProject = String(spec.project_ref?.project_id ?? "");
   const [projectId, setProjectId] = useState(initialProject);
-  const [networkChoice, setNetworkChoice] = useState<TaskNetworkChoice>(
-    () => taskNetworkDraft(spec.network).choice,
-  );
-  const [networkHosts, setNetworkHosts] = useState(
-    () => taskNetworkDraft(spec.network).hostsText,
-  );
   const [preset, setPreset] = useState(
     () => spec.deliverable_preset || "standard",
   );
@@ -61,8 +47,6 @@ export function TaskSpecCard({
   );
   const presetHintKey = paDeliveryPreset(preset).hintKey;
   const selectedProject = projects.find((item) => item.id === projectId);
-  const projectNetwork = selectedProject?.capabilities?.network ?? null;
-  const networkOk = taskNetworkValid(networkChoice, networkHosts);
   const [contextRefs, setContextRefs] = useState<BuildContextRef[]>(
     () => spec.context_refs ?? [],
   );
@@ -83,27 +67,14 @@ export function TaskSpecCard({
     setContextRefs((current) => pruneRootContextRefs(current, rootId));
   };
 
-  const chooseNetwork = (next: TaskNetworkChoice) => {
-    setNetworkChoice(next);
-    if (
-      next === "allowlist" &&
-      !networkHosts.trim() &&
-      projectNetwork?.mode === "allowlist" &&
-      (projectNetwork.hosts?.length ?? 0) > 0
-    ) {
-      setNetworkHosts(projectNetwork.hosts.join("\n"));
-    }
-  };
-
   const confirm = () => {
-    const network = taskNetworkPayload(networkChoice, networkHosts);
     onConfirm(
       confirmedTaskSpec(
         { ...spec, task_profile: taskProfile },
         contextRefs,
         projectId,
         preset,
-        network,
+        undefined,
       ),
     );
   };
@@ -301,53 +272,6 @@ export function TaskSpecCard({
               </button>
             </dd>
           </div>
-          <div className="grid gap-1 sm:grid-cols-[4.25rem_minmax(0,1fr)] sm:gap-3">
-            <dt className="pt-2 text-[11px] text-ink-subtle">{t("amy.networkLabel")}</dt>
-            <dd className="min-w-0">
-              <select
-                aria-label={t("amy.networkLabel")}
-                className="a-input !py-1.5 text-[12px]"
-                value={networkChoice}
-                onChange={(event) => chooseNetwork(toTaskNetworkChoice(event.target.value))}
-              >
-                <option value="inherit">{t("amy.netInherit")}</option>
-                <option value="off">{t("amy.netOff")}</option>
-                <option value="allowlist">{t("amy.netAllowlist")}</option>
-                <option value="full">{t("amy.netFull")}</option>
-              </select>
-              {networkChoice === "inherit" && (
-                <p className="mt-1 text-[10px] leading-relaxed text-ink-subtle">
-                  {t("amy.netProjectCurrent", {
-                    value: projectNetwork
-                      ? networkSummary(projectNetwork, t)
-                      : t("amy.netUnknown"),
-                  })}
-                </p>
-              )}
-              {networkChoice === "allowlist" && (
-                <div className="mt-2">
-                  <textarea
-                    className="a-input min-h-[4.5rem] font-mono text-[11px]"
-                    placeholder={t("amy.netHostsPlaceholder")}
-                    value={networkHosts}
-                    onChange={(event) => setNetworkHosts(event.target.value)}
-                  />
-                  <p
-                    className={`mt-1 text-[10px] ${
-                      networkOk ? "text-ink-subtle" : "text-warning"
-                    }`}
-                  >
-                    {networkOk ? t("amy.netAllowlistHint") : t("amy.netHostsRequired")}
-                  </p>
-                </div>
-              )}
-              {networkChoice === "full" && (
-                <p className="mt-1 text-[10px] leading-relaxed text-ink-subtle">
-                  {t("amy.netFullHint")}
-                </p>
-              )}
-            </dd>
-          </div>
         </dl>
 
         <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[--radius-lg] bg-surface-sunken/70 px-3 py-2 text-[10px] text-ink-subtle">
@@ -372,7 +296,7 @@ export function TaskSpecCard({
           <button
             type="button"
             className="a-btn a-btn-primary !px-3.5 !py-1.5 text-[12px]"
-            disabled={busy || !networkOk}
+            disabled={busy}
             onClick={confirm}
           >
             {t("amy.confirmTask")}

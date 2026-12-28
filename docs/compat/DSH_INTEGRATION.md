@@ -176,12 +176,11 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
 12. Build 的 gateway token、runtime 进程表、审批 Future 与 token 级增量都在后端进程内存里。
     多 worker 部署时必须让同一 Build 会话粘到同一个 worker（或后续换成共享 token/队列）；
     当前默认的单 worker 本地部署不受影响。
-13. 外层沙箱：macOS 依赖 `/usr/bin/sandbox-exec`（废弃但仍可用）；**Linux/WSL2 本轮不支持
-    Build**——`bwrap --unshare-all` 创建独立 netns，无法访问宿主 loopback 网关（模型网关与
-    stream 回调都在 `127.0.0.1`），且本轮不引入未安装的 relay 依赖。Linux 下
-    `wrap_command`/`verify_startup` 直接 fail-closed 并给出“Linux 暂不支持 Build”的原因，
-    `scripts/probe_build_sandbox.py` 同样明确失败；不会伪装可用。容器 fallback 不在本轮范围。
-14. 外层沙箱阻止 agent 直接读宿主敏感文件与外联，但不防内核漏洞；本机管理员仍具全权。
+13. 权限与文件围栏使用 dsh 原生 `dsh-permission-presets` / `dsh-sandbox-local` /
+    `dsh-bash-sandbox` / `dsh-fs-sandbox`；Ametrine 不再包裹外层 Seatbelt、代理或 Git
+    凭据 broker。`read-only` / `workspace-write` / `danger-full-access` 三种 preset 由
+    dsh 自己执行，宿主 SSH、Keychain、网络与 Git 配置由本机 runtime 直接继承。
+14. 原生沙箱按 dsh 的语义只约束文件影响，不做网络隔离；本机管理员仍具全权。
 15. 审批动作参数依赖 dsh 在 `approval/request` 携带 `callId` 且对应 `tool/call` 已落
     `build_event`；关联不到时前端禁用“允许一次”，服务端也拒绝批准。
 16. Build 配额沿用聊天相同的字符估算口径（assistant/message 文本），不是精确 BPE token；
@@ -199,42 +198,24 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
 
 > 本节每条声明都对应下面的测试/自检项；未实现或未验证的边界不写在这里。
 
-- **runtime 读/写/网络边界**（`apps/backend/src/build/runtime_sandbox.py`）：macOS 用
-  Seatbelt：默认 `(deny default)`，先 `(allow file-read*)` 再 `(deny file-read* home)` 与
-  `(deny file-read* repo)`，然后对 home 内显式白名单放行——当前用户 workspace、DSH_HOME、
-  build HOME、运行时目录、node 前缀、bundle、全局 profiles，以及**当前会话 overlay 目录**
-  `~/.ametrine/dsh/home/runtime/session-<sid>/`（其他会话 overlay 目录仍被 deny home 挡住）。
-  因此并非“系统路径全列白名单”：home 与仓库之外的系统路径默认可读。写入仅限
-  workspace/DSH_HOME/build HOME + `/dev/null`、`/dev/tty`；网络仅允许 loopback 上配置的
-  网关端口。Linux/WSL2 明确不支持（见 §7.13），启动即 fail-closed。
-  `ensure_profiles` 启动前在真实 wrapper 内跑 `verify_startup()` 探针，任一失败拒绝启动 Build。
-  macOS 不允许嵌套 `sandbox-exec`：dsh 自带的 `bash-sandbox` 在内层再次 `sandbox_apply` 会
-  exit 71，因此会话 overlay 禁用 `bash-sandbox` 并插入 `@deepseek-ai/dsh-bash-local`；bash
-  仍作为外层 Seatbelt 内的子进程运行，读写/网络边界不变。
-  - 证据：`apps/backend/.venv/bin/python scripts/probe_build_sandbox.py`（含生产 overlay
-    可读/其他会话 overlay 被拒）；`pytest tests/test_build_sandbox_integration.py`（真实 wrapper
-    下生产 overlay 启动 dsh 并完成假网关 turn）；`pytest tests/test_build_security.py -k
-    "seatbelt or wrap_command or startup_probe or other_user or linux_build"`；
-    `scripts/selfcheck_dsh.py` §8。
+- **dsh 原生权限**：Build 不再外层包裹 Seatbelt/代理/Git broker。session overlay 只配置
+  dsh 原生 `permission` presets（`read-only + ask`、`workspace-write + ask`、
+  `danger-full-access + never`），由 `dsh-sandbox-local`、`dsh-bash-sandbox`、
+  `dsh-fs-sandbox` 和 `dsh-user-approval` 执行；session/resume 通过原生 `permissionMode`
+  同步当前选择。dsh 原生沙箱只约束文件影响，不限制网络；宿主凭据与网络由 runtime 直接继承。
+  - 证据：pytest `test_session_overlay_uses_native_dsh_permission_presets`、
+    `test_resume_forwards_permission_preset_to_dsh`、`test_capabilities_defaults_and_validation`；
+    `scripts/selfcheck_dsh.py` 的 dump-config 与真实运行 `sandbox/mode` / `approval/policy` 断言。
 - **每用户 DSH_HOME 隔离**：会话 runtime 使用 `~/.ametrine/dsh/home/users/u{id}`；
   `profiles/<name>/` 是全局 profile 的元数据副本 + `node_modules` 只读链接 + 本地
   `cordis.yml`；旧会话目录启动时幂等迁移，profiles 仍只读可用。
   - 证据：pytest `test_user_dsh_home_isolates_sessions_and_links_profiles`、
-    `test_legacy_sessions_migrate_into_user_dsh_home`、
-    `test_other_user_sessions_and_attachments_are_unreadable`。
-- **子进程环境 allowlist**：`sanitized_env()` 只保留 PATH/LANG/代理等运行项，
-  `DSH_*`、`GH_TOKEN`、`AWS_SECRET_ACCESS_KEY`、`*_PASSWORD`、`SSH_AUTH_SOCK`、
-  Provider/数据库密钥都不会进入 dsh 子进程；`HOME`/`TMPDIR` 指向每用户 build home 目录。
-  - 证据：pytest `test_sanitized_env_uses_allowlist_and_home_override`、
-    `test_runtime_env_keeps_required_values_and_uses_user_home`。
-- **权限固定**：session overlay 显式写死 `sandbox-policy.mode=workspace-write` 与
-  `approval.policy=ask`；每次新进程都重新加载 overlay，因此 `session/resume` 只传
-  `sessionId`（macOS overlay 的 bash-local 无内层 `sandboxMode`，dsh-permission-presets
-  不会激活，带 `permissionMode` 的 resume 会被拒绝）；环境设
-  `DSH_PERMISSION_MODE=danger-full-access` 无效。
-  - 证据：pytest `test_session_overlay_pins_workspace_write_and_ask`、
-    `test_resume_relies_on_overlay_sandbox_config`；`selfcheck_dsh.py` 的 dump-config 与
-    真实运行 `sandbox/mode` / `approval/policy` 断言。
+    `test_legacy_sessions_migrate_into_user_dsh_home`。
+- **runtime 环境继承宿主终端**：`_runtime_env` 直接透传用户 shell 环境（HOME、PATH、
+  SSH_AUTH_SOCK、代理与 Git 配置），只清掉旧的 `DSH_*`/`AMETRINE_*` 与 build broker 变量后
+  注入本次会话的 `AMETRINE_BUILD_TOKEN`/URLs；不再有 `sanitized_env` 子进程 allowlist。
+  - 证据：pytest `test_runtime_env_inherits_host_terminal_env`、
+    `test_sanitized_env_uses_allowlist_and_home_override`（仅供非 runtime 辅助命令）。
 - **Creator 仅管理员、会话工具面移除插件管理**：standard / `cordis` preset 都不含
   `tool-plugin-manager` / `tool-plugin-market`；普通用户建 Creator 会话 403。
   - 证据：pytest `test_non_admin_cannot_create_creator_session`、

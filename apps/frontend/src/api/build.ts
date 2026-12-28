@@ -1,11 +1,16 @@
 import { apiClient, apiClientBlob } from "./client";
 import type { AttachmentPayload } from "./chat";
 
+export type BuildPermissionMode = "read-only" | "workspace-write" | "danger-full-access";
+
 export interface BuildCapabilities {
-  network: { mode: "off" | "allowlist" | "full"; hosts: string[] };
-  extra_read_roots: string[];
-  git: { enabled: boolean; provider: string; scopes: string[] };
-  write: boolean;
+  permission: BuildPermissionMode;
+  /** @deprecated 旧版自定义能力字段，仅用于兼容历史项目响应。 */
+  network?: { mode: "off" | "allowlist" | "full"; hosts: string[] };
+  extra_read_roots?: string[];
+  git?: { enabled: boolean; provider: string; scopes: string[] };
+  write?: boolean;
+  host_access?: boolean;
 }
 
 export interface BuildWorkspace {
@@ -35,16 +40,6 @@ export interface BuildProjectRoots {
   roots: string[];
   server_roots?: string[];
   assets: string[];
-}
-
-export interface BuildGitCredential {
-  id: number;
-  provider: string;
-  host: string;
-  credential_hint: string;
-  has_token: boolean;
-  credential_key_version: number;
-  updated_at: string | null;
 }
 
 export interface BuildSession {
@@ -398,16 +393,6 @@ export const buildAPI = {
     apiClient<BuildSession>(`/build/sessions/${sessionId}/capabilities`, {
       method: "PATCH",
       body,
-    }),
-  gitCredentials: () => apiClient<BuildGitCredential[]>("/build/git-credentials"),
-  saveGitCredential: (body: { provider?: string; host: string; token: string }) =>
-    apiClient<BuildGitCredential>("/build/git-credentials", {
-      method: "PUT",
-      body: { provider: "github", ...body },
-    }),
-  deleteGitCredential: (id: number) =>
-    apiClient<{ id: number; deleted: boolean }>(`/build/git-credentials/${id}`, {
-      method: "DELETE",
     }),
   sessions: (params?: {
     limit?: number;

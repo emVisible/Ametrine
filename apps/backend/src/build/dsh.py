@@ -30,8 +30,8 @@ from src.inference import bindings
 from src.middleware.logger import config_logger
 from src.models import BuildSession, BuildWorkspace, User
 
-from . import (build_models, capabilities, git_broker, jobs_bridge, live, lock,
-               notify, proxy as proxy_module, root_policy, runtime_sandbox)
+from . import (build_models, capabilities, jobs_bridge, live, lock,
+               notify)
 from .gateway import GatewayGrant, issue_grant, revoke_grant
 from .preset_guard import guarded_preset_block
 from .service import BuildService, reason_of
@@ -262,7 +262,6 @@ class RuntimeEntry:
     prompt: str = ""
     attachments: list[dict] = field(default_factory=list)
     closing: bool = False
-    proxy: Any = None
 
 
 class DshRuntime:
@@ -276,7 +275,6 @@ class DshRuntime:
         workspace: Path,
         env: dict[str, str],
         grant: GatewayGrant,
-        policy: runtime_sandbox.SandboxPolicy,
         on_notification: Callable[[dict], Coroutine[Any, Any, None]],
         on_server_request: Callable[[dict], Coroutine[Any, Any, Any]],
         label: str,
@@ -287,7 +285,6 @@ class DshRuntime:
         self.workspace = workspace
         self.env = env
         self.grant = grant
-        self.policy = policy
         self.on_notification = on_notification
         self.on_server_request = on_server_request
         self.label = label
@@ -308,16 +305,15 @@ class DshRuntime:
         if not binary.exists():
             raise RuntimeError(f"dsh runtime 不存在：{binary}（先按 docs/compat/DSH_INTEGRATION.md 安装锁定版本）")
         self.workspace.mkdir(parents=True, exist_ok=True)
-        argv = runtime_sandbox.wrap_command(
-            [
-                str(binary),
-                "--profile",
-                self.profile,
-                "--patch",
-                str(self.overlay),
-            ],
-            self.policy,
-        )
+        # 权限与文件围栏交给 dsh 原生 permission presets / sandbox-local；
+        # runtime 进程本身以宿主机用户与环境运行，直接继承 SSH/Keychain 等终端能力。
+        argv = [
+            str(binary),
+            "--profile",
+            self.profile,
+            "--patch",
+            str(self.overlay),
+        ]
         self.proc = await asyncio.create_subprocess_exec(
             *argv,
             cwd=str(self.workspace),
@@ -466,17 +462,12 @@ class DshRuntime:
             timeout=60,
         )
 
-    async def resume(self, session_id: str) -> Any:
-        # Ametrine 的 macOS overlay 用外层 Seatbelt + dsh-bash-local（没有内层
-        # sandboxMode），dsh-permission-presets 不会激活；带 permissionMode 的
-        # session/resume 会被以 "requires the permission-presets service" 拒绝，
-        # 导致后端重启/空闲回收后旧会话无法继续。沙箱与审批策略由每次新进程加载的
-        # overlay（sandbox-policy + approval）强制，因此这里只恢复持久化会话。
-        return await self.request(
-            "session/resume",
-            {"sessionId": session_id},
-            timeout=60,
-        )
+    async def resume(self, session_id: str, permission_mode: str | None = None) -> Any:
+        """恢复会话，并把 Ametrine 侧的权限选择同步给 dsh 原生 permission preset。"""
+        params: dict[str, Any] = {"sessionId": session_id}
+        if permission_mode:
+            params["permissionMode"] = permission_mode
+        return await self.request("session/resume", params, timeout=60)
 
     async def prompt(
         self, session_id: str, text: str, images: list[dict] | None = None
@@ -603,11 +594,6 @@ class EngineSupervisor:
         async with self._profile_lock:
             if self._profiles_ready:
                 return
-            try:
-                runtime_sandbox.verify_startup()
-            except RuntimeError as exc:
-                self._profile_error = str(exc)
-                raise
             binary = lock.runtime_bin()
             if not binary.exists():
                 self._profile_error = f"缺少 dsh runtime：{binary}"
@@ -711,6 +697,7 @@ class EngineSupervisor:
         kind: str,
         control: bool,
         model_row: dict[str, Any] | None = None,
+        permission_mode: str = "workspace-write",
     ) -> None:
         row = dict(model_row or build_models.overlay_model_config(bindings.current_spec("build")))
         model_id = str(row.get("id") or "ametrine-build")
@@ -776,27 +763,22 @@ class EngineSupervisor:
                     extra_skill_dirs=lock.skill_dirs(),
                 ).rstrip()
             )
-            # 环境里的 DSH_PERMISSION_MODE 不能静默关掉沙箱/审批：这两行在 launch
-            # patch 里显式覆盖 dsh-base 的环境表达式，最后一层 patch 胜出。
+            # 权限完全交给 dsh 原生 permission presets（read-only / workspace-write /
+            # danger-full-access）驱动 sandbox-local、bash-sandbox、fs-sandbox 与审批。
             lines += [
-                "- id: sandbox-policy",
+                "- id: permission",
                 "  config:",
-                "    mode: workspace-write",
-                "    workspaceRoot: !!js process.cwd()",
-                "- id: approval",
-                "  config:",
-                "    policy: ask",
-                # macOS 禁止嵌套 sandbox-exec（内层 apply 直接 EPERM/exit 71），
-                # 外层 Seatbelt 已完整限制读写/网络；bash 改用无内层沙箱的
-                # dsh-bash-local，命令仍跑在同一个外层沙箱里。
-                "- id: bash-sandbox",
-                "  disabled: true",
-                "- insert:",
-                "    - id: bash-local",
-                "      name: '@deepseek-ai/dsh-bash-local'",
-                "      config:",
-                "        cwd: !!js process.cwd()",
-                "        timeoutMs: 60000",
+                "    presets:",
+                "      read-only:",
+                "        sandbox: read-only",
+                "        approval: ask",
+                "      workspace-write:",
+                "        sandbox: workspace-write",
+                "        approval: ask",
+                "      danger-full-access:",
+                "        sandbox: danger-full-access",
+                "        approval: never",
+                f"    defaultPreset: {permission_mode}",
                 "- id: ametrine-control",
                 "  disabled: true",
             ]
@@ -807,9 +789,17 @@ class EngineSupervisor:
         session_id: str,
         kind: str,
         model_row: dict[str, Any] | None = None,
+        *,
+        permission_mode: str = "workspace-write",
     ) -> Path:
         path = self._overlay_path(f"session-{session_id}")
-        self._write_overlay(path, kind=kind, control=False, model_row=model_row)
+        self._write_overlay(
+            path,
+            kind=kind,
+            control=False,
+            model_row=model_row,
+            permission_mode=permission_mode,
+        )
         return path
 
     def control_overlay(self, profile_key: str) -> Path:
@@ -822,14 +812,19 @@ class EngineSupervisor:
         grant: GatewayGrant,
         control_info: Path | None,
         control_token: str | None,
-        proxy_url: str | None = None,
     ) -> dict[str, str]:
-        env = sanitized_env(home=lock.user_build_home(grant.user_id))
-        env["TMPDIR"] = str(lock.user_tmp(grant.user_id))
+        """dsh runtime 直接继承宿主终端环境（SSH/Keychain/proxy/git 配置等）。"""
+        env = dict(os.environ)
+        for key in list(env):
+            if key.startswith("DSH_") or key.startswith("AMETRINE_"):
+                env.pop(key, None)
+        for key in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT"):
+            env.pop(key, None)
+        env.setdefault("HOME", str(Path.home()))
         env["DSH_HOME"] = str(lock.user_dsh_home(grant.user_id))
         env["AMETRINE_BUILD_TOKEN"] = grant.token
-        env["AMETRINE_GATEWAY_URL"] = lock.gateway_base()
         origin = lock.gateway_base()
+        env["AMETRINE_GATEWAY_URL"] = origin
         if origin.endswith("/api/build/gateway/v1"):
             origin = origin[: -len("/api/build/gateway/v1")]
         env["AMETRINE_CONTEXT_URL"] = origin + "/api/build/context"
@@ -841,56 +836,30 @@ class EngineSupervisor:
             env["AMETRINE_JOBS_CONTROL_URL"] = (
                 origin + f"/api/build/sessions/{grant.session_id}/jobs/control"
             )
-        else:
-            env.pop("AMETRINE_SESSION_ID", None)
-            env.pop("AMETRINE_JOBS_CONTROL_URL", None)
-        # git credential helper 只保存调用 broker 的脚本/配置，不含任何 PAT；
-        # PAT 由 helper 用会话 grant token 向后端换取（见 git_broker）。
-        build_home = lock.user_build_home(grant.user_id)
-        git_broker.ensure_git_helper(build_home)
-        env["AMETRINE_GIT_BROKER_URL"] = origin + "/api/build/git/credential"
-        env["GIT_CONFIG_GLOBAL"] = str(git_broker.git_config_path(build_home))
-        env["GIT_CONFIG_NOSYSTEM"] = "1"
-        env["GIT_TERMINAL_PROMPT"] = "0"
-        # 出网只走每会话回环代理；未开启网络能力时清掉宿主代理变量，避免泄漏宿主配置。
-        for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
-            env.pop(key, None)
-        if proxy_url:
-            env["HTTP_PROXY"] = proxy_url
-            env["HTTPS_PROXY"] = proxy_url
-            env["ALL_PROXY"] = proxy_url
-            env["http_proxy"] = proxy_url
-            env["https_proxy"] = proxy_url
-            env["all_proxy"] = proxy_url
-            # Node 22.21+/24 的子进程与全局 fetch 依赖该开关读取环境代理。
-            env["NODE_USE_ENV_PROXY"] = "1"
-        else:
-            env.pop("NODE_USE_ENV_PROXY", None)
-        env["NO_PROXY"] = "localhost,127.0.0.1,::1,[::1]"
-        env["no_proxy"] = "localhost,127.0.0.1,::1,[::1]"
         if control_info is not None and control_token is not None:
             env["AMETRINE_CONTROL_INFO"] = str(control_info)
             env["AMETRINE_CONTROL_TOKEN"] = control_token
         else:
             env["AMETRINE_CONTROL_INFO"] = ""
             env["AMETRINE_CONTROL_TOKEN"] = ""
+        no_proxy = [
+            item.strip()
+            for item in (env.get("NO_PROXY") or env.get("no_proxy") or "").split(",")
+            if item.strip()
+        ]
+        for hop in ("localhost", "127.0.0.1", "::1", "[::1]"):
+            if hop not in no_proxy:
+                no_proxy.append(hop)
+        env["NO_PROXY"] = ",".join(no_proxy)
+        env["no_proxy"] = env["NO_PROXY"]
         env.setdefault("PATH", os.environ.get("PATH", ""))
         return env
 
     async def _stop_entry_runtime(self, entry: RuntimeEntry, *, close: bool = False) -> None:
-        try:
-            if close:
-                await entry.runtime.close()
-            else:
-                await entry.runtime.kill()
-        finally:
-            proxy_obj = getattr(entry, "proxy", None)
-            if proxy_obj is not None:
-                try:
-                    await proxy_obj.stop()
-                except Exception:  # noqa: BLE001
-                    pass
-                entry.proxy = None
+        if close:
+            await entry.runtime.close()
+        else:
+            await entry.runtime.kill()
 
     # ── 会话 turn ───────────────────────────────────────────────────────
 
@@ -1174,29 +1143,13 @@ class EngineSupervisor:
             )
             workspace_caps = getattr(workspace_row, "capabilities", None)
             session_caps = (session.meta or {}).get("capabilities")
-            allowed_roots = await root_policy.allowed_roots_for_db(db, user)
-            if getattr(workspace_row, "user_id", user.id) != user.id:
-                from src.models import User as _User  # noqa: PLC0415
-                from types import SimpleNamespace  # noqa: PLC0415
-
-                owner = await db.get(_User, workspace_row.user_id)
-                owner_ctx = owner or SimpleNamespace(
-                    id=workspace_row.user_id,
-                    tenant_id=getattr(workspace_row, "tenant_id", None),
-                )
-                allowed_roots = list(
-                    dict.fromkeys(
-                        [*allowed_roots, *await root_policy.allowed_roots_for_db(db, owner_ctx)]
-                    )
-                )
             try:
                 effective_caps = capabilities.effective_capabilities(
-                    workspace_caps,
-                    session_caps,
-                    allowed_project_roots=[str(p) for p in allowed_roots],
+                    workspace_caps, session_caps
                 )
             except ValueError as exc:
-                raise RuntimeError(f"项目能力配置无效：{exc}") from exc
+                raise RuntimeError(f"项目权限配置无效：{exc}") from exc
+            permission_mode = str(effective_caps.get("permission") or "workspace-write")
             live.clear(sid)
             if mode == "command":
                 run = await service.reserve_run(user, session, prompt)
@@ -1304,7 +1257,9 @@ class EngineSupervisor:
                 act=({"type": "runtime", "id": sid},),
             )
             await _register_runtime_grant(grant, grant_db)
-        overlay = self._session_overlay(sid, kind, overlay_model)
+        overlay = self._session_overlay(
+            sid, kind, overlay_model, permission_mode=permission_mode
+        )
         control_token = secrets.token_urlsafe(24)
         control_info = lock.runtimes_root() / f"session-{sid}" / "control.json"
 
@@ -1314,34 +1269,9 @@ class EngineSupervisor:
         async def on_server_request(msg: dict) -> Any:
             return await self._handle_server_request(sid, msg)
 
-        proxy_obj = None
         runtime = None
         entry = None
         try:
-            network_caps = effective_caps.get("network") or {}
-            network_mode = str(network_caps.get("mode") or "off")
-            hosts = [str(h) for h in (network_caps.get("hosts") or [])]
-            if network_mode == "full" or (network_mode == "allowlist" and hosts):
-                proxy_obj = proxy_module.BuildProxy(
-                    session_id=sid,
-                    user_id=user.id,
-                    tenant_id=user.tenant_id,
-                    allowlist=hosts if network_mode == "allowlist" else [],
-                    mode=network_mode,
-                )
-                await proxy_obj.start()
-            policy = runtime_sandbox.SandboxPolicy.for_user(
-                user.id,
-                workspace_path,
-                lock.user_dsh_home(user.id),
-                # 生产 overlay 落在 lock.runtimes_root()/session-<sid>/，在 deny home 之下；
-                # 只放行当前会话目录，否则真实 wrapper 下 dsh 打不开 --patch 直接 EPERM。
-                overlay_dir=overlay.parent,
-                extra_read_roots=[Path(p) for p in effective_caps.get("extra_read_roots") or []],
-                asset_roots=lock.asset_roots(),
-                write_enabled=bool(effective_caps.get("write", True)),
-                proxy_port=proxy_obj.port if proxy_obj is not None else None,
-            )
             runtime = DshRuntime(
                 profile=profile,
                 overlay=overlay,
@@ -1350,10 +1280,8 @@ class EngineSupervisor:
                     grant,
                     control_info,
                     control_token,
-                    proxy_obj.url if proxy_obj is not None else None,
                 ),
                 grant=grant,
-                policy=policy,
                 on_notification=on_notification,
                 on_server_request=on_server_request,
                 label=f"session-{sid[:8]}",
@@ -1371,14 +1299,13 @@ class EngineSupervisor:
                 run_id=run_id,
                 prompt=prompt,
                 attachments=attachment_metadata(attachments or []),
-                proxy=proxy_obj,
             )
             self._entries[sid] = entry
             await runtime.start()
             await runtime.initialize()
             if previously_started:
                 try:
-                    await runtime.resume(sid)
+                    await runtime.resume(sid, permission_mode)
                 except Exception as exc:  # noqa: BLE001
                     # resume 失败后如果继续发 prompt，dsh 会尝试用同一 id 新建会话
                     # 并报出误导性的 "already exists"；这里直接给出恢复失败原因。
@@ -1392,7 +1319,7 @@ class EngineSupervisor:
                 # 旧版本创建的会话可能缺少 dsh_started 标记但 dsh 侧已有持久化日志；
                 # 第一次 prompt 会撞上 already exists，此时补一次 resume 再重试。
                 if not previously_started and "already exists" in str(exc):
-                    await runtime.resume(sid)
+                    await runtime.resume(sid, permission_mode)
                     if mode == "command":
                         await runtime.query(sid, model_prompt)
                     else:
@@ -1409,11 +1336,6 @@ class EngineSupervisor:
             if runtime is not None:
                 try:
                     await runtime.kill()
-                except Exception:  # noqa: BLE001
-                    pass
-            if proxy_obj is not None:
-                try:
-                    await proxy_obj.stop()
                 except Exception:  # noqa: BLE001
                     pass
             async with async_session() as db2:

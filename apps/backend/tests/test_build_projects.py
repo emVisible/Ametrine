@@ -31,71 +31,49 @@ def allowed_root(tmp_path, monkeypatch):
     return root
 
 
-def test_capabilities_defaults_and_validation(allowed_root, tmp_path):
+def test_capabilities_defaults_and_validation():
     default = capabilities.default_capabilities()
-    assert default["network"] == {"mode": "off", "hosts": []}
-    assert default["git"]["enabled"] is False
-    assert default["write"] is True
+    assert default == {"permission": "workspace-write"}
+    caps = capabilities.normalize_capabilities({"permission": "danger-full-access"})
+    assert caps == {"permission": "danger-full-access"}
 
-    extra = allowed_root / "shared"
-    extra.mkdir()
-    caps = capabilities.normalize_capabilities(
+    legacy = capabilities.normalize_capabilities(
         {
-            "network": {"mode": "allowlist", "hosts": ["registry.npmjs.org", "Registry.NPMJS.org", "*.github.com:443"]},
-            "extra_read_roots": [str(extra)],
+            "network": {"mode": "allowlist", "hosts": ["registry.npmjs.org"]},
+            "extra_read_roots": [],
             "git": {"enabled": True, "provider": "github", "scopes": ["repo"]},
             "write": False,
-        },
-        allowed_project_roots=[str(allowed_root)],
+        }
     )
-    assert caps["network"]["hosts"] == [
-        "registry.npmjs.org",
-        "*.github.com:443",
-    ]
-    assert caps["extra_read_roots"] == [str(extra.resolve())]
-    assert caps["git"] == {"enabled": True, "provider": "github", "scopes": ["repo"]}
-    assert caps["write"] is False
+    assert legacy == {"permission": "read-only"}
+    assert capabilities.normalize_capabilities({"host_access": True}) == {
+        "permission": "danger-full-access"
+    }
 
     for bad in (
-        {"network": {"mode": "open", "hosts": []}},
-        {"network": {"mode": "allowlist", "hosts": ["https://example.com/x"]}},
-        {"network": {"mode": "allowlist", "hosts": ["10.0.0.1:99999"]}},
-        {"git": {"provider": "gitlab"}},
+        {"permission": "open"},
         {"unknown": 1},
         {"write": "yes"},
+        {"host_access": "yes"},
     ):
         with pytest.raises(ValueError):
-            capabilities.normalize_capabilities(bad, allowed_project_roots=[str(allowed_root)])
-
-    with pytest.raises(ValueError):
-        capabilities.normalize_capabilities(
-            {"extra_read_roots": [str(tmp_path / "outside")]},
-            allowed_project_roots=[str(allowed_root)],
-        )
+            capabilities.normalize_capabilities(bad)
 
 
 def test_effective_capabilities_merges_session_override():
-    project = {
-        "network": {"mode": "allowlist", "hosts": ["registry.npmjs.org"]},
-        "extra_read_roots": [],
-        "git": {"enabled": True, "provider": "github", "scopes": ["repo"]},
-        "write": True,
-    }
-    effective = capabilities.effective_capabilities(
-        project,
-        {"network": {"mode": "off", "hosts": []}},
-        allowed_project_roots=[],
-    )
-    assert effective["network"]["mode"] == "off"
-    # 未在会话覆盖里出现的键保留项目默认
-    assert effective["git"]["enabled"] is True
-    assert effective["write"] is True
-
-    # partial 覆盖只记录显式字段，不会把项目能力重置成默认
+    project = {"permission": "workspace-write"}
+    assert capabilities.effective_capabilities(project, None) == project
+    assert capabilities.effective_capabilities(
+        project, {"permission": "danger-full-access"}
+    ) == {"permission": "danger-full-access"}
+    # 旧版 network/git 会话覆盖不再改变权限
+    assert capabilities.effective_capabilities(
+        project, {"network": {"mode": "full", "hosts": []}}
+    ) == project
     partial = capabilities.normalize_capabilities(
-        {"write": False}, partial=True, allowed_project_roots=[]
+        {"permission": "read-only"}, partial=True
     )
-    assert partial == {"write": False}
+    assert partial == {"permission": "read-only"}
 
 
 def test_validate_project_root_allows_subdir_and_rejects_root_and_outside(allowed_root, tmp_path):
@@ -172,10 +150,10 @@ def test_create_workspace_binds_existing_repo_and_rejects_outside(allowed_root, 
     assert row.path == str(repo.resolve())
     assert row.root_path == str(repo.resolve())
     assert row.slug == "Real-Repo" or row.slug == "real-repo"
-    assert row.capabilities["network"]["mode"] == "off"
+    assert row.capabilities == {"permission": "workspace-write"}
     serialized = BuildService.serialize_workspace(row)
     assert serialized["root_path"] == str(repo.resolve())
-    assert serialized["capabilities"]["write"] is True
+    assert serialized["capabilities"] == {"permission": "workspace-write"}
     assert serialized["managed"] is False
 
     outside = tmp_path / "outside-repo"
@@ -244,14 +222,7 @@ def test_update_workspace_capabilities_requires_confirm_and_audits(allowed_root,
         async def get(self, model, key):
             return workspace
 
-    extra = allowed_root / "shared"
-    extra.mkdir()
-    payload = {
-        "network": {"mode": "allowlist", "hosts": ["registry.npmjs.org"]},
-        "extra_read_roots": [str(extra)],
-        "git": {"enabled": True, "provider": "github", "scopes": ["repo"]},
-        "write": True,
-    }
+    payload = {"permission": "danger-full-access"}
     with pytest.raises(HTTPException) as exc:
         asyncio.run(
             BuildService(_Db()).update_workspace(
@@ -266,11 +237,11 @@ def test_update_workspace_capabilities_requires_confirm_and_audits(allowed_root,
             _user(), str(workspace.id), capabilities_raw=payload, confirm=True
         )
     )
-    assert row.capabilities["network"]["hosts"] == ["registry.npmjs.org"]
+    assert row.capabilities == {"permission": "danger-full-access"}
     audits = [item for item in db.added if isinstance(item, PluginAudit)]
     assert audits and audits[0].action == "project_capabilities"
     assert audits[0].detail["confirm"] is True
-    assert "https://" not in str(audits[0].detail)
+    assert audits[0].detail["after"] == {"permission": "danger-full-access"}
 
 
 def test_create_session_binds_selected_workspace(monkeypatch):
@@ -408,7 +379,7 @@ def test_empty_session_capabilities_clear_override(monkeypatch):
     session = SimpleNamespace(
         id=uuid.uuid4(),
         title="s",
-        meta={"capabilities": {"network": {"mode": "full", "hosts": []}}},
+        meta={"capabilities": {"permission": "danger-full-access"}},
         updated_at=None,
     )
 

@@ -257,22 +257,13 @@ def test_workspace_tenant_namespace_and_policy_enforced(roots_env, monkeypatch):
                 )
             assert only_managed.value.status_code == 422
 
-            # capabilities 的 extra_read_roots 也按租户策略校验
-            t1.allowed_roots = [str(allowed_project)]
-            await db.commit()
-            with pytest.raises(HTTPException) as bad_extra:
-                await svc.update_workspace(
-                    user, str(w1.id),
-                    capabilities_raw={"extra_read_roots": [str(blocked_project)]},
-                    confirm=True,
-                )
-            assert bad_extra.value.status_code == 422
+            # 权限只保存 dsh 原生 permission preset，不再接受自定义目录能力
             updated = await svc.update_workspace(
                 user, str(w1.id),
-                capabilities_raw={"extra_read_roots": [str(sub_allowed)]},
+                capabilities_raw={"permission": "danger-full-access"},
                 confirm=True,
             )
-            assert updated.capabilities["extra_read_roots"] == [str(sub_allowed.resolve())]
+            assert updated.capabilities == {"permission": "danger-full-access"}
 
     _with_db(run)
 

@@ -1,8 +1,8 @@
 """构建模式安全加固的回归测试。
 
 这些用例刻意不依赖数据库与真实 dsh runtime：它们锁定「权限闸门、参数校验、
-沙箱策略生成、审批详情解析」这些纯逻辑，真实进程边界由
-`scripts/probe_build_sandbox.py` 与 `scripts/selfcheck_dsh.py` 覆盖。
+原生权限 overlay、审批详情解析」这些纯逻辑，真实 dsh 行为由
+`scripts/selfcheck_dsh.py` 覆盖。
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from fastapi import HTTPException
 from src.build import control as control_module
 from src.build import controller as build_controller
 from src.build import gateway as gateway_module
-from src.build import lock, plugin_controller as pc, runtime_sandbox
+from src.build import lock, plugin_controller as pc
 from src.build.controller import SessionCreateIn, build_session_create
 from src.build.dsh import (EngineSupervisor, build_approval_payload,
                            sanitized_env)
@@ -75,25 +75,24 @@ def test_guarded_presets_drop_plugin_manager_tools():
         assert "!!js" in block
 
 
-def test_session_overlay_pins_workspace_write_and_ask(tmp_path):
+def test_session_overlay_uses_native_dsh_permission_presets(tmp_path):
     from src.build.dsh import EngineSupervisor
 
     overlay = tmp_path / "overlay.yml"
     EngineSupervisor()._write_overlay(overlay, kind="build", control=False)
     text = overlay.read_text(encoding="utf-8")
-    assert "- id: sandbox-policy" in text
-    assert "mode: workspace-write" in text
-    assert "- id: approval" in text
-    assert "policy: ask" in text
+    assert "- id: permission" in text
+    assert "read-only:" in text
+    assert "workspace-write:" in text
+    assert "danger-full-access:" in text
+    assert "defaultPreset: workspace-write" in text
+    assert "- id: sandbox-policy" not in text
+    assert "- id: bash-sandbox" not in text
+    assert "dsh-bash-local" not in text
     assert "DSH_PERMISSION_MODE" not in text
-    # 外层已有 Seatbelt；内层 dsh-sandbox-exec 不能嵌套，bash 改用 bash-local。
-    assert "- id: bash-sandbox\n  disabled: true" in text
-    assert "name: '@deepseek-ai/dsh-bash-local'" in text
-    # 选用 Ametrine out-of-tree web provider：跨源重定向按跳校验跟随。
     assert "- id: web" in text
     assert "fetchProvider: ametrine-http" in text
-    # 控制探针只属于控制 runtime，不能出现在会话 overlay 里。
-    assert "id: ametrine-control\n  disabled: true" in text
+    assert "id: ametrine-control" in text and "disabled: true" in text
 
 
 def test_sanitized_env_uses_allowlist_and_home_override(monkeypatch, tmp_path):
@@ -118,20 +117,23 @@ def test_sanitized_env_uses_allowlist_and_home_override(monkeypatch, tmp_path):
     assert sanitized_env(home=tmp_path)["HOME"] == str(tmp_path)
 
 
-def test_runtime_env_keeps_required_values_and_uses_user_home(monkeypatch, tmp_path):
-    monkeypatch.setattr(lock, "user_build_home", lambda uid: tmp_path / "home" / f"u{uid}")
-    monkeypatch.setattr(lock, "user_tmp", lambda uid: tmp_path / "tmp" / f"u{uid}")
+def test_runtime_env_inherits_host_terminal_env(monkeypatch, tmp_path):
     monkeypatch.setattr(lock, "user_dsh_home", lambda uid: tmp_path / "dsh" / f"u{uid}")
+    host_home = tmp_path / "host-home"
+    monkeypatch.setenv("HOME", str(host_home))
     monkeypatch.setenv("GH_TOKEN", "gh")
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/host-agent.sock")
     monkeypatch.setenv("DSH_HOME", "/should-not-leak")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/should/not/override")
     grant = GatewayGrant(token="build-token", user_id=7, tenant_id=1, session_id="s1")
     env = EngineSupervisor()._runtime_env(grant, None, None)
-    assert env["HOME"] == str(tmp_path / "home" / "u7")
-    assert env["TMPDIR"] == str(tmp_path / "tmp" / "u7")
+    assert env["HOME"] == str(host_home)
+    assert env["GH_TOKEN"] == "gh"
+    assert env["SSH_AUTH_SOCK"] == "/tmp/host-agent.sock"
     assert env["AMETRINE_BUILD_TOKEN"] == "build-token"
     assert env["DSH_HOME"] == str(tmp_path / "dsh" / "u7")
+    assert "GIT_CONFIG_GLOBAL" not in env
     assert "PATH" in env
-    assert "GH_TOKEN" not in env
 
 
 def test_log_redaction_masks_db_password_and_secret_key():
@@ -184,7 +186,7 @@ def test_env_and_log_are_owner_only():
         assert stat.S_IMODE(Path(path).stat().st_mode) == 0o600
 
 
-def test_resume_relies_on_overlay_sandbox_config():
+def test_resume_forwards_permission_preset_to_dsh():
     from src.build.dsh import DshRuntime
 
     calls: list[tuple[str, dict | None]] = []
@@ -197,10 +199,12 @@ def test_resume_relies_on_overlay_sandbox_config():
             calls.append((method, params))
             return {}
 
+    asyncio.run(_Runtime().resume("s1", "danger-full-access"))
+    assert calls == [
+        ("session/resume", {"sessionId": "s1", "permissionMode": "danger-full-access"})
+    ]
     asyncio.run(_Runtime().resume("s1"))
-    # macOS overlay 的 bash-local 没有内层 sandboxMode，permission-presets 不会激活；
-    # 带 permissionMode 的 resume 会被 dsh 拒绝，权限由 overlay 的 sandbox-policy/approval 强制。
-    assert calls == [("session/resume", {"sessionId": "s1"})]
+    assert calls[-1] == ("session/resume", {"sessionId": "s1"})
 
 
 def test_approval_payload_carries_real_tool_call_details():
@@ -1008,110 +1012,6 @@ def test_approval_payload_without_tool_call_has_no_details():
     assert payload["callId"] == "missing"
 
 
-def _sandbox_policy(tmp_path):
-    workspace = tmp_path / "workspace"
-    dsh_home = tmp_path / "dsh-home"
-    build_home = tmp_path / "build-home"
-    tmp_dir = build_home / "tmp"
-    for path in (workspace, dsh_home, build_home, tmp_dir):
-        path.mkdir(parents=True, exist_ok=True)
-    return runtime_sandbox.SandboxPolicy(
-        user_id=1,
-        workspace=workspace,
-        dsh_home=dsh_home,
-        build_home=build_home,
-        tmp_dir=tmp_dir,
-        runtime_dir=lock.runtime_dir().resolve(),
-        bundle_dir=lock.bundle_dir().resolve(),
-        repo_root=lock.ROOT.resolve(),
-        gateway_url="http://127.0.0.1:3000/api/build/gateway/v1",
-        user_home=tmp_path / "host-home",
-        global_profiles=(lock.home() / "profiles").resolve(),
-        node_prefix=None,
-    )
-
-
-def test_seatbelt_profile_denies_home_repo_and_limits_network(tmp_path):
-    policy = _sandbox_policy(tmp_path)
-    profile = runtime_sandbox.seatbelt_profile(policy)
-    assert "(deny default)" in profile
-    assert f'(deny file-read* (subpath "{policy.user_home}"))' in profile
-    assert f'(deny file-read* (subpath "{policy.repo_root}"))' in profile
-    assert "(allow file-read* " in profile
-    assert f'(subpath "{policy.workspace}")' in profile
-    assert "(allow file-write* " in profile
-    write_line = next(line for line in profile.splitlines() if line.startswith("(allow file-write*"))
-    assert f'(subpath "{policy.workspace}")' in write_line
-    # Seatbelt 只接受 localhost/* 作为远端 host
-    assert '(allow network-outbound (remote ip "localhost:3000"))' in profile
-    assert "127.0.0.1:3000" not in profile
-
-
-def test_seatbelt_profile_allows_only_current_session_overlay_dir(tmp_path):
-    policy = _sandbox_policy(tmp_path)
-    overlay_dir = tmp_path / "overlay-session-a"
-    overlay_dir.mkdir()
-    other_overlay_dir = tmp_path / "overlay-session-b"
-    other_overlay_dir.mkdir()
-    policy_with_overlay = runtime_sandbox.SandboxPolicy(
-        user_id=policy.user_id,
-        workspace=policy.workspace,
-        dsh_home=policy.dsh_home,
-        build_home=policy.build_home,
-        tmp_dir=policy.tmp_dir,
-        runtime_dir=policy.runtime_dir,
-        bundle_dir=policy.bundle_dir,
-        repo_root=policy.repo_root,
-        gateway_url=policy.gateway_url,
-        user_home=policy.user_home,
-        global_profiles=policy.global_profiles,
-        overlay_dir=overlay_dir,
-        node_prefix=policy.node_prefix,
-    )
-    profile = runtime_sandbox.seatbelt_profile(policy_with_overlay)
-    read_line = next(line for line in profile.splitlines() if line.startswith("(allow file-read* "))
-    assert f'(subpath "{overlay_dir.resolve()}")' in read_line
-    assert str(other_overlay_dir.resolve()) not in read_line
-    # 没有 overlay_dir 时不应把整个 runtime 根放行
-    plain = runtime_sandbox.seatbelt_profile(policy)
-    assert str(lock.runtimes_root().resolve()) not in plain
-
-
-def test_linux_build_fails_closed_with_explicit_reason(monkeypatch, tmp_path):
-    monkeypatch.setattr(runtime_sandbox, "platform_kind", lambda: "linux-unsupported")
-    with pytest.raises(RuntimeError) as exc:
-        runtime_sandbox.wrap_command(["dsh"], _sandbox_policy(tmp_path))
-    assert "Linux" in str(exc.value)
-    assert "暂不支持" in str(exc.value)
-    with pytest.raises(RuntimeError) as exc2:
-        runtime_sandbox.verify_startup()
-    assert "暂不支持" in str(exc2.value)
-
-
-def test_wrap_command_fails_closed_without_platform_sandbox(monkeypatch, tmp_path):
-    monkeypatch.setattr(runtime_sandbox, "platform_kind", lambda: "unavailable")
-    with pytest.raises(RuntimeError) as exc:
-        runtime_sandbox.wrap_command(["dsh"], _sandbox_policy(tmp_path))
-    assert "拒绝" in str(exc.value)
-
-
-def test_ensure_profiles_refuses_when_startup_probe_fails(monkeypatch, tmp_path):
-    monkeypatch.setattr(
-        runtime_sandbox,
-        "verify_startup",
-        lambda: (_ for _ in ()).throw(RuntimeError("probe failed")),
-    )
-    supervisor = EngineSupervisor()
-
-    async def run():
-        await supervisor.ensure_profiles()
-
-    with pytest.raises(RuntimeError, match="probe failed"):
-        asyncio.run(run())
-    assert supervisor._profiles_ready is False
-    assert "probe failed" in (supervisor._profile_error or "")
-
-
 def test_scan_workspace_skips_symlink_to_outside(tmp_path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -1221,64 +1121,6 @@ def test_legacy_sessions_migrate_into_user_dsh_home(monkeypatch, tmp_path):
     # 幂等
     assert lock.migrate_legacy_sessions(1) == 0
     assert (target / "session.v4.jsonl.zstd").exists()
-
-
-def _probe_policy(tmp_path, user_id: int):
-    base = tmp_path / "host-home"
-    workspace = base / "build" / "workspaces" / f"u{user_id}" / "default"
-    dsh_home = base / "dsh-homes" / f"u{user_id}"
-    build_home = base / "build-homes" / f"u{user_id}"
-    tmp_dir = build_home / "tmp"
-    for path in (workspace, dsh_home, build_home, tmp_dir):
-        path.mkdir(parents=True, exist_ok=True)
-    return workspace, dsh_home, build_home, tmp_dir
-
-
-def test_other_user_sessions_and_attachments_are_unreadable(tmp_path):
-    if runtime_sandbox.platform_kind() == "unavailable":
-        pytest.skip("no OS sandbox on this platform")
-    ws_a, dsh_a, bh_a, tmp_a = _probe_policy(tmp_path, 1)
-    _, dsh_b, _, _ = _probe_policy(tmp_path, 2)
-    sid_b = "33333333-3333-3333-3333-333333333333"
-    session_b = dsh_b / "sessions" / "proj" / sid_b / "session.v4.jsonl.zstd"
-    attachment_b = dsh_b / "attachments" / "abc" / "blob"
-    for path in (session_b, attachment_b):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("secret", encoding="utf-8")
-    marker_a = dsh_a / "marker.txt"
-    marker_a.write_text("mine", encoding="utf-8")
-
-    from src.build import lock as lock_mod
-
-    with runtime_sandbox._probe_gateway() as (gateway_url, chat_url):
-        policy = runtime_sandbox.SandboxPolicy(
-            user_id=1,
-            workspace=ws_a,
-            dsh_home=dsh_a,
-            build_home=bh_a,
-            tmp_dir=tmp_a,
-            runtime_dir=lock_mod.runtime_dir().resolve(),
-            bundle_dir=lock_mod.bundle_dir().resolve(),
-            repo_root=lock_mod.ROOT.resolve(),
-            gateway_url=gateway_url,
-            user_home=(tmp_path / "host-home").resolve(),
-            global_profiles=(lock_mod.home() / "profiles").resolve(),
-            node_prefix=runtime_sandbox._node_prefix(),
-        )
-        result = runtime_sandbox.run_probe(
-            policy,
-            allowed_reads=[marker_a],
-            denied_reads=[session_b, attachment_b],
-            gateway_mode="http",
-            gateway_token="probe",
-            gateway_url=f"{gateway_url}/models",
-            gateway_chat_url=chat_url,
-        )
-    assert result["ok"] is True, result
-    checks = result["checks"]
-    assert checks[f"read:{marker_a}"]["ok"] is True
-    assert checks[f"deny-read:{session_b}"]["ok"] is True
-    assert checks[f"deny-read:{attachment_b}"]["ok"] is True
 
 
 def test_gateway_concurrency_gate_limits_third_route_and_admin_is_exempt(monkeypatch):

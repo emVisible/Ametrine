@@ -1268,13 +1268,3 @@ def test_asset_roots_skill_dirs_overlay_and_agents_sync(monkeypatch, tmp_path):
     assert target == tmp_path / "dsh-home" / "users" / "u4242" / "AGENTS.md"
     assert "M3_AGENTS_MARKER" in target.read_text(encoding="utf-8")
 
-    # 沙箱 policy 把资产目录列入只读白名单（read roots），不会放开整个 home
-    from src.build import runtime_sandbox
-
-    policy = runtime_sandbox.SandboxPolicy.for_user(
-        4242,
-        tmp_path / "workspace",
-        tmp_path / "dsh-home" / "users" / "u4242",
-        asset_roots=lock.asset_roots(),
-    )
-    assert skills.resolve() in policy.asset_roots

@@ -428,35 +428,13 @@ class BuildService:
         if capabilities_raw is not None:
             if confirm is not True:
                 raise HTTPException(
-                    status_code=422, detail="修改项目能力需要 confirm=true 二次确认"
+                    status_code=422, detail="修改项目权限需要 confirm=true 二次确认"
                 )
-            owner = await self.relation_db.get(User, row.user_id)
-            owner_id = owner.id if owner is not None else row.user_id
-            allowed_roots = [
-                str(p)
-                for p in await root_policy.allowed_roots_for_user_tenant(
-                    self.relation_db,
-                    owner_id,
-                    row.tenant_id if row.tenant_id is not None else user.tenant_id,
-                )
-            ]
-            before = capabilities.normalize_capabilities(
-                row.capabilities, validate_paths=False
-            )
+            before = capabilities.normalize_capabilities(row.capabilities)
             try:
-                after = capabilities.normalize_capabilities(
-                    capabilities_raw,
-                    allowed_project_roots=allowed_roots,
-                    validate_paths=True,
-                )
+                after = capabilities.normalize_capabilities(capabilities_raw)
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc))
-            for extra_root in after.get("extra_read_roots") or []:
-                if lock.is_foreign_managed_path(extra_root, row.user_id):
-                    raise HTTPException(
-                        status_code=422,
-                        detail=f"extra_read_roots 不能指向其他用户托管项目：{extra_root}",
-                    )
             row.capabilities = after
             self.relation_db.add(
                 PluginAudit(
@@ -476,14 +454,11 @@ class BuildService:
             await activity.record(
                 user=user,
                 kind="build",
-                summary=f"更新项目能力：{row.name}",
+                summary=f"更新项目权限：{row.name}",
                 ref_id=str(row.id),
                 payload={
                     "action": "project_capabilities",
-                    "network": after.get("network"),
-                    "git_enabled": bool((after.get("git") or {}).get("enabled")),
-                    "extra_read_roots": after.get("extra_read_roots"),
-                    "write": after.get("write"),
+                    "permission": after.get("permission"),
                 },
             )
         await self.relation_db.commit()
@@ -613,9 +588,6 @@ class BuildService:
             )
         meta = dict(session.meta or {})
         existing_override = meta.get("capabilities") or {}
-        allowed_roots = [
-            str(p) for p in await root_policy.allowed_roots_for_db(self.relation_db, user)
-        ]
         cleared = not capabilities_raw
         if cleared:
             override = {}
@@ -624,20 +596,17 @@ class BuildService:
             try:
                 override = capabilities.normalize_capabilities(
                     capabilities_raw,
-                    base=existing_override,
-                    allowed_project_roots=allowed_roots,
+                    base=capabilities.normalize_capabilities(existing_override, partial=True),
                     partial=True,
-                    validate_paths=True,
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc))
-            for extra_root in override.get("extra_read_roots") or []:
-                if lock.is_foreign_managed_path(extra_root, user.id):
-                    raise HTTPException(
-                        status_code=422,
-                        detail=f"extra_read_roots 不能指向其他用户托管项目：{extra_root}",
-                    )
-            meta["capabilities"] = override
+            # 只存真正的权限覆盖；旧版 network/git 覆盖会归一为 {} 并丢弃。
+            if override:
+                meta["capabilities"] = override
+            else:
+                meta.pop("capabilities", None)
+                cleared = True
         session.meta = meta
         self.relation_db.add(
             PluginAudit(
@@ -927,7 +896,11 @@ class BuildService:
             "pinned": bool(getattr(row, "pinned", False)),
             "archived": bool(getattr(row, "archived", False)),
             "reasoning_effort": meta.get("reasoning_effort", ""),
-            "capabilities_override": meta.get("capabilities") or {},
+            "capabilities_override": (
+                capabilities.normalize_capabilities(meta.get("capabilities") or {}, partial=True)
+                if meta.get("capabilities")
+                else {}
+            ),
             "last_message": meta.get("last_assistant", ""),
             "last_prompt": meta.get("last_prompt", ""),
             "created_at": _iso(row.created_at),

@@ -6,7 +6,6 @@ import type {
   PaTaskEvent,
 } from "../../api/pa";
 import { useI18n } from "../../i18n/context";
-import { networkSummary } from "../../utils/amy";
 import { contextRefLabel, contextRefSecondary } from "../../utils/buildContext";
 import {
   PA_ACTION_KEY,
@@ -147,13 +146,6 @@ export function PaWorkbenchView({
               })}
             </span>
             <span>{selected.model_binding} · {selected.capability_profile}</span>
-            <span>
-              {t("amy.networkLine", {
-                value: selected.network
-                  ? networkSummary(selected.network, t)
-                  : t("amy.netInherit"),
-              })}
-            </span>
             {selected.build_session_id && (
               <a href={`/build/${selected.build_session_id}`} className="text-accent-ink hover:underline">
                 {t("amy.backToBuild")}

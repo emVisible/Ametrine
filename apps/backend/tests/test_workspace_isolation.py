@@ -100,13 +100,6 @@ def test_workspace_namespace_and_global_path_isolation(monkeypatch, tmp_path):
             with pytest.raises(HTTPException) as other_ns:
                 await svc.create_workspace(u2, name="Other NS", path=w1.path)
             assert other_ns.value.status_code == 422
-            with pytest.raises(HTTPException) as bad_extra:
-                await svc.update_workspace(
-                    u2, str(w2.id),
-                    capabilities_raw={"extra_read_roots": [w1.path]},
-                    confirm=True,
-                )
-            assert bad_extra.value.status_code == 422
 
             # 默认项目按用户命名空间创建，并排除内部 worktree
             worktree = BuildWorkspace(

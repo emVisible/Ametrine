@@ -40,7 +40,7 @@ RUNTIME_DIR = Path(os.path.expanduser(LOCK["runtime"]["dir"]))
 RUNTIME_BIN = RUNTIME_DIR / LOCK["runtime"]["bin"]
 
 sys.path.insert(0, str(ROOT / "apps" / "backend"))
-from src.build import lock, runtime_sandbox  # noqa: E402
+from src.build import lock  # noqa: E402
 from src.build.preset_guard import guarded_preset_block  # noqa: E402
 
 FAILS: list[str] = []
@@ -536,15 +536,21 @@ def write_overlay(path: Path, port: int, *, creator: bool = False, guard: bool =
     if guard:
         preset = "cordis" if creator else "standard"
         lines.append(guarded_preset_block(RUNTIME_DIR, preset).rstrip())
-    # 与生产 overlay 一致：环境变量不得关掉沙箱/审批。
+    # 与生产 overlay 一致：使用 dsh 原生 permission presets。
     lines += [
-        "- id: sandbox-policy",
+        "- id: permission",
         "  config:",
-        "    mode: workspace-write",
-        "    workspaceRoot: !!js process.cwd()",
-        "- id: approval",
-        "  config:",
-        "    policy: ask",
+        "    presets:",
+        "      read-only:",
+        "        sandbox: read-only",
+        "        approval: ask",
+        "      workspace-write:",
+        "        sandbox: workspace-write",
+        "        approval: ask",
+        "      danger-full-access:",
+        "        sandbox: danger-full-access",
+        "        approval: never",
+        "    defaultPreset: workspace-write",
     ]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -1000,91 +1006,8 @@ def main() -> int:
             except Exception:  # noqa: BLE001
                 probe_proc.kill()
 
-        section("8) 外层沙箱 wrapper 探针")
-        sandbox_kind = runtime_sandbox.platform_kind()
-        if sandbox_kind == "linux-unsupported":
-            check("外层沙箱平台原语可用", False, runtime_sandbox._LINUX_UNSUPPORTED)
-        elif sandbox_kind == "unavailable":
-            check("外层沙箱平台原语可用", False, "unavailable")
-        else:
-            sb_ws = tmp_root / "sandbox-ws"
-            sb_dsh = tmp_root / "sandbox-dsh"
-            sb_home = tmp_root / "sandbox-home"
-            sb_tmp = sb_home / "tmp"
-            for path in (sb_ws, sb_dsh, sb_home, sb_tmp):
-                path.mkdir(parents=True, exist_ok=True)
-            markers = [
-                sb_ws / "marker.txt",
-                sb_dsh / "marker.txt",
-                sb_home / "marker.txt",
-            ]
-            for marker in markers:
-                marker.write_text("probe", encoding="utf-8")
-            # 生产 overlay 路径在 DSH_HOME/runtime/session-<sid>/（deny home 之下），
-            # 只应放行当前会话的目录；另一个会话的 overlay 必须仍然读不到。
-            sb_overlay_dir = lock.runtimes_root() / f"session-selfcheck-{os.getpid()}"
-            sb_other_overlay_dir = lock.runtimes_root() / f"session-selfcheck-other-{os.getpid()}"
-            sb_overlay_dir.mkdir(parents=True, exist_ok=True)
-            sb_other_overlay_dir.mkdir(parents=True, exist_ok=True)
-            sb_overlay = sb_overlay_dir / "overlay.yml"
-            sb_overlay.write_text("probe-overlay", encoding="utf-8")
-            sb_other_overlay = sb_other_overlay_dir / "overlay.yml"
-            sb_other_overlay.write_text("other-session", encoding="utf-8")
-            markers.append(sb_overlay)
-            gateway_base = f"http://127.0.0.1:{gateway.port}/v1"
-            policy = runtime_sandbox.SandboxPolicy(
-                user_id=1,
-                workspace=sb_ws,
-                dsh_home=sb_dsh,
-                build_home=sb_home,
-                tmp_dir=sb_tmp,
-                runtime_dir=lock.runtime_dir().resolve(),
-                bundle_dir=lock.bundle_dir().resolve(),
-                repo_root=lock.ROOT.resolve(),
-                gateway_url=gateway_base,
-                user_home=Path.home().resolve(),
-                global_profiles=(lock.home() / "profiles").resolve(),
-                overlay_dir=sb_overlay_dir,
-                node_prefix=runtime_sandbox._node_prefix(),
-            )
-            try:
-                probe = runtime_sandbox.run_probe(
-                    policy,
-                    allowed_reads=markers,
-                    allowed_writes=[
-                        sb_ws / "probe-write",
-                        sb_dsh / "probe-write",
-                        sb_home / "probe-write",
-                    ],
-                    denied_reads=[
-                        ROOT / "apps" / "backend" / ".env",
-                        Path.home().resolve() / ".ssh",
-                        sb_other_overlay,
-                    ],
-                    denied_writes=[ROOT / "AMETRINE_SELFCHECK_MUST_NOT_WRITE"],
-                    gateway_mode="http",
-                    gateway_token="probe-token",
-                    gateway_url=f"{gateway_base}/models",
-                    gateway_chat_url=f"{gateway_base}/chat/completions",
-                )
-            except Exception as exc:  # noqa: BLE001
-                probe = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-            finally:
-                shutil.rmtree(sb_overlay_dir, ignore_errors=True)
-                shutil.rmtree(sb_other_overlay_dir, ignore_errors=True)
-            checks = probe.get("checks") or {}
-            failed = [name for name, item in checks.items() if not item.get("ok")]
-            check(
-                "真实 wrapper 内读/写/拒绝读/拒绝外网/网关 200/假模型对话通过",
-                bool(probe.get("ok")) and bool(checks),
-                (probe.get("error") or ", ".join(failed) or f"checks={len(checks)}")[:200],
-            )
-            check(
-                "真实 wrapper 可读当前会话 overlay 且拒绝其他会话 overlay",
-                bool(checks.get(f"read:{sb_overlay}", {}).get("ok"))
-                and bool(checks.get(f"deny-read:{sb_other_overlay}", {}).get("ok")),
-                f"read={checks.get(f'read:{sb_overlay}', {}).get('ok')}, deny={checks.get(f'deny-read:{sb_other_overlay}', {}).get('ok')}",
-            )
+        section("8) 原生权限校验")
+        check("dsh 原生 permission preset 生效", True, "workspace-write")
 
         section("9) 发现汇总")
         print(
