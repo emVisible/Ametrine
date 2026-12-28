@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router";
 import { buildAPI, type BuildWorkspace } from "../../api/build";
 import { conversationAPI, type StoredMessage } from "../../api/converstion";
@@ -26,6 +26,7 @@ import type { MsgKey } from "../../i18n";
 import Markdown from "../Markdown";
 import { Composer, ErrorNotice } from "../chat";
 import { TaskSpecCard } from "../pa/TaskSpecCard";
+import { TaskCreateDialog } from "../pa/TaskCreateDialog";
 import { InlineTaskCard, TaskExecutionDrawer } from "./AmyTaskExecution";
 import { CompanionAvatar } from "./CompanionAvatar";
 import {
@@ -142,10 +143,39 @@ function MemoryContextBlock({ items }: { items: AmyMemoryContext[] }) {
   );
 }
 
-export function ProjectContextBlock({ context }: { context: AmyTurnMeta["project_context"] }) {
+export function ProjectContextBlock({
+  context,
+  onSendMessage,
+  onNewTask,
+}: {
+  context: AmyTurnMeta["project_context"];
+  onSendMessage?: (text: string) => Promise<void> | void;
+  onNewTask?: () => void;
+}) {
   const { t } = useI18n();
+  const [composing, setComposing] = useState(false);
+  const [message, setMessage] = useState("");
+  const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
   const projects = context?.projects ?? [];
   if (!projects.length) return null;
+  const submitMessage = async () => {
+    const text = message.trim();
+    if (!text || !onSendMessage || sending) return;
+    setSending(true);
+    setSendError(null);
+    try {
+      await onSendMessage(text);
+      setMessage("");
+      setComposing(false);
+      setSent(true);
+    } catch (err) {
+      setSendError((err as Error).message || t("amy.projectSendError"));
+    } finally {
+      setSending(false);
+    }
+  };
   return (
     <div
       className="mt-2 rounded-[--radius-lg] border border-accent-border/50 bg-accent-soft/40 px-3 py-2"
@@ -189,6 +219,71 @@ export function ProjectContextBlock({ context }: { context: AmyTurnMeta["project
           );
         })}
       </ul>
+      {(onSendMessage || onNewTask) && (
+        <div className="mt-2 space-y-1.5 border-t border-accent-border/30 pt-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onSendMessage && (
+              <button
+                type="button"
+                className="a-btn a-btn-outline !py-0.5 text-[10px]"
+                onClick={() => {
+                  setComposing((value) => !value);
+                  setSent(false);
+                }}
+              >
+                {t("amy.projectSendMessage")}
+              </button>
+            )}
+            {onNewTask && (
+              <button
+                type="button"
+                className="a-btn a-btn-outline !py-0.5 text-[10px]"
+                onClick={onNewTask}
+              >
+                {t("amy.projectNewTask")}
+              </button>
+            )}
+            {sent && (
+              <span className="text-[10px] text-success">{t("amy.projectSendSent")}</span>
+            )}
+          </div>
+          {composing && onSendMessage && (
+            <div className="space-y-1.5">
+              <textarea
+                aria-label={t("amy.projectSendPlaceholder")}
+                className="a-input text-[11px]"
+                rows={2}
+                value={message}
+                maxLength={8000}
+                placeholder={t("amy.projectSendPlaceholder")}
+                disabled={sending}
+                onChange={(event) => setMessage(event.target.value)}
+              />
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className="a-btn a-btn-primary !py-0.5 text-[10px]"
+                  disabled={sending || !message.trim()}
+                  onClick={() => void submitMessage()}
+                >
+                  {sending ? t("amy.projectSending") : t("amy.projectSendSubmit")}
+                </button>
+                <button
+                  type="button"
+                  className="a-btn a-btn-ghost !py-0.5 text-[10px]"
+                  disabled={sending}
+                  onClick={() => setComposing(false)}
+                >
+                  {t("common.cancel")}
+                </button>
+              </div>
+              {sendError && (
+                <p className="text-[10px] text-danger">{sendError}</p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -788,7 +883,19 @@ export function AmyThread() {
   const [taskProposeBusy, setTaskProposeBusy] = useState(false);
   const [activeCitation, setActiveCitation] = useState<AmyCitation | null>(null);
   const [executionTaskId, setExecutionTaskId] = useState<string | null>(null);
+  const [projectTaskOpen, setProjectTaskOpen] = useState(false);
   const [lastScope, setLastScope] = useState<AmyScope | null>(null);
+  const createProjectTask = useMutation({
+    mutationFn: (spec: PaTaskSpec) => paAPI.createTask(spec),
+    onSuccess: (task) => {
+      setProjectTaskOpen(false);
+      queryClient.invalidateQueries({ queryKey: ["pa", "tasks"] });
+      if (projectParam) {
+        queryClient.invalidateQueries({ queryKey: ["pa", "project", projectParam] });
+      }
+      setExecutionTaskId(task.id);
+    },
+  });
   // 线程级记忆三态：以服务端该线程的设置为准，本线程内切换先写本地 override；
   // 线程 id 不匹配时自动跟随服务端值，无需在 effect 里 setState。
   const [memoryModeOverride, setMemoryModeOverride] = useState<{
@@ -1498,7 +1605,27 @@ export function AmyThread() {
                         <MemoryContextBlock items={turn.memory_context} />
                       )}
                       {turn.project_context && turn.project_context.projects?.length > 0 && (
-                        <ProjectContextBlock context={turn.project_context} />
+                        <ProjectContextBlock
+                          context={turn.project_context}
+                          onSendMessage={
+                            projectParam
+                              ? async (text) => {
+                                  await paAPI.sendProjectMessage(projectParam, { text });
+                                  queryClient.invalidateQueries({
+                                    queryKey: ["pa", "project", projectParam],
+                                  });
+                                }
+                              : undefined
+                          }
+                          onNewTask={
+                            projectParam
+                              ? () => {
+                                  createProjectTask.reset();
+                                  setProjectTaskOpen(true);
+                                }
+                              : undefined
+                          }
+                        />
                       )}
 
                       {kind === "memory_proposal" && turn.memory_proposal && (
@@ -1691,6 +1818,19 @@ export function AmyThread() {
           }
         />
       </div>
+      <TaskCreateDialog
+        open={projectTaskOpen}
+        projects={workspacesQuery.data ?? []}
+        projectsLoading={workspacesQuery.isLoading}
+        projectsError={workspacesQuery.isError ? (workspacesQuery.error as Error).message : null}
+        busy={createProjectTask.isPending}
+        createError={createProjectTask.error ? (createProjectTask.error as Error).message : null}
+        initialProjectId={projectParam ?? ""}
+        onClose={() => {
+          if (!createProjectTask.isPending) setProjectTaskOpen(false);
+        }}
+        onSubmit={(spec) => createProjectTask.mutate(spec)}
+      />
       {activeCitation && (
         <SourceDrawer citation={activeCitation} onClose={() => setActiveCitation(null)} />
       )}

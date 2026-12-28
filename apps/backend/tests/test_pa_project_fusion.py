@@ -23,8 +23,12 @@ from src.models import (
     Base,
     BuildSession,
     BuildWorkspace,
+    PaProjectJob,
     PaProjectLog,
     PaProjectState,
+    PaEvidence,
+    PaTrigger,
+    PluginAudit,
     PaTask,
     PaTaskEvent,
     Role,
@@ -776,3 +780,510 @@ def test_mobile_dispatch_target_defaults_and_whitelist():
         MobileTaskCreateIn(
             goal="x", request_id="req-mobile-12345671", context_refs=[]
         )
+
+
+def test_project_detail_sync_reviews_and_primary_session(monkeypatch, tmp_path):
+    async def run(factory):
+        user, workspace, session = await _seed(factory, tmp_path)
+        other_user, other_ws, _ = await _seed(factory, tmp_path / "other", name="Other")
+        async with factory() as db:
+            svc = PaProjectService(db)
+            # 默认主会话：最近活跃非归档非 creator
+            detail = await svc.get_project(user, str(workspace.id))
+            assert detail["primary_session"]["id"] == str(session.id)
+            assert detail["sync"] == {
+                "pending_jobs": 0,
+                "running_jobs": 0,
+                "latest_checkpoint_id": None,
+                "last_checkpoint_at": None,
+                "last_synced_at": None,
+            }
+            assert detail["reviews"] == []
+            assert detail["checkpoints"] == []
+            # 入队 pending job 与 checkpoint 后 sync 变化
+            job = PaProjectJob(
+                workspace_id=workspace.id,
+                session_id=session.id,
+                user_id=user.id,
+                kind="checkpoint",
+                dedupe_key="cp-test-1",
+                payload={},
+                status="pending",
+            )
+            db.add(job)
+            await db.commit()
+            log, _ = await project_state.append_project_log(
+                db,
+                workspace_id=workspace.id,
+                user_id=user.id,
+                session_id=session.id,
+                kind="checkpoint",
+                status="applied",
+                summary="第一轮检查点",
+                payload={"changed_files": ["a.py"]},
+                source={"from_seq": 0, "to_seq": 2},
+                dedupe_key="cp-test-log",
+            )
+            detail = await svc.get_project(user, str(workspace.id))
+            assert detail["sync"]["pending_jobs"] == 1
+            assert detail["sync"]["running_jobs"] == 0
+            assert detail["sync"]["latest_checkpoint_id"] == int(log.id)
+            assert detail["sync"]["last_checkpoint_at"] is not None
+            assert detail["checkpoints"][0]["id"] == int(log.id)
+            assert detail["sessions"][0]["latest_checkpoint"]["log_id"] == int(log.id)
+            # 显式设主会话后 primary_session 与 project.primary_session_id 一致
+            other_session = BuildSession(
+                workspace_id=workspace.id,
+                user_id=user.id,
+                title="新主会话",
+                kind="build",
+                status="idle",
+            )
+            db.add(other_session)
+            await db.commit()
+            await db.refresh(other_session)
+            await svc.set_primary_session(user, str(workspace.id), str(other_session.id))
+            detail = await svc.get_project(user, str(workspace.id))
+            assert detail["primary_session"]["id"] == str(other_session.id)
+            assert detail["project"]["primary_session_id"] == str(other_session.id)
+            # reviews 最多 5 条、按新到旧
+            for i in range(6):
+                await project_state.append_project_log(
+                    db,
+                    workspace_id=workspace.id,
+                    user_id=user.id,
+                    kind="project_review",
+                    status="applied",
+                    summary=f"回顾 {i}",
+                    payload={"index": i},
+                )
+            detail = await svc.get_project(user, str(workspace.id))
+            assert len(detail["reviews"]) == 5
+            assert detail["reviews"][0]["summary"] == "回顾 5"
+            assert detail["reviews"][-1]["summary"] == "回顾 1"
+            # 跨用户 404
+            with pytest.raises(HTTPException) as cross:
+                await svc.get_project(other_user, str(workspace.id))
+            assert cross.value.status_code == 404
+
+    _with_db(monkeypatch, run)
+
+
+def test_brief_preview_and_project_brief_settings(monkeypatch, tmp_path):
+    async def run(factory):
+        user, workspace, session = await _seed(factory, tmp_path)
+        other_user, _other_ws, _ = await _seed(factory, tmp_path / "other", name="Other")
+        async with factory() as db:
+            svc = PaProjectService(db)
+            await svc.add_entry(
+                user, str(workspace.id), kind="decision", text="使用 cookie 会话"
+            )
+            await project_state.append_project_log(
+                db,
+                workspace_id=workspace.id,
+                user_id=user.id,
+                kind="constraint",
+                status="candidate",
+                summary="候选约束不应进入 brief",
+                payload={"text": "候选约束不应进入 brief"},
+                actor="agent",
+            )
+            preview = await svc.brief_preview(user, str(workspace.id))
+            assert preview["enabled"] is True
+            assert "使用 cookie 会话" in preview["text"]
+            assert "候选约束不应进入 brief" not in preview["text"]
+            assert preview["chars"] == len(preview["text"]) <= preview["limit"]
+            # 关闭开关：preview 为空，brief_for_session 跳过，重新开启恢复
+            out = await svc.set_brief_enabled(user, str(workspace.id), False)
+            assert out["enabled"] is False
+            loaded = await db.get(BuildWorkspace, workspace.id)
+            assert (loaded.meta or {})["pa_project_brief_enabled"] is False
+            session_row = await db.get(BuildSession, session.id)
+            assert await project_context.brief_for_session(db, session_row) == ""
+            preview_off = await svc.brief_preview(user, str(workspace.id))
+            assert preview_off["enabled"] is False and preview_off["text"] == ""
+            audits = (
+                await db.execute(
+                    select(PluginAudit).where(
+                        PluginAudit.profile == "pa-project",
+                        PluginAudit.action == "brief_settings",
+                    )
+                )
+            ).scalars().all()
+            assert len(audits) == 1 and audits[0].detail["enabled"] is False
+            await svc.set_brief_enabled(user, str(workspace.id), True)
+            session_row = await db.get(BuildSession, session.id)
+            injected = await project_context.brief_for_session(db, session_row)
+            assert "使用 cookie 会话" in injected
+            # 预算截断
+            monkeypatch.setenv("AMETRINE_PA_PROJECT_BRIEF_CHARS", "240")
+            preview_small = await svc.brief_preview(user, str(workspace.id))
+            assert preview_small["limit"] == 240
+            assert preview_small["chars"] <= 260
+            # 跨用户/只读权限拒绝
+            with pytest.raises(HTTPException) as cross_read:
+                await svc.brief_preview(other_user, str(workspace.id))
+            assert cross_read.value.status_code == 404
+            with pytest.raises(HTTPException) as cross_write:
+                await svc.set_brief_enabled(other_user, str(workspace.id), False)
+            assert cross_write.value.status_code == 404
+
+    _with_db(monkeypatch, run)
+
+
+def test_project_main_session_message_api_permissions_and_log(monkeypatch, tmp_path):
+    async def run(factory):
+        user, workspace, session = await _seed(factory, tmp_path)
+        other_user, other_ws, other_session = await _seed(
+            factory, tmp_path / "other", name="Other"
+        )
+        async with factory() as db:
+            svc = PaProjectService(db)
+            sup = FakeSupervisor()
+            # 默认主会话
+            out = await svc.send_project_message(
+                user, str(workspace.id), text="  看一下当前进度  ", supervisor=sup
+            )
+            assert out["session_id"] == str(session.id)
+            assert out["run_id"]
+            assert out["mode"] == "queue"
+            assert sup.started[-1]["session_id"] == str(session.id)
+            assert sup.started[-1]["prompt"] == "看一下当前进度"
+            logs = (
+                await db.execute(
+                    select(PaProjectLog).where(
+                        PaProjectLog.workspace_id == workspace.id,
+                        PaProjectLog.kind == "work_item_event",
+                    )
+                )
+            ).scalars().all()
+            msg_log = next(
+                row
+                for row in logs
+                if (row.payload or {}).get("event") == "session_message"
+            )
+            assert msg_log.summary and "看一下当前进度" not in (msg_log.summary or "")
+            assert msg_log.payload["session_id"] == str(session.id)
+            assert msg_log.payload["text_len"] == len("看一下当前进度")
+            audits = (
+                await db.execute(
+                    select(PluginAudit).where(
+                        PluginAudit.profile == "pa-project",
+                        PluginAudit.action == "session_message",
+                    )
+                )
+            ).scalars().all()
+            assert len(audits) == 1
+            assert "看一下当前进度" not in str(audits[0].detail)
+            # 显式目标会话 + steer
+            second = BuildSession(
+                workspace_id=workspace.id,
+                user_id=user.id,
+                title="旁支",
+                kind="build",
+                status="idle",
+            )
+            db.add(second)
+            await db.commit()
+            await db.refresh(second)
+            out2 = await svc.send_project_message(
+                user,
+                str(workspace.id),
+                text="切到旁支",
+                session_id=str(second.id),
+                mode="steer",
+                supervisor=sup,
+            )
+            assert out2["session_id"] == str(second.id) and out2["mode"] == "steer"
+            assert sup.started[-1]["session_id"] == str(second.id)
+            assert sup.started[-1]["prompt"] == "切到旁支"
+            # 空文本/仅空白 422
+            for bad in ("", "   "):
+                with pytest.raises(HTTPException) as empty:
+                    await svc.send_project_message(
+                        user, str(workspace.id), text=bad, supervisor=sup
+                    )
+                assert empty.value.status_code == 422
+            # 他人/它项目会话 404
+            with pytest.raises(HTTPException) as cross:
+                await svc.send_project_message(
+                    user,
+                    str(workspace.id),
+                    text="越界",
+                    session_id=str(other_session.id),
+                    supervisor=sup,
+                )
+            assert cross.value.status_code == 404
+            with pytest.raises(HTTPException) as cross_write:
+                await svc.send_project_message(
+                    other_user, str(workspace.id), text="越界", supervisor=sup
+                )
+            assert cross_write.value.status_code == 404
+            # creator/归档会话 422
+            creator = BuildSession(
+                workspace_id=workspace.id,
+                user_id=user.id,
+                title="creator",
+                kind="creator",
+                status="idle",
+            )
+            archived = BuildSession(
+                workspace_id=workspace.id,
+                user_id=user.id,
+                title="archived",
+                kind="build",
+                status="idle",
+                archived=True,
+            )
+            db.add_all([creator, archived])
+            await db.commit()
+            await db.refresh(creator)
+            await db.refresh(archived)
+            for blocked in (creator, archived):
+                with pytest.raises(HTTPException) as bad_target:
+                    await svc.send_project_message(
+                        user,
+                        str(workspace.id),
+                        text="不可发送",
+                        session_id=str(blocked.id),
+                        supervisor=sup,
+                    )
+                assert bad_target.value.status_code == 422
+            # 没有主会话的项目 422
+            fresh = BuildWorkspace(
+                user_id=user.id,
+                name="无会话项目",
+                path=str(tmp_path / "empty"),
+                root_path=str(tmp_path / "empty"),
+                slug=f"empty-{uuid.uuid4().hex[:5]}",
+                capabilities={},
+                meta={"managed": True},
+            )
+            db.add(fresh)
+            await db.commit()
+            await db.refresh(fresh)
+            with pytest.raises(HTTPException) as no_main:
+                await svc.send_project_message(
+                    user, str(fresh.id), text="你好", supervisor=sup
+                )
+            assert no_main.value.status_code == 422
+
+    _with_db(monkeypatch, run)
+
+
+def test_task_auto_evidence_from_checkpoint_tests_and_artifacts(monkeypatch, tmp_path):
+    async def run(factory):
+        user, workspace, session = await _seed(factory, tmp_path)
+        async with factory() as db:
+            svc = PaTaskService(db)
+            sup = FakeSupervisor()
+            task = await svc._create_task(
+                user,
+                TaskSpecIn(
+                    title="Code change",
+                    goal="修复登录并提交报告",
+                    project_ref={"project_id": str(workspace.id)},
+                    deliverable_preset="code_change",
+                    dispatch_mode="existing_session",
+                    session_id=str(session.id),
+                ),
+                start=False,
+                supervisor=sup,
+            )
+            assert task.session_id == session.id
+            await project_state.append_project_log(
+                db,
+                workspace_id=workspace.id,
+                user_id=user.id,
+                session_id=session.id,
+                kind="checkpoint",
+                status="applied",
+                summary="运行 pytest 通过（api_key=sk-supersecret1234567890）",
+                payload={
+                    "changed_files": ["out/report.md"],
+                    "tests": [
+                        {"command": "pytest -q tests/test_login.py", "status": "passed", "seq": 3}
+                    ],
+                    "artifacts": [
+                        {
+                            "id": "art-1",
+                            "path": "out/report.md",
+                            "title": "report.md",
+                            "size": 42,
+                            "sha256": "a" * 64,
+                        }
+                    ],
+                },
+                source={"from_seq": 0, "to_seq": 3},
+            )
+            report = await svc.submit_report(
+                task,
+                TaskReportIn(state="ready", summary="修复完成"),
+                source="worker",
+            )
+            assert report["state"] == "ready"
+            detail = await svc.get_task(user, str(task.id))
+            evidence = detail["evidence"]
+            kinds = [item["kind"] for item in evidence]
+            assert "checkpoint" in kinds and "test" in kinds and "artifact" in kinds
+            cp_ev = next(item for item in evidence if item["kind"] == "checkpoint")
+            assert cp_ev["ref"].startswith("project_log:")
+            assert cp_ev["meta"]["auto"] is True
+            assert "sk-supersecret1234567890" not in (cp_ev["summary"] or "")
+            assert "[REDACTED]" in (cp_ev["summary"] or "")
+            test_ev = next(item for item in evidence if item["kind"] == "test")
+            assert test_ev["ref"] == "pytest -q tests/test_login.py"
+            assert test_ev["meta"]["auto_key"].startswith("test:")
+            art_ev = next(item for item in evidence if item["kind"] == "artifact")
+            assert art_ev["ref"] == "out/report.md" and art_ev["hash"] == "a" * 64
+            # code_change preflight 自动看到测试证据
+            assert detail["preflight"] is not None
+            assert detail["preflight"]["ok"] is True
+            assert detail["preflight"]["findings"] == []
+            count_before = len(evidence)
+            # 重复 ready 不重复写入
+            await svc.submit_report(
+                task,
+                TaskReportIn(state="ready", summary="再次报告"),
+                source="worker",
+            )
+            detail2 = await svc.get_task(user, str(task.id))
+            assert len(detail2["evidence"]) == count_before
+            ev_count = int(
+                (
+                    await db.execute(
+                        select(func.count())
+                        .select_from(PaEvidence)
+                        .where(PaEvidence.task_id == task.id)
+                    )
+                ).scalar_one()
+            )
+            assert ev_count == count_before
+            # 没有 checkpoint 测试证据的 code_change 任务仍然缺证据
+            task2 = await svc._create_task(
+                user,
+                TaskSpecIn(
+                    title="No evidence",
+                    goal="没有测试记录",
+                    project_ref={"project_id": str(workspace.id)},
+                    deliverable_preset="code_change",
+                    dispatch_mode="new_session",
+                ),
+                start=False,
+                supervisor=sup,
+            )
+            await svc.submit_report(
+                task2,
+                TaskReportIn(state="ready", summary="完成"),
+                source="worker",
+            )
+            detail_no = await svc.get_task(user, str(task2.id))
+            assert detail_no["preflight"] is not None
+            assert detail_no["preflight"]["ok"] is False
+            assert any(
+                item["code"] == "missing_evidence"
+                and item["evidence_kind"] == "test"
+                for item in detail_no["preflight"]["findings"]
+            )
+            # done 也会补收证据且幂等
+            await svc.control_task(
+                user,
+                str(task2.id),
+                TaskControlIn(action="done", meta={"preflight_override_reason": "测试缺口"}),
+                supervisor=sup,
+            )
+
+    _with_db(monkeypatch, run)
+
+
+def test_project_followup_triggers_scan_idempotent_and_dispatch(monkeypatch, tmp_path):
+    async def run(factory):
+        user, workspace, session = await _seed(factory, tmp_path)
+        other_user, _other_ws, _ = await _seed(factory, tmp_path / "other", name="Other")
+        async with factory() as db:
+            svc = PaProjectService(db)
+            added_open = await svc.add_entry(
+                user, str(workspace.id), kind="open_loop", text="补充过期会话测试"
+            )
+            added_next = await svc.add_entry(
+                user, str(workspace.id), kind="next_step", text="跑一轮回归测试"
+            )
+            first = await svc.scan_followups(user, str(workspace.id))
+            assert first["created_count"] == 2
+            assert first["scanned"] == 2
+            triggers = (
+                await db.execute(
+                    select(PaTrigger).where(PaTrigger.kind == "project_followup")
+                )
+            ).scalars().all()
+            assert len(triggers) == 2
+            ids = {row.id for row in triggers}
+            assert any(str(added_open["entry"]["id"]) in rid for rid in ids)
+            assert any(str(added_next["entry"]["id"]) in rid for rid in ids)
+            assert all(row.status == "would_create" for row in triggers)
+            assert all(
+                (row.meta or {}).get("proposed_spec", {}).get("dispatch_mode") == "auto"
+                for row in triggers
+            )
+            # 默认不会自动创建任务
+            task_count = int(
+                (
+                    await db.execute(
+                        select(func.count()).select_from(PaTask).where(PaTask.user_id == user.id)
+                    )
+                ).scalar_one()
+            )
+            assert task_count == 0
+            # 重复扫描幂等
+            again = await svc.scan_followups(user, str(workspace.id))
+            assert again["created_count"] == 0 and again["skipped"] == 2
+            # 跨用户 404
+            with pytest.raises(HTTPException) as cross:
+                await svc.scan_followups(other_user, str(workspace.id))
+            assert cross.value.status_code == 404
+            # env 关闭不自动扫描
+            monkeypatch.delenv("AMETRINE_PA_FOLLOWUPS_ENABLED", raising=False)
+            from src.pa import project_followup
+
+            assert await project_followup.maybe_scan_session_followups(db, session) is None
+            # 新增一条确认 next_step，env 开启后 checkpoint 顺带扫描生成
+            await svc.add_entry(
+                user, str(workspace.id), kind="next_step", text="整理发布说明"
+            )
+            monkeypatch.setenv("AMETRINE_PA_FOLLOWUPS_ENABLED", "1")
+            scanned = await project_followup.maybe_scan_session_followups(db, session)
+            assert scanned is not None and scanned["created_count"] == 1
+            followup = (
+                await db.execute(
+                    select(PaTrigger).where(
+                        PaTrigger.kind == "project_followup",
+                        PaTrigger.text == "整理发布说明",
+                    )
+                )
+            ).scalar_one()
+            # dismiss 后不再生成，也不能派发
+            from src.pa.proactive import PaSourceService
+
+            await PaSourceService(db).trigger_action(user, followup.id, "dismiss")
+            rescan = await svc.scan_followups(user, str(workspace.id))
+            assert rescan["created_count"] == 0
+            with pytest.raises(HTTPException) as dismissed:
+                await PaSourceService(db).trigger_action(user, followup.id, "dispatch")
+            assert dismissed.value.status_code == 409
+            # 派发另一个跟进 trigger：复用项目主会话（auto）
+            open_trigger = next(
+                row
+                for row in triggers
+                if row.id == project_followup.trigger_id_for(workspace.id, int(added_open["entry"]["id"]))
+            )
+            sup = FakeSupervisor()
+            dispatched = await PaSourceService(db).trigger_action(
+                user, open_trigger.id, "dispatch", supervisor=sup
+            )
+            assert dispatched["task"]["stage"] == "working"
+            assert dispatched["task"]["session_id"] == str(session.id)
+            assert sup.started[-1]["session_id"] == str(session.id)
+            assert "补充过期会话测试" in sup.started[-1]["prompt"]
+            assert (dispatched["trigger"].get("meta") or {})["decision"] == "dispatched"
+
+    _with_db(monkeypatch, run)

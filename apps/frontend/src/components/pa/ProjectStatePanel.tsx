@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   paAPI,
+  type PaBriefPreview,
   type PaProjectDetail,
   type PaProjectLog,
   type PaProjectStateEntry,
@@ -25,11 +26,13 @@ function EntryList({
   titleKey,
   items,
   onPromote,
+  onNewTask,
   busy,
 }: {
   titleKey: MsgKey;
   items: PaProjectStateEntry[];
   onPromote?: (logId: number) => void;
+  onNewTask?: (text: string) => void;
   busy?: boolean;
 }) {
   const { t } = useI18n();
@@ -45,6 +48,16 @@ function EntryList({
           >
             <div className="flex items-start gap-2">
               <span className="min-w-0 flex-1">{item.text}</span>
+              {onNewTask && (
+                <button
+                  type="button"
+                  className="a-btn a-btn-outline shrink-0 !px-1.5 !py-0.5 text-[10px]"
+                  disabled={busy}
+                  onClick={() => onNewTask(item.text)}
+                >
+                  {t("pa.projectNewTask")}
+                </button>
+              )}
               {onPromote && (
                 <button
                   type="button"
@@ -80,6 +93,9 @@ export interface ProjectStatePanelViewProps {
   onRebuild?: () => Promise<void> | void;
   onPromote?: (logId: number) => Promise<void> | void;
   onReview?: () => Promise<void> | void;
+  onNewTask?: (text: string) => void;
+  briefPreview?: PaBriefPreview | null;
+  onToggleBrief?: (enabled: boolean) => Promise<void> | void;
 }
 
 export function ProjectStatePanelView({
@@ -99,6 +115,9 @@ export function ProjectStatePanelView({
   onRebuild,
   onPromote,
   onReview,
+  onNewTask,
+  briefPreview,
+  onToggleBrief,
 }: ProjectStatePanelViewProps) {
   const { t } = useI18n();
   const [kind, setKind] = useState<ProjectEntryKind>("note");
@@ -106,8 +125,11 @@ export function ProjectStatePanelView({
   const [submittingEntry, setSubmittingEntry] = useState(false);
   const state = detail?.state?.state;
   const candidates = detail?.candidates ?? [];
-  const primarySessionId = detail?.project?.primary_session_id || null;
+  const primarySessionId =
+    detail?.primary_session?.id || detail?.project?.primary_session_id || null;
   const sessions = useMemo(() => detail?.sessions ?? [], [detail]);
+  const sync = detail?.sync;
+  const reviews = detail?.reviews ?? [];
   const submitEntry = async () => {
     const payload = buildProjectEntryPayload(kind, text);
     if (!payload) return;
@@ -154,7 +176,7 @@ export function ProjectStatePanelView({
             )}
           </div>
           <Link
-            to="/dashboard/workbench"
+            to={`/dashboard/workbench?project_id=${encodeURIComponent(workspaceId)}`}
             className="a-btn a-btn-outline shrink-0 !py-1 text-[11px]"
           >
             {t("pa.projectOpenWorkbench")}
@@ -189,6 +211,62 @@ export function ProjectStatePanelView({
 
           {detail && state && (
             <>
+              {sync && (
+                <p
+                  className="rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-2.5 py-1.5 text-[11px] text-ink-muted"
+                  data-testid="project-sync-summary"
+                >
+                  {sync.pending_jobs + sync.running_jobs > 0
+                    ? t("pa.projectSyncPending", {
+                        n: sync.pending_jobs + sync.running_jobs,
+                      })
+                    : t("pa.projectSynced")}
+                  {sync.last_synced_at
+                    ? ` · ${t("pa.projectLastSynced", {
+                        time: new Date(sync.last_synced_at).toLocaleString(),
+                      })}`
+                    : ""}
+                </p>
+              )}
+              {(briefPreview || onToggleBrief) && (
+                <section className="space-y-1.5 rounded-[--radius-lg] border border-line-subtle bg-surface p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-[12px] font-semibold text-ink">
+                      {t("pa.projectBriefTitle")}
+                    </h3>
+                    <span className="text-[10px] text-ink-subtle">
+                      {t("pa.projectBriefRevision", {
+                        rev: briefPreview?.revision ?? detail.state.revision ?? 0,
+                      })}
+                    </span>
+                    {onToggleBrief && (
+                      <button
+                        type="button"
+                        className="a-btn a-btn-outline ms-auto !py-0.5 text-[10px]"
+                        disabled={busy}
+                        onClick={() =>
+                          void onToggleBrief(!(briefPreview?.enabled ?? true))
+                        }
+                      >
+                        {briefPreview?.enabled === false
+                          ? t("pa.projectBriefEnable")
+                          : t("pa.projectBriefDisable")}
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[10px] leading-relaxed text-ink-subtle">
+                    {t("pa.projectBriefHint")}
+                  </p>
+                  <details className="text-[11px] text-ink-muted">
+                    <summary className="cursor-pointer select-none hover:text-ink">
+                      {t("pa.projectBriefPreview")}
+                    </summary>
+                    <pre className="mt-1.5 max-h-48 overflow-auto whitespace-pre-wrap rounded-[--radius-md] bg-surface-sunken px-2.5 py-2 font-mono text-[10px] leading-relaxed">
+                      {briefPreview?.text || t("pa.projectBriefEmpty")}
+                    </pre>
+                  </details>
+                </section>
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 <p className="text-[11px] text-ink-muted">
                   {t("pa.projectConfirmedCounts", {
@@ -238,6 +316,28 @@ export function ProjectStatePanelView({
                   <p className="mt-0.5">{state.last_review.summary}</p>
                 </div>
               )}
+              {reviews.length > 0 && (
+                <section className="space-y-1.5">
+                  <h3 className="text-[12px] font-semibold text-ink">
+                    {t("pa.projectReviewsTitle")}
+                  </h3>
+                  <ul className="space-y-1">
+                    {reviews.slice(0, 5).map((item) => (
+                      <li
+                        key={item.id}
+                        className="rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-2.5 py-1.5 text-[11px] text-ink-muted"
+                      >
+                        {item.summary}
+                        {item.created_at && (
+                          <span className="ms-2 text-[10px] text-ink-subtle">
+                            {new Date(item.created_at).toLocaleString()}
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
 
               <section className="space-y-2.5 rounded-[--radius-lg] border border-line-subtle bg-surface p-3">
                 <div>
@@ -254,11 +354,11 @@ export function ProjectStatePanelView({
                     {state.brief && <p className="text-ink-muted">{state.brief}</p>}
                   </div>
                 )}
-                <EntryList titleKey="pa.projectDecisions" items={state.decisions} onPromote={onPromote ? (id) => void onPromote(id) : undefined} busy={busy} />
-                <EntryList titleKey="pa.projectConstraints" items={state.constraints} onPromote={onPromote ? (id) => void onPromote(id) : undefined} busy={busy} />
-                <EntryList titleKey="pa.projectOpenLoops" items={state.open_loops} onPromote={onPromote ? (id) => void onPromote(id) : undefined} busy={busy} />
-                <EntryList titleKey="pa.projectNextSteps" items={state.next_steps} onPromote={onPromote ? (id) => void onPromote(id) : undefined} busy={busy} />
-                <EntryList titleKey="pa.projectNotes" items={state.notes ?? []} onPromote={onPromote ? (id) => void onPromote(id) : undefined} busy={busy} />
+                <EntryList titleKey="pa.projectDecisions" items={state.decisions} onPromote={onPromote ? (id) => void onPromote(id) : undefined} onNewTask={onNewTask} busy={busy} />
+                <EntryList titleKey="pa.projectConstraints" items={state.constraints} onPromote={onPromote ? (id) => void onPromote(id) : undefined} onNewTask={onNewTask} busy={busy} />
+                <EntryList titleKey="pa.projectOpenLoops" items={state.open_loops} onPromote={onPromote ? (id) => void onPromote(id) : undefined} onNewTask={onNewTask} busy={busy} />
+                <EntryList titleKey="pa.projectNextSteps" items={state.next_steps} onPromote={onPromote ? (id) => void onPromote(id) : undefined} onNewTask={onNewTask} busy={busy} />
+                <EntryList titleKey="pa.projectNotes" items={state.notes ?? []} onPromote={onPromote ? (id) => void onPromote(id) : undefined} onNewTask={onNewTask} busy={busy} />
                 {!state.focus &&
                   !state.brief &&
                   !state.decisions.length &&
@@ -465,9 +565,11 @@ export function ProjectStatePanelView({
 export function ProjectStatePanel({
   workspaceId,
   onClose,
+  onNewTask,
 }: {
   workspaceId: string;
   onClose: () => void;
+  onNewTask?: (text: string) => void;
 }) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
@@ -476,8 +578,14 @@ export function ProjectStatePanel({
     queryFn: () => paAPI.getProject(workspaceId),
     enabled: !!workspaceId,
   });
+  const briefPreview = useQuery({
+    queryKey: ["pa", "project", "brief", workspaceId],
+    queryFn: () => paAPI.briefPreview(workspaceId),
+    enabled: !!workspaceId,
+  });
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["pa", "project", workspaceId] });
+    queryClient.invalidateQueries({ queryKey: ["pa", "project", "brief", workspaceId] });
     queryClient.invalidateQueries({ queryKey: ["pa", "projects"] });
   };
   const addEntry = useMutation({
@@ -516,6 +624,10 @@ export function ProjectStatePanel({
     mutationFn: () => paAPI.reviewProject(workspaceId),
     onSuccess: invalidate,
   });
+  const briefSettings = useMutation({
+    mutationFn: (enabled: boolean) => paAPI.setBriefSettings(workspaceId, enabled),
+    onSuccess: invalidate,
+  });
   const error =
     detail.error?.message ||
     addEntry.error?.message ||
@@ -526,6 +638,8 @@ export function ProjectStatePanel({
     rebuild.error?.message ||
     promote.error?.message ||
     review.error?.message ||
+    briefSettings.error?.message ||
+    briefPreview.error?.message ||
     null;
   const notice = promote.isSuccess
     ? t("pa.projectPromoted")
@@ -542,7 +656,8 @@ export function ProjectStatePanel({
     primary.isPending ||
     rebuild.isPending ||
     promote.isPending ||
-    review.isPending;
+    review.isPending ||
+    briefSettings.isPending;
   return (
     <ProjectStatePanelView
       workspaceId={workspaceId}
@@ -577,6 +692,11 @@ export function ProjectStatePanel({
       onReview={async () => {
         await review.mutateAsync();
       }}
+      briefPreview={briefPreview.data ?? null}
+      onToggleBrief={async (enabled) => {
+        await briefSettings.mutateAsync(enabled);
+      }}
+      onNewTask={onNewTask}
     />
   );
 }

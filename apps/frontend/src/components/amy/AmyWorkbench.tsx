@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { buildAPI } from "../../api/build";
 import { paAPI, type PaAttentionRespond, type PaTaskSpec } from "../../api/pa";
 import { PaWorkbenchView } from "../pa/PaWorkbenchView";
 import { AttentionCard } from "../pa/AttentionCard";
 import { TaskCreateDialog } from "../pa/TaskCreateDialog";
+import { ProjectWorkbench } from "../pa/ProjectWorkbench";
 import { PageHeader, Panel } from "../ui";
 import { PlusIcon } from "../icons";
 import { ErrorNotice } from "../chat";
@@ -17,8 +18,12 @@ export function AmyWorkbench() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const projectId = searchParams.get("project_id") || "";
   const [createOpen, setCreateOpen] = useState(false);
   const [createGoal, setCreateGoal] = useState("");
+  const [createTitle, setCreateTitle] = useState("");
+  const [createProjectId, setCreateProjectId] = useState("");
   const [debouncedCreateGoal, setDebouncedCreateGoal] = useState("");
 
   const tasks = useQuery({
@@ -126,6 +131,8 @@ export function AmyWorkbench() {
     onSuccess: (task) => {
       setCreateOpen(false);
       setCreateGoal("");
+      setCreateTitle("");
+      setCreateProjectId("");
       setDebouncedCreateGoal("");
       setSelectedId(task.id);
       invalidate();
@@ -144,9 +151,64 @@ export function AmyWorkbench() {
   const openCreate = () => {
     createTask.reset();
     setCreateGoal("");
+    setCreateTitle("");
+    setCreateProjectId(projectId || "");
     setDebouncedCreateGoal("");
     setCreateOpen(true);
   };
+  const openProjectTask = (text: string) => {
+    createTask.reset();
+    setCreateGoal(text);
+    setCreateTitle(text.slice(0, 80));
+    setCreateProjectId(projectId);
+    setDebouncedCreateGoal(text.trim());
+    setCreateOpen(true);
+  };
+  const closeCreate = () => {
+    if (createTask.isPending) return;
+    setCreateOpen(false);
+    setCreateGoal("");
+    setCreateTitle("");
+    setCreateProjectId("");
+    setDebouncedCreateGoal("");
+  };
+
+  const createDialog = (
+    <TaskCreateDialog
+      open={createOpen}
+      projects={workspaces.data ?? []}
+      projectsLoading={workspaces.isLoading}
+      projectsError={workspaces.isError ? (workspaces.error as Error).message : null}
+      busy={createTask.isPending}
+      createError={createTask.error ? (createTask.error as Error).message : null}
+      memoryItems={createMemoryItems}
+      memoryLoading={createMemoryLoading}
+      memoryError={createMemoryError}
+      initialGoal={createGoal}
+      initialTitle={createTitle}
+      initialProjectId={createProjectId}
+      onGoalChange={setCreateGoal}
+      onClose={closeCreate}
+      onSubmit={(spec) => createTask.mutate(spec)}
+    />
+  );
+
+  if (projectId) {
+    return (
+      <div className="space-y-4">
+        <ProjectWorkbench
+          workspaceId={projectId}
+          onBack={() => {
+            const next = new URLSearchParams(searchParams);
+            next.delete("project_id");
+            setSearchParams(next, { replace: true });
+          }}
+          onNewTask={openProjectTask}
+        />
+        {createDialog}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">
@@ -194,14 +256,23 @@ export function AmyWorkbench() {
             projectItems.map((item) => (
               <div key={item.id} className="px-4 py-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <p className="min-w-0 flex-1 truncate text-[--text-sm] font-medium text-ink">
+                  <Link
+                    to={`/dashboard/workbench?project_id=${encodeURIComponent(item.id)}`}
+                    className="min-w-0 flex-1 truncate text-[--text-sm] font-medium text-ink hover:text-accent-ink hover:underline"
+                  >
                     {item.name}
-                  </p>
+                  </Link>
                   {item.pending_attention_count > 0 && (
                     <span className="rounded-full bg-warning-soft px-2 py-0.5 text-[10px] font-medium text-warning">
                       {t("amy.projectPendingAttention", { n: item.pending_attention_count })}
                     </span>
                   )}
+                  <Link
+                    to={`/dashboard/workbench?project_id=${encodeURIComponent(item.id)}`}
+                    className="text-[10px] text-accent-ink hover:underline"
+                  >
+                    {t("pa.projectOpenWorkbench")}
+                  </Link>
                   <Link
                     to={`/amy?project_id=${encodeURIComponent(item.id)}`}
                     className="text-[10px] text-accent-ink hover:underline"
@@ -275,30 +346,7 @@ export function AmyWorkbench() {
         onControl={(id, action, meta) => control.mutate({ id, action, meta })}
         onRespond={(id, body) => respond.mutate({ id, body })}
       />
-      <TaskCreateDialog
-        open={createOpen}
-        projects={workspaces.data ?? []}
-        projectsLoading={workspaces.isLoading}
-        projectsError={
-          workspaces.isError ? (workspaces.error as Error).message : null
-        }
-        busy={createTask.isPending}
-        createError={
-          createTask.error ? (createTask.error as Error).message : null
-        }
-        memoryItems={createMemoryItems}
-        memoryLoading={createMemoryLoading}
-        memoryError={createMemoryError}
-        onGoalChange={setCreateGoal}
-        onClose={() => {
-          if (!createTask.isPending) {
-            setCreateOpen(false);
-            setCreateGoal("");
-            setDebouncedCreateGoal("");
-          }
-        }}
-        onSubmit={(spec) => createTask.mutate(spec)}
-      />
+      {createDialog}
     </div>
   );
 }

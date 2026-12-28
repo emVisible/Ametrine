@@ -36,6 +36,8 @@ export interface TaskCreateFormProps {
   memoryLoading?: boolean;
   memoryError?: string | null;
   initialGoal?: string;
+  initialTitle?: string;
+  initialProjectId?: string;
   onGoalChange?: (goal: string) => void;
   onClose: () => void;
   onSubmit: (spec: NonNullable<ReturnType<typeof buildTaskCreateSpec>>) => void;
@@ -51,17 +53,19 @@ export function TaskCreateForm({
   memoryLoading = false,
   memoryError = null,
   initialGoal = "",
+  initialTitle = "",
+  initialProjectId = "",
   onGoalChange,
   onClose,
   onSubmit,
 }: TaskCreateFormProps) {
   const { t } = useI18n();
   const [goal, setGoal] = useState(initialGoal);
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(initialTitle);
   const [acceptanceText, setAcceptanceText] = useState(() =>
     t("workbench.acceptanceDefault"),
   );
-  const [projectId, setProjectId] = useState("");
+  const [projectId, setProjectId] = useState(initialProjectId);
   const [preset, setPreset] = useState("standard");
   const [approvalPolicy, setApprovalPolicy] = useState<"standard" | "strict">(
     "standard",
@@ -76,7 +80,7 @@ export function TaskCreateForm({
   const sortedProjects = [...projects].sort((a, b) =>
     (b.updated_at ?? "").localeCompare(a.updated_at ?? ""),
   );
-  const activeProjectId = projectId || sortedProjects[0]?.id || "";
+  const activeProjectId = projectId || initialProjectId || sortedProjects[0]?.id || "";
   const selectedProject = sortedProjects.find(
     (item) => item.id === activeProjectId,
   );
@@ -325,6 +329,9 @@ export function TaskCreateDialog({
   memoryItems = [],
   memoryLoading = false,
   memoryError = null,
+  initialGoal = "",
+  initialTitle = "",
+  initialProjectId = "",
   onGoalChange,
   onClose,
   onSubmit,
@@ -338,6 +345,9 @@ export function TaskCreateDialog({
   memoryItems?: MemoryRecallItem[];
   memoryLoading?: boolean;
   memoryError?: string | null;
+  initialGoal?: string;
+  initialTitle?: string;
+  initialProjectId?: string;
   onGoalChange?: (goal: string) => void;
   onClose: () => void;
   onSubmit: (spec: NonNullable<ReturnType<typeof buildTaskCreateSpec>>) => void;
@@ -364,6 +374,9 @@ export function TaskCreateDialog({
           memoryItems={memoryItems}
           memoryLoading={memoryLoading}
           memoryError={memoryError}
+          initialGoal={initialGoal}
+          initialTitle={initialTitle}
+          initialProjectId={initialProjectId}
           onGoalChange={onGoalChange}
           onClose={onClose}
           onSubmit={onSubmit}

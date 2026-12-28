@@ -126,6 +126,31 @@ export interface PaProjectSummary {
   pending_attention_count: number;
 }
 
+export interface PaProjectSync {
+  pending_jobs: number;
+  running_jobs: number;
+  latest_checkpoint_id: number | null;
+  last_checkpoint_at: string | null;
+  last_synced_at: string | null;
+}
+
+export interface PaPrimarySession {
+  id: string;
+  title: string;
+  kind?: string;
+  status: string;
+  updated_at: string | null;
+}
+
+export interface PaBriefPreview {
+  workspace_id: string;
+  enabled: boolean;
+  revision: number;
+  text: string;
+  chars: number;
+  limit: number;
+}
+
 export interface PaProjectDetail {
   project: {
     id: string;
@@ -149,6 +174,9 @@ export interface PaProjectDetail {
   }[];
   checkpoints: PaProjectLog[];
   tasks: PaTask[];
+  sync?: PaProjectSync;
+  reviews?: PaProjectLog[];
+  primary_session?: PaPrimarySession | null;
 }
 
 export interface PaDeliverableContract {
@@ -570,6 +598,23 @@ export const paAPI = {
     apiClient<{ workspace_id: string; primary_session_id: string }>(
       `/pa/projects/${encodeURIComponent(workspaceId)}/primary-session`,
       { method: "PUT", body: { session_id: sessionId } },
+    ),
+  briefPreview: (workspaceId: string) =>
+    apiClient<PaBriefPreview>(
+      `/pa/projects/${encodeURIComponent(workspaceId)}/brief-preview`,
+    ),
+  setBriefSettings: (workspaceId: string, enabled: boolean) =>
+    apiClient<{ workspace_id: string; enabled: boolean; revision: number }>(
+      `/pa/projects/${encodeURIComponent(workspaceId)}/brief-settings`,
+      { method: "PUT", body: { enabled } },
+    ),
+  sendProjectMessage: (
+    workspaceId: string,
+    body: { text: string; session_id?: string; mode?: "queue" | "steer" },
+  ) =>
+    apiClient<{ session_id: string; run_id: string | null; queued: boolean }>(
+      `/pa/projects/${encodeURIComponent(workspaceId)}/messages`,
+      { method: "POST", body },
     ),
   promoteProjectLog: (workspaceId: string, logId: number, confirm = true, memoryType?: string) =>
     apiClient<{ ok: boolean; item: Record<string, unknown>; source: Record<string, unknown> }>(

@@ -97,3 +97,10 @@ class NativePushTokenIn(BaseModel):
 
 class NativePushTokenDeleteIn(BaseModel):
     token: str = Field(..., min_length=8, max_length=255)
+
+
+class MobileProjectMessageIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(..., min_length=1, max_length=8000)
+    session_id: Optional[str] = Field(None, max_length=64)

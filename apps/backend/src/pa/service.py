@@ -27,6 +27,7 @@ from src.models import (
     PaEffect,
     PaEvidence,
     PaNotification,
+    PaProjectLog,
     PaPromptVersion,
     PaTask,
     PaTaskEvent,
@@ -1734,6 +1735,8 @@ class PaTaskService:
         meta.pop("awaiting_new_report", None)
         meta.pop("recovering", None)
         task.meta = meta
+        if payload.state == "ready":
+            await self._collect_auto_evidence(task)
         session_for_task = await self._session_for(task)
         if session_for_task is not None and session_for_task.status == "interrupted":
             session_for_task.status = "idle"
@@ -2117,6 +2120,204 @@ class PaTaskService:
         out = await self.mark_attention_answered(row.id, response)
         return out or serialize_attention(row)
 
+    async def _collect_auto_evidence(self, task: PaTask) -> int:
+        """幂等收集与任务关联的 checkpoint/测试/产物证据（最多 30 条自动证据）。"""
+        raw_ws = (
+            getattr(task, "workspace_id", None)
+            or (task.project_ref or {}).get("workspace_id")
+            or (task.project_ref or {}).get("project_id")
+        )
+        try:
+            workspace_uuid = UUID(str(raw_ws)) if raw_ws else None
+        except (TypeError, ValueError):
+            workspace_uuid = None
+        if workspace_uuid is None:
+            return 0
+        session_ids = [
+            sid
+            for sid in (getattr(task, "session_id", None), task.build_session_id)
+            if sid is not None
+        ]
+        existing = (
+            await self.db.execute(
+                select(PaEvidence).where(PaEvidence.task_id == task.id)
+            )
+        ).scalars().all()
+        keys: set[str] = set()
+        auto_count = 0
+        for row in existing:
+            meta = row.meta or {}
+            if meta.get("auto"):
+                auto_count += 1
+            key = str(meta.get("auto_key") or "")
+            if key:
+                keys.add(key)
+        if auto_count >= 30:
+            return 0
+        from .export import redact  # noqa: PLC0415
+        from . import project_state as _ps  # noqa: PLC0415
+
+        def clean_text(value: Any, limit: int = 500) -> str:
+            text = " ".join(str(redact(value) or "").split())
+            return text[:limit]
+
+        new_rows: list[PaEvidence] = []
+
+        def maybe_add(
+            *,
+            kind: str,
+            ref: str | None,
+            hash_value: str | None,
+            summary: str,
+            meta: dict[str, Any],
+        ) -> None:
+            nonlocal auto_count
+            key = str(meta.get("auto_key") or "")
+            if not key or key in keys:
+                return
+            if auto_count >= 30:
+                return
+            keys.add(key)
+            auto_count += 1
+            new_rows.append(
+                PaEvidence(
+                    task_id=task.id,
+                    kind=kind[:32],
+                    ref=(ref or "")[:1024] or None,
+                    hash=(hash_value or "")[:64] or None,
+                    summary=clean_text(summary, 500) or None,
+                    meta={"auto": True, **meta},
+                )
+            )
+
+        cp_conds = [
+            PaProjectLog.workspace_id == workspace_uuid,
+            PaProjectLog.kind == "checkpoint",
+        ]
+        if session_ids:
+            cp_conds.append(PaProjectLog.session_id.in_(set(session_ids)))
+        checkpoints = list(
+            (
+                await self.db.execute(
+                    select(PaProjectLog)
+                    .where(*cp_conds)
+                    .order_by(PaProjectLog.id.desc())
+                    .limit(20)
+                )
+            ).scalars().all()
+        )
+        changed_paths: set[str] = set()
+        for cp in reversed(checkpoints):
+            payload = cp.payload or {}
+            for path in payload.get("changed_files") or []:
+                if str(path).strip():
+                    changed_paths.add(str(path).strip())
+            maybe_add(
+                kind="checkpoint",
+                ref=f"project_log:{int(cp.id)}",
+                hash_value=None,
+                summary=cp.summary or "",
+                meta={
+                    "auto_key": f"cp:{int(cp.id)}",
+                    "workspace_id": str(workspace_uuid),
+                    "log_id": int(cp.id),
+                    "session_id": str(cp.session_id) if cp.session_id else None,
+                    "source": "project_checkpoint",
+                },
+            )
+            tests = payload.get("tests") if isinstance(payload.get("tests"), list) else []
+            for index, item in enumerate(tests[:10]):
+                if not isinstance(item, dict):
+                    continue
+                command = str(item.get("command") or "").strip()
+                if not command:
+                    continue
+                status = str(item.get("status") or "unknown")
+                maybe_add(
+                    kind="test",
+                    ref=command[:1024],
+                    hash_value=None,
+                    summary=f"{command} · {status}",
+                    meta={
+                        "auto_key": f"test:{int(cp.id)}:{index}",
+                        "workspace_id": str(workspace_uuid),
+                        "log_id": int(cp.id),
+                        "session_id": str(cp.session_id) if cp.session_id else None,
+                        "command": command[:500],
+                        "status": status[:32],
+                        "source": "checkpoint_test",
+                    },
+                )
+            artifacts = (
+                payload.get("artifacts")
+                if isinstance(payload.get("artifacts"), list)
+                else []
+            )
+            for index, item in enumerate(artifacts[:10]):
+                if not isinstance(item, dict):
+                    continue
+                path = str(item.get("path") or "").strip()
+                if not path:
+                    continue
+                art_id = str(item.get("id") or "")
+                maybe_add(
+                    kind="artifact",
+                    ref=path[:1024],
+                    hash_value=str(item.get("sha256") or "")[:64] or None,
+                    summary=f"{item.get('title') or path} · {item.get('size') or 0}B",
+                    meta={
+                        "auto_key": f"artifact:{art_id or path}:{int(cp.id)}:{index}",
+                        "workspace_id": str(workspace_uuid),
+                        "log_id": int(cp.id),
+                        "session_id": str(cp.session_id) if cp.session_id else None,
+                        "source": "checkpoint_artifact",
+                    },
+                )
+        # 直接关联会话的 Build Artifact 表（即使还没有 checkpoint 也收口）
+        if session_ids:
+            artifacts_rows = (
+                await self.db.execute(
+                    select(Artifact)
+                    .where(
+                        Artifact.session_id.in_(set(session_ids)),
+                        Artifact.deleted_at.is_(None),
+                    )
+                    .order_by(Artifact.created_at.desc())
+                    .limit(20)
+                )
+            ).scalars().all()
+            for art in reversed(list(artifacts_rows)):
+                if changed_paths and str(art.path or "") not in changed_paths:
+                    continue
+                if not changed_paths:
+                    continue
+                maybe_add(
+                    kind="artifact",
+                    ref=str(art.path or "")[:1024],
+                    hash_value=str(art.sha256 or "")[:64] or None,
+                    summary=f"{art.title or art.path} · {art.size or 0}B",
+                    meta={
+                        "auto_key": f"artifact_row:{art.id}",
+                        "workspace_id": str(workspace_uuid),
+                        "session_id": str(art.session_id) if art.session_id else None,
+                        "source": "build_artifact",
+                    },
+                )
+        if not new_rows:
+            return 0
+        for row in new_rows:
+            self.db.add(row)
+        await self.db.commit()
+        await self._append_event(
+            task.id,
+            "task/evidence_auto",
+            {
+                "count": len(new_rows),
+                "kinds": sorted({row.kind for row in new_rows}),
+            },
+        )
+        return len(new_rows)
+
     async def add_evidence(
         self,
         task: PaTask,
@@ -2194,6 +2395,7 @@ class PaTaskService:
             )
         if body.action == "done":
             waiver: dict[str, Any] | None = None
+            await self._collect_auto_evidence(task)
             contract = (task.meta or {}).get("deliverable_contract")
             if (
                 isinstance(contract, dict)

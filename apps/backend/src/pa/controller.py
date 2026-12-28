@@ -23,8 +23,10 @@ from .dto import (
     AmyMemoryIn,
     AmyProposeIn,
     PolicyIn,
+    ProjectBriefSettingsIn,
     ProjectEntryIn,
     ProjectMemoryPromoteIn,
+    ProjectMessageIn,
     ProjectPrimarySessionIn,
     ProjectResolveIn,
     ProjectReviewIn,
@@ -151,6 +153,64 @@ async def pa_set_primary_session(
     service: PaProjectService = Depends(get_pa_project_service),
 ):
     return await service.set_primary_session(user, workspace_id, body.session_id)
+
+
+@route_pa.post(
+    "/projects/{workspace_id}/messages",
+    summary="[PA] 给项目主会话（或指定会话）发送消息",
+)
+async def pa_project_send_message(
+    workspace_id: str,
+    body: ProjectMessageIn,
+    user: User = Depends(get_current_user),
+    service: PaProjectService = Depends(get_pa_project_service),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+):
+    return await service.send_project_message(
+        user,
+        workspace_id,
+        text=body.text,
+        session_id=body.session_id,
+        mode=body.mode,
+        supervisor=supervisor,
+    )
+
+
+@route_pa.get(
+    "/projects/{workspace_id}/brief-preview",
+    summary="[PA] 预览将带入 Build 的项目 brief",
+)
+async def pa_project_brief_preview(
+    workspace_id: str,
+    user: User = Depends(get_current_user),
+    service: PaProjectService = Depends(get_pa_project_service),
+):
+    return await service.brief_preview(user, workspace_id)
+
+
+@route_pa.put(
+    "/projects/{workspace_id}/brief-settings",
+    summary="[PA] 设置项目 brief 注入开关",
+)
+async def pa_project_brief_settings(
+    workspace_id: str,
+    body: ProjectBriefSettingsIn,
+    user: User = Depends(get_current_user),
+    service: PaProjectService = Depends(get_pa_project_service),
+):
+    return await service.set_brief_enabled(user, workspace_id, body.enabled)
+
+
+@route_pa.post(
+    "/projects/{workspace_id}/followups",
+    summary="[PA] 扫描项目未决项/下一步并生成跟进触发器",
+)
+async def pa_project_followups(
+    workspace_id: str,
+    user: User = Depends(get_current_user),
+    service: PaProjectService = Depends(get_pa_project_service),
+):
+    return await service.scan_followups(user, workspace_id)
 
 
 @route_pa.post("/projects/{workspace_id}/review", summary="[PA] 生成项目回顾（可带 period 幂等）")

@@ -15,9 +15,10 @@ from src.pa.dto import AttentionRespondIn, TaskControlIn
 from src.pa.service import PaTaskService
 from src.user.auth.service import get_current_user
 
-from . import artifacts, dispatch, memory as mobile_memory, push, views
+from . import artifacts, dispatch, memory as mobile_memory, projects as mobile_projects, push, views
 from .auth import MobileContext, get_mobile_context
 from .dto import (
+    MobileProjectMessageIn,
     MobileTaskCreateIn,
     NativePushTokenDeleteIn,
     NativePushTokenIn,
@@ -135,6 +136,56 @@ async def mobile_dispatch_options(
     db: AsyncSession = Depends(get_relation_db),
 ) -> dict[str, Any]:
     return await dispatch.get_dispatch_options(db, ctx.user)
+
+
+@route_mobile.get("/projects", summary="[Mobile] 项目列表摘要")
+async def mobile_projects_list(
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await mobile_projects.list_projects(db, ctx)
+
+
+@route_mobile.get("/projects/{workspace_id}", summary="[Mobile] 项目详情摘要")
+async def mobile_project_detail(
+    workspace_id: str,
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await mobile_projects.get_project(db, ctx, workspace_id)
+
+
+@route_mobile.get(
+    "/projects/{workspace_id}/sessions/{session_id}/checkpoints",
+    summary="[Mobile] 会话检查点分页",
+)
+async def mobile_project_checkpoints(
+    workspace_id: str,
+    session_id: str,
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+) -> dict[str, Any]:
+    return await mobile_projects.list_checkpoints(
+        db, ctx, workspace_id, session_id, limit=limit, offset=offset
+    )
+
+
+@route_mobile.post(
+    "/projects/{workspace_id}/messages",
+    summary="[Mobile] 给项目主会话（或指定会话）发送消息",
+)
+async def mobile_project_message(
+    workspace_id: str,
+    body: MobileProjectMessageIn,
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+) -> dict[str, Any]:
+    return await mobile_projects.send_main_message(
+        db, ctx, workspace_id, body, supervisor=supervisor
+    )
 
 
 @route_mobile.get("/memory/recall", summary="[Mobile] 按目标召回可引用的个人记忆")

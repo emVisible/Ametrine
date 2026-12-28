@@ -139,6 +139,35 @@ async def build_project_brief(
     return {"text": "\n".join(lines), "revision": revision, "sections": sections}
 
 
+async def preview_brief(
+    db: AsyncSession, workspace: BuildWorkspace
+) -> dict[str, Any]:
+    """只读预览将带入 Build 的 brief（受当前预算/开关约束，不含候选）。"""
+    enabled = brief_enabled(workspace)
+    limit = brief_chars_limit()
+    row = await db.get(PaProjectState, workspace.id)
+    revision = int(row.revision or 0) if row is not None else 0
+    if not enabled:
+        return {
+            "workspace_id": str(workspace.id),
+            "enabled": False,
+            "revision": revision,
+            "text": "",
+            "chars": 0,
+            "limit": limit,
+        }
+    result = await build_project_brief(db, workspace.id, workspace=workspace)
+    text = str(result.get("text") or "")
+    return {
+        "workspace_id": str(workspace.id),
+        "enabled": True,
+        "revision": int(result.get("revision") or revision),
+        "text": text,
+        "chars": len(text),
+        "limit": limit,
+    }
+
+
 async def brief_for_session(db: AsyncSession, session: BuildSession) -> str:
     """为 Build 会话按 revision 去重返回 brief；不适用时返回空串。"""
     if getattr(session, "kind", "build") == "creator":

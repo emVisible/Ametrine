@@ -147,9 +147,18 @@ export interface MobileArtifactContent {
   content: string | null;
 }
 
+export interface MobileSessionBrief {
+  id: string;
+  title: string;
+  status: string;
+  updated_at?: string | null;
+}
+
 export interface MobileDispatchWorkspace {
   id: string;
   name: string;
+  primary_session?: MobileSessionBrief | null;
+  sessions?: MobileSessionBrief[];
 }
 
 export interface MobileDeliverablePreset {
@@ -252,6 +261,110 @@ export interface MobileDispatchBody {
   deliverable_preset?: string;
   approval_policy?: "standard" | "strict";
   memory_event_ids?: string[];
+  dispatch_mode?: "auto" | "existing_session" | "new_session";
+  session_id?: string;
+}
+
+export interface MobileProjectEntry {
+  log_id?: number | null;
+  text: string;
+  created_at?: string | null;
+}
+
+export interface MobileProjectCheckpointBrief {
+  log_id: number;
+  summary: string;
+  changed_files?: string[];
+  created_at?: string | null;
+}
+
+export interface MobileProjectSummary {
+  id: string;
+  name: string;
+  focus: string;
+  confirmed: {
+    decisions: number;
+    constraints: number;
+    open_loops: number;
+    next_steps: number;
+  };
+  pending_candidates: number;
+  open_loops: MobileProjectEntry[];
+  next_steps: MobileProjectEntry[];
+  primary_session: MobileSessionBrief | null;
+  latest_checkpoint: MobileProjectCheckpointBrief | null;
+  updated_at?: string | null;
+}
+
+export interface MobileProjectList {
+  items: MobileProjectSummary[];
+  total: number;
+}
+
+export interface MobileProjectSession extends MobileSessionBrief {
+  kind?: string;
+  latest_checkpoint: MobileProjectCheckpointBrief | null;
+}
+
+export interface MobileProjectCandidate {
+  id: number;
+  kind?: string | null;
+  summary: string;
+  actor?: string | null;
+  created_at?: string | null;
+}
+
+export interface MobileProjectDetail {
+  project: { id: string; name: string };
+  primary_session?: MobileSessionBrief | null;
+  state: {
+    revision: number;
+    updated_at?: string | null;
+    focus: string;
+    brief: string;
+    decisions: MobileProjectEntry[];
+    constraints: MobileProjectEntry[];
+    open_loops: MobileProjectEntry[];
+    next_steps: MobileProjectEntry[];
+    notes: MobileProjectEntry[];
+  };
+  candidates: MobileProjectCandidate[];
+  sessions: MobileProjectSession[];
+  tasks: {
+    id: string;
+    title: string;
+    stage: string;
+    updated_at?: string | null;
+    latest_report?: { state?: string | null; summary?: string | null } | null;
+  }[];
+  reviews: { id: number; summary: string; created_at?: string | null }[];
+  sync: {
+    pending_jobs: number;
+    running_jobs: number;
+    latest_checkpoint_id: number | null;
+    last_checkpoint_at?: string | null;
+    last_synced_at?: string | null;
+  };
+}
+
+export interface MobileProjectCheckpoint {
+  id: number;
+  session_id?: string | null;
+  summary: string;
+  changed_files?: string[];
+  created_at?: string | null;
+}
+
+export interface MobileProjectCheckpointPage {
+  items: MobileProjectCheckpoint[];
+  has_more: boolean;
+  limit: number;
+  offset: number;
+}
+
+export interface MobileProjectMessageBody {
+  text: string;
+  session_id?: string;
 }
 
 export interface MobileControlBody {

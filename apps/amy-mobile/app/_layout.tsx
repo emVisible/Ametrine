@@ -90,6 +90,16 @@ function RootNavigator() {
         <Stack.Screen name="pair" options={{ headerShown: false }} />
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen
+          name="project/[id]"
+          options={{
+            title: t("project.title"),
+            headerBackTitle: t("tabs.tasks"),
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.accent,
+            headerTitleStyle: { color: colors.ink },
+          }}
+        />
+        <Stack.Screen
           name="task/[id]"
           options={{
             title: t("task.title"),

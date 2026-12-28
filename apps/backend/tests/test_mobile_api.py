@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from src.build import service as build_service_module
 from src.config import postgre_addr
 from src.mobile import dispatch as mobile_dispatch
+from src.mobile import projects as mobile_projects
 from src.mobile.auth import MobileContext, hash_mobile_token
 from src.mobile.controller import (
     mobile_dispatch_options,
@@ -33,7 +34,7 @@ from src.mobile.controller import (
     mobile_task_detail,
     mobile_tasks,
 )
-from src.mobile.dto import MobileTaskCreateIn
+from src.mobile.dto import MobileProjectMessageIn, MobileTaskCreateIn
 from src.pa.delivery import list_presets
 from src.models import (
     Artifact,
@@ -58,6 +59,8 @@ from src.pa.dto import (
     TaskSpecIn,
 )
 from src.pa.service import PaTaskService
+from src.pa import project_state as pa_project_state
+from src.pa.project_service import PaProjectService
 from src.personal.service import PersonalService
 
 
@@ -544,7 +547,11 @@ def test_mobile_dispatch_options_workspaces_presets_and_scope(monkeypatch, tmp_p
             assert options["default_workspace_id"] == newer_id
             assert options["default_preset"] == "standard"
             assert options["presets"] == list_presets()
-            assert all(set(w) == {"id", "name"} for w in options["workspaces"])
+            assert all({"id", "name"} <= set(w) for w in options["workspaces"])
+            assert all(
+                set(w) == {"id", "name", "primary_session", "sessions"}
+                for w in options["workspaces"]
+            )
             raw = json.dumps(options, ensure_ascii=False)
             assert str(tmp_path) not in raw
             assert "root_path" not in raw and "worktree" not in raw.lower()
@@ -1121,5 +1128,168 @@ def test_mobile_memory_review_endpoints(monkeypatch, tmp_path):
                 item_id=item["id"], reason="test", ctx=ctx, db=db
             )
             assert forgotten["item"]["status"] == "retracted"
+
+    _with_db(monkeypatch, run)
+
+
+class _ProjectMessageSupervisor:
+    def __init__(self):
+        self.started = []
+
+    async def start_turn(self, user, session_id, prompt, attachments=None, *, mode="queue", **kwargs):
+        self.started.append(
+            {"session_id": str(session_id), "prompt": prompt, "mode": mode}
+        )
+        return {"run_id": str(uuid.uuid4()), "session_id": str(session_id), "queued": False}
+
+
+def test_mobile_project_views_message_and_dispatch_targets(monkeypatch, tmp_path):
+    async def run(factory):
+        seed = await _seed(factory, tmp_path)
+        async with factory() as db:
+            main = BuildSession(
+                workspace_id=seed.workspace.id,
+                user_id=seed.user.id,
+                title="主会话",
+                kind="build",
+                status="idle",
+            )
+            extra = BuildSession(
+                workspace_id=seed.workspace.id,
+                user_id=seed.user.id,
+                title="旁支会话",
+                kind="build",
+                status="idle",
+            )
+            creator = BuildSession(
+                workspace_id=seed.workspace.id,
+                user_id=seed.user.id,
+                title="creator",
+                kind="creator",
+                status="idle",
+            )
+            db.add_all([main, extra, creator])
+            await db.commit()
+            await db.refresh(main)
+            await db.refresh(extra)
+            svc = PaProjectService(db)
+            await svc.add_entry(
+                seed.user, str(seed.workspace.id), kind="decision", text="使用 cookie 会话"
+            )
+            await svc.add_entry(
+                seed.user, str(seed.workspace.id), kind="next_step", text="补充过期会话测试"
+            )
+            await svc.add_entry(
+                seed.user, str(seed.workspace.id), kind="open_loop", text="部署脚本还没更新"
+            )
+            await pa_project_state.append_project_log(
+                db,
+                workspace_id=seed.workspace.id,
+                user_id=seed.user.id,
+                session_id=main.id,
+                kind="checkpoint",
+                status="applied",
+                summary="完成登录修复并跑通测试",
+                payload={"changed_files": ["login.py"], "tests": [{"command": "pytest -q", "status": "passed"}]},
+                source={"from_seq": 0, "to_seq": 2},
+                dedupe_key="mobile-cp-1",
+            )
+            main_id = str(main.id)
+            extra_id = str(extra.id)
+
+        ctx = await _ctx(factory, seed.user.id, seed.device.id)
+        other_ctx = MobileContext(user=seed.other, device=ctx.device)
+        async with factory() as db:
+            listing = await mobile_projects.list_projects(db, ctx)
+            assert listing["total"] == 1
+            item = listing["items"][0]
+            assert item["name"] == "Mobile Repo"
+            assert item["focus"] == "" and item["confirmed"]["open_loops"] == 1
+            assert item["next_steps"][0]["text"] == "补充过期会话测试"
+            assert item["primary_session"]["id"] == main_id
+            assert item["latest_checkpoint"]["summary"] == "完成登录修复并跑通测试"
+            blob = json.dumps(listing, ensure_ascii=False)
+            for forbidden in ("root_path", "str(tmp_path)", "meta", "context_text", "slug"):
+                assert forbidden not in blob
+            detail = await mobile_projects.get_project(db, ctx, str(seed.workspace.id))
+            assert detail["project"]["name"] == "Mobile Repo"
+            assert detail["state"]["decisions"][0]["text"] == "使用 cookie 会话"
+            assert detail["state"]["next_steps"][0]["text"] == "补充过期会话测试"
+            assert {s["id"] for s in detail["sessions"]} == {extra_id, main_id}
+            assert all(s["title"] != "creator" for s in detail["sessions"])
+            assert detail["sync"]["latest_checkpoint_id"] is not None
+            detail_blob = json.dumps(detail, ensure_ascii=False)
+            for forbidden in ("root_path", "str(tmp_path)", "context_text", "slug", "meta"):
+                assert forbidden not in detail_blob
+            page = await mobile_projects.list_checkpoints(
+                db, ctx, str(seed.workspace.id), main_id, limit=10, offset=0
+            )
+            assert page["items"][0]["summary"] == "完成登录修复并跑通测试"
+            assert page["items"][0]["changed_files"] == ["login.py"]
+            assert page["has_more"] is False
+            # 跨用户 404
+            with pytest.raises(HTTPException) as cross:
+                await mobile_projects.get_project(db, other_ctx, str(seed.workspace.id))
+            assert cross.value.status_code == 404
+            with pytest.raises(HTTPException) as cross_cp:
+                await mobile_projects.list_checkpoints(
+                    db, other_ctx, str(seed.workspace.id), main_id
+                )
+            assert cross_cp.value.status_code == 404
+            # 主会话消息（默认主会话）
+            sup = _ProjectMessageSupervisor()
+            sent = await mobile_projects.send_main_message(
+                db,
+                ctx,
+                str(seed.workspace.id),
+                MobileProjectMessageIn(text="继续检查登录流程"),
+                supervisor=sup,
+            )
+            assert sent["session_id"] == main_id
+            assert sup.started[-1]["session_id"] == main_id
+            assert sup.started[-1]["prompt"] == "继续检查登录流程"
+            audits = (
+                await db.execute(
+                    select(PluginAudit).where(PluginAudit.profile == "mobile-project")
+                )
+            ).scalars().all()
+            assert len(audits) == 1 and audits[0].action == "main_message"
+            assert "继续检查登录流程" not in json.dumps(audits[0].detail, ensure_ascii=False)
+            with pytest.raises(HTTPException) as cross_msg:
+                await mobile_projects.send_main_message(
+                    db,
+                    other_ctx,
+                    str(seed.workspace.id),
+                    MobileProjectMessageIn(text="越界"),
+                    supervisor=sup,
+                )
+            assert cross_msg.value.status_code == 404
+
+        # dispatch-options 添加会话摘要，现有字段兼容
+        async with factory() as db:
+            options = await mobile_dispatch.get_dispatch_options(db, seed.user)
+            ws_opt = options["workspaces"][0]
+            assert ws_opt["primary_session"]["id"] == main_id
+            assert {s["id"] for s in ws_opt["sessions"]} == {extra_id, main_id}
+            assert options["default_workspace_id"] == str(seed.workspace.id)
+            assert options["default_preset"] == "standard"
+            # existing_session 复用已有会话，不新建 BuildSession
+            sup = _ProjectMessageSupervisor()
+            created = await mobile_dispatch.create_mobile_task(
+                db,
+                ctx,
+                MobileTaskCreateIn(
+                    goal="继续主会话工作",
+                    request_id="req-mobile-target-0001",
+                    project_id=str(seed.workspace.id),
+                    dispatch_mode="existing_session",
+                    session_id=main_id,
+                ),
+                supervisor=sup,
+            )
+            assert created["id"]
+            assert sup.started[-1]["session_id"] == main_id
+            task_row = await db.get(PaTask, uuid.UUID(created["id"]))
+            assert str(task_row.session_id) == main_id
 
     _with_db(monkeypatch, run)

@@ -6,7 +6,7 @@ from typing import Any, Optional
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.build import projects as build_projects
@@ -86,6 +86,202 @@ class PaProjectService:
             "to_seq": source.get("to_seq"),
             "changed_files": list(payload.get("changed_files") or [])[:12],
             "created_at": _iso(row.created_at),
+        }
+
+    async def _sync_status(self, workspace_id: UUID) -> dict[str, Any]:
+        latest = await self._latest_checkpoint(workspace_id)
+        pending = int(
+            (
+                await self.db.execute(
+                    select(func.count())
+                    .select_from(PaProjectJob)
+                    .where(
+                        PaProjectJob.workspace_id == workspace_id,
+                        PaProjectJob.status == "pending",
+                    )
+                )
+            ).scalar_one()
+            or 0
+        )
+        running = int(
+            (
+                await self.db.execute(
+                    select(func.count())
+                    .select_from(PaProjectJob)
+                    .where(
+                        PaProjectJob.workspace_id == workspace_id,
+                        PaProjectJob.status == "running",
+                    )
+                )
+            ).scalar_one()
+            or 0
+        )
+        return {
+            "pending_jobs": pending,
+            "running_jobs": running,
+            "latest_checkpoint_id": int(latest.id) if latest is not None else None,
+            "last_checkpoint_at": _iso(latest.created_at) if latest is not None else None,
+            "last_synced_at": _iso(latest.created_at) if latest is not None else None,
+        }
+
+    async def _resolved_primary_session(
+        self, user: User, workspace: BuildWorkspace
+    ) -> Optional[BuildSession]:
+        from src.pa.service import PaTaskService  # noqa: PLC0415
+
+        session = await PaTaskService(self.db).primary_session_for(workspace)
+        if session is None:
+            return None
+        if session.user_id != user.id:
+            return None
+        return session
+
+    async def send_project_message(
+        self,
+        user: User,
+        workspace_id: str,
+        *,
+        text: str,
+        session_id: Optional[str] = None,
+        mode: str = "queue",
+        supervisor: Any = None,
+    ) -> dict[str, Any]:
+        """给项目主会话（或指定会话）发送一条消息，不创建新任务。"""
+        workspace = await self._workspace(user, workspace_id, permission="write")
+        clean = (text or "").strip()
+        if not clean or len(clean) > 8000:
+            raise HTTPException(status_code=422, detail="消息内容需要 1–8000 字符")
+        if mode not in ("queue", "steer"):
+            raise HTTPException(status_code=422, detail="mode 只能是 queue 或 steer")
+        session: Optional[BuildSession] = None
+        if session_id:
+            try:
+                sid = UUID(str(session_id))
+            except ValueError as exc:
+                raise HTTPException(status_code=404, detail="会话不存在") from exc
+            candidate = await self.db.get(BuildSession, sid)
+            if (
+                candidate is None
+                or candidate.user_id != user.id
+                or candidate.workspace_id != workspace.id
+            ):
+                raise HTTPException(status_code=404, detail="会话不存在")
+            if (
+                getattr(candidate, "kind", "build") == "creator"
+                or bool(getattr(candidate, "archived", False))
+            ):
+                raise HTTPException(status_code=422, detail="目标会话不可发送消息")
+            session = candidate
+        else:
+            from src.pa.service import PaTaskService  # noqa: PLC0415
+
+            session = await PaTaskService(self.db).primary_session_for(workspace)
+            if session is None:
+                raise HTTPException(status_code=422, detail="项目没有可发送消息的主会话")
+            if session.user_id != user.id:
+                raise HTTPException(status_code=404, detail="会话不存在")
+            if (
+                getattr(session, "kind", "build") == "creator"
+                or bool(getattr(session, "archived", False))
+            ):
+                raise HTTPException(status_code=422, detail="目标会话不可发送消息")
+        if supervisor is None:
+            from src.build.dsh import get_supervisor  # noqa: PLC0415
+
+            supervisor = get_supervisor()
+        try:
+            result = await supervisor.start_turn(
+                user, str(session.id), clean, None, mode=mode
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=409, detail=f"发送消息失败：{exc}") from exc
+        run_id = result.get("run_id") if isinstance(result, dict) else None
+        queued = bool(result.get("queued")) if isinstance(result, dict) else False
+        await project_state.append_project_log(
+            self.db,
+            workspace_id=workspace.id,
+            user_id=user.id,
+            tenant_id=getattr(user, "tenant_id", None),
+            session_id=session.id,
+            kind="work_item_event",
+            status="applied",
+            summary=f"给主会话发送消息（{len(clean)} 字）",
+            payload={
+                "event": "session_message",
+                "session_id": str(session.id),
+                "run_id": str(run_id) if run_id else None,
+                "queued": queued,
+                "text_len": len(clean),
+                "mode": mode,
+            },
+            source={
+                "workspace_id": str(workspace.id),
+                "session_id": str(session.id),
+                "mode": mode,
+            },
+            actor="user",
+            updated_by=user.id,
+        )
+        self.db.add(
+            PluginAudit(
+                tenant_id=getattr(user, "tenant_id", None),
+                user_id=user.id,
+                profile="pa-project",
+                action="session_message",
+                target=str(session.id)[:255],
+                status="ok",
+                detail={
+                    "workspace_id": str(workspace.id),
+                    "session_id": str(session.id),
+                    "run_id": str(run_id) if run_id else None,
+                    "queued": queued,
+                    "mode": mode,
+                    "text_len": len(clean),
+                },
+            )
+        )
+        await self.db.commit()
+        return {
+            "session_id": str(session.id),
+            "run_id": str(run_id) if run_id else None,
+            "queued": queued,
+            "mode": mode,
+        }
+
+    async def brief_preview(self, user: User, workspace_id: str) -> dict[str, Any]:
+        from . import project_context  # noqa: PLC0415
+
+        workspace = await self._workspace(user, workspace_id, permission="read")
+        return await project_context.preview_brief(self.db, workspace)
+
+    async def set_brief_enabled(
+        self, user: User, workspace_id: str, enabled: bool
+    ) -> dict[str, Any]:
+        workspace = await self._workspace(user, workspace_id, permission="write")
+        workspace.meta = {
+            **(workspace.meta or {}),
+            "pa_project_brief_enabled": bool(enabled),
+        }
+        self.db.add(
+            PluginAudit(
+                tenant_id=getattr(user, "tenant_id", None),
+                user_id=user.id,
+                profile="pa-project",
+                action="brief_settings",
+                target=str(workspace.id)[:255],
+                status="ok",
+                detail={"enabled": bool(enabled)},
+            )
+        )
+        await self.db.commit()
+        await self.db.refresh(workspace)
+        row = await self._state_row(workspace.id)
+        return {
+            "workspace_id": str(workspace.id),
+            "enabled": bool(enabled),
+            "revision": int(row.revision or 0) if row is not None else 0,
         }
 
     async def list_projects(self, user: User) -> dict[str, Any]:
@@ -189,6 +385,19 @@ class PaProjectService:
         )
         tasks_out = [await task_service._serialize_task(row) for row in tasks]
         meta = dict(workspace.meta or {})
+        primary = await self._resolved_primary_session(user, workspace)
+        reviews = (
+            await self.db.execute(
+                select(PaProjectLog)
+                .where(
+                    PaProjectLog.workspace_id == workspace.id,
+                    PaProjectLog.kind == "project_review",
+                )
+                .order_by(PaProjectLog.id.desc())
+                .limit(5)
+            )
+        ).scalars().all()
+        sync_status = await self._sync_status(workspace.id)
         return {
             "project": {
                 "id": str(workspace.id),
@@ -203,6 +412,19 @@ class PaProjectService:
             "sessions": sessions_out,
             "checkpoints": [project_state.serialize_log(row) for row in logs],
             "tasks": tasks_out,
+            "sync": sync_status,
+            "reviews": [project_state.serialize_log(row) for row in reviews],
+            "primary_session": (
+                {
+                    "id": str(primary.id),
+                    "title": primary.title,
+                    "kind": primary.kind,
+                    "status": primary.status,
+                    "updated_at": _iso(primary.updated_at),
+                }
+                if primary is not None
+                else None
+            ),
         }
 
     async def list_session_checkpoints(
@@ -396,6 +618,16 @@ class PaProjectService:
             "state": project_state.serialize_state(state_row, workspace.id),
             "created": created,
         }
+
+    async def scan_followups(
+        self, user: User, workspace_id: str
+    ) -> dict[str, Any]:
+        from .project_followup import scan_project_followups  # noqa: PLC0415
+
+        workspace = await self._workspace(user, workspace_id, permission="write")
+        return await scan_project_followups(
+            self.db, workspace, user_id=user.id, actor="user"
+        )
 
     async def promote_to_memory(
         self,

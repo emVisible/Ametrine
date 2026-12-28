@@ -348,3 +348,53 @@ describe("Amy DispatchSheet", () => {
     );
   });
 });
+
+
+describe("Amy DispatchSheet target selection", () => {
+  it("shows auto target summary and submits existing_session/new_session payloads", async () => {
+    optionsState.data = {
+      ...options,
+      workspaces: [
+        { id: "w1", name: "Ametrine" },
+        {
+          id: "w2",
+          name: "Docs",
+          primary_session: {
+            id: "s-main",
+            title: "主会话",
+            status: "idle",
+          },
+          sessions: [
+            { id: "s-main", title: "主会话", status: "idle" },
+            { id: "s-other", title: "旁支会话", status: "idle" },
+          ],
+        },
+      ],
+    };
+    const { getByPlaceholderText, getByText, getByTestId, getByLabelText } =
+      await renderSheet();
+    expect(getByTestId("dispatch-target-summary").props.children).toContain(
+      "自动：继续 主会话",
+    );
+    await fireEvent.changeText(
+      getByPlaceholderText(GOAL_PLACEHOLDER),
+      "继续主会话工作",
+    );
+    await fireEvent.press(getByText("继续已有会话"));
+    expect(getByTestId("dispatch-target-summary").props.children).toContain(
+      "继续会话：主会话",
+    );
+    await fireEvent.press(getByText("旁支会话"));
+    await fireEvent.press(getByLabelText("派发任务"));
+    const [existingBody] = taskState.mutate.mock.calls[0];
+    expect(existingBody.dispatch_mode).toBe("existing_session");
+    expect(existingBody.session_id).toBe("s-other");
+
+    taskState.mutate.mockClear();
+    await fireEvent.press(getByText("新建会话"));
+    await fireEvent.press(getByLabelText("派发任务"));
+    const [newBody] = taskState.mutate.mock.calls[0];
+    expect(newBody.dispatch_mode).toBe("new_session");
+    expect(newBody).not.toHaveProperty("session_id");
+  });
+});

@@ -570,6 +570,12 @@ async def process_job(
             await maybe_enqueue_periodic_review(db, session)
         except Exception as exc:  # noqa: BLE001
             config_logger.warning("pa periodic review scheduling skipped: %s", exc)
+        try:
+            from .project_followup import maybe_scan_session_followups  # noqa: PLC0415
+
+            await maybe_scan_session_followups(db, session)
+        except Exception as exc:  # noqa: BLE001
+            config_logger.warning("pa project followups skipped: %s", exc)
         return {
             "job_id": str(job.id),
             "status": "done",

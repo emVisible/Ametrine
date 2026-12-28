@@ -84,6 +84,16 @@ class ProjectMemoryPromoteIn(BaseModel):
     memory_type: Optional[str] = Field(None, max_length=24)
 
 
+class ProjectBriefSettingsIn(BaseModel):
+    enabled: bool
+
+
+class ProjectMessageIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=8000)
+    session_id: Optional[str] = Field(None, max_length=64)
+    mode: Literal["queue", "steer"] = "queue"
+
+
 class TaskControlIn(BaseModel):
     action: Literal["continue", "retry", "stop", "steer", "done"]
     text: Optional[str] = Field(None, max_length=20000)

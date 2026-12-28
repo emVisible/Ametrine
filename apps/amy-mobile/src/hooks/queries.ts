@@ -15,6 +15,7 @@ import type {
   MobileControlBody,
   MobileDispatchBody,
   MobileMemoryRememberBody,
+  MobileProjectMessageBody,
 } from "../api/contracts";
 import { useSession } from "../session/store";
 
@@ -161,6 +162,56 @@ export function useDispatchOptionsQuery() {
     enabled: !!api,
     retry: false,
     staleTime: 60_000,
+  });
+}
+
+export function useProjectsQuery() {
+  const api = useAmyApi();
+  return useQuery({
+    queryKey: ["amy", "projects"],
+    queryFn: () => guard(api!.projects()),
+    enabled: !!api,
+    retry: false,
+    refetchInterval: 6000,
+    refetchIntervalInBackground: false,
+  });
+}
+
+export function useProjectQuery(projectId: string | undefined) {
+  const api = useAmyApi();
+  return useQuery({
+    queryKey: ["amy", "project", projectId ?? ""],
+    queryFn: () => guard(api!.project(projectId!)),
+    enabled: !!api && !!projectId,
+    retry: false,
+    refetchInterval: 5000,
+    refetchIntervalInBackground: false,
+  });
+}
+
+export function useProjectCheckpointsQuery(
+  projectId: string | undefined,
+  sessionId: string | undefined,
+) {
+  const api = useAmyApi();
+  return useQuery({
+    queryKey: ["amy", "project-checkpoints", projectId ?? "", sessionId ?? ""],
+    queryFn: () => guard(api!.projectCheckpoints(projectId!, sessionId!, 20, 0)),
+    enabled: !!api && !!projectId && !!sessionId,
+    retry: false,
+  });
+}
+
+export function useSendProjectMessage(projectId: string | undefined) {
+  const api = useAmyApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: MobileProjectMessageBody) =>
+      guard(api!.sendProjectMessage(projectId!, body)),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["amy", "project", projectId ?? ""] });
+      void queryClient.invalidateQueries({ queryKey: ["amy", "projects"] });
+    },
   });
 }
 

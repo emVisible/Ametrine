@@ -6,6 +6,8 @@ export type DispatchApprovalPolicy = "standard" | "strict";
 export const DEFAULT_PRESET = "standard";
 export const FALLBACK_PRESETS = ["standard", "report", "code_change"] as const;
 
+export type DispatchTargetMode = "auto" | "existing_session" | "new_session";
+
 export interface DispatchDraft {
   goal: string;
   title: string;
@@ -14,6 +16,8 @@ export interface DispatchDraft {
   preset: string;
   approvalPolicy: DispatchApprovalPolicy;
   memoryEventIds?: string[];
+  dispatchMode?: DispatchTargetMode;
+  sessionId?: string;
 }
 
 export function presetLabelKey(preset: string): MsgKey | null {
@@ -101,5 +105,40 @@ export function buildDispatchBody(
     ),
   ).slice(0, 6);
   if (memoryIds.length) body.memory_event_ids = memoryIds;
+  const mode = draft.dispatchMode;
+  if (mode && mode !== "auto") {
+    body.dispatch_mode = mode;
+    if (mode === "existing_session" && draft.sessionId?.trim()) {
+      body.session_id = draft.sessionId.trim();
+    }
+  }
   return body;
+}
+
+
+export function dispatchTargetSummary(
+  options: MobileDispatchOptions | null | undefined,
+  projectId: string,
+  mode: DispatchTargetMode,
+  sessionId: string,
+  t: (key: MsgKey) => string,
+): string {
+  const workspace = (options?.workspaces ?? []).find((item) => item.id === projectId);
+  const sessions = workspace?.sessions ?? [];
+  const primary = workspace?.primary_session ?? null;
+  if (mode === "existing_session") {
+    const selected =
+      sessions.find((item) => item.id === sessionId) ??
+      sessions.find((item) => item.id === primary?.id) ??
+      primary ??
+      sessions[0] ??
+      null;
+    return selected
+      ? t("dispatch.targetExistingSummary").replace("{session}", selected.title)
+      : t("dispatch.targetExistingNone");
+  }
+  if (mode === "new_session") return t("dispatch.targetNewSummary");
+  return primary
+    ? t("dispatch.targetAutoSummary").replace("{session}", primary.title)
+    : t("dispatch.targetAutoNoSession");
 }

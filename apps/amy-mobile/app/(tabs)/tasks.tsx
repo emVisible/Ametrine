@@ -1,6 +1,7 @@
 import { useRouter } from "expo-router";
 import { useState } from "react";
 import {
+  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -19,7 +20,7 @@ import {
   InlineError,
   SkeletonCard,
 } from "../../src/components/ui";
-import { useTasksQuery } from "../../src/hooks/queries";
+import { useProjectsQuery, useTasksQuery } from "../../src/hooks/queries";
 import { useI18n } from "../../src/i18n";
 import { radii, spacing, useThemeColors } from "../../src/theme";
 
@@ -28,6 +29,7 @@ export default function TasksScreen() {
   const colors = useThemeColors();
   const router = useRouter();
   const tasks = useTasksQuery();
+  const projects = useProjectsQuery();
   const [refreshing, setRefreshing] = useState(false);
   const [dispatching, setDispatching] = useState(false);
   const items = tasks.data?.items ?? [];
@@ -35,11 +37,12 @@ export default function TasksScreen() {
   const refresh = async () => {
     setRefreshing(true);
     try {
-      await tasks.refetch();
+      await Promise.all([tasks.refetch(), projects.refetch()]);
     } finally {
       setRefreshing(false);
     }
   };
+  const projectItems = projects.data?.items ?? [];
 
   return (
     <SafeAreaView
@@ -88,6 +91,80 @@ export default function TasksScreen() {
             loading={refreshing}
             onPress={() => void refresh()}
           />
+        </View>
+        <View style={styles.projectsBlock}>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={[styles.sectionTitle, { color: colors.ink }]}>
+              {t("projects.title")}
+            </Text>
+            {projects.data ? (
+              <Text style={{ color: colors.inkSubtle, fontSize: 11 }}>
+                {projects.data.total}
+              </Text>
+            ) : null}
+          </View>
+          {projects.isLoading && !projects.data ? (
+            <SkeletonCard lines={2} />
+          ) : projects.isError && !projects.data ? (
+            <ErrorBox
+              message={t("projects.loadFailed", {
+                msg: (projects.error as Error).message,
+              })}
+              onRetry={() => void projects.refetch()}
+              retryLabel={t("retry")}
+            />
+          ) : projectItems.length === 0 ? (
+            <Text style={{ color: colors.inkSubtle, fontSize: 12 }}>
+              {t("projects.empty")}
+            </Text>
+          ) : (
+            <View style={styles.list}>
+              {projectItems.map((project) => (
+                <Pressable
+                  key={project.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t("projects.open")} ${project.name}`}
+                  onPress={() => router.push(`/project/${project.id}`)}
+                  style={[
+                    styles.projectCard,
+                    {
+                      backgroundColor: colors.surface,
+                      borderColor: colors.line,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{ color: colors.ink, fontSize: 14, fontWeight: "600" }}
+                    numberOfLines={1}
+                  >
+                    {project.name}
+                  </Text>
+                  <Text
+                    style={{ color: colors.inkMuted, fontSize: 12 }}
+                    numberOfLines={2}
+                  >
+                    {project.focus || t("projects.focusEmpty")}
+                  </Text>
+                  {project.next_steps.length > 0 ? (
+                    <Text
+                      style={{ color: colors.inkSubtle, fontSize: 11 }}
+                      numberOfLines={1}
+                    >
+                      {t("projects.nextSteps")}: {project.next_steps[project.next_steps.length - 1]?.text}
+                    </Text>
+                  ) : null}
+                  {project.primary_session ? (
+                    <Text
+                      style={{ color: colors.inkSubtle, fontSize: 10 }}
+                      numberOfLines={1}
+                    >
+                      {t("projects.primarySession")}: {project.primary_session.title}
+                    </Text>
+                  ) : null}
+                </Pressable>
+              ))}
+            </View>
+          )}
         </View>
         {tasks.isLoading && !tasks.data ? (
           <View style={styles.list}>
@@ -165,6 +242,16 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   list: { gap: spacing.sm },
+  projectsBlock: { gap: spacing.xs },
+  sectionHeaderRow: { flexDirection: "row", alignItems: "baseline", gap: spacing.sm },
+  sectionTitle: { fontSize: 16, fontWeight: "700" },
+  projectCard: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radii.lg,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    gap: 4,
+  },
   dispatchButton: {
     paddingHorizontal: 10,
   },

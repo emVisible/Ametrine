@@ -101,6 +101,30 @@ describe("Amy API client", () => {
     );
   });
 
+  it("calls mobile project read and message endpoints with the device token", async () => {
+    const calls = mockFetch({ ok: true });
+    const api = createAmyApi("https://ametrine.example.com", "amtm_token");
+    await api.projects();
+    await api.project("p 1");
+    await api.projectCheckpoints("p 1", "s/1", 20, 5);
+    await api.sendProjectMessage("p 1", { text: "继续" });
+    expect(
+      calls.map((c) => c.url.replace("https://ametrine.example.com", "")),
+    ).toEqual([
+      "/api/mobile/projects",
+      "/api/mobile/projects/p%201",
+      "/api/mobile/projects/p%201/sessions/s%2F1/checkpoints?limit=20&offset=5",
+      "/api/mobile/projects/p%201/messages",
+    ]);
+    expect(calls[3]?.init?.method).toBe("POST");
+    expect(calls[3]?.init?.body).toBe(JSON.stringify({ text: "继续" }));
+    for (const call of calls) {
+      expect((call.init?.headers as Record<string, string>).Authorization).toBe(
+        "Bearer amtm_token",
+      );
+    }
+  });
+
   it("calls dispatch options and task create with the device token", async () => {
     const calls = mockFetch({ id: "t1" });
     const api = createAmyApi("https://ametrine.example.com", "amtm_token");

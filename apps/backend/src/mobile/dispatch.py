@@ -63,9 +63,57 @@ def _memory_refs(event_ids: list[str]) -> list[dict[str, Any]]:
 
 
 async def get_dispatch_options(db: AsyncSession, user: User) -> dict[str, Any]:
-    """GET /api/mobile/dispatch-options 的投影：只有 id/name，不泄露本机路径。"""
+    """GET /api/mobile/dispatch-options 的投影：只有安全 id/名称/会话摘要，不泄露本机路径。"""
+    from src.models import BuildSession  # noqa: PLC0415
+    from src.pa.service import PaTaskService  # noqa: PLC0415
+
     rows = await _dispatch_workspaces(db, user)
-    workspaces = [{"id": str(row.id), "name": row.name} for row in rows]
+    task_service = PaTaskService(db)
+    workspaces: list[dict[str, Any]] = []
+    for row in rows:
+        primary = await task_service.primary_session_for(row)
+        sessions = (
+            await db.execute(
+                select(BuildSession)
+                .where(
+                    BuildSession.workspace_id == row.id,
+                    BuildSession.user_id == user.id,
+                    BuildSession.kind != "creator",
+                    BuildSession.archived.is_(False),
+                )
+                .order_by(BuildSession.updated_at.desc(), BuildSession.created_at.desc())
+                .limit(10)
+            )
+        ).scalars().all()
+        workspaces.append(
+            {
+                "id": str(row.id),
+                "name": row.name,
+                "primary_session": (
+                    {
+                        "id": str(primary.id),
+                        "title": primary.title,
+                        "status": primary.status,
+                        "updated_at": primary.updated_at.isoformat()
+                        if primary.updated_at is not None
+                        else None,
+                    }
+                    if primary is not None
+                    else None
+                ),
+                "sessions": [
+                    {
+                        "id": str(item.id),
+                        "title": item.title,
+                        "status": item.status,
+                        "updated_at": item.updated_at.isoformat()
+                        if item.updated_at is not None
+                        else None,
+                    }
+                    for item in sessions
+                ],
+            }
+        )
     return {
         "workspaces": workspaces,
         "default_workspace_id": workspaces[0]["id"] if workspaces else None,

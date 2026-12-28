@@ -197,6 +197,12 @@ apps/backend/.venv/bin/python scripts/selfcheck_dsh.py
   candidates until the user confirms them; confirmed project entries can be explicitly promoted to
   personal Memory Core with source + audit, never auto-injected back. PA dispatch defaults to
   continuing the project main session, with `new_session` / `new_worktree` as explicit targets.
+  The PA workbench has a project workbench (`/dashboard/workbench?project_id=<id>`), Build shows
+  sync state and a previewable/per-project switchable brief, Amy project context can message the
+  main session or open a prefilled work item, ready reports auto-collect checkpoint/test/artifact
+  evidence, mobile has project/session views plus dispatch targets (`auto` / `existing_session` /
+  `new_session`), and project open loops/next steps can generate opt-in follow-up triggers through
+  the existing proactive policy inbox (`AMETRINE_PA_FOLLOWUPS_ENABLED`).
 
 ## Checks
 

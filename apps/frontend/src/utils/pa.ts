@@ -85,6 +85,16 @@ export interface TaskCreateDraft {
   sessionId?: string | null;
 }
 
+export function projectSyncText(
+  sync: { pending_jobs?: number; running_jobs?: number } | null | undefined,
+  t: (key: MsgKey) => string,
+): string {
+  const pending = (sync?.pending_jobs ?? 0) + (sync?.running_jobs ?? 0);
+  return pending > 0
+    ? t("build.paSyncPending").replace("{n}", String(pending))
+    : t("build.paSynced");
+}
+
 export type ProjectEntryKind =
   | "note"
   | "decision"

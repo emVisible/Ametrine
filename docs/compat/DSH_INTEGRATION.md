@@ -151,9 +151,10 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
 ### 5.1 项目连续工作桥（PA × Build）
 
 - runtime token 绑定 `(user_id, session_id, workspace_id)`，非 Creator Build 会话的 grant 带 `build:project` scope；`/api/build/project-state` 与 `/api/build/project-update` 只接受 `build:project`，无 scope 403，跨会话/跨用户/跨项目 404。
-- `/api/build/context` 的 `project` 段与 `/api/build/project-state` 只返回已确认项目 brief（`<project_state>` 数据包装，含 revision），不包含候选；Build 会话首轮及 revision 变化时由 `project_context.brief_for_session` 注入并记录 `session.meta["pa_state_revision_injected"]`。
+- `/api/build/context` 的 `project` 段与 `/api/build/project-state` 只返回已确认项目 brief（`<project_state>` 数据包装，含 revision），不包含候选；Build 会话首轮及 revision 变化时由 `project_context.brief_for_session` 注入并记录 `session.meta["pa_state_revision_injected"]`。项目可在 Build 面板或 `PUT /api/pa/projects/{id}/brief-settings` 关闭 brief 注入；`GET /api/pa/projects/{id}/brief-preview` 提供只读预览（同样不含候选/密钥，受字符预算限制）。
 - `/api/pa/tools/*` 可用 `task_id` 明确归属同一会话内的历史/其他工作项；不传时优先 `session.meta["pa_active_task_id"]` 或最新非终态任务，不把工具结果误绑到已终态任务。
 - 项目状态与个人 Memory Core 分离：只有显式确认的「记住到个人记忆」调用现有 MemoryProjection 写入并留审计，来源记录为 `project:<workspace_uuid>:log:<log_id>`；brief 不自动回灌个人记忆。
+- 主会话操作：`POST /api/pa/projects/{id}/messages` 与 `POST /api/mobile/projects/{id}/messages` 只向项目主会话或同项目合法非 creator/未归档会话发送消息，写 `work_item_event` 与审计（不记录正文全文）；工作项 ready/done 时自动收集 checkpoint/测试/产物证据（`meta.auto=true` 的产物证据不当作报告显式声明的交付物进入 preflight）；项目未决项/下一步可生成 `project_followup` trigger（默认只进入观察/待派发收件箱，不自动创建任务）。
 
 ## 6. 会话生命周期（Ametrine 侧）
 

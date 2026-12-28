@@ -23,7 +23,8 @@ import PluginStudio from "../components/build/PluginStudio";
 import { ArtifactFinderButton } from "../components/build/ArtifactFinderButton";
 import { WorkspaceFilesModal } from "../components/build/WorkspaceFilesModal";
 import { ProjectStatePanel } from "../components/pa/ProjectStatePanel";
-import { paAPI } from "../api/pa";
+import { TaskCreateDialog } from "../components/pa/TaskCreateDialog";
+import { paAPI, type PaTaskSpec } from "../api/pa";
 import { BuildPermissionEditor } from "../components/build/BuildPermissionEditor";
 import { BuildPermissionsModal, type PermissionScope } from "../components/build/BuildPermissionsModal";
 import { AclButton } from "../components/AclDialog";
@@ -66,6 +67,7 @@ import {
 import { useCurrentUser } from "../hooks/useAuth";
 import { useConfirm } from "../hooks/useConfirm";
 import { useI18n } from "../i18n/context";
+import { projectSyncText } from "../utils/pa";
 import type { MsgKey } from "../i18n";
 import {
   buildCapabilityPayload,
@@ -560,6 +562,7 @@ export default function BuildPage() {
   const [artifactsOpen, setArtifactsOpen] = useState(false);
   const [projectOpen, setProjectOpen] = useState(false);
   const [paPanelOpen, setPaPanelOpen] = useState(false);
+  const [taskCreate, setTaskCreate] = useState<{ goal: string; title?: string } | null>(null);
   const [projectFilter, setProjectFilter] = useState("");
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(() => {
     try {
@@ -659,6 +662,23 @@ export default function BuildPage() {
     queryFn: () => paAPI.getProject(activeWorkspaceId!),
     enabled: !!activeWorkspaceId && !isPlugins,
     refetchInterval: 20_000,
+  });
+  const paBriefPreview = useQuery({
+    queryKey: ["pa", "project", "brief", activeWorkspaceId],
+    queryFn: () => paAPI.briefPreview(activeWorkspaceId!),
+    enabled: !!activeWorkspaceId && !isPlugins && (projectOpen || paPanelOpen),
+    staleTime: 15_000,
+  });
+  const createPaTask = useMutation({
+    mutationFn: (spec: PaTaskSpec) => paAPI.createTask(spec),
+    onSuccess: (task) => {
+      setTaskCreate(null);
+      queryClient.invalidateQueries({ queryKey: ["pa", "project", activeWorkspaceId] });
+      queryClient.invalidateQueries({ queryKey: ["pa", "projects"] });
+      queryClient.invalidateQueries({ queryKey: ["pa", "tasks"] });
+      const sid = task.session_id || task.build_session_id;
+      if (sid) navigate(`/build/${sid}`);
+    },
   });
   const refCandidates = useQuery({
     queryKey: ["build", "ref-candidates", activeWorkspaceId, refQuery],
@@ -1055,6 +1075,8 @@ export default function BuildPage() {
   const visibleArchivedProjects = filterWorkspaces(archivedProjects, projectFilter);
   const activeSession = detail.data?.session;
   const paRevision = paProject.data?.state?.revision ?? 0;
+  const paSync = paProject.data?.sync;
+  const paPendingSync = (paSync?.pending_jobs ?? 0) + (paSync?.running_jobs ?? 0);
   const paSessionInfo = paProject.data?.sessions?.find(
     (item) => item.id === activeSession?.id,
   );
@@ -1652,6 +1674,19 @@ export default function BuildPage() {
                 title={t("build.paPanelHint")}
               >
                 {t("build.paBriefHint", { rev: paRevision })}
+              </span>
+            )}
+            {paProject.data && (
+              <span
+                className={`hidden shrink-0 rounded-full px-2 py-0.5 text-[10px] xl:inline ${
+                  paPendingSync > 0
+                    ? "bg-warning-soft text-warning"
+                    : "bg-surface-sunken text-ink-subtle"
+                }`}
+                title={paSync?.last_synced_at ? t("build.paLastSynced", { time: new Date(paSync.last_synced_at).toLocaleString() }) : undefined}
+                data-testid="pa-sync-chip"
+              >
+                {projectSyncText(paSync, t)}
               </span>
             )}
           </>
@@ -2252,6 +2287,23 @@ export default function BuildPage() {
         width="max-w-2xl"
       >
         <div className="max-h-[60vh] space-y-4 overflow-y-auto">
+          {activeWorkspace && paBriefPreview.data && (
+            <details
+              className="rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-3 py-2 text-[11px] text-ink-muted"
+              data-testid="new-session-brief-preview"
+            >
+              <summary className="cursor-pointer select-none hover:text-ink">
+                {t("build.newSessionBriefPreview", {
+                  rev: paBriefPreview.data.revision,
+                })}
+              </summary>
+              <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap rounded-[--radius-md] bg-surface px-2.5 py-2 font-mono text-[10px] leading-relaxed">
+                {paBriefPreview.data.enabled
+                  ? paBriefPreview.data.text || t("pa.projectBriefEmpty")
+                  : t("pa.projectBriefDisabled")}
+              </pre>
+            </details>
+          )}
           <div>
             <div className="mb-1.5 flex flex-wrap items-center gap-2">
               <h3 className="a-section-title">{t("build.projects")}</h3>
@@ -2941,9 +2993,28 @@ export default function BuildPage() {
           )}
         </div>
       </Modal>
+      <TaskCreateDialog
+        open={!!taskCreate}
+        projects={activeProjects}
+        projectsLoading={workspaces.isLoading}
+        projectsError={workspaces.isError ? (workspaces.error as Error).message : null}
+        busy={createPaTask.isPending}
+        createError={createPaTask.error ? (createPaTask.error as Error).message : null}
+        initialGoal={taskCreate?.goal ?? ""}
+        initialTitle={taskCreate?.title ?? ""}
+        initialProjectId={activeWorkspace?.id ?? ""}
+        onClose={() => {
+          if (!createPaTask.isPending) setTaskCreate(null);
+        }}
+        onSubmit={(spec) => createPaTask.mutate(spec)}
+      />
       {paPanelOpen && activeWorkspace && (
         <ProjectStatePanel
           workspaceId={activeWorkspace.id}
+          onNewTask={(text) => {
+            setPaPanelOpen(false);
+            setTaskCreate({ goal: text, title: text.slice(0, 80) });
+          }}
           onClose={() => setPaPanelOpen(false)}
         />
       )}

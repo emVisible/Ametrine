@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
-import type { PaProjectDetail } from "../../api/pa";
+import type { PaBriefPreview, PaProjectDetail } from "../../api/pa";
 import { I18nCtx } from "../../i18n/context";
 import { translate } from "../../i18n";
 import { ProjectStatePanelView } from "./ProjectStatePanel";
+import { ProjectWorkbenchView } from "./ProjectWorkbench";
 import { TaskSpecCard } from "./TaskSpecCard";
 import { TaskCreateForm } from "./TaskCreateDialog";
 import { ProjectContextBlock } from "../amy/AmyThread";
@@ -12,6 +13,7 @@ import {
   buildProjectEntryPayload,
   buildTaskCreateSpec,
   confirmedTaskSpec,
+  projectSyncText,
 } from "../../utils/pa";
 
 function wrap(node: React.ReactNode) {
@@ -370,5 +372,214 @@ describe("ProjectStatePanel", () => {
     expect(html).toContain("检查点 31");
     expect(html).toContain("/build/s1");
     expect(html).toContain("/dashboard/workbench");
+  });
+});
+
+
+describe("Project workbench and brief/sync UI", () => {
+  const fullDetail: PaProjectDetail = {
+    ...detail,
+    sync: {
+      pending_jobs: 1,
+      running_jobs: 0,
+      latest_checkpoint_id: 31,
+      last_checkpoint_at: "2026-12-28T00:35:00Z",
+      last_synced_at: "2026-12-28T00:35:00Z",
+    },
+    reviews: [
+      {
+        id: 40,
+        workspace_id: "p1",
+        session_id: "s1",
+        kind: "project_review",
+        status: "applied",
+        summary: "项目回顾：已确认决策 1 条",
+        payload: {},
+        source: {},
+        actor: "user",
+        created_at: "2026-12-28T00:50:00Z",
+      },
+      {
+        id: 41,
+        workspace_id: "p1",
+        session_id: "s1",
+        kind: "project_review",
+        status: "applied",
+        summary: "项目回顾：第二轮",
+        payload: {},
+        source: {},
+        actor: "user",
+        created_at: "2026-12-28T01:00:00Z",
+      },
+    ],
+    primary_session: {
+      id: "s1",
+      title: "持续 repo 会话",
+      kind: "build",
+      status: "idle",
+      updated_at: "2026-12-28T00:40:00Z",
+    },
+  };
+  const brief: PaBriefPreview = {
+    workspace_id: "p1",
+    enabled: true,
+    revision: 3,
+    text: "<project_state version=\"3\">已确认决策：登录改用 cookie 会话</project_state>",
+    chars: 60,
+    limit: 3000,
+  };
+
+  it("renders project workbench sections and links", () => {
+    const html = wrap(
+      <ProjectWorkbenchView
+        workspaceId="p1"
+        detail={fullDetail}
+        briefPreview={brief}
+        onBack={noop}
+        onAddEntry={noop}
+        onConfirm={noop}
+        onReject={noop}
+        onSync={noop}
+        onReview={noop}
+        onSetPrimary={noop}
+        onPromote={noop}
+        onToggleBrief={noop}
+        onNewTask={noop}
+      />,
+    );
+    expect(html).toContain("返回工作台");
+    expect(html).toContain("Ametrine");
+    expect(html).toContain("修复登录流程");
+    expect(html).toContain("登录改用 cookie 会话");
+    expect(html).toContain("不引入 redis 新依赖");
+    expect(html).toContain("待同步 1 项");
+    expect(html).toContain("持续 repo 会话");
+    expect(html).toContain("主会话");
+    expect(html).toContain("完成登录修复并跑通测试");
+    expect(html).toContain("项目回顾：第二轮");
+    expect(html).toContain("新建工作项");
+    expect(html).toContain("记住到个人记忆");
+    expect(html).toContain("关闭 brief 注入");
+    expect(html).toContain("已确认决策：登录改用 cookie 会话");
+    expect(html).toContain("/amy?project_id=p1");
+    expect(html).toContain("/build/s1");
+    expect(html).toContain("← 返回工作台");
+  });
+
+  it("shows project workbench loading/error/empty states", () => {
+    const loadingHtml = wrap(
+      <ProjectWorkbenchView
+        workspaceId="p1"
+        loading
+        onBack={noop}
+        onAddEntry={noop}
+        onConfirm={noop}
+        onReject={noop}
+        onSync={noop}
+        onReview={noop}
+        onSetPrimary={noop}
+        onPromote={noop}
+        onToggleBrief={noop}
+        onNewTask={noop}
+      />,
+    );
+    expect(loadingHtml).toContain("正在读取项目状态");
+    const errorHtml = wrap(
+      <ProjectWorkbenchView
+        workspaceId="p1"
+        error="读取失败"
+        onBack={noop}
+        onAddEntry={noop}
+        onConfirm={noop}
+        onReject={noop}
+        onSync={noop}
+        onReview={noop}
+        onSetPrimary={noop}
+        onPromote={noop}
+        onToggleBrief={noop}
+        onNewTask={noop}
+      />,
+    );
+    expect(errorHtml).toContain("读取失败");
+  });
+
+  it("panel shows sync, brief preview, reviews, primary session and new work item action", () => {
+    const html = wrap(
+      <ProjectStatePanelView
+        workspaceId="p1"
+        detail={fullDetail}
+        briefPreview={brief}
+        onClose={noop}
+        onAddEntry={noop}
+        onConfirm={noop}
+        onReject={noop}
+        onSync={noop}
+        onSetPrimary={noop}
+        onPromote={noop}
+        onReview={noop}
+        onToggleBrief={noop}
+        onNewTask={noop}
+      />,
+    );
+    expect(html).toContain("待同步 1 项");
+    expect(html).toContain("项目 brief");
+    expect(html).toContain("已确认决策：登录改用 cookie 会话");
+    expect(html).toContain("最近项目回顾");
+    expect(html).toContain("项目回顾：第二轮");
+    expect(html).toContain("主会话");
+    expect(html).toContain("新建工作项");
+    expect(html).toContain("/dashboard/workbench?project_id=p1");
+  });
+
+  it("formats sync text and prefills task creation fields", () => {
+    const t = (path: Parameters<typeof translate>[1], vars?: Record<string, string | number>) =>
+      translate("zh-CN", path, vars);
+    expect(projectSyncText({ pending_jobs: 2, running_jobs: 1 }, t)).toBe("待同步 3");
+    expect(projectSyncText({ pending_jobs: 0, running_jobs: 0 }, t)).toBe("已同步");
+    const html = wrap(
+      <TaskCreateForm
+        projects={[
+          { id: "p1", name: "Ametrine" },
+          { id: "p2", name: "Other" },
+        ]}
+        initialProjectId="p1"
+        initialGoal="补充过期会话测试"
+        initialTitle="补充测试"
+        onClose={noop}
+        onSubmit={noop}
+      />,
+    );
+    expect(html).toContain("补充过期会话测试");
+    expect(html).toContain("补充测试");
+    expect(html).toContain("Ametrine");
+    expect(html).not.toContain("Other");
+    expect(html).toContain("自动（优先继续主会话）");
+  });
+});
+
+
+describe("Amy project quick actions", () => {
+  it("renders message and new work item actions in project context", () => {
+    const html = wrap(
+      <ProjectContextBlock
+        context={{
+          projects: [
+            {
+              id: "p1",
+              name: "Ametrine",
+              revision: 3,
+              checkpoint_ids: [31],
+              session_ids: ["s1"],
+            },
+          ],
+        }}
+        onSendMessage={() => {}}
+        onNewTask={() => {}}
+      />,
+    );
+    expect(html).toContain("给主会话发消息");
+    expect(html).toContain("新建工作项");
+    expect(html).toContain("Ametrine");
+    expect(html).toContain("项目上下文");
   });
 });

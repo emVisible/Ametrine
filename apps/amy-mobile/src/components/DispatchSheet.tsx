@@ -16,10 +16,12 @@ import {
   approvalLabel,
   buildDispatchBody,
   defaultProjectLabel,
+  dispatchTargetSummary,
   presetChoices,
   presetLabel,
   type DispatchApprovalPolicy,
   type DispatchDraft,
+  type DispatchTargetMode,
 } from "../helpers/dispatch";
 import {
   useDispatchOptionsQuery,
@@ -35,16 +37,19 @@ function ChoiceChip({
   label,
   active,
   onPress,
+  disabled = false,
 }: {
   label: string;
   active: boolean;
   onPress: () => void;
+  disabled?: boolean;
 }) {
   const colors = useThemeColors();
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityState={{ selected: active }}
+      accessibilityState={{ selected: active, disabled }}
+      disabled={disabled}
       onPress={onPress}
       style={[
         styles.chip,
@@ -92,6 +97,8 @@ export function DispatchSheet({
   const [preset, setPreset] = useState("");
   const [approvalPolicy, setApprovalPolicy] =
     useState<DispatchApprovalPolicy>("standard");
+  const [dispatchMode, setDispatchMode] = useState<DispatchTargetMode>("auto");
+  const [sessionId, setSessionId] = useState("");
   const [advanced, setAdvanced] = useState(false);
   const [debouncedGoal, setDebouncedGoal] = useState("");
   const [excludedMemoryIds, setExcludedMemoryIds] = useState<Set<string>>(
@@ -131,6 +138,13 @@ export function DispatchSheet({
 
   const workspaces = options?.workspaces ?? [];
   const activeProjectId = projectId || options?.default_workspace_id || "";
+  const activeWorkspaceOption = workspaces.find((item) => item.id === activeProjectId);
+  const projectSessions = activeWorkspaceOption?.sessions ?? [];
+  const primarySession = activeWorkspaceOption?.primary_session ?? null;
+  const activeSessionId =
+    sessionId || primarySession?.id || projectSessions[0]?.id || "";
+  const hasReusableSession =
+    projectSessions.length > 0 || primarySession !== null;
   const activePreset = preset || options?.default_preset || "standard";
   const presetList = presetChoices(options);
   const projectName = defaultProjectLabel(
@@ -143,6 +157,13 @@ export function DispatchSheet({
     preset: presetLabel(activePreset, t),
     policy: approvalLabel(approvalPolicy, t),
   });
+  const targetSummary = dispatchTargetSummary(
+    options,
+    activeProjectId,
+    dispatchMode,
+    activeSessionId,
+    t,
+  );
   const pending = dispatch.isPending;
   const errorMessage = dispatch.error ? (dispatch.error as Error).message : null;
   const canSubmit = !!goal.trim() && !pending;
@@ -156,6 +177,8 @@ export function DispatchSheet({
       preset: activePreset,
       approvalPolicy,
       memoryEventIds: selectedMemoryIds,
+      dispatchMode,
+      sessionId: dispatchMode === "existing_session" ? activeSessionId : undefined,
     };
     const requestId = requestIdRef.current ?? randomUUID();
     requestIdRef.current = requestId;
@@ -330,6 +353,16 @@ export function DispatchSheet({
                       onPress={() => {
                         markDirty();
                         setProjectId(workspace.id);
+                        const nextPrimary = workspace.primary_session?.id || "";
+                        const nextSessions = workspace.sessions ?? [];
+                        setSessionId(nextPrimary || nextSessions[0]?.id || "");
+                        if (
+                          dispatchMode === "existing_session" &&
+                          !nextPrimary &&
+                          nextSessions.length === 0
+                        ) {
+                          setDispatchMode("auto");
+                        }
                       }}
                     />
                   ))
@@ -341,6 +374,63 @@ export function DispatchSheet({
                   />
                 )}
               </View>
+
+              <Text style={[styles.fieldLabel, { color: colors.inkMuted }]}>
+                {t("dispatch.targetLabel")}
+              </Text>
+              <View style={styles.chips}>
+                <ChoiceChip
+                  label={t("dispatch.targetAuto")}
+                  active={dispatchMode === "auto"}
+                  onPress={() => {
+                    markDirty();
+                    setDispatchMode("auto");
+                  }}
+                />
+                <ChoiceChip
+                  label={t("dispatch.targetExisting")}
+                  active={dispatchMode === "existing_session"}
+                  disabled={!hasReusableSession}
+                  onPress={() => {
+                    markDirty();
+                    setDispatchMode("existing_session");
+                    if (!activeSessionId) {
+                      const fallback =
+                        projectSessions[0]?.id || primarySession?.id || "";
+                      setSessionId(fallback);
+                    }
+                  }}
+                />
+                <ChoiceChip
+                  label={t("dispatch.targetNew")}
+                  active={dispatchMode === "new_session"}
+                  onPress={() => {
+                    markDirty();
+                    setDispatchMode("new_session");
+                  }}
+                />
+              </View>
+              {dispatchMode === "existing_session" && projectSessions.length > 1 ? (
+                <View style={styles.chips}>
+                  {projectSessions.map((session) => (
+                    <ChoiceChip
+                      key={session.id}
+                      label={session.title || session.id}
+                      active={activeSessionId === session.id}
+                      onPress={() => {
+                        markDirty();
+                        setSessionId(session.id);
+                      }}
+                    />
+                  ))}
+                </View>
+              ) : null}
+              <Text
+                testID="dispatch-target-summary"
+                style={{ color: colors.inkSubtle, fontSize: 11, lineHeight: 16 }}
+              >
+                {targetSummary}
+              </Text>
 
               <Text style={[styles.fieldLabel, { color: colors.inkMuted }]}>
                 {t("dispatch.presetLabel")}

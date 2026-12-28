@@ -5,6 +5,7 @@ import {
   useDispatchOptionsQuery,
   useDispatchTask,
   useMemoryRecallQuery,
+  useProjectsQuery,
   useTasksQuery,
 } from "../hooks/queries";
 
@@ -18,12 +19,14 @@ jest.mock("expo-router", () => ({
 }));
 jest.mock("../hooks/queries", () => ({
   useTasksQuery: jest.fn(),
+  useProjectsQuery: jest.fn(),
   useDispatchOptionsQuery: jest.fn(),
   useDispatchTask: jest.fn(),
   useMemoryRecallQuery: jest.fn(),
 }));
 
 const mockTasks = useTasksQuery as jest.Mock;
+const mockProjects = useProjectsQuery as jest.Mock;
 const mockOptions = useDispatchOptionsQuery as jest.Mock;
 const mockDispatch = useDispatchTask as jest.Mock;
 const mockMemoryRecall = useMemoryRecallQuery as jest.Mock;
@@ -38,6 +41,13 @@ beforeEach(() => {
     );
   mockTasks.mockReturnValue({
     data: { items: [], total: 0, has_more: false, limit: 20, offset: 0 },
+    isLoading: false,
+    isError: false,
+    error: null,
+    refetch: jest.fn(),
+  });
+  mockProjects.mockReturnValue({
+    data: { items: [], total: 0 },
     isLoading: false,
     isError: false,
     error: null,
@@ -101,5 +111,52 @@ describe("Amy TasksScreen dispatch entry", () => {
 
     expect(mockMutate).toHaveBeenCalledTimes(1);
     expect(mockPush).toHaveBeenCalledWith("/task/t1");
+  });
+});
+
+
+describe("Amy TasksScreen projects entry", () => {
+  it("renders project cards and navigates to project detail", async () => {
+    mockProjects.mockReturnValue({
+      data: {
+        items: [
+          {
+            id: "p1",
+            name: "Ametrine",
+            focus: "修复登录流程",
+            confirmed: {
+              decisions: 1,
+              constraints: 0,
+              open_loops: 1,
+              next_steps: 1,
+            },
+            pending_candidates: 0,
+            open_loops: [{ log_id: 1, text: "补测试" }],
+            next_steps: [{ log_id: 2, text: "跑回归测试" }],
+            primary_session: {
+              id: "s1",
+              title: "持续 repo 会话",
+              status: "idle",
+            },
+            latest_checkpoint: null,
+          },
+        ],
+        total: 1,
+      },
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: jest.fn(),
+    });
+    const screen = await render(
+      <I18nProvider>
+        <TasksScreen />
+      </I18nProvider>,
+    );
+    expect(screen.getByText("Ametrine")).toBeTruthy();
+    expect(screen.getByText("修复登录流程")).toBeTruthy();
+    expect(screen.getByText(/跑回归测试/)).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText("查看项目 Ametrine"));
+    expect(mockPush).toHaveBeenCalledWith("/project/p1");
   });
 });

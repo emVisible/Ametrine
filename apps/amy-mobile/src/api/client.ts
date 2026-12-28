@@ -20,6 +20,10 @@ import type {
   MobilePairResult,
   NativePushTokenBody,
   NativePushTokenInfo,
+  MobileProjectCheckpointPage,
+  MobileProjectDetail,
+  MobileProjectList,
+  MobileProjectMessageBody,
 } from "./contracts";
 
 export class AmyApiError extends Error {
@@ -131,6 +135,18 @@ export function createAmyApi(baseUrl: string, token: string) {
       authed<MobileTaskList>(`/api/mobile/tasks?limit=${limit}&offset=${offset}`),
     dispatchOptions: () =>
       authed<MobileDispatchOptions>("/api/mobile/dispatch-options"),
+    projects: () => authed<MobileProjectList>("/api/mobile/projects"),
+    project: (id: string) =>
+      authed<MobileProjectDetail>(`/api/mobile/projects/${encodeURIComponent(id)}`),
+    projectCheckpoints: (id: string, sessionId: string, limit = 20, offset = 0) =>
+      authed<MobileProjectCheckpointPage>(
+        `/api/mobile/projects/${encodeURIComponent(id)}/sessions/${encodeURIComponent(sessionId)}/checkpoints?limit=${limit}&offset=${offset}`,
+      ),
+    sendProjectMessage: (id: string, body: MobileProjectMessageBody) =>
+      authed<{ session_id: string; run_id?: string | null; queued: boolean }>(
+        `/api/mobile/projects/${encodeURIComponent(id)}/messages`,
+        { method: "POST", body },
+      ),
     memoryRecall: (query: string, limit = 5) =>
       authed<MobileMemoryRecall>(
         `/api/mobile/memory/recall?q=${encodeURIComponent(query)}&limit=${limit}`,

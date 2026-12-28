@@ -259,6 +259,9 @@ async def run_preflight(
     for row in evidence_rows:
         if str(row.kind or "").strip().lower() != "artifact":
             continue
+        # 自动收集的产物证据只作任务上下文，不当作报告显式声明的交付物
+        if (row.meta or {}).get("auto"):
+            continue
         ref = str(row.ref or "").strip()
         if not ref or ref.startswith("/") or "://" in ref:
             continue

@@ -54,3 +54,4 @@ Ametrine 不实现、不替换、也不裁剪 dsh 的原生能力；内核更新
 - 自检：`scripts/selfcheck_dsh.py` 对标准/Creator preset 都断言 `plugin_manager` / `plugin_market` 工具在内；`--runtime-dir` 可验证任意已安装版本（0.3.0-rc.2 与 0.4.0-rc.1 均实测通过）。
 - 前端：设置 →「Agent 内核」面板（仅管理员可见），显示当前/最新/已安装版本、检查更新、指定版本安装切换、回滚与自动更新开关。
 - PA × Build 连续工作：`tests/test_pa_project_sync.py` / `test_pa_project_fusion.py` / `test_pa_project_m4.py` 覆盖全会话 checkpoint、项目 brief、`build:project` scope、多任务工具路由、项目回顾与 Memory Core 显式提升；设计见 `docs/plans/2026-12-28-pa-build-continuous-fusion-blueprint.md`。
+- 连续工作升级（项目工作台/同步与 brief 可控/主会话消息/Amy 快捷动作/自动证据/移动端项目视图/跟进 trigger）：覆盖在 `tests/test_pa_project_fusion.py`、`tests/test_mobile_api.py`、前端 `ProjectStatePanel.test.tsx`、`apps/amy-mobile/src/__tests__/projectScreen.test.tsx` 与 `dispatchSheet.test.tsx`；设计见 `docs/plans/2026-12-28-pa-build-continuous-fusion-upgrade-blueprint.md`。
