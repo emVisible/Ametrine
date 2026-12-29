@@ -30,6 +30,11 @@ from src.models import (
     Document,
     DocumentChunk,
 )
+from src.relation.documents.versioning import (
+    DocumentFilter,
+    document_filter_clause,
+    document_is_active,
+)
 from src.user.permissions.service import PermissionService, accessible_database_ids
 
 from . import files, local_refs
@@ -239,7 +244,10 @@ class ContextResolver:
             docs = (
                 await self.relation_db.execute(
                     select(Document.title, Document.id)
-                    .where(Document.collection_id == col.id)
+                    .where(
+                        Document.collection_id == col.id,
+                        document_filter_clause(DocumentFilter()),
+                    )
                     .order_by(Document.created_at.desc())
                     .limit(12)
                 )
@@ -274,7 +282,10 @@ class ContextResolver:
         docs = (
             await self.relation_db.execute(
                 select(Document.title, Document.id)
-                .where(Document.collection_id == col.id)
+                .where(
+                    Document.collection_id == col.id,
+                    document_filter_clause(DocumentFilter()),
+                )
                 .order_by(Document.created_at.desc())
                 .limit(30)
             )
@@ -303,6 +314,11 @@ class ContextResolver:
         doc = await self.relation_db.get(Document, uid)
         if doc is None:
             raise HTTPException(status_code=404, detail="文档不存在")
+        if not document_is_active(doc):
+            raise HTTPException(
+                status_code=403,
+                detail="该文档当前不是生效版本或不在有效期内，默认不可引用（历史版本需显式历史查询）",
+            )
         chunk_rows = (
             await self.relation_db.execute(
                 select(DocumentChunk.id, DocumentChunk.content)
@@ -314,7 +330,13 @@ class ContextResolver:
         for chunk_id, content in chunk_rows:
             if await self.permissions.can_access_chunk(user.id, uid, int(chunk_id)):
                 chunks.append(str(content))
-        text = f"文档：{doc.title}\n" + "\n\n".join(chunks)
+        meta_parts = []
+        if getattr(doc, "version_label", None):
+            meta_parts.append(f"版本 {doc.version_label}")
+        if getattr(doc, "valid_from", None):
+            meta_parts.append(f"生效 {str(doc.valid_from)[:10]}")
+        header = f"文档：{doc.title}" + (f"（{' · '.join(meta_parts)}）" if meta_parts else "")
+        text = header + "\n" + "\n\n".join(chunks)
         digest = str((doc.meta or {}).get("sha256") or _hash_text(text))
         return f"文档 {doc.title}", text, digest
 
@@ -332,6 +354,11 @@ class ContextResolver:
         doc = await self.relation_db.get(Document, uid)
         if doc is None:
             raise HTTPException(status_code=404, detail="文档不存在")
+        if not document_is_active(doc):
+            raise HTTPException(
+                status_code=403,
+                detail="该文档当前不是生效版本或不在有效期内，默认不可引用",
+            )
         chunk = (
             await self.relation_db.execute(
                 select(DocumentChunk).where(
@@ -343,7 +370,9 @@ class ContextResolver:
         ).scalar_one_or_none()
         if chunk is None:
             raise HTTPException(status_code=404, detail="分块不存在或已停用")
-        text = f"文档：{doc.title} · 分块 {chunk.id}\n{chunk.content or ''}"
+        section = getattr(chunk, "section_path", None)
+        suffix = f" · {section}" if section else ""
+        text = f"文档：{doc.title}{suffix} · 分块 {chunk.id}\n{chunk.content or ''}"
         return f"分块 {doc.title}#{chunk.id}", text, _hash_text(text)
 
     def _resolve_attachment(self, ref: dict[str, Any]):
@@ -639,7 +668,10 @@ async def list_ref_candidates(
             )
             .join(Collection, Collection.id == Document.collection_id)
             .join(Database, Database.id == Collection.database_id)
-            .where(Collection.id.in_(visible_collections))
+            .where(
+                Collection.id.in_(visible_collections),
+                document_filter_clause(DocumentFilter()),
+            )
         )
         if needle:
             doc_q = doc_q.where(Document.title.ilike(f"%{_escape_like(needle)}%", escape="\\"))
@@ -737,7 +769,10 @@ async def kb_list(
         docs = (
             await db.execute(
                 select(Document.id, Document.title)
-                .where(Document.collection_id == col.id)
+                .where(
+                    Document.collection_id == col.id,
+                    document_filter_clause(DocumentFilter()),
+                )
                 .order_by(Document.created_at.desc())
                 .limit(100)
             )
@@ -788,6 +823,7 @@ async def kb_search(
     query: str,
     limit: int = 5,
     vector_document_service=None,
+    llm_service=None,
 ) -> dict[str, Any]:
     text = (query or "").strip()
     if not text:
@@ -807,6 +843,57 @@ async def kb_search(
     if owner_db != database_name:
         raise HTTPException(status_code=409, detail=f"集合 {collection_name} 属于知识库 {owner_db}")
     await perm.require_read_source(user.id, database_name, collection_name)
+    if llm_service is not None and vector_document_service is not None:
+        from src.relation.documents.service import DocumentService as RelationDocumentService  # noqa: PLC0415
+        from src.retrieval.service import RetrievalService  # noqa: PLC0415
+        from src.relation.documents.versioning import DocumentFilter  # noqa: PLC0415
+
+        result = await RetrievalService(
+            llm_service=llm_service,
+            document_service=vector_document_service,
+            relation_db=db,
+            relation_docs=RelationDocumentService(db),
+        ).retrieve(
+            query=text,
+            sources=[{"database_name": database_name, "collection_name": collection_name}],
+            user_id=user.id,
+            permission_service=perm,
+            document_filter=DocumentFilter(),
+            limit=limit,
+        )
+        rows = result.results(limit=limit)
+        normalized = []
+        for item in rows:
+            normalized.append(
+                {
+                    "database_name": database_name,
+                    "collection_name": collection_name,
+                    "doc_id": item.get("doc_id"),
+                    "title": item.get("title"),
+                    "chunk_id": item.get("chunk_id"),
+                    "text": item.get("text"),
+                    "score": item.get("relevance_score"),
+                    **(
+                        {
+                            "version_label": item.get("version_label"),
+                            "status": item.get("status"),
+                            "valid_from": item.get("valid_from"),
+                            "valid_to": item.get("valid_to"),
+                            "domain": item.get("domain"),
+                            "language": item.get("language"),
+                        }
+                        if item.get("version_label") or item.get("status")
+                        else {}
+                    ),
+                }
+            )
+        return {
+            "database_name": database_name,
+            "collection_name": collection_name,
+            "query": text,
+            "results": normalized,
+            "degraded": result.degraded,
+        }
     if vector_document_service is not None:
         from src.vector.documents.acl import build_source_filters  # noqa: PLC0415
 

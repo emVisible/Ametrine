@@ -36,6 +36,76 @@ def derive_message_status(role: str, content: str, meta: dict | None) -> str:
     return "done"
 
 
+def _unified_retrieval_from_turn(meta: dict | None) -> dict | None:
+    """把 Amy 的 turn trace 归一成管理台质量队列可读的检索事实。"""
+    meta = meta or {}
+    existing = meta.get("retrieval")
+    if isinstance(existing, dict):
+        return existing
+    turn = meta.get("turn") if isinstance(meta.get("turn"), dict) else {}
+    trace = turn.get("retrieval_trace_summary")
+    if not isinstance(trace, dict):
+        return None
+    candidates = int(trace.get("candidates") or 0)
+    returned = int(trace.get("returned") or 0)
+    if returned <= 0:
+        outcome = "no_hits" if candidates <= 0 else "filtered_out"
+    else:
+        outcome = "ok"
+    citations = turn.get("citations") if isinstance(turn.get("citations"), list) else meta.get("citations") or []
+    scores = [
+        float(item.get("relevance_score"))
+        for item in citations
+        if isinstance(item, dict) and isinstance(item.get("relevance_score"), (int, float))
+    ]
+    versions = []
+    for item in citations:
+        if not isinstance(item, dict):
+            continue
+        if item.get("version_label") or item.get("status"):
+            versions.append(
+                {
+                    "document_id": item.get("document_id"),
+                    "title": item.get("title"),
+                    "version_label": item.get("version_label"),
+                    "status": item.get("status"),
+                    "valid_from": item.get("valid_from"),
+                }
+            )
+    scope = turn.get("scope") if isinstance(turn.get("scope"), dict) else {}
+    sources = scope.get("sources") if isinstance(scope.get("sources"), list) else []
+    degraded = trace.get("degraded")
+    rerank_flag = trace.get("rerank", True)
+    out = {
+        "sources": [
+            {
+                "database": item.get("database_name") or item.get("database") or "",
+                "collection": item.get("collection_name") or item.get("collection") or "",
+            }
+            for item in sources
+            if isinstance(item, dict)
+        ],
+        "source_count": int(scope.get("source_count") or len(sources) or 0),
+        "candidates": candidates,
+        "returned": returned,
+        "elapsed_ms": int(trace.get("elapsed_ms") or 0),
+        "outcome": outcome,
+        "reranked": bool(rerank_flag) and degraded != "rerank_unavailable",
+        "degraded": degraded,
+        "queries": trace.get("queries") or [],
+        "rounds": int(trace.get("rounds") or 0),
+        "strategy": trace.get("strategy"),
+        "vector_candidates": int(trace.get("vector_candidates") or 0),
+        "lexical_candidates": int(trace.get("lexical_candidates") or 0),
+        "filter": trace.get("filter") or {},
+        "versions": versions,
+    }
+    if scores:
+        out["score_min"] = min(scores)
+        out["score_max"] = max(scores)
+    return out
+
+
 class ConversationService:
     def __init__(self, relation_db: AsyncSession):
         self.relation_db = relation_db
@@ -276,7 +346,7 @@ class ConversationService:
                 "collection_name": (r.meta or {}).get("collection_name"),
                 # 检索中间态：管理台要回答的不是「这条差评了」，而是「它当时看到了什么」。
                 # 没有落检索的消息就是 None，界面按「无检索记录」显示，不编 0。
-                "retrieval": (r.meta or {}).get("retrieval"),
+                "retrieval": _unified_retrieval_from_turn(r.meta),
             }
             for r in rows
         ]

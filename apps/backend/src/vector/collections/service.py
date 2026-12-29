@@ -65,6 +65,12 @@ class CollectionService:
                     name="embedding_model", dtype=DataType.VARCHAR, max_length=100
                 ),
                 FieldSchema(name="created_at", dtype=DataType.INT64),
+                FieldSchema(name="doc_group_id", dtype=DataType.VARCHAR, max_length=64),
+                FieldSchema(name="doc_status", dtype=DataType.VARCHAR, max_length=16),
+                FieldSchema(name="valid_from", dtype=DataType.INT64),
+                FieldSchema(name="valid_to", dtype=DataType.INT64),
+                FieldSchema(name="domain", dtype=DataType.VARCHAR, max_length=64),
+                FieldSchema(name="language", dtype=DataType.VARCHAR, max_length=16),
             ],
             description=description,
         )

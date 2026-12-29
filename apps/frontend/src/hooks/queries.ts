@@ -45,6 +45,8 @@ import type {
   BreakGlassRequest,
   KbCollection,
   KbDocument,
+  KbIngestJob,
+  KbReviewCandidate,
   PendingReviewChunk,
   TenantMemberInfo,
   TenantRoleInfo,
@@ -59,6 +61,9 @@ export const qk = {
   documents: (colId: number) => ["knowledge", "documents", colId] as const,
   chunks: (docId: number | string) => ["knowledge", "chunks", docId] as const,
   chunkStats: (colId: number) => ["knowledge", "chunk-stats", colId] as const,
+  kbJobs: (colId: number) => ["knowledge", "kb-jobs", colId] as const,
+  kbReviews: (colId: number) => ["knowledge", "kb-reviews", colId] as const,
+  kbVersions: (docId: string) => ["knowledge", "kb-versions", docId] as const,
   aclResource: (type: AclResourceType, id: string) =>
     ["authz", "resource", type, id] as const,
   aclRelations: (type: AclResourceType, id: string) =>
@@ -339,14 +344,134 @@ export function useUploadDocument(
       file: File;
       collectionName: string;
       databaseName: string;
+      meta?: import("../api/rag").UploadMetadataFields;
     }) =>
-      documentAPI.upload(body.file, body.collectionName, body.databaseName),
+      documentAPI.enqueueUpload(
+        body.file,
+        body.collectionName,
+        body.databaseName,
+        body.meta,
+      ),
     invalidate: () => {
-      // 上传会改变链路上每一层的计数，整组失效比逐键推断可靠
       queryClient.invalidateQueries({ queryKey: ["knowledge"] });
       handlers.onUploaded?.();
     },
-    successKey: "admin.vector.docUploaded",
+    successKey: "admin.vector.jobQueued",
+    errorKey: "admin.vector.docUploadFailed",
+  });
+}
+
+export function useBatchUploadDocuments(
+  handlers: { onUploaded?: () => void } = {},
+) {
+  const queryClient = useQueryClient();
+  return useResourceMutation({
+    mutationFn: (body: {
+      files: File[];
+      collectionName: string;
+      databaseName: string;
+      meta?: import("../api/rag").UploadMetadataFields;
+    }) =>
+      documentAPI.enqueueBatchUpload(
+        body.files,
+        body.collectionName,
+        body.databaseName,
+        body.meta,
+      ),
+    invalidate: () => {
+      queryClient.invalidateQueries({ queryKey: ["knowledge"] });
+      handlers.onUploaded?.();
+    },
+    successKey: "admin.vector.jobQueued",
+    errorKey: "admin.vector.docUploadFailed",
+  });
+}
+
+export function useKbJobs(collectionId: number | null) {
+  return useQuery<KbIngestJob[]>({
+    queryKey: qk.kbJobs(collectionId ?? 0),
+    queryFn: () => documentAPI.listJobs({ collection_id: collectionId ?? undefined }),
+    enabled: collectionId != null,
+    refetchInterval: 2500,
+  });
+}
+
+export function useKbReviews(collectionId: number | null, status = "pending") {
+  return useQuery<KbReviewCandidate[]>({
+    queryKey: [...qk.kbReviews(collectionId ?? 0), status],
+    queryFn: () =>
+      documentAPI.listReviews({
+        collection_id: collectionId ?? undefined,
+        status,
+      }),
+    enabled: collectionId != null,
+  });
+}
+
+export function useKbVersions(documentId: string | null) {
+  return useQuery<{ doc_group_id: string; items: KbDocument[] }>({
+    queryKey: qk.kbVersions(documentId ?? ""),
+    queryFn: () => documentAPI.listVersions(documentId!),
+    enabled: !!documentId,
+  });
+}
+
+export function useUpdateDocumentMetadata() {
+  const queryClient = useQueryClient();
+  return useResourceMutation({
+    mutationFn: (vars: {
+      documentId: string;
+      body: import("../api/rag").DocumentMetadataBody;
+    }) => documentAPI.updateMetadata(vars.documentId, vars.body),
+    invalidate: () => queryClient.invalidateQueries({ queryKey: ["knowledge"] }),
+    successKey: "admin.vector.metaSaved",
+    errorKey: "admin.vector.docUploadFailed",
+  });
+}
+
+export function useActivateDocumentVersion() {
+  const queryClient = useQueryClient();
+  return useResourceMutation({
+    mutationFn: (documentId: string) => documentAPI.activateVersion(documentId),
+    invalidate: () => queryClient.invalidateQueries({ queryKey: ["knowledge"] }),
+    successKey: "admin.vector.versionActivated",
+    errorKey: "admin.vector.docUploadFailed",
+  });
+}
+
+export function useResolveKbReview() {
+  const queryClient = useQueryClient();
+  return useResourceMutation({
+    mutationFn: (vars: {
+      reviewId: string;
+      action: "ignore" | "merge" | "supersede";
+      note?: string;
+    }) => documentAPI.resolveReview(vars.reviewId, vars.action, vars.note),
+    invalidate: () => queryClient.invalidateQueries({ queryKey: ["knowledge"] }),
+    successKey: "admin.vector.reviewResolved",
+    errorKey: "admin.vector.docUploadFailed",
+  });
+}
+
+export function useKbJobAction() {
+  const queryClient = useQueryClient();
+  return useResourceMutation({
+    mutationFn: (vars: { jobId: string; action: "cancel" | "retry" }) =>
+      vars.action === "cancel"
+        ? documentAPI.cancelJob(vars.jobId)
+        : documentAPI.retryJob(vars.jobId),
+    invalidate: () => queryClient.invalidateQueries({ queryKey: ["knowledge"] }),
+    successKey: "admin.vector.jobUpdated",
+    errorKey: "admin.vector.docUploadFailed",
+  });
+}
+
+export function useEnqueueReindexJob() {
+  const queryClient = useQueryClient();
+  return useResourceMutation({
+    mutationFn: (documentId: string) => documentAPI.enqueueReindex(documentId),
+    invalidate: () => queryClient.invalidateQueries({ queryKey: ["knowledge"] }),
+    successKey: "admin.vector.jobQueued",
     errorKey: "admin.vector.docUploadFailed",
   });
 }

@@ -8,7 +8,8 @@
 
 备份内容（默认 `~/.ametrine/backups/ametrine-backup-<UTC时间>/`，目录 0700）：
   * database.dump        PostgreSQL custom-format dump（pg_dump -Fc，含 alembic_version）
-  * manifest.json        alembic 版本、每张表行数、配置/工作区清单、sha256
+  * files/               DOC_ADDR 中被文档引用的原文文件及逐文件 sha256
+  * manifest.json        alembic 版本、每张表行数、配置/工作区/原文清单、sha256
   * config/backend.env   关键配置副本（0600，含密钥；不要提交或公开分享）
   * config/frontend.env
   * config/dsh-lock.json
@@ -29,6 +30,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -120,6 +122,31 @@ async def snapshot_db(dsn: str) -> dict[str, Any]:
                 row_counts[table] = int(
                     (await conn.execute(text(f"SELECT count(*) FROM {quoted}"))).scalar_one()
                 )
+            documents: list[dict[str, Any]] = []
+            if "document" in tables:
+                doc_rows = (
+                    await conn.execute(
+                        text(
+                            "SELECT id::text AS id, title, meta "
+                            "FROM document ORDER BY created_at NULLS LAST, id"
+                        )
+                    )
+                ).mappings().all()
+                for row in doc_rows:
+                    meta = row["meta"]
+                    if isinstance(meta, str):
+                        try:
+                            meta = json.loads(meta)
+                        except ValueError:
+                            meta = {}
+                    meta = meta or {}
+                    documents.append(
+                        {
+                            "document_id": row["id"],
+                            "title": row["title"],
+                            "stored_path": meta.get("stored_path"),
+                        }
+                    )
             workspaces: list[dict[str, Any]] = []
             if "build_workspace" in tables:
                 rows = (
@@ -161,6 +188,7 @@ async def snapshot_db(dsn: str) -> dict[str, Any]:
                 "tables": tables,
                 "row_counts": row_counts,
                 "workspaces": workspaces,
+                "documents": documents,
             }
     finally:
         await engine.dispose()
@@ -219,12 +247,55 @@ def _copy_configs(backup_dir: Path) -> list[dict[str, Any]]:
     return configs
 
 
+def _backup_documents(
+    documents: list[dict[str, Any]], backup_dir: Path, doc_root: Path
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for item in documents or []:
+        stored = str(item.get("stored_path") or "").strip()
+        source: Path | None = None
+        if stored:
+            candidate = Path(stored)
+            if not candidate.is_absolute():
+                candidate = doc_root / candidate
+            if candidate.is_file():
+                source = candidate
+            else:
+                fallback = doc_root / candidate.name
+                if fallback.is_file():
+                    source = fallback
+        doc_id = str(item.get("document_id") or "unknown")
+        entry: dict[str, Any] = {
+            "document_id": doc_id,
+            "title": item.get("title") or "",
+            "stored_path": stored,
+            "missing": source is None,
+        }
+        if source is not None:
+            relative = f"files/documents/{doc_id}-{source.name}"
+            dest = backup_dir / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, dest)
+            dest.chmod(0o600)
+            entry.update(
+                {
+                    "backup": relative,
+                    "bytes": dest.stat().st_size,
+                    "sha256": sha256_file(dest),
+                    "source_name": source.name,
+                }
+            )
+        out.append(entry)
+    return out
+
+
 def create_backup(
     out_dir: Path | str | None = None,
     *,
     keep: int | None = None,
     snapshot_fn: Callable[[str], Any] = snapshot_db,
     dump_fn: Callable[[Path], None] = run_pg_dump,
+    doc_root: Path | str | None = None,
 ) -> dict[str, Any]:
     from src.config import postgre_addr
     from src.version import APP_VERSION
@@ -239,6 +310,13 @@ def create_backup(
         dump_path = backup_dir / "database.dump"
         dump_fn(dump_path)
         configs = _copy_configs(backup_dir)
+        from src.config import doc_addr as configured_doc_addr
+
+        documents = _backup_documents(
+            snap.get("documents", []),
+            backup_dir,
+            Path(os.path.expanduser(str(doc_root or configured_doc_addr))),
+        )
         lock_file = backup_dir / "config" / "dsh-lock.json"
         dsh_version = None
         if lock_file.is_file():
@@ -255,6 +333,7 @@ def create_backup(
             "tables": snap.get("tables", []),
             "row_counts": snap.get("row_counts", {}),
             "workspaces": _workspace_manifest(snap.get("workspaces", [])),
+            "documents": documents,
             "configs": configs,
             "dsh_lock_version": dsh_version,
             "frontend_dist_present": (ROOT / "apps" / "frontend" / "dist" / "index.html").is_file(),
@@ -289,6 +368,40 @@ def _load_manifest(backup_dir: Path) -> dict[str, Any]:
     return json.loads(manifest_path.read_text(encoding="utf-8"))
 
 
+def _verify_documents(
+    root: Path, manifest: dict[str, Any], restore_to: Path | str | None = None
+) -> tuple[list[str], int]:
+    problems: list[str] = []
+    verified = 0
+    restore_root = Path(restore_to) if restore_to else None
+    for item in manifest.get("documents") or []:
+        rel = item.get("backup")
+        if not rel:
+            if not item.get("missing"):
+                problems.append(f"原文清单缺少备份文件记录：{item.get('document_id')}")
+            continue
+        path = root / str(rel)
+        if not path.is_file():
+            problems.append(f"缺少原文备份：{rel}")
+            continue
+        actual = sha256_file(path)
+        if actual != item.get("sha256"):
+            problems.append(f"原文备份 sha256 不一致：{rel}")
+            continue
+        if item.get("bytes") is not None and path.stat().st_size != item.get("bytes"):
+            problems.append(f"原文备份大小不一致：{rel}")
+            continue
+        if restore_root is not None:
+            dest = restore_root / str(rel)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, dest)
+            if sha256_file(dest) != item.get("sha256"):
+                problems.append(f"原文恢复副本 sha256 不一致：{rel}")
+                continue
+        verified += 1
+    return problems, verified
+
+
 def verify_backup_dir(backup_dir: Path | str) -> dict[str, Any]:
     """只读检查备份目录完整性：manifest、dump/config 文件存在与 sha256。"""
     root = Path(os.path.expanduser(str(backup_dir)))
@@ -311,7 +424,14 @@ def verify_backup_dir(backup_dir: Path | str) -> dict[str, Any]:
             continue
         if sha256_file(path) != item.get("sha256"):
             problems.append(f"配置副本 sha256 不一致：{item.get('backup')}")
-    return {"ok": not problems, "problems": problems, "manifest": manifest}
+    doc_problems, verified = _verify_documents(root, manifest)
+    problems.extend(doc_problems)
+    return {
+        "ok": not problems,
+        "problems": problems,
+        "manifest": manifest,
+        "documents_verified": verified,
+    }
 
 
 def compare_snapshots(manifest: dict[str, Any], restored: dict[str, Any]) -> list[str]:
@@ -392,6 +512,7 @@ def restore_verify(
     drop_fn: Callable[[str], Any] = _drop_database,
     restore_fn: Callable[[Path, str], None] = run_pg_restore,
     snapshot_fn: Callable[[str], Any] = snapshot_db,
+    files_to: Path | str | None = None,
 ) -> dict[str, Any]:
     root = Path(os.path.expanduser(str(backup_dir)))
     integrity = verify_backup_dir(root)
@@ -411,6 +532,18 @@ def restore_verify(
         restored = asyncio.run(snapshot_fn(restored_dsn))
         diffs = compare_snapshots(manifest, restored)
         kept = keep
+        documents_verified = 0
+        if manifest.get("documents"):
+            if files_to is not None or not any(
+                item.get("backup") for item in manifest.get("documents") or []
+            ):
+                doc_problems, documents_verified = _verify_documents(
+                    root, manifest, files_to
+                )
+            else:
+                with tempfile.TemporaryDirectory(prefix="ametrine-restore-files-") as tmp:
+                    doc_problems, documents_verified = _verify_documents(root, manifest, tmp)
+            diffs.extend(doc_problems)
         return {
             "ok": not diffs,
             "problems": diffs,
@@ -419,6 +552,7 @@ def restore_verify(
             "alembic_version": restored.get("alembic_version"),
             "tables": len(restored.get("tables") or []),
             "rows": sum((restored.get("row_counts") or {}).values()),
+            "documents_verified": documents_verified,
             "kept": kept,
         }
     finally:
@@ -438,6 +572,7 @@ def main() -> int:
     p_restore.add_argument("backup_dir")
     p_restore.add_argument("--to-db", default=None, help="指定临时库名（默认自动生成）")
     p_restore.add_argument("--keep", action="store_true", help="校验后保留临时库供排查")
+    p_restore.add_argument("--files-to", default=None, help="把备份原文恢复到指定目录并校验 sha256")
     args = parser.parse_args()
 
     try:
@@ -448,7 +583,8 @@ def main() -> int:
             print(
                 f"  alembic={manifest['alembic_version']} 表={len(manifest['tables'])} "
                 f"行合计={sum(manifest['row_counts'].values())} "
-                f"工作区={len(manifest['workspaces'])} 配置={len(manifest['configs'])}"
+                f"工作区={len(manifest['workspaces'])} 原文={len(manifest.get('documents') or [])} "
+                f"配置={len(manifest['configs'])}"
             )
             print("  注意：config/backend.env 含密钥，备份目录权限 0700，请勿提交或公开分享。")
             return 0
@@ -463,11 +599,14 @@ def main() -> int:
                 print(f"  - {problem}")
             return 1
         if args.command == "restore":
-            result = restore_verify(args.backup_dir, to_db=args.to_db, keep=args.keep)
+            result = restore_verify(
+                args.backup_dir, to_db=args.to_db, keep=args.keep, files_to=args.files_to
+            )
             if result["ok"]:
                 print(
                     f"OK：恢复校验通过（临时库 {result.get('restored_db')}，"
-                    f"alembic={result['alembic_version']} 表={result['tables']} 行={result['rows']}）"
+                    f"alembic={result['alembic_version']} 表={result['tables']} 行={result['rows']} "
+                    f"原文={result.get('documents_verified', 0)}）"
                 )
                 if result.get("kept"):
                     print("  --keep：临时库保留，排查后请手动 dropdb。")

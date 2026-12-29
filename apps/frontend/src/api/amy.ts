@@ -65,7 +65,22 @@ export interface AmyCitation {
   relevance_score?: number | null;
   available?: boolean;
   usage?: "cited" | "retrieved" | "unavailable" | "context_provided" | string;
-  locator?: { chunk_id?: number | null } | null;
+  locator?: {
+    chunk_id?: number | null;
+    section_path?: string | null;
+    page?: number | null;
+    ordinal?: number | null;
+  } | null;
+  version_label?: string | null;
+  status?: string | null;
+  valid_from?: string | null;
+  valid_to?: string | null;
+  domain?: string | null;
+  language?: string | null;
+  source_url?: string | null;
+  section_path?: string | null;
+  page?: number | null;
+  ordinal?: number | null;
 }
 
 export interface AmyMemoryContext {

@@ -1,7 +1,9 @@
 # src/relation/documents/controller.py
+from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 from time import time
+from typing import Literal
 from uuid import UUID, uuid4
 
 import anyio
@@ -15,7 +17,10 @@ from fastapi import (
     HTTPException,
     UploadFile,
 )
+from pydantic import BaseModel
 from pymilvus import MilvusClient
+from sqlalchemy import select
+from sqlalchemy.orm import aliased
 from src.client import get_embedding_model, get_milvus_service
 from src.config import doc_addr, max_upload_bytes
 from src.inference import bindings as inference_bindings
@@ -23,9 +28,10 @@ from src.inference import usage as inference_usage
 from src.llm.service import LLMService, get_llm_service
 from src.middleware.logger import config_logger
 from src.middleware.tags import ControllerTag
+from src.models import Document, KbIngestJob, KbReviewCandidate, PluginAudit
 from src.relation.collections.service import CollectionService, get_collection_service
 from src.relation.databases.service import DatabaseService, get_database_service
-from src.user.auth.service import get_current_user
+from src.user.auth.service import get_current_user, is_admin
 from src.user.permissions.service import PermissionService, get_permission_service
 from src.utils.other import use_vector_database
 from src.vector.documents.service import (
@@ -33,7 +39,10 @@ from src.vector.documents.service import (
     get_document_service as get_vector_document_service,
 )
 from src.vector.documents.loader import LOADER_MAPPING, ParserUnavailable, process_documents
+from src.vector.documents.metadata import apply_document_vector_fields
+from src.retrieval.service import RetrievalService
 from .service import DocumentService, get_document_service
+from .versioning import DocumentFilter, normalized_text_hash, version_snapshot
 
 route_document = APIRouter(prefix="/document", tags=[ControllerTag.relation_db])
 
@@ -112,6 +121,7 @@ def _doc_readmodel(document) -> dict:
         "collection_id": document.collection_id,
         "inherit_acl": bool(document.inherit_acl),
         "meta": meta,
+        **version_snapshot(document),
         # 原文丢了就意味着这篇永远无法重新切分或换模型重索引，
         # 界面必须能看出来，而不是等用户点「重建」才发现。
         "source_available": resolved is not None,
@@ -144,6 +154,10 @@ async def _chunk_payload(chunk, user_id: int, perm_service: PermissionService) -
         "enabled": bool(chunk.enabled),
         "inherit_acl": bool(chunk.inherit_acl),
         "acl_anchor": dict(chunk.acl_anchor or {}),
+        "section_path": getattr(chunk, "section_path", None),
+        "ordinal": getattr(chunk, "ordinal", None),
+        "page": getattr(chunk, "page", None),
+        "content_hash": getattr(chunk, "content_hash", None),
         "can_write": await perm_service.can_access_chunk(
             user_id, doc_id, chunk_id, require_write=True
         ),
@@ -361,57 +375,69 @@ def _collection_fields(milvus: MilvusClient, collection_name: str) -> set[str]:
     return {field["name"] for field in collection.get("fields", [])}
 
 
+async def _stage_upload_stream(file: UploadFile, destination: Path) -> tuple[str, int]:
+    """流式落盘并边写边算 sha256；超过上限抛 _TooLarge。"""
+    hasher = sha256()
+    written = 0
+    with open(destination, "wb") as sink:
+        while chunk := await file.read(_CHUNK):
+            written += len(chunk)
+            if written > max_upload_bytes:
+                raise _TooLarge()
+            hasher.update(chunk)
+            sink.write(chunk)
+    digest = hasher.hexdigest()
+    readback = destination.read_bytes()
+    if len(readback) != written or sha256(readback).hexdigest() != digest:
+        raise RuntimeError("写入校验失败：盘上内容与收到的字节不一致")
+    return digest, written
+
+
+def _extension_not_supported(extension: str) -> HTTPException:
+    return HTTPException(
+        status_code=415,
+        detail=(
+            f"不支持的文件类型「{extension or '无扩展名'}」。可接受："
+            + " ".join(sorted(_ALLOWED_EXTENSIONS))
+        ),
+    )
+
+
 @route_document.post(
     "/upload",
-    summary="上传文档（PG → Milvus 同步）",
+    summary="上传文档（PG → Milvus 同步；兼容入口）",
     responses=_INGEST_FAILURE_RESPONSES,
 )
 async def upload_document(
     collection_name: str = Form(...),
     database_name: str = Form(default="default"),
     file: UploadFile = File(...),
-    # 上传是写操作，原来却完全不认人：任何登录用户（甚至按旧代码是任何人）
-    # 都能往任意集合里塞文档，而且 uploader 一律写死成 "admin"，
-    # 事后既查不到是谁传的，也没法按人审计。
-    # 依赖顺序沿用 /api/llm 那条教训：鉴权与权限要排在会打 Milvus/模型的依赖之前。
+    doc_group_id: str | None = Form(default=None),
+    version_label: str | None = Form(default=None),
+    valid_from: str | None = Form(default=None),
+    valid_to: str | None = Form(default=None),
+    source_url: str | None = Form(default=None),
+    language: str | None = Form(default=None),
+    domain: str | None = Form(default=None),
+    tags: str | None = Form(default=None),
     current_user=Depends(get_current_user),
     perm_service: PermissionService = Depends(get_permission_service),
     pg_service: DocumentService = Depends(get_document_service),
     collection_service: CollectionService = Depends(get_collection_service),
-    # Milvus + LLM
     milvus: MilvusClient = Depends(get_milvus_service),
-    # 入库只需要 embedding 句柄，不需要整个 LLMService —— 后者会把 get_tokenizer 一起拖进来：
-    # 分词器不可用时（本机实测：HF 不可达，重试 5 次约 23 秒后抛错）依赖解析阶段就直接 500，
-    # 于是白名单 415、超限 413、重复 409、缺解析器 501 一条都到不了，
-    # 而每个请求都要重新付一次下载重试。切分与向量化本就与聊天分词器无关（同 707 行的召回测试）。
     embedding_model=Depends(get_embedding_model),
 ):
     await perm_service.require_write_collection(current_user.id, collection_name)
     inference_usage.enter(user_id=current_user.id)
 
-    # ── 1. 类型白名单：先拒了再说，别把任意字节交给解析器 ──
     safe_filename = Path(file.filename or "upload.bin").name
     extension = Path(safe_filename).suffix.lower()
     if extension not in _ALLOWED_EXTENSIONS:
-        raise HTTPException(
-            status_code=415,
-            detail=(
-                f"不支持的文件类型「{extension or '无扩展名'}」。可接受："
-                + " ".join(sorted(_ALLOWED_EXTENSIONS))
-            ),
-        )
+        raise _extension_not_supported(extension)
 
-    # 集合先查：放在写盘之前，这样「集合不存在」不会留下一个没人引用的文件
     collection = await collection_service.collection_get_service(name=collection_name)
     if not collection:
         raise HTTPException(status_code=404, detail="Collection not found in PG")
-
-    # `Collection.name` 是**全局唯一**（`models.py` 里 unique=True），不是「库内唯一」。
-    # 而这里入参是一对 (database_name, collection_name)，只按名字解析就会把
-    # 「库 A + 库 B 里的集合名」静默解析到 B 的集合上：权限判的是 A，
-    # PG 行写进 B 的集合，向量却写进 A 的 Milvus 库 —— 一次上传同时污染两处。
-    # 实测就是这么发生的：往新建的 ragbench_fast 里传第二份同名集合文档时，
-    # 409 报的是「已存在于 ragbench_formats」，而那其实是另一个库里的同名集合。
     owner = await collection_service.collection_database_name_service(name=collection_name)
     if owner and owner != database_name:
         raise HTTPException(
@@ -423,137 +449,69 @@ async def upload_document(
             ),
         )
 
+    from .ingest import ingest_document_file  # noqa: PLC0415
+    from .ingest_jobs import collection_tenant_id  # noqa: PLC0415
+
     doc_dir = Path(doc_addr)
     doc_dir.mkdir(parents=True, exist_ok=True)
     document_id = uuid4()
-    # 文件名由服务端生成（uuid + 白名单扩展名），原始名只作为标题保存
     tmp_path = doc_dir / f"{document_id}-{safe_filename}"
-    relative_path = tmp_path.name
-    document_created = False
-
     try:
-        # ── 2. 流式落盘 + 边写边算哈希 ──
-        # 原来是一次 `await file.read()`：上限之外的文件会整份进内存，
-        # 而且没有任何上限，一次上传就能写满这块盘。
-        hasher = sha256()
-        written = 0
-        with open(tmp_path, "wb") as sink:
-            while chunk := await file.read(_CHUNK):
-                written += len(chunk)
-                if written > max_upload_bytes:
-                    raise _TooLarge()
-                hasher.update(chunk)
-                sink.write(chunk)
-        digest = hasher.hexdigest()
-
-        # ── 3. 写完立刻回读校验 ──
-        # 这一步是唯一能阻止「PG 有记录、盘上没文件」的机制。本机 6 篇文档就是
-        # 在没有这道校验的年代进来的，结果是整个知识库再也重索引不了。
-        readback = tmp_path.read_bytes()
-        if len(readback) != written or sha256(readback).hexdigest() != digest:
-            raise RuntimeError("写入校验失败：盘上内容与收到的字节不一致")
-
-        # ── 4. 去重（集合内内容哈希唯一）──
-        duplicate = await pg_service.document_find_by_digest(
-            collection_id=collection.id, sha256=digest
-        )
-        if duplicate:
-            tmp_path.unlink(missing_ok=True)
-            raise HTTPException(
-                status_code=409,
-                detail=f"该文件已存在于集合 {collection_name}（{duplicate}）",
-            )
-
-        # ── 5. 分块 + 向量化 ──
-        # 这两步都是**阻塞**的：解析要读文件并跑 unstructured，嵌入是「每块一次 HTTP」。
-        # 放在协程里直接调用的后果本轮实测到了：往基准库里连传文档时，
-        # 整个进程不答话 —— 连 `/health` 都不回（它又不碰 Milvus）。
-        # 一篇 2.4 万字 ≈ 47 块 ≈ 7 秒，一百篇就是「用户上传文档期间系统像挂了」。
-        # 与 §6.2.2 修流式时同一条判据：等外部 I/O 的同步代码不进线程，占的就是所有人的循环。
-        chunks, embeddings = await anyio.to_thread.run_sync(
-            _parse_and_embed, str(tmp_path), embedding_model
-        )
-
-        # ── 6. 写 PG：Document ──
-        await pg_service.document_create_service(
-            id=document_id,
-            title=safe_filename,
-            uploader=current_user.name,
-            collection_id=collection.id,
-            meta={
-                "source": chunks[0].metadata.get("source", ""),
-                # 存相对路径：绝对路径在换机器、换目录、容器重建时都会整体失效。
-                "stored_path": relative_path,
-                "sha256": digest,
-                "size_bytes": written,
-                "index_status": "pending",
-                "embedding_model": inference_bindings.embedding_identity(),
-            },
-        )
-        document_created = True
-
-        # ── 7. 写 PG：Chunks ──
-        created_at = int(time())
-        data = []
-
-        for text, embedding in zip(chunks, embeddings):
-            chunk = await pg_service.chunk_create_service(
-                doc_id=document_id,
-                content=text.page_content,
-            )
-            item = {
-                "embedding": [float(x) for x in embedding],
-                "doc_id": str(document_id),
-                "chunk_id": chunk.id,
-            }
-            data.append(item)
-
-        # ── 8. 写 Milvus ──
-        milvus.use_database(db_name=database_name)
-
-        available_fields = _collection_fields(milvus, collection_name)
-        for item in data:
-            if "source_type" in available_fields:
-                item["source_type"] = "document"
-            if "embedding_model" in available_fields:
-                item["embedding_model"] = inference_bindings.embedding_identity()
-            if "created_at" in available_fields:
-                item["created_at"] = created_at
-
-        milvus.insert(collection_name=collection_name, data=data)
-
-        # ── 9. 更新 PG 状态 ──
-        await pg_service.document_update_meta_service(
-            document_id=document_id,
-            meta={"index_status": "indexed", "chunk_count": len(chunks)},
-        )
-
-        return {
-            "document_id": str(document_id),
-            "filename": safe_filename,
-            "chunk_count": len(chunks),
-            "size_bytes": written,
-            "source_available": True,
-            "status": "indexed",
-        }
-
-    except HTTPException:
-        # 上面自己决定的 404/409/415 必须原样出去。
-        # 原来它们会掉进下面的 `except Exception` 被重新包成 500，
-        # 于是「重复上传」这种正常拒绝在界面上长得像服务器坏了。
-        # 需要清理临时文件的分支（409）已经自己在 raise 之前 unlink 过了。
-        raise
+        digest, written = await _stage_upload_stream(file, tmp_path)
     except _TooLarge:
-        if not document_created:
-            tmp_path.unlink(missing_ok=True)
+        tmp_path.unlink(missing_ok=True)
         raise HTTPException(
             status_code=413,
             detail=f"文件超过上限 {max_upload_bytes // (1024 * 1024)} MB",
         )
+    except Exception as exc:  # noqa: BLE001
+        tmp_path.unlink(missing_ok=True)
+        config_logger.error(
+            "document upload staging failed for %s (%s): %s",
+            safe_filename,
+            type(exc).__name__,
+            exc,
+            exc_info=True,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail=f"文档写入失败：{type(exc).__name__}，详情见服务端日志 ametrine.log",
+        )
+
+    try:
+        tenant_id = await collection_tenant_id(pg_service.relation_db, collection.id)
+        return await ingest_document_file(
+            db=pg_service.relation_db,
+            pg_service=pg_service,
+            milvus=milvus,
+            embedding_model=embedding_model,
+            collection_id=collection.id,
+            collection_name=collection_name,
+            database_name=database_name,
+            user_id=current_user.id,
+            user_name=current_user.name,
+            tenant_id=tenant_id,
+            stored_path=tmp_path,
+            relative_path=tmp_path.name,
+            title=safe_filename,
+            digest=digest,
+            size_bytes=written,
+            doc_group_id=doc_group_id,
+            version_label=version_label,
+            valid_from=valid_from,
+            valid_to=valid_to,
+            source_url=source_url,
+            language=language,
+            domain=domain,
+            tags=[part.strip() for part in (tags or "").split(",") if part.strip()],
+            document_id=document_id,
+            unlink_file_on_error=True,
+        )
+    except HTTPException:
+        raise
     except ParserUnavailable as e:
         config_logger.error("document parser unavailable for %s: %s", safe_filename, e)
-        if not document_created:
-            tmp_path.unlink(missing_ok=True)
+        tmp_path.unlink(missing_ok=True)
         raise HTTPException(
             status_code=501,
             detail=(
@@ -562,9 +520,6 @@ async def upload_document(
             ),
         )
     except Exception as e:  # noqa: BLE001
-        # 细节只进日志：str(e) 里可能有连接串、绝对路径、依赖版本。
-        # 原来它同时被写进 meta.index_error（会被 /all 与 /get 发给任何可读的人）
-        # 和 HTTP detail 两处，等于把内部信息广播出去。
         config_logger.error(
             "document upload failed for %s (%s): %s",
             safe_filename,
@@ -572,31 +527,13 @@ async def upload_document(
             e,
             exc_info=True,
         )
-        if not document_created:
-            # 没有任何记录引用这个文件，留着它就成了盘上的孤儿
-            tmp_path.unlink(missing_ok=True)
-        if document_created:
-            await pg_service.document_update_meta_service(
-                document_id=document_id,
-                meta={"index_status": "failed", "index_error_type": type(e).__name__},
-            )
-        # 模型/向量库不可用是上游故障（502），解析与写库失败才是我们自己的（500）。
-        # 原来两者都报 500，运维时会把「没装模型」当成代码 bug 查。
+        tmp_path.unlink(missing_ok=True)
         upstream = isinstance(e, (RuntimeError, ConnectionError, OSError))
         raise HTTPException(
             status_code=502 if upstream else 500,
             detail=f"文档索引失败：{type(e).__name__}，详情见服务端日志 ametrine.log",
         )
 
-    except BaseException:
-        # 上面那批 except 全抓不到**取消**：客户端断开时 Starlette 取消这条协程，
-        # 抛的是 asyncio.CancelledError（Python 3.8 起它是 BaseException 的子类）。
-        # 于是解析+向量化跑到一半被取消时，文件已经落盘、PG 里却没有行 ——
-        # 这个文件在界面上永远删不掉（删除是按 document_id 走的），盘上只会越积越多。
-        # 实测：两次「整本 epub 上传到超时被断开」留下 727KB + 561KB 两个孤儿文件。
-        if not document_created:
-            tmp_path.unlink(missing_ok=True)
-        raise
 
 @route_document.post(
     "/{document_id}/reindex",
@@ -692,6 +629,39 @@ async def reindex_document(
             status_code=500,
             detail="分块数量与向量数量不一致，已中止重建（未写入任何东西）",
         )
+    from .dedupe import (
+        detect_near_duplicates,
+        existing_chunk_hashes,
+        record_review_candidates,
+    )  # noqa: PLC0415
+    from .versioning import chunk_content_hash  # noqa: PLC0415
+
+    raw_chunks = list(chunks)
+    raw_normalized_hash = normalized_text_hash(
+        "\n".join(c.page_content for c in raw_chunks)
+    )
+    seen_hashes = await existing_chunk_hashes(
+        pg_service.relation_db,
+        int(document_row.collection_id),
+        exclude_document_id=document_id,
+    )
+    kept_chunks = []
+    kept_embeddings = []
+    skipped_duplicate_chunks = 0
+    for chunk, embedding in zip(chunks, embeddings):
+        c_hash = chunk_content_hash(chunk.page_content)
+        if c_hash in seen_hashes:
+            skipped_duplicate_chunks += 1
+            continue
+        seen_hashes.add(c_hash)
+        kept_chunks.append(chunk)
+        kept_embeddings.append(embedding)
+    if raw_chunks and not kept_chunks:
+        raise HTTPException(
+            status_code=409,
+            detail="重建后的分块与集合内其它文档完全重复，未写入索引",
+        )
+    chunks, embeddings = kept_chunks, kept_embeddings
 
     old_chunks = await pg_service.chunk_get_by_document_service(doc_id=document_id)
     old_ids = [chunk.id for chunk in old_chunks]
@@ -802,11 +772,15 @@ async def reindex_document(
                 plan["relations"] and acl_tenant_id is None
             ):
                 pending_review_created += 1
+            chunk_meta = chunk.metadata or {}
             row = await pg_service.chunk_create_service(
                 doc_id=document_id,
                 content=chunk.page_content,
                 inherit_acl=inherit,
                 acl_anchor=anchor,
+                section_path=chunk_meta.get("section_path"),
+                ordinal=int(chunk_meta.get("ordinal", index)),
+                page=chunk_meta.get("page"),
             )
             created_chunks.append(row)
             if plan["relations"] and acl_tenant_id is not None:
@@ -847,6 +821,7 @@ async def reindex_document(
                 item["embedding_model"] = inference_bindings.embedding_identity()
             if "created_at" in available_fields:
                 item["created_at"] = created_at
+            apply_document_vector_fields(item, document_row, available_fields)
             new_rows.append((row, item))
 
         milvus.insert(
@@ -927,6 +902,29 @@ async def reindex_document(
             "reindexed_at": created_at,
         },
     )
+    await pg_service.document_update_metadata_service(
+        document_id,
+        {"normalized_hash": raw_normalized_hash},
+    )
+    try:
+        near = await detect_near_duplicates(
+            pg_service.relation_db,
+            int(document_row.collection_id),
+            raw_chunks,
+            exclude_document_id=document_id,
+            threshold=0.82,
+        )
+        await record_review_candidates(
+            pg_service.relation_db,
+            collection_id=int(document_row.collection_id),
+            document_id=document_id,
+            tenant_id=acl_tenant_id,
+            user_id=getattr(current_user, "id", None),
+            candidates=near,
+            new_title=document_row.title or "",
+        )
+    except Exception:  # noqa: BLE001 候选生成失败不回滚已成功的重建
+        config_logger.warning("reindex review candidate detection failed for %s", document_id)
 
     return {
         "document_id": str(document_id),
@@ -939,6 +937,102 @@ async def reindex_document(
         "acl_migrated_chunks": len(acl_plan["migrated_old_ids"]),
         "acl_unmapped_chunks": len(acl_plan["unmapped_old_ids"]),
         "acl_pending_review_chunks": pending_review_created,
+        "skipped_duplicate_chunks": skipped_duplicate_chunks,
+    }
+
+
+class DocumentMetadataIn(BaseModel):
+    doc_group_id: str | None = None
+    version_label: str | None = None
+    status: Literal["draft", "active", "superseded", "archived"] | None = None
+    valid_from: datetime | str | None = None
+    valid_to: datetime | str | None = None
+    source_url: str | None = None
+    language: str | None = None
+    domain: str | None = None
+    tags: list[str] | None = None
+
+
+async def _version_payload(pg_service, perm_service, user_id, document):
+    pending = await pg_service.pending_review_count_by_document([document.id])
+    return await _document_payload(
+        document, user_id, perm_service, pending=pending.get(str(document.id), 0)
+    )
+
+
+@route_document.patch("/{document_id}/metadata", summary="更新文档元数据与版本字段")
+async def update_document_metadata(
+    document_id: UUID,
+    body: DocumentMetadataIn,
+    current_user=Depends(get_current_user),
+    perm_service: PermissionService = Depends(get_permission_service),
+    pg_service: DocumentService = Depends(get_document_service),
+):
+    await perm_service.require_write_document(current_user.id, str(document_id))
+    fields = body.model_dump(exclude_unset=True)
+    try:
+        document = await pg_service.document_update_metadata_service(document_id, fields)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return await _version_payload(pg_service, perm_service, current_user.id, document)
+
+
+@route_document.post("/{document_id}/activate", summary="激活文档版本并替代同组 active 版本")
+async def activate_document_version(
+    document_id: UUID,
+    current_user=Depends(get_current_user),
+    perm_service: PermissionService = Depends(get_permission_service),
+    pg_service: DocumentService = Depends(get_document_service),
+):
+    await perm_service.require_write_document(current_user.id, str(document_id))
+    document = await pg_service.activate_document_version(
+        document_id, actor=current_user.name
+    )
+    info = await perm_service._document_info(document_id)
+    tenant_id = info["collection"]["tenant_id"] if info else None
+    if tenant_id is not None:
+        pg_service.relation_db.add(
+            PluginAudit(
+                tenant_id=tenant_id,
+                user_id=current_user.id,
+                profile="kb-version",
+                action="activate_version",
+                target=str(document_id)[:255],
+                status="ok",
+                detail={"doc_group_id": document.doc_group_id},
+            )
+        )
+        await pg_service.relation_db.commit()
+    return await _version_payload(pg_service, perm_service, current_user.id, document)
+
+
+@route_document.get("/{document_id}/versions", summary="查看同逻辑文档的版本列表")
+async def list_document_versions(
+    document_id: UUID,
+    current_user=Depends(get_current_user),
+    perm_service: PermissionService = Depends(get_permission_service),
+    pg_service: DocumentService = Depends(get_document_service),
+):
+    if not await perm_service.can_access_document(current_user.id, document_id):
+        raise HTTPException(status_code=403, detail="您无权访问该文档所属知识库")
+    doc = await pg_service.document_get_service(document_id=str(document_id))
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    group_key = doc.doc_group_id or str(doc.id)
+    rows = (
+        await pg_service.relation_db.execute(
+            select(Document)
+            .where(
+                Document.collection_id == doc.collection_id,
+                Document.doc_group_id == group_key,
+            )
+            .order_by(Document.created_at.asc())
+        )
+    ).scalars().all()
+    visible = await perm_service.filter_documents(current_user.id, rows)
+    return {
+        "doc_group_id": group_key,
+        "items": [_doc_readmodel(item) for item in visible],
     }
 
 
@@ -1112,14 +1206,12 @@ async def update_chunk(
             ),
         )
     try:
-        milvus.insert(
-            collection_name=collection_name,
-            data=[
-                _vector_item(
-                    embedding, doc_id, chunk_id, _collection_fields(milvus, collection_name)
-                )
-            ],
-        )
+        available = _collection_fields(milvus, collection_name)
+        item = _vector_item(embedding, doc_id, chunk_id, available)
+        document_row = await pg_service.document_get_service(str(doc_id))
+        if document_row is not None:
+            apply_document_vector_fields(item, document_row, available)
+        milvus.insert(collection_name=collection_name, data=[item])
         milvus.flush(collection_name=collection_name)
     except Exception as exc:  # noqa: BLE001
         # 说清楚后果：这一条此刻检索不到，但重试本次修改就能恢复。
@@ -1171,13 +1263,18 @@ async def delete_chunk(
     return {"message": "分块 %d 已删除" % chunk_id, "chunk_id": chunk_id}
 
 
-@route_document.post("/recall", summary="检索预览（只跑检索与重排，不调用大模型）")
+@route_document.post("/recall", summary="检索预览（统一检索路径，不调用大模型）")
 async def recall_test(
     collection_name: str = Body(..., embed=True),
     database_name: str = Body(..., embed=True),
     query: str = Body(..., embed=True),
     top_k: int = Body(10, embed=True),
     rerank: bool = Body(True, embed=True),
+    status: str | None = Body(None, embed=True),
+    domain: str | None = Body(None, embed=True),
+    language: str | None = Body(None, embed=True),
+    as_of: datetime | str | None = Body(None, embed=True),
+    deep: bool = Body(False, embed=True),
     current_user=Depends(get_current_user),
     perm_service: PermissionService = Depends(get_permission_service),
     document_service: DocumentService = Depends(get_document_service),
@@ -1196,47 +1293,585 @@ async def recall_test(
     await perm_service.require_read_source(
         current_user.id, database_name, collection_name
     )
-    from src.vector.documents.acl import build_source_filters  # noqa: PLC0415
-
     page = max(1, int(top_k or 10))
-    fetch_limit = min(max(page * 3, page), 80)
-    filters = await build_source_filters(
-        perm_service, current_user.id, [(database_name, collection_name)]
+    if document_service is None or not hasattr(llm_service, "rerank_items"):
+        # 兼容旧测试桩/旧注入形状；生产依赖始终是统一 RetrievalService。
+        from src.vector.documents.acl import build_source_filters  # noqa: PLC0415
+
+        fetch_limit = min(max(page * 3, page), 80)
+        filters = await build_source_filters(
+            perm_service, current_user.id, [(database_name, collection_name)]
+        )
+        hits = await vector_document_service.document_query_service(
+            database_name=database_name,
+            collection_name=collection_name,
+            data=query,
+            limit=fetch_limit,
+            filter_expr=filters.get((database_name, collection_name)),
+        )
+        hits = await perm_service.filter_chunk_hits(
+            current_user.id, hits, nested_entity=True
+        )
+        if rerank:
+            ranked = await llm_service.rerank(
+                question=query, context=hits, collection_name=collection_name
+            )
+            mode = "rerank"
+        else:
+            ranked = await llm_service.hydrate_texts(llm_service.vector_rank(hits))
+            mode = "vector"
+        references = await llm_service.parse_references(ranked)
+        titles = {r.get("id"): r.get("title") for r in references}
+        return {
+            "mode": mode,
+            "candidate_count": len(hits),
+            "returned": len(ranked),
+            "results": [
+                {
+                    "doc_id": item.get("doc_id"),
+                    "document_title": titles.get(item.get("doc_id")),
+                    "chunk_id": item.get("chunk_id"),
+                    "relevance_score": item.get("relevance_score"),
+                    "text": item.get("text"),
+                }
+                for item in ranked
+            ],
+        }
+    filter_status = None if status in ("all", "*") else (status or "active")
+    result = await RetrievalService(
+        llm_service=llm_service,
+        document_service=vector_document_service,
+        relation_db=document_service.relation_db,
+        relation_docs=document_service,
+    ).retrieve(
+        query=query,
+        sources=[{"database_name": database_name, "collection_name": collection_name}],
+        user_id=current_user.id,
+        permission_service=perm_service,
+        document_filter=DocumentFilter(
+            status=filter_status,
+            as_of=as_of,
+            domain=domain,
+            language=language,
+        ),
+        deep=deep,
+        rerank=rerank,
+        limit=max(page, 10),
     )
-    hits = await vector_document_service.document_query_service(
+    return {
+        "mode": result.mode,
+        "candidate_count": int(result.trace.get("candidates") or 0),
+        "returned": len(result.citations),
+        "results": result.results(limit=page),
+        "trace": result.trace,
+        "degraded": result.degraded,
+    }
+
+
+# ═══════════════════════════════════════════
+# 异步入库、解析能力与重复/冲突审阅
+# ═══════════════════════════════════════════
+
+
+async def _prepare_upload_target(
+    collection_service: CollectionService,
+    collection_name: str,
+    database_name: str,
+):
+    collection = await collection_service.collection_get_service(name=collection_name)
+    if not collection:
+        raise HTTPException(status_code=404, detail="Collection not found in PG")
+    owner = await collection_service.collection_database_name_service(name=collection_name)
+    if owner and owner != database_name:
+        raise HTTPException(
+            status_code=409,
+            detail=f"集合「{collection_name}」属于知识库「{owner}」，不在「{database_name}」里",
+        )
+    return collection
+
+
+def _job_scope_payload(
+    *,
+    database_name: str,
+    collection_name: str,
+    doc_group_id: str | None = None,
+    version_label: str | None = None,
+    valid_from: str | None = None,
+    valid_to: str | None = None,
+    source_url: str | None = None,
+    language: str | None = None,
+    domain: str | None = None,
+    tags: str | None = None,
+) -> dict:
+    return {
+        "database_name": database_name,
+        "collection_name": collection_name,
+        "doc_group_id": doc_group_id,
+        "version_label": version_label,
+        "valid_from": valid_from,
+        "valid_to": valid_to,
+        "source_url": source_url,
+        "language": language,
+        "domain": domain,
+        "tags": [part.strip() for part in (tags or "").split(",") if part.strip()],
+    }
+
+
+async def _stage_job_file(
+    file: UploadFile,
+    *,
+    collection_id: int,
+    collection_name: str,
+    database_name: str,
+    current_user,
+    pg_service: DocumentService,
+    collection_service: CollectionService,
+    scope: dict,
+    batch_id: str | None = None,
+) -> dict:
+    from .ingest_jobs import collection_tenant_id, create_job, job_dict  # noqa: PLC0415
+
+    safe_filename = Path(file.filename or "upload.bin").name
+    extension = Path(safe_filename).suffix.lower()
+    if extension not in _ALLOWED_EXTENSIONS:
+        raise _extension_not_supported(extension)
+    collection = await _prepare_upload_target(
+        collection_service, collection_name, database_name
+    )
+    if collection.id != collection_id:
+        raise HTTPException(status_code=409, detail="集合在排队前发生了变化，请重试")
+    doc_dir = Path(doc_addr)
+    doc_dir.mkdir(parents=True, exist_ok=True)
+    document_id = uuid4()
+    destination = doc_dir / f"{document_id}-{safe_filename}"
+    try:
+        digest, written = await _stage_upload_stream(file, destination)
+    except _TooLarge:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=413,
+            detail=f"文件超过上限 {max_upload_bytes // (1024 * 1024)} MB",
+        )
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+    tenant_id = await collection_tenant_id(pg_service.relation_db, collection_id)
+    payload = {
+        **scope,
+        "document_id": str(document_id),
+        "relative_path": destination.name,
+        "sha256": digest,
+        "size_bytes": written,
+        "uploader": current_user.name,
+        **({"batch_id": batch_id} if batch_id else {}),
+    }
+    job = await create_job(
+        pg_service.relation_db,
+        collection_id=collection_id,
+        user_id=current_user.id,
+        tenant_id=tenant_id,
+        job_type="upload",
+        payload=payload,
+        filename=safe_filename,
+        source_path=str(destination),
+        document_id=document_id,
+    )
+    return job_dict(job)
+
+
+@route_document.get("/parsers", summary="当前部署的解析能力矩阵")
+async def list_parser_capabilities(
+    current_user=Depends(get_current_user),
+):
+    from src.vector.documents.capabilities import parser_capabilities  # noqa: PLC0415
+
+    return parser_capabilities()
+
+
+@route_document.post("/upload-jobs", summary="提交单文件异步知识库入库任务")
+async def create_upload_job(
+    collection_name: str = Form(...),
+    database_name: str = Form(default="default"),
+    file: UploadFile = File(...),
+    doc_group_id: str | None = Form(default=None),
+    version_label: str | None = Form(default=None),
+    valid_from: str | None = Form(default=None),
+    valid_to: str | None = Form(default=None),
+    source_url: str | None = Form(default=None),
+    language: str | None = Form(default=None),
+    domain: str | None = Form(default=None),
+    tags: str | None = Form(default=None),
+    current_user=Depends(get_current_user),
+    perm_service: PermissionService = Depends(get_permission_service),
+    pg_service: DocumentService = Depends(get_document_service),
+    collection_service: CollectionService = Depends(get_collection_service),
+):
+    await perm_service.require_write_collection(current_user.id, collection_name)
+    collection = await _prepare_upload_target(
+        collection_service, collection_name, database_name
+    )
+    return await _stage_job_file(
+        file,
+        collection_id=collection.id,
+        collection_name=collection_name,
+        database_name=database_name,
+        current_user=current_user,
+        pg_service=pg_service,
+        collection_service=collection_service,
+        scope=_job_scope_payload(
+            database_name=database_name,
+            collection_name=collection_name,
+            doc_group_id=doc_group_id,
+            version_label=version_label,
+            valid_from=valid_from,
+            valid_to=valid_to,
+            source_url=source_url,
+            language=language,
+            domain=domain,
+            tags=tags,
+        ),
+    )
+
+
+@route_document.post("/batch-upload", summary="批量提交异步知识库入库任务")
+async def create_batch_upload_jobs(
+    collection_name: str = Form(...),
+    database_name: str = Form(default="default"),
+    files: list[UploadFile] = File(...),
+    doc_group_id: str | None = Form(default=None),
+    version_label: str | None = Form(default=None),
+    valid_from: str | None = Form(default=None),
+    valid_to: str | None = Form(default=None),
+    source_url: str | None = Form(default=None),
+    language: str | None = Form(default=None),
+    domain: str | None = Form(default=None),
+    tags: str | None = Form(default=None),
+    current_user=Depends(get_current_user),
+    perm_service: PermissionService = Depends(get_permission_service),
+    pg_service: DocumentService = Depends(get_document_service),
+    collection_service: CollectionService = Depends(get_collection_service),
+):
+    await perm_service.require_write_collection(current_user.id, collection_name)
+    collection = await _prepare_upload_target(
+        collection_service, collection_name, database_name
+    )
+    batch_id = uuid4().hex[:16]
+    scope = _job_scope_payload(
         database_name=database_name,
         collection_name=collection_name,
-        data=query,
-        limit=fetch_limit,
-        filter_expr=filters.get((database_name, collection_name)),
+        doc_group_id=doc_group_id,
+        version_label=version_label,
+        valid_from=valid_from,
+        valid_to=valid_to,
+        source_url=source_url,
+        language=language,
+        domain=domain,
+        tags=tags,
     )
-    hits = await perm_service.filter_chunk_hits(
-        current_user.id, hits, nested_entity=True
-    )
+    jobs = []
+    errors = []
+    for file in files:
+        filename = Path(file.filename or "upload.bin").name
+        try:
+            job = await _stage_job_file(
+                file,
+                collection_id=collection.id,
+                collection_name=collection_name,
+                database_name=database_name,
+                current_user=current_user,
+                pg_service=pg_service,
+                collection_service=collection_service,
+                scope=scope,
+                batch_id=batch_id,
+            )
+            jobs.append(job)
+        except HTTPException as exc:
+            errors.append(
+                {"filename": filename, "status": exc.status_code, "detail": str(exc.detail)}
+            )
+        except Exception as exc:  # noqa: BLE001 单个文件失败不影响其它文件
+            errors.append({"filename": filename, "status": 500, "detail": type(exc).__name__})
+    return {"batch_id": batch_id, "jobs": jobs, "errors": errors}
 
-    if rerank:
-        ranked = await llm_service.rerank(
-            question=query, context=hits, collection_name=collection_name
+
+@route_document.get("/jobs", summary="知识库入库/重建任务列表")
+async def list_kb_jobs(
+    collection_id: int | None = None,
+    status: str | None = None,
+    job_type: str | None = None,
+    limit: int = 100,
+    current_user=Depends(get_current_user),
+    pg_service: DocumentService = Depends(get_document_service),
+):
+    from .ingest_jobs import job_dict, list_jobs  # noqa: PLC0415
+
+    jobs = await list_jobs(
+        pg_service.relation_db,
+        collection_id=collection_id,
+        status=status,
+        job_type=job_type,
+        user_id=None if is_admin(current_user) else current_user.id,
+        limit=limit,
+    )
+    return [job_dict(job) for job in jobs]
+
+
+async def _job_or_404(pg_service: DocumentService, job_id: str) -> KbIngestJob:
+    job = await pg_service.relation_db.get(KbIngestJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return job
+
+
+async def _require_job_access(job: KbIngestJob, current_user, perm_service):
+    if is_admin(current_user):
+        return
+    if job.user_id == current_user.id:
+        return
+    if job.collection_id in await perm_service.accessible_collection_ids(current_user.id):
+        return
+    raise HTTPException(status_code=403, detail="无权查看该任务")
+
+
+@route_document.get("/jobs/{job_id}", summary="知识库任务详情")
+async def get_kb_job(
+    job_id: str,
+    current_user=Depends(get_current_user),
+    perm_service: PermissionService = Depends(get_permission_service),
+    pg_service: DocumentService = Depends(get_document_service),
+):
+    from .ingest_jobs import job_dict  # noqa: PLC0415
+
+    job = await _job_or_404(pg_service, job_id)
+    await _require_job_access(job, current_user, perm_service)
+    return job_dict(job)
+
+
+@route_document.post("/jobs/{job_id}/cancel", summary="取消待执行的知识库任务")
+async def cancel_kb_job(
+    job_id: str,
+    current_user=Depends(get_current_user),
+    perm_service: PermissionService = Depends(get_permission_service),
+    pg_service: DocumentService = Depends(get_document_service),
+):
+    from .ingest_jobs import cancel_job, job_dict  # noqa: PLC0415
+
+    job = await _job_or_404(pg_service, job_id)
+    await _require_job_access(job, current_user, perm_service)
+    return job_dict(await cancel_job(pg_service.relation_db, job))
+
+
+@route_document.post("/jobs/{job_id}/retry", summary="重试失败/取消的知识库任务")
+async def retry_kb_job(
+    job_id: str,
+    current_user=Depends(get_current_user),
+    perm_service: PermissionService = Depends(get_permission_service),
+    pg_service: DocumentService = Depends(get_document_service),
+):
+    from .ingest_jobs import job_dict, retry_job  # noqa: PLC0415
+
+    job = await _job_or_404(pg_service, job_id)
+    await _require_job_access(job, current_user, perm_service)
+    return job_dict(await retry_job(pg_service.relation_db, job))
+
+
+@route_document.post("/{document_id}/reindex-jobs", summary="提交异步重建索引任务")
+async def create_reindex_job(
+    document_id: UUID,
+    current_user=Depends(get_current_user),
+    perm_service: PermissionService = Depends(get_permission_service),
+    pg_service: DocumentService = Depends(get_document_service),
+):
+    from .ingest_jobs import collection_tenant_id, create_job, job_dict  # noqa: PLC0415
+
+    located = await pg_service.document_locate_service(document_id=document_id)
+    await perm_service.require_write_document(current_user.id, str(document_id))
+    if _resolve_stored_path(located.get("stored_path")) is None:
+        raise HTTPException(status_code=409, detail="原文已不在磁盘上，无法重建")
+    collection_id = (
+        await pg_service.relation_db.execute(
+            select(Document.collection_id).where(Document.id == document_id)
         )
-        mode = "rerank"
-    else:
-        ranked = await llm_service.hydrate_texts(llm_service.vector_rank(hits))
-        mode = "vector"
+    ).scalar_one()
+    tenant_id = await collection_tenant_id(pg_service.relation_db, collection_id)
+    job = await create_job(
+        pg_service.relation_db,
+        collection_id=collection_id,
+        user_id=current_user.id,
+        tenant_id=tenant_id,
+        job_type="reindex",
+        payload={
+            "database_name": located["database_name"],
+            "collection_name": located["collection_name"],
+        },
+        filename=located["title"],
+        document_id=document_id,
+    )
+    return job_dict(job)
 
-    references = await llm_service.parse_references(ranked)
-    titles = {r.get("id"): r.get("title") for r in references}
+
+class ReviewResolveIn(BaseModel):
+    action: Literal["ignore", "merge", "supersede"]
+    note: str | None = None
+
+
+def _review_dict(row: KbReviewCandidate, doc_title=None, matched_title=None, collection_name=None) -> dict:
     return {
-        "mode": mode,
-        "candidate_count": len(hits),
-        "returned": len(ranked),
-        "results": [
-            {
-                "doc_id": item.get("doc_id"),
-                "document_title": titles.get(item.get("doc_id")),
-                "chunk_id": item.get("chunk_id"),
-                "relevance_score": item.get("relevance_score"),
-                "text": item.get("text"),
-            }
-            for item in ranked
-        ],
+        "id": row.id,
+        "collection_id": row.collection_id,
+        "collection_name": collection_name,
+        "document_id": str(row.document_id),
+        "document_title": doc_title,
+        "matched_document_id": str(row.matched_document_id) if row.matched_document_id else None,
+        "matched_document_title": matched_title,
+        "matched_chunk_id": row.matched_chunk_id,
+        "kind": row.kind,
+        "score": row.score,
+        "status": row.status,
+        "detail": row.detail or {},
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }
+
+
+@route_document.get("/reviews", summary="重复/版本冲突待审阅列表")
+async def list_kb_reviews(
+    collection_id: int | None = None,
+    status: str = "pending",
+    kind: str | None = None,
+    limit: int = 100,
+    current_user=Depends(get_current_user),
+    perm_service: PermissionService = Depends(get_permission_service),
+    pg_service: DocumentService = Depends(get_document_service),
+):
+    from src.models import Collection as CollectionModel  # noqa: PLC0415
+
+    doc_alias = aliased(Document)
+    matched_alias = aliased(Document)
+    stmt = (
+        select(KbReviewCandidate, doc_alias.title, matched_alias.title, CollectionModel.name)
+        .outerjoin(doc_alias, doc_alias.id == KbReviewCandidate.document_id)
+        .outerjoin(matched_alias, matched_alias.id == KbReviewCandidate.matched_document_id)
+        .outerjoin(CollectionModel, CollectionModel.id == KbReviewCandidate.collection_id)
+        .order_by(KbReviewCandidate.created_at.desc())
+        .limit(max(1, min(limit, 200)))
+    )
+    if collection_id is not None:
+        stmt = stmt.where(KbReviewCandidate.collection_id == collection_id)
+    if status and status != "all":
+        stmt = stmt.where(KbReviewCandidate.status == status)
+    if kind:
+        stmt = stmt.where(KbReviewCandidate.kind == kind)
+    if not is_admin(current_user):
+        accessible = await perm_service.accessible_collection_ids(current_user.id)
+        if not accessible:
+            return []
+        stmt = stmt.where(KbReviewCandidate.collection_id.in_(accessible))
+    rows = (await pg_service.relation_db.execute(stmt)).all()
+    return [
+        _review_dict(row, doc_title, matched_title, collection_name)
+        for row, doc_title, matched_title, collection_name in rows
+    ]
+
+
+@route_document.post("/reviews/{review_id}/resolve", summary="处理重复/冲突审阅候选")
+async def resolve_kb_review(
+    review_id: str,
+    body: ReviewResolveIn,
+    current_user=Depends(get_current_user),
+    perm_service: PermissionService = Depends(get_permission_service),
+    pg_service: DocumentService = Depends(get_document_service),
+):
+    db = pg_service.relation_db
+    row = await db.get(KbReviewCandidate, review_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="审阅候选不存在")
+    if not is_admin(current_user):
+        accessible = await perm_service.accessible_collection_ids(current_user.id)
+        if row.collection_id not in accessible:
+            raise HTTPException(status_code=403, detail="无权处理该审阅候选")
+    await perm_service.require_write_document(current_user.id, str(row.document_id))
+    target_status = {"ignore": "ignored", "merge": "merged", "supersede": "superseded"}[body.action]
+    if row.status == target_status:
+        doc = await db.get(Document, row.document_id)
+        matched = await db.get(Document, row.matched_document_id) if row.matched_document_id else None
+        return _review_dict(row, doc.title if doc else None, matched.title if matched else None)
+    if row.status != "pending":
+        raise HTTPException(status_code=409, detail=f"审阅候选已处理为 {row.status}")
+
+    doc = await db.get(Document, row.document_id)
+    matched = (
+        await db.get(Document, row.matched_document_id)
+        if row.matched_document_id
+        else None
+    )
+    if doc is None:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    now = datetime.now(timezone.utc)
+    if body.action == "merge":
+        if matched is None:
+            raise HTTPException(status_code=409, detail="合并候选缺少匹配文档")
+        doc.status = "archived"
+        doc.superseded_by = str(matched.id)
+        doc.meta = {
+            **(doc.meta or {}),
+            "merged_into": str(matched.id),
+            "merged_at": now.isoformat(),
+            "merge_note": body.note,
+        }
+        if doc.valid_to is None or (doc.valid_to and doc.valid_to > now):
+            doc.valid_to = now
+    elif body.action == "supersede":
+        if matched is None:
+            raise HTTPException(status_code=409, detail="替代候选缺少被替代文档")
+        group = matched.doc_group_id or str(matched.id)
+        matched.doc_group_id = group
+        doc.doc_group_id = group
+        doc.supersedes_id = str(matched.id)
+        matched.status = "superseded"
+        matched.superseded_by = str(doc.id)
+        if matched.valid_to is None or matched.valid_to > now:
+            matched.valid_to = now
+        doc.status = "active"
+        doc.superseded_by = None
+        if doc.valid_to is not None and doc.valid_to <= now:
+            doc.valid_to = None
+    row.status = target_status
+    row.detail = {
+        **(row.detail or {}),
+        "resolution": body.action,
+        "note": body.note,
+        "resolved_by": current_user.name,
+    }
+    info = await perm_service._document_info(row.document_id)
+    tenant_id = info["collection"]["tenant_id"] if info else row.tenant_id
+    db.add(
+        PluginAudit(
+            tenant_id=tenant_id,
+            user_id=current_user.id,
+            profile="kb-review",
+            action=f"resolve_{body.action}",
+            target=str(row.id)[:255],
+            status="ok",
+            detail={
+                "document_id": str(row.document_id),
+                "matched_document_id": str(row.matched_document_id) if row.matched_document_id else None,
+                "note": body.note,
+            },
+        )
+    )
+    await db.commit()
+    await db.refresh(row)
+    return _review_dict(row, doc.title, matched.title if matched else None)
+
+
+@route_document.post("/backfill-hashes", summary="回填旧文档/分块的去重哈希（管理员）")
+async def backfill_kb_hashes(
+    current_user=Depends(get_current_user),
+    pg_service: DocumentService = Depends(get_document_service),
+):
+    if not is_admin(current_user):
+        raise HTTPException(status_code=403, detail="仅管理员可执行回填")
+    from .dedupe import backfill_document_hashes  # noqa: PLC0415
+
+    return await backfill_document_hashes(pg_service.relation_db)

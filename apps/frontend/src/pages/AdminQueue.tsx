@@ -130,6 +130,11 @@ function columnsFor(
             {row.asked_by} · {row.conversation_title}
             {row.note ? ` · ${row.note}` : ""}
           </p>
+          {row.retrieval?.queries?.[0] && (
+            <p className="mt-0.5 truncate text-[11px] text-ink-muted">
+              Q: {row.retrieval.queries[0]}
+            </p>
+          )}
           {/* 检索证据放在这一列（始终可见），而不是放进窄屏就隐藏的「库/时间」列：
               这一行存在的意义就是「为什么没答对」，把它做成响应式里第一个被丢掉的信息，
               等于在手机上看队列时又回到了「只有抱怨、没有依据」。 */}

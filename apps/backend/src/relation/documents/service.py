@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
@@ -6,7 +7,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import delete, func, tuple_, update
 from sqlalchemy.future import select
 from src.client import get_relation_db
-from src.models import Collection, Database, Document, DocumentChunk
+from src.models import Collection, Database, Document, DocumentChunk, PluginAudit
+from .versioning import (
+    DocumentFilter,
+    active_document_clause,
+    chunk_content_hash,
+    document_filter_clause,
+    ensure_aware,
+    normalize_status,
+    version_snapshot,
+)
 
 
 class DocumentService:
@@ -14,7 +24,24 @@ class DocumentService:
         self.relation_db = relation_db
 
     async def document_create_service(
-        self, id: UUID, title: str, uploader: str, collection_id: int, meta: dict
+        self,
+        id: UUID,
+        title: str,
+        uploader: str,
+        collection_id: int,
+        meta: dict,
+        *,
+        doc_group_id: str | None = None,
+        version_label: str | None = None,
+        status: str = "active",
+        valid_from: datetime | str | None = None,
+        valid_to: datetime | str | None = None,
+        source_url: str | None = None,
+        language: str | None = None,
+        domain: str | None = None,
+        tags: list[str] | None = None,
+        normalized_hash: str | None = None,
+        supersedes_id: str | None = None,
     ):
         existing = await self.relation_db.execute(select(Document).where(Document.id == id))
         if existing.scalar_one_or_none():
@@ -25,13 +52,129 @@ class DocumentService:
             uploader=uploader,
             collection_id=collection_id,
             meta=meta,
+            doc_group_id=(str(doc_group_id).strip() if doc_group_id else str(id)),
+            version_label=(version_label or "").strip() or None,
+            status=normalize_status(status),
+            valid_from=ensure_aware(valid_from),
+            valid_to=ensure_aware(valid_to),
+            source_url=(source_url or "").strip() or None,
+            language=(language or "").strip() or None,
+            domain=(domain or "").strip() or None,
+            tags=[str(tag).strip() for tag in (tags or []) if str(tag).strip()][:50],
+            normalized_hash=normalized_hash,
+            supersedes_id=(str(supersedes_id).strip() if supersedes_id else None),
         )
         self.relation_db.add(document)
         await self.relation_db.commit()
         await self.relation_db.refresh(document)
         return document
 
-    async def chunk_get_many_service(self, pairs, include_disabled: bool = False):
+    async def document_update_metadata_service(
+        self, document_id: UUID, fields: dict
+    ) -> Document:
+        result = await self.relation_db.execute(
+            select(Document).where(Document.id == document_id)
+        )
+        document = result.scalar_one_or_none()
+        if not document:
+            raise HTTPException(status_code=404, detail="Document not found")
+        editable = {
+            "doc_group_id",
+            "version_label",
+            "status",
+            "valid_from",
+            "valid_to",
+            "source_url",
+            "language",
+            "domain",
+            "tags",
+            "normalized_hash",
+        }
+        for key, value in fields.items():
+            if key not in editable:
+                continue
+            if key in ("valid_from", "valid_to"):
+                setattr(document, key, ensure_aware(value))
+            elif key == "status":
+                document.status = normalize_status(value)
+            elif key == "tags":
+                document.tags = [
+                    str(tag).strip() for tag in (value or []) if str(tag).strip()
+                ][:50]
+            elif key == "normalized_hash":
+                document.normalized_hash = (
+                    str(value).strip()[:64] if value is not None and str(value).strip() else None
+                )
+            elif key == "doc_group_id":
+                document.doc_group_id = (
+                    str(value).strip() if value is not None and str(value).strip() else None
+                )
+            elif key in ("version_label", "source_url", "language", "domain"):
+                cleaned = str(value).strip() if value is not None else ""
+                limit = 1024 if key == "source_url" else 64 if key in ("version_label", "domain") else 16
+                setattr(document, key, cleaned[:limit] or None)
+        await self.relation_db.commit()
+        await self.relation_db.refresh(document)
+        return document
+
+    async def activate_document_version(
+        self, document_id: UUID, *, actor: str = "user"
+    ) -> Document:
+        """把目标版本设为 active；同集合同 doc_group 的其他 active 版本标 superseded。"""
+        result = await self.relation_db.execute(
+            select(Document).where(Document.id == document_id)
+        )
+        target = result.scalar_one_or_none()
+        if not target:
+            raise HTTPException(status_code=404, detail="Document not found")
+        now = datetime.now(timezone.utc)
+        group_key = target.doc_group_id or str(target.id)
+        if not target.doc_group_id:
+            target.doc_group_id = group_key
+        siblings = (
+            await self.relation_db.execute(
+                select(Document).where(
+                    Document.collection_id == target.collection_id,
+                    Document.doc_group_id == group_key,
+                    Document.id != target.id,
+                    Document.status == "active",
+                )
+            )
+        ).scalars().all()
+        previous_id = None
+        for sibling in siblings:
+            sibling.status = "superseded"
+            sibling.superseded_by = str(target.id)
+            if sibling.valid_to is None or ensure_aware(sibling.valid_to) > now:
+                sibling.valid_to = now
+            previous_id = str(sibling.id)
+        if previous_id and not target.supersedes_id:
+            target.supersedes_id = previous_id
+        target.status = "active"
+        target.superseded_by = None
+        # 回滚/激活旧版本时清除之前 supersede 写入的到期时间，避免重新激活仍被有效期过滤掉。
+        if ensure_aware(target.valid_to) is not None and ensure_aware(target.valid_to) <= now:
+            target.valid_to = None
+        self.relation_db.add(
+            PluginAudit(
+                profile="kb-version",
+                action="activate_version",
+                target=str(target.id)[:255],
+                status="ok",
+                detail={"doc_group_id": group_key, "previous_active": previous_id, "actor": actor},
+            )
+        )
+        await self.relation_db.commit()
+        await self.relation_db.refresh(target)
+        return target
+
+    async def chunk_get_many_service(
+        self,
+        pairs,
+        include_disabled: bool = False,
+        active_only: bool = True,
+        document_filter: DocumentFilter | None = None,
+    ):
         """一次取回多组 (doc_id, chunk_id) 的分块正文。
 
         重排原来对每个向量命中各查一次库、再各发一次模型调用，
@@ -49,6 +192,12 @@ class DocumentService:
         query = select(DocumentChunk).where(
             tuple_(DocumentChunk.doc_id, DocumentChunk.id).in_(unique)
         )
+        if active_only or document_filter is not None:
+            query = query.join(Document, Document.id == DocumentChunk.doc_id).where(
+                document_filter_clause(document_filter)
+                if document_filter is not None
+                else active_document_clause()
+            )
         if not include_disabled:
             query = query.where(DocumentChunk.enabled.is_(True))
         result = await self.relation_db.execute(query)
@@ -69,6 +218,19 @@ class DocumentService:
             .limit(1)
         )
         return result.scalar_one_or_none()
+
+    async def document_find_by_normalized_hash(
+        self, collection_id: int, normalized_hash: str, *, exclude_id=None
+    ) -> Document | None:
+        if not normalized_hash:
+            return None
+        query = select(Document).where(
+            Document.collection_id == collection_id,
+            Document.normalized_hash == normalized_hash,
+        )
+        if exclude_id is not None:
+            query = query.where(Document.id != exclude_id)
+        return (await self.relation_db.execute(query.limit(1))).scalar_one_or_none()
 
     async def document_locate_service(self, document_id: UUID):
         """一次拿齐删除所需的归属信息：文档 -> 集合 -> 数据库 + 落盘路径。
@@ -264,8 +426,9 @@ class DocumentService:
             "id": str(document.id),
             "title": document.title,
             "uploader": document.uploader,
-            "source": document.meta["source"],
-            "created_at": document.created_at.isoformat(),
+            "source": (document.meta or {}).get("source", ""),
+            "created_at": document.created_at.isoformat() if document.created_at else None,
+            **version_snapshot(document),
         }
 
     async def document_update_meta_service(self, document_id: UUID, meta: dict):
@@ -287,12 +450,20 @@ class DocumentService:
         *,
         inherit_acl: bool = True,
         acl_anchor: dict | None = None,
+        section_path: str | None = None,
+        ordinal: int | None = None,
+        page: int | None = None,
+        content_hash: str | None = None,
     ):
         chunk = DocumentChunk(
             doc_id=doc_id,
             content=content,
             inherit_acl=bool(inherit_acl),
             acl_anchor=dict(acl_anchor or {}),
+            section_path=(str(section_path)[:512] if section_path else None),
+            ordinal=ordinal,
+            page=page,
+            content_hash=content_hash or chunk_content_hash(content),
         )
         self.relation_db.add(chunk)
         await self.relation_db.commit()

@@ -10,6 +10,9 @@ import type {
   KbCollection,
   KbDatabase,
   KbDocument,
+  KbIngestJob,
+  KbParserCapabilities,
+  KbReviewCandidate,
 } from "../types/knowledge";
 
 export interface RecallHit {
@@ -18,6 +21,36 @@ export interface RecallHit {
   chunk_id: number;
   relevance_score: number | null;
   text: string | null;
+  version_label?: string | null;
+  status?: string | null;
+  valid_from?: string | null;
+  valid_to?: string | null;
+  domain?: string | null;
+  language?: string | null;
+  source_url?: string | null;
+  section_path?: string | null;
+  ordinal?: number | null;
+  page?: number | null;
+}
+
+export interface RecallTrace {
+  queries?: string[];
+  rounds?: number;
+  candidates?: number;
+  vector_candidates?: number;
+  lexical_candidates?: number;
+  returned?: number;
+  degraded?: string | null;
+  elapsed_ms?: number;
+  strategy?: string;
+  rerank?: boolean;
+  filter?: {
+    status?: string | null;
+    as_of?: string | null;
+    domain?: string | null;
+    language?: string | null;
+    doc_group_id?: string | null;
+  };
 }
 
 export interface RecallResult {
@@ -25,6 +58,79 @@ export interface RecallResult {
   candidate_count: number;
   returned: number;
   results: RecallHit[];
+  trace?: RecallTrace;
+  degraded?: string | null;
+}
+
+export interface DocumentMetadataBody {
+  doc_group_id?: string | null;
+  version_label?: string | null;
+  status?: "draft" | "active" | "superseded" | "archived";
+  valid_from?: string | null;
+  valid_to?: string | null;
+  source_url?: string | null;
+  language?: string | null;
+  domain?: string | null;
+  tags?: string[];
+}
+
+export interface UploadMetadataFields {
+  doc_group_id?: string;
+  version_label?: string;
+  valid_from?: string;
+  valid_to?: string;
+  source_url?: string;
+  language?: string;
+  domain?: string;
+  tags?: string;
+}
+
+export interface BatchUploadResult {
+  batch_id: string;
+  jobs: KbIngestJob[];
+  errors: { filename: string; status: number; detail: string }[];
+}
+
+async function multipartPost<T>(endpoint: string, formData: FormData): Promise<T> {
+  const token = useAuthStore.getState().token;
+  const response = await fetch(`${API_BASE}${endpoint}`, {
+    method: "POST",
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    body: formData,
+  });
+  if (response.status === 401) {
+    useAuthStore.getState().logout();
+    window.location.href = "/login";
+    throw new Error(t("errors.unauthorized"));
+  }
+  if (!response.ok) {
+    const error = await response
+      .json()
+      .catch(() => ({ detail: `HTTP ${response.status}` }));
+    const detail = Array.isArray(error.detail)
+      ? error.detail.map((x: { msg?: string }) => x.msg).filter(Boolean).join("; ")
+      : error.detail;
+    throw new Error(detail || error.message || t("errors.uploadFailed"));
+  }
+  const result = await response.json();
+  return result.data ?? result;
+}
+
+function appendUploadMeta(formData: FormData, meta?: UploadMetadataFields) {
+  if (!meta) return;
+  for (const key of [
+    "doc_group_id",
+    "version_label",
+    "valid_from",
+    "valid_to",
+    "source_url",
+    "language",
+    "domain",
+    "tags",
+  ] as const) {
+    const value = meta[key];
+    if (value) formData.append(key, value);
+  }
 }
 
 export const databaseAPI = {
@@ -65,10 +171,7 @@ export const collectionAPI = {
 
 export const documentAPI = {
   /**
-   * 检索预览（命中测试）：只跑检索与重排，不调用大模型。
-   *
-   * 「回答不对」其实是三种不同的病：没召回、召回了但排序靠后、
-   * 召回也排第一但模型没用好。没有这个面板就只能改 .env 重启再猜。
+   * 检索预览（命中测试）：统一走 RetrievalService，只跑检索与重排，不调用大模型。
    */
   recall: (body: {
     collection_name: string;
@@ -76,6 +179,11 @@ export const documentAPI = {
     query: string;
     top_k: number;
     rerank: boolean;
+    status?: string | null;
+    domain?: string | null;
+    language?: string | null;
+    as_of?: string | null;
+    deep?: boolean;
   }) =>
     apiClient<RecallResult>("/relation/document/recall", { method: "POST", body }),
   remove: (documentId: string) =>
@@ -83,15 +191,12 @@ export const documentAPI = {
       `/relation/document/${documentId}`,
       { method: "DELETE" },
     ),
-  /**
-   * 上传必须是裸 fetch：multipart 不能走 apiClient 的 JSON 序列化。
-   * 后端需要同时拿到 database_name 与 collection_name —— 定位一个 Milvus
-   * collection 靠的是这两个名字，而不是 id（见 docs/refactor/2026-09-28-backend-contract-and-console.md）。
-   */
+  /** 同步上传（兼容旧入口）。新界面走异步任务 enqueueUpload。 */
   upload: async (
     file: File,
     collectionName: string,
     databaseName: string,
+    meta?: UploadMetadataFields,
   ): Promise<{
     document_id: string;
     filename: string;
@@ -102,28 +207,78 @@ export const documentAPI = {
     formData.append("file", file);
     formData.append("collection_name", collectionName);
     formData.append("database_name", databaseName);
-
-    const token = useAuthStore.getState().token;
-    const response = await fetch(`${API_BASE}/relation/document/upload`, {
-      method: "POST",
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-      body: formData,
-    });
-
-    if (response.status === 401) {
-      useAuthStore.getState().logout();
-      window.location.href = "/login";
-      throw new Error(t("errors.unauthorized"));
-    }
-    if (!response.ok) {
-      const error = await response
-        .json()
-        .catch(() => ({ detail: `HTTP ${response.status}` }));
-      throw new Error(error.detail || error.message || t("errors.uploadFailed"));
-    }
-    const result = await response.json();
-    return result.data ?? result;
+    appendUploadMeta(formData, meta);
+    return multipartPost("/relation/document/upload", formData);
   },
+  enqueueUpload: (
+    file: File,
+    collectionName: string,
+    databaseName: string,
+    meta?: UploadMetadataFields,
+  ) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("collection_name", collectionName);
+    formData.append("database_name", databaseName);
+    appendUploadMeta(formData, meta);
+    return multipartPost<KbIngestJob>("/relation/document/upload-jobs", formData);
+  },
+  enqueueBatchUpload: (
+    files: File[],
+    collectionName: string,
+    databaseName: string,
+    meta?: UploadMetadataFields,
+  ) => {
+    const formData = new FormData();
+    formData.append("collection_name", collectionName);
+    formData.append("database_name", databaseName);
+    for (const file of files) formData.append("files", file);
+    appendUploadMeta(formData, meta);
+    return multipartPost<BatchUploadResult>("/relation/document/batch-upload", formData);
+  },
+  enqueueReindex: (documentId: string) =>
+    apiClient<KbIngestJob>(`/relation/document/${documentId}/reindex-jobs`, {
+      method: "POST",
+    }),
+  listJobs: (params: { collection_id?: number; status?: string; job_type?: string; limit?: number } = {}) => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== null && value !== "") query.set(key, String(value));
+    }
+    const suffix = query.toString() ? `?${query.toString()}` : "";
+    return apiClient<KbIngestJob[]>(`/relation/document/jobs${suffix}`);
+  },
+  cancelJob: (jobId: string) =>
+    apiClient<KbIngestJob>(`/relation/document/jobs/${jobId}/cancel`, { method: "POST" }),
+  retryJob: (jobId: string) =>
+    apiClient<KbIngestJob>(`/relation/document/jobs/${jobId}/retry`, { method: "POST" }),
+  listReviews: (params: { collection_id?: number; status?: string; kind?: string } = {}) => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== null && value !== "") query.set(key, String(value));
+    }
+    const suffix = query.toString() ? `?${query.toString()}` : "";
+    return apiClient<KbReviewCandidate[]>(`/relation/document/reviews${suffix}`);
+  },
+  resolveReview: (reviewId: string, action: "ignore" | "merge" | "supersede", note?: string) =>
+    apiClient<KbReviewCandidate>(`/relation/document/reviews/${reviewId}/resolve`, {
+      method: "POST",
+      body: { action, note: note ?? null },
+    }),
+  parserCapabilities: () => apiClient<KbParserCapabilities>("/relation/document/parsers"),
+  updateMetadata: (documentId: string, body: DocumentMetadataBody) =>
+    apiClient<KbDocument>(`/relation/document/${documentId}/metadata`, {
+      method: "PATCH",
+      body,
+    }),
+  activateVersion: (documentId: string) =>
+    apiClient<KbDocument>(`/relation/document/${documentId}/activate`, {
+      method: "POST",
+    }),
+  listVersions: (documentId: string) =>
+    apiClient<{ doc_group_id: string; items: KbDocument[] }>(
+      `/relation/document/${documentId}/versions`,
+    ),
   getAll: () => apiClient<KbDocument[]>("/relation/document/all"),
   getByCollection: (collection_id: number) =>
     apiClient<KbDocument[]>(
@@ -140,10 +295,7 @@ export const documentAPI = {
       `/relation/document/chunk/stats?collection_id=${collection_id}`,
     ),
 
-  /* ── 分块级控制 ───────────────────────────────────────────────
-     切分不理想时，改一块 / 停用一块的代价远小于重传整份文档。
-     停用是「不参与检索但内容留着」：正文与向量都不动，随时可以再打开；
-     删除会连向量一起走，所以后端先删向量、后删关系行，失败可直接重试。 */
+  /* ── 分块级控制 ─────────────────────────────────────────────── */
   setChunkEnabled: (doc_id: string, chunk_id: number, enabled: boolean) =>
     apiClient<{ chunk_id: number; enabled: boolean }>(
       `/relation/document/chunk/${doc_id}/${chunk_id}/enabled`,

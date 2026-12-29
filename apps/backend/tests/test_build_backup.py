@@ -123,3 +123,94 @@ def test_backup_manifest_verify_and_restore_compare(tmp_path):
     assert result_bad["ok"] is False
     assert any("row" in p or "行数" in p for p in result_bad["problems"])
     assert "tmp_restore_bad" in dropped_dbs
+
+
+def test_backup_includes_doc_addr_originals_and_restore_verifies_files(tmp_path):
+    backup = _load_script("backup_ametrine.py")
+    doc_root = tmp_path / "docs"
+    doc_root.mkdir()
+    original = doc_root / "doc-1-guide.md"
+    original.write_text("# Guide\n\nhello", encoding="utf-8")
+    missing_path = "missing-file.pdf"
+
+    async def fake_snapshot(_dsn):
+        return {
+            "alembic_version": "head-rev",
+            "tables": ["document"],
+            "row_counts": {"document": 2},
+            "workspaces": [],
+            "documents": [
+                {
+                    "document_id": "d1",
+                    "title": "guide.md",
+                    "stored_path": original.name,
+                },
+                {
+                    "document_id": "d2",
+                    "title": "missing.pdf",
+                    "stored_path": missing_path,
+                },
+            ],
+        }
+
+    def fake_dump(path: Path):
+        path.write_bytes(b"PGDUMP")
+
+    created = backup.create_backup(
+        tmp_path / "backups",
+        snapshot_fn=fake_snapshot,
+        dump_fn=fake_dump,
+        doc_root=doc_root,
+    )
+    backup_dir = Path(created["backup_dir"])
+    manifest = created["manifest"]
+    assert len(manifest["documents"]) == 2
+    present = manifest["documents"][0]
+    assert present["backup"].startswith("files/documents/")
+    assert present["sha256"] and present["missing"] is False
+    assert (backup_dir / present["backup"]).read_bytes() == original.read_bytes()
+    assert manifest["documents"][1]["missing"] is True
+
+    verified = backup.verify_backup_dir(backup_dir)
+    assert verified["ok"] is True and verified["documents_verified"] == 1
+
+    # 篡改原文备份后 verify 必须失败
+    (backup_dir / present["backup"]).write_bytes(b"tampered")
+    assert backup.verify_backup_dir(backup_dir)["ok"] is False
+
+    # 重新生成一份，restore 时恢复原文到临时目录并校验
+    created2 = backup.create_backup(
+        tmp_path / "backups2",
+        snapshot_fn=fake_snapshot,
+        dump_fn=fake_dump,
+        doc_root=doc_root,
+    )
+    good_dir = Path(created2["backup_dir"])
+
+    async def fake_create(_name):
+        return None
+
+    async def fake_drop(_name):
+        return None
+
+    async def restored_snapshot(_dsn):
+        return {
+            "alembic_version": "head-rev",
+            "tables": ["document"],
+            "row_counts": {"document": 2},
+        }
+
+    restored_files = tmp_path / "restored-originals"
+    result = backup.restore_verify(
+        good_dir,
+        to_db="tmp_restore_docs",
+        create_fn=fake_create,
+        drop_fn=fake_drop,
+        restore_fn=lambda _dump, _name: None,
+        snapshot_fn=restored_snapshot,
+        files_to=restored_files,
+    )
+    assert result["ok"] is True
+    assert result["documents_verified"] == 1
+    backup_file = restored_files / present["backup"]
+    assert backup_file.read_bytes() == original.read_bytes()

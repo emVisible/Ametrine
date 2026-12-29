@@ -31,6 +31,8 @@ export interface KbCollection {
   can_manage?: boolean;
 }
 
+export type KbDocumentStatus = "draft" | "active" | "superseded" | "archived";
+
 export interface KbDocument {
   id: number;
   title: string;
@@ -40,6 +42,18 @@ export interface KbDocument {
   inherit_acl?: boolean;
   can_write?: boolean;
   can_manage?: boolean;
+  doc_group_id?: string | null;
+  version_label?: string | null;
+  status?: KbDocumentStatus;
+  valid_from?: string | null;
+  valid_to?: string | null;
+  source_url?: string | null;
+  language?: string | null;
+  domain?: string | null;
+  tags?: string[];
+  normalized_hash?: string | null;
+  superseded_by?: string | null;
+  supersedes_id?: string | null;
   /** 重分块后进入待复核的分块数（仅 manage 权限时返回非零） */
   acl_pending_review?: number;
   /** 原文还在不在盘上。服务端每次现算，不是存出来的列。
@@ -73,8 +87,62 @@ export interface KbChunk {
   /** false = 分块级独立 ACL（不继承文档权限） */
   inherit_acl?: boolean;
   acl_anchor?: KbChunkAclAnchor | null;
+  section_path?: string | null;
+  ordinal?: number | null;
+  page?: number | null;
+  content_hash?: string | null;
   can_write?: boolean;
   can_manage?: boolean;
+}
+
+export interface KbIngestJob {
+  id: string;
+  status: "pending" | "running" | "done" | "failed" | "cancelled";
+  job_type: "upload" | "reindex" | "import" | "rebuild_collection" | string;
+  collection_id: number;
+  document_id?: string | null;
+  filename?: string | null;
+  attempts: number;
+  max_attempts: number;
+  last_error?: string | null;
+  result?: Record<string, unknown>;
+  payload?: Record<string, unknown>;
+  available_at?: string | null;
+  locked_at?: string | null;
+  finished_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface KbReviewCandidate {
+  id: string;
+  collection_id: number;
+  collection_name?: string | null;
+  document_id: string;
+  document_title?: string | null;
+  matched_document_id?: string | null;
+  matched_document_title?: string | null;
+  matched_chunk_id?: number | null;
+  kind: "near_duplicate" | "version_conflict" | string;
+  score?: number | null;
+  status: "pending" | "ignored" | "merged" | "superseded" | string;
+  detail?: Record<string, unknown>;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface KbParserCapability {
+  extension: string;
+  available: boolean;
+  missing: string[];
+  hint: string;
+}
+
+export interface KbParserCapabilities {
+  supported: string[];
+  available: string[];
+  unavailable: string[];
+  parsers: KbParserCapability[];
 }
 
 export type AclResourceType =

@@ -103,6 +103,21 @@ def _safe_project_trace(meta: dict[str, Any]) -> dict[str, Any]:
     return {"projects": out}
 
 
+def _citation_label(citation: dict[str, Any]) -> str:
+    title = str(citation.get("title") or "未命名文档")
+    parts = [f"《{title}》"]
+    version = citation.get("version_label")
+    if version:
+        parts.append(f"版本 {version}")
+    valid_from = citation.get("valid_from")
+    if valid_from:
+        parts.append(f"生效 {str(valid_from)[:10]}")
+    status = citation.get("status")
+    if status and status != "active":
+        parts.append(f"状态 {status}")
+    return " · ".join(parts)
+
+
 def _reference_blocks(
     citations: list[dict[str, Any]], source_texts: list[str]
 ) -> str:
@@ -113,7 +128,7 @@ def _reference_blocks(
             if idx < len(source_texts)
             else citation.get("snippet", "")
         )
-        blocks.append(f"[{citation['index']}] 《{citation['title']}》\n{text}")
+        blocks.append(f"[{citation['index']}] {_citation_label(citation)}\n{text}")
     return wrap_reference_material(blocks)
 
 
@@ -184,6 +199,9 @@ def build_amy_chat_bundle(
                     "source_type": item.get("source_type"),
                     "document_id": locator.get("document_id") or item.get("document_id"),
                     "event_id": item.get("event_id"),
+                    "version_label": item.get("version_label"),
+                    "valid_from": item.get("valid_from"),
+                    "status": item.get("status"),
                 }
             )
         add(

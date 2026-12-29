@@ -113,7 +113,7 @@ export interface UnresolvedRow {
   retrieval?: {
     sources: { database: string; collection: string }[]
     source_count: number
-    top_k: number
+    top_k?: number
     candidates: number
     returned: number
     elapsed_ms: number
@@ -121,5 +121,25 @@ export interface UnresolvedRow {
     reranked: boolean
     score_min?: number
     score_max?: number
+    degraded?: string | null
+    queries?: string[]
+    rounds?: number
+    strategy?: string | null
+    vector_candidates?: number
+    lexical_candidates?: number
+    filter?: {
+      status?: string | null
+      as_of?: string | null
+      domain?: string | null
+      language?: string | null
+      doc_group_id?: string | null
+    }
+    versions?: {
+      document_id?: string
+      title?: string
+      version_label?: string | null
+      status?: string | null
+      valid_from?: string | null
+    }[]
   } | null
 }

@@ -52,29 +52,65 @@ def split_sentences(text: str) -> list[str]:
     return merged
 
 
-def structural_units(text: str) -> list[str]:
-    """段落级结构单元；标题行粘到紧随其后的段落上，不单独成块。"""
+def _heading_info(line: str) -> tuple[int, str] | None:
+    """识别标题行并返回 (层级, 标题文本)。"""
+    markdown = re.match(r"^(#{1,6})\s+(.*)$", line.strip())
+    if markdown:
+        return len(markdown.group(1)), markdown.group(2).strip()[:200]
+    numbered = re.match(r"^(\d+[.、])\s*(.*)$", line.strip())
+    if numbered:
+        return 1, line.strip()[:200]
+    chinese = re.match(r"^([一二三四五六七八九十]+[、.])\s*(.*)$", line.strip())
+    if chinese:
+        return 1, line.strip()[:200]
+    return None
+
+
+def structural_units_with_paths(text: str) -> list[tuple[str, str]]:
+    """段落级结构单元 + 标题路径；标题行粘到紧随其后的段落上。"""
     raw = [b.strip() for b in _PARAGRAPH_SPLIT.split(text) if b.strip()]
-    units: list[str] = []
+    units: list[tuple[str, str]] = []
+    stack: list[tuple[int, str]] = []
     pending_heading = ""
+
+    def _push_heading(level: int, title: str) -> None:
+        while stack and stack[-1][0] >= level:
+            stack.pop()
+        stack.append((level, title))
+
+    def _path() -> str:
+        return " > ".join(title for _, title in stack)[:512]
+
     for block in raw:
         lines = block.splitlines()
-        if len(lines) > 1 and _HEADING.match(lines[0]):
-            # 一块里既有标题又有正文：标题单独留下，正文继续当段落走
-            pending_heading = pending_heading + "\n" + lines[0] if pending_heading else lines[0]
-            rest = "\n".join(lines[1:]).strip()
-            if rest:
-                units.append(f"{pending_heading}\n{rest}" if pending_heading else rest)
-                pending_heading = ""
+        if len(lines) > 1:
+            info = _heading_info(lines[0])
+            if info is not None:
+                level, title = info
+                _push_heading(level, title)
+                rest = "\n".join(lines[1:]).strip()
+                if rest:
+                    units.append((f"{lines[0]}\n{rest}", _path()))
+                else:
+                    pending_heading = lines[0]
+                continue
+        info = _heading_info(block)
+        if info is not None and len(lines) == 1:
+            level, title = info
+            _push_heading(level, title)
+            pending_heading = block
             continue
-        if _HEADING.match(block):
-            pending_heading = pending_heading + "\n" + block if pending_heading else block
-            continue
-        units.append(f"{pending_heading}\n{block}" if pending_heading else block)
+        content = f"{pending_heading}\n{block}" if pending_heading else block
         pending_heading = ""
+        units.append((content, _path()))
     if pending_heading:
-        units.append(pending_heading)
+        units.append((pending_heading, _path()))
     return units
+
+
+def structural_units(text: str) -> list[str]:
+    """段落级结构单元（保持旧接口）；标题行粘到紧随其后的段落上，不单独成块。"""
+    return [unit for unit, _path in structural_units_with_paths(text)]
 
 
 class BoundedChunker:
@@ -103,36 +139,53 @@ class BoundedChunker:
     def split_documents(self, documents: List[Document]) -> List[Document]:
         out: List[Document] = []
         for doc in documents:
-            for piece in self.split_text(doc.page_content):
-                out.append(Document(page_content=piece, metadata=dict(doc.metadata or {})))
+            chunks = self.split_text_with_meta(doc.page_content)
+            for ordinal, (piece, section_path) in enumerate(chunks):
+                metadata = dict(doc.metadata or {})
+                if section_path:
+                    metadata["section_path"] = section_path
+                metadata["ordinal"] = ordinal
+                if "page" in metadata and metadata["page"] is not None:
+                    try:
+                        metadata["page"] = int(metadata["page"])
+                    except (TypeError, ValueError):
+                        pass
+                out.append(Document(page_content=piece, metadata=metadata))
         return out
 
     def split_text(self, text: str) -> List[str]:
-        budget = self.chunk_size - self.chunk_overlap
-        units = structural_units(text)
-        if not units:  # 没有段落结构的长文：整篇就是一个单元
-            units = [text.strip()] if text.strip() else []
+        return [piece for piece, _path in self.split_text_with_meta(text)]
 
-        chunks: list[str] = []
+    def split_text_with_meta(self, text: str) -> list[tuple[str, str]]:
+        budget = self.chunk_size - self.chunk_overlap
+        units = structural_units_with_paths(text)
+        if not units:  # 没有段落结构的长文：整篇就是一个单元
+            units = [(text.strip(), "")] if text.strip() else []
+
+        chunks: list[tuple[str, str]] = []
         buf = ""
-        for unit in units:
+        buf_path = ""
+        for unit, path in units:
             if len(unit) > self.chunk_size:
                 if buf:
-                    chunks.append(buf)
-                    buf = ""
-                chunks.extend(self._split_oversized(unit, budget))
+                    chunks.append((buf, buf_path))
+                    buf, buf_path = "", ""
+                for piece in self._split_oversized(unit, budget):
+                    chunks.append((piece, path))
                 continue
-            if buf and len(buf) + len(unit) + 2 > budget:
-                chunks.append(buf)
-                buf = unit
+            if buf and (len(buf) + len(unit) + 2 > budget or path != buf_path):
+                chunks.append((buf, buf_path))
+                buf, buf_path = "", ""
+            if buf:
+                buf = f"{buf}\n\n{unit}".strip()
             else:
-                buf = f"{buf}\n\n{unit}".strip() if buf else unit
+                buf = unit
+                buf_path = path
         if buf:
-            chunks.append(buf)
+            chunks.append((buf, buf_path))
 
-        return self._apply_overlap([c for c in chunks if c.strip()])
+        return self._apply_overlap([(c, p) for c, p in chunks if c.strip()])
 
-    # ── 内部 ──
     def _split_oversized(self, unit: str, budget: int) -> list[str]:
         if self.semantic and len(unit) <= self.semantic_max_chars:
             semantic = self._semantic_pieces(unit)
@@ -220,18 +273,16 @@ class BoundedChunker:
             out.append(rest)
         return out
 
-    def _apply_overlap(self, chunks: list[str]) -> list[str]:
+    def _apply_overlap(self, chunks: list[tuple[str, str]]) -> list[tuple[str, str]]:
         if self.chunk_overlap <= 0 or len(chunks) < 2:
             return chunks
         out = [chunks[0]]
-        for prev, cur in zip(chunks, chunks[1:]):
+        for (prev, prev_path), (cur, cur_path) in zip(chunks, chunks[1:]):
             tail = _tail_at_sentence(prev, self.chunk_overlap)
-            # 已经重复了就不硬塞；中间那个 "\n" 也要算进预算 ——
-            # 少算这一个字符时实测整批块里会冒出 513 字的块（上限明明是 512）。
             if tail and not cur.startswith(tail) and len(tail) + 1 + len(cur) <= self.chunk_size:
-                out.append(f"{tail}\n{cur}")
+                out.append((f"{tail}\n{cur}", cur_path or prev_path))
             else:
-                out.append(cur)
+                out.append((cur, cur_path))
         return out
 
     def _note_skip(self, reason: str) -> None:

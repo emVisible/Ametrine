@@ -82,8 +82,11 @@ apps/backend/.venv/bin/python scripts/backup_ametrine.py backup --keep 7
 
 - `database.dump`：`pg_dump -Fc --no-owner --no-privileges` 的完整 PostgreSQL dump（含 `alembic_version`）。
 - `manifest.json`：UTC 时间、应用版本、`alembic_version`、全部 public 表名与逐表行数、
-  `build_workspace` 清单（root_path/存在性/git 仓库标记/能力摘要）、配置副本 sha256、dump sha256、
+  `build_workspace` 清单（root_path/存在性/git 仓库标记/能力摘要）、`documents` 原文清单
+  （document_id/title/stored_path/缺失标记/备份路径/大小/sha256）、配置副本 sha256、dump sha256、
   dsh 锁版本、前端产物是否就绪。
+- `files/documents/`：`document` 表引用的 `DOC_ADDR` 原文副本（逐文件 sha256 记录在 manifest；
+  原文已丢失的历史文档标记 `missing: true`，不伪造文件）。
 - `config/backend.env`、`config/frontend.env`、`config/dsh-lock.json`：关键配置副本（0600，含密钥）。
   不要把备份目录提交或公开分享。
 
@@ -99,8 +102,10 @@ apps/backend/.venv/bin/python scripts/backup_ametrine.py restore <BACKUP_DIR>
 ```
 
 `restore` 会新建一个临时库（`ametrine_restore_<时间>_<随机>`），`pg_restore --exit-on-error` 还原，
-再逐项比对：`alembic_version`、表集合、每张表行数；校验通过/失败后都会 `DROP DATABASE ... WITH (FORCE)`
-（`--keep` 可保留临时库排查）。任一 sha256/版本/行数不一致返回非 0。
+再逐项比对：`alembic_version`、表集合、每张表行数；同时把 `manifest.documents` 中的原文备份校验并复制到临时目录，
+任一 sha256 不一致即失败。校验通过/失败后都会 `DROP DATABASE ... WITH (FORCE)`
+（`--keep` 可保留临时库排查）。`--files-to <DIR>` 可把校验后的原文副本落到指定目录（例如恢复前预检或准备
+重新放回 `DOC_ADDR`）。任一 sha256/版本/行数/原文不一致返回非 0。
 
 ### 4.2 真实恢复（灾难恢复时由主人执行）
 
@@ -109,7 +114,12 @@ apps/backend/.venv/bin/python scripts/backup_ametrine.py restore <BACKUP_DIR>
 3. 把配置副本放回（如果要恢复旧配置）：
    `cp <BACKUP_DIR>/config/backend.env apps/backend/.env`（0600；frontend 同理），
    `config/dsh-lock.json` 按需对照，不要盲目覆盖更新的 dsh 锁。
-4. 重建数据库并还原（口令只放 `PGPASSWORD` 环境变量，不要写进命令行）：
+4. 恢复原文与数据库（口令只放 `PGPASSWORD` 环境变量，不要写进命令行）：
+   - 先把备份原文恢复到独立目录并校验：`scripts/backup_ametrine.py restore <BACKUP_DIR> --files-to <临时目录>`
+     （确认输出原文计数与 `OK`），核对后再把 `files/documents/` 中文件放回 `DOC_ADDR`（文件名保持
+     `manifest.documents[].source_name` 或 `stored_path` 指向的名字；若原 `stored_path` 为旧绝对路径，
+     按文件名放到 `DOC_ADDR` 下即可被解析）。
+   - 重建数据库并还原：
    ```bash
    # 从 apps/backend/.env 的 POSTGRE_ADDR 取 host/port/user/database；需要账号有 CREATEDB
    dropdb --if-exists <dbname> && createdb <dbname>
@@ -142,6 +152,8 @@ apps/backend/.venv/bin/python scripts/backup_ametrine.py restore <BACKUP_DIR>
 
 - 代码：切回上一版 tag/commit，重新 `uv sync` / `pnpm build` / 重启服务。
 - 数据库迁移：优先用备份恢复（§4.2）而不是手写 down migration；若只是代码回滚且迁移兼容，先用
-  `alembic current` 确认当前版本与旧代码匹配，不匹配就走备份恢复。
+  `alembic current` 确认当前版本与旧代码匹配，不匹配就走备份恢复。RAG 治理新增的
+  `b0c1d2e3f4a5` / `c1d2e3f4a5b6` 为增量列/表，迁移脚本均提供 downgrade；Milvus v2 重建与回滚见
+  `docs/compat/RAG_GOVERNANCE.md` §6。
 - dsh：`POST /api/kernel/dsh/rollback`（或界面「回滚」）切回上一已安装版本并确认自检状态。
 - 任何回滚后都跑 `doctor.py` 与一条真实 Build 会话冒烟，确认审批/会话/项目数据正常。

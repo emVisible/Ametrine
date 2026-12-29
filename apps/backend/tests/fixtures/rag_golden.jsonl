@@ -1,0 +1,8 @@
+{"id":"game-proxy","query":"Ametrine 本地开发时怎么配置代理直连？","expected_titles":["Ametrine 本地开发与代理配置指南"],"expected_version_label":"v2.1","expected_status":"active","category":"game_fact"}
+{"id":"game-refund","query":"Ametrine 的退款窗口是多少天？","expected_titles":["Ametrine 计费与退款说明"],"expected_version_label":"2026-11","expected_status":"active","category":"game_fact"}
+{"id":"governance-default-filter","query":"RAG 知识治理里检索默认会过滤哪些文档状态？","expected_titles":["RAG 知识治理基线"],"expected_version_label":"v1.0","category":"synthesis"}
+{"id":"synthesis-hybrid","query":"知识库检索为什么要同时走向量和词法两路？","expected_titles":["RAG 知识治理基线"],"category":"synthesis"}
+{"id":"old-version-refund","query":"旧版计费说明里退款窗口是多少天？","expected_titles":["Ametrine 计费与退款说明"],"expected_version_label":"2026-11","old_version_should_not_appear":true,"forbidden_versions":["v1.0","2025-01"],"category":"old_version"}
+{"id":"duplicate-copy","query":"重复上传的知识库文档会怎么处理？","expected_titles":["RAG 知识治理基线"],"excluded_titles":["RAG 知识治理基线（副本）"],"category":"duplicate"}
+{"id":"conflict-draft","query":"知识库文档冲突时应该自动覆盖吗？","expected_titles":["RAG 知识治理基线"],"forbidden_titles":["冲突草稿：自动覆盖旧文档"],"category":"conflict"}
+{"id":"unanswerable-mars-office","query":"Ametrine 2027 年火星办公室的租金是多少？","expected_titles":[],"unanswerable":true,"category":"unanswerable"}

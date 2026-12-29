@@ -19,8 +19,16 @@ from src.inference import bindings as inference_bindings
 from src.middleware.logger import config_logger
 from src.models import Artifact, BuildWorkspace, Collection, Database, Document, DocumentChunk, PluginAudit
 from src.relation.documents.service import DocumentService as RelationDocumentService
+from src.relation.documents.dedupe import (
+    detect_near_duplicates,
+    document_duplicate_info,
+    existing_chunk_hashes,
+    record_review_candidates,
+)
+from src.relation.documents.versioning import chunk_content_hash, normalized_text_hash
 from src.user.permissions.service import PermissionService
 from src.vector.documents.loader import LOADER_MAPPING, ParserUnavailable, process_documents
+from src.vector.documents.metadata import apply_document_vector_fields
 from src.vector.errors import MilvusServiceUnavailable
 
 from . import files
@@ -166,7 +174,54 @@ async def import_artifact_to_kb(
         chunks, embeddings = await anyio.to_thread.run_sync(
             _parse_and_embed, str(stored), embedding_model, chunker
         )
-        await pg_service.document_create_service(
+        if len(chunks) != len(embeddings):
+            raise HTTPException(status_code=500, detail="分块数量与向量数量不一致")
+        normalized_hash = normalized_text_hash("\n".join(c.page_content for c in chunks))
+        dup = await document_duplicate_info(
+            db,
+            collection.id,
+            sha256=digest,
+            normalized_hash=normalized_hash,
+            exclude_document_id=document_id,
+        )
+        if dup.get("same_collection_normalized") is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"该内容已存在于集合 {collection_name}"
+                    f"（{dup['same_collection_normalized'].title}）"
+                ),
+            )
+        existing_hashes = await existing_chunk_hashes(db, collection.id)
+        seen_hashes = set(existing_hashes)
+        unique_chunks = []
+        unique_embeddings = []
+        chunk_hashes = []
+        skipped_chunks = 0
+        for chunk, embedding in zip(chunks, embeddings):
+            c_hash = chunk_content_hash(chunk.page_content)
+            if c_hash in seen_hashes:
+                skipped_chunks += 1
+                continue
+            seen_hashes.add(c_hash)
+            unique_chunks.append(chunk)
+            unique_embeddings.append(embedding)
+            chunk_hashes.append(c_hash)
+        if not unique_chunks:
+            raise HTTPException(status_code=409, detail="文档分块与集合内已有内容完全重复")
+        near = await detect_near_duplicates(
+            db,
+            collection.id,
+            chunks,
+            exclude_document_id=document_id,
+            threshold=0.82,
+        )
+        cross_hint = [
+            {"document_id": str(item.id), "title": item.title}
+            for item in dup.get("cross_collection") or []
+        ]
+        chunks, embeddings = unique_chunks, unique_embeddings
+        document_row = await pg_service.document_create_service(
             id=document_id,
             title=safe_filename,
             uploader=user.name,
@@ -179,14 +234,30 @@ async def import_artifact_to_kb(
                 "index_status": "pending",
                 "embedding_model": inference_bindings.embedding_identity(),
                 "imported_from_build_artifact": str(artifact.id),
+                "dedupe": {
+                    "chunks_total": skipped_chunks + len(chunks),
+                    "chunks_indexed": len(chunks),
+                    "chunks_skipped_duplicate": skipped_chunks,
+                    "cross_collection_matches": cross_hint,
+                },
             },
+            normalized_hash=normalized_hash,
+            source_url=str(artifact.path or ""),
         )
         document_created = True
         created_at = int(time())
         data = []
-        for chunk, embedding in zip(chunks, embeddings):
+        for index, (chunk, embedding, c_hash) in enumerate(
+            zip(chunks, embeddings, chunk_hashes)
+        ):
+            chunk_meta = chunk.metadata or {}
             row = await pg_service.chunk_create_service(
-                doc_id=document_id, content=chunk.page_content
+                doc_id=document_id,
+                content=chunk.page_content,
+                section_path=chunk_meta.get("section_path"),
+                ordinal=int(chunk_meta.get("ordinal", index)),
+                page=chunk_meta.get("page"),
+                content_hash=c_hash,
             )
             data.append(
                 {
@@ -203,10 +274,20 @@ async def import_artifact_to_kb(
                     item["embedding_model"] = inference_bindings.embedding_identity()
                 if "created_at" in available:
                     item["created_at"] = created_at
+                apply_document_vector_fields(item, document_row, available)
             milvus.insert(collection_name=collection_name, data=data)
         await pg_service.document_update_meta_service(
             document_id=document_id,
             meta={"index_status": "indexed", "chunk_count": len(chunks)},
+        )
+        review_rows = await record_review_candidates(
+            db,
+            collection_id=collection.id,
+            document_id=document_id,
+            tenant_id=getattr(user, "tenant_id", None),
+            user_id=getattr(user, "id", None),
+            candidates=near,
+            new_title=safe_filename,
         )
         artifact.kb_document_id = document_id
         artifact.meta = {

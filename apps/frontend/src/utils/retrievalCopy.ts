@@ -22,7 +22,7 @@ export function describeRetrieval(
 ): string {
   if (r.outcome === "no_hits") return t("queue.retrieval.noHits");
   if (r.outcome === "filtered_out")
-    return t("queue.retrieval.filteredOut", { c: r.candidates, k: r.top_k });
+    return t("queue.retrieval.filteredOut", { c: r.candidates, k: r.top_k ?? r.candidates });
   const score =
     typeof r.score_max === "number"
       ? t("queue.retrieval.withScore", {
@@ -31,5 +31,16 @@ export function describeRetrieval(
           s: r.score_max.toFixed(2),
         })
       : t("queue.retrieval.plain", { c: r.candidates, n: r.returned });
-  return `${score} · ${r.elapsed_ms}ms`;
+  const extras: string[] = [];
+  if (r.filter && (r.filter.status || r.filter.as_of)) {
+    extras.push(
+      t("queue.retrieval.filter", {
+        status: r.filter.status || "*",
+        asOf: r.filter.as_of ? ` @ ${String(r.filter.as_of).slice(0, 10)}` : "",
+      }),
+    );
+  }
+  if (r.versions?.length) extras.push(t("queue.retrieval.versions", { n: r.versions.length }));
+  if (r.degraded) extras.push(t("queue.retrieval.degraded", { reason: r.degraded }));
+  return `${score} · ${r.elapsed_ms}ms${extras.length ? ` · ${extras.join(" · ")}` : ""}`;
 }

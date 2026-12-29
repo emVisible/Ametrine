@@ -12,6 +12,8 @@ from src.activity.service import ActivityService
 from src.attachments import (AttachmentIn, MAX_ATTACHMENTS,
                               validate_attachment_budget)
 from src.client import get_embedding_model, get_milvus_service, get_relation_db
+from src.llm.service import get_llm_service
+from src.vector.documents.service import get_document_service as get_vector_document_service
 from src.middleware.logger import config_logger
 from src.middleware.tags import ControllerTag
 from src.models import (
@@ -950,6 +952,71 @@ async def build_artifact_import_kb(
     )
 
 
+@route_build.post(
+    "/sessions/{session_id}/artifacts/{artifact_id}/import-kb-jobs",
+    summary="[Build] 提交异步产物导入知识库任务",
+)
+async def build_artifact_import_kb_job(
+    session_id: str,
+    artifact_id: str,
+    body: ArtifactImportIn,
+    user: User = Depends(get_current_user),
+    service: BuildService = Depends(get_build_service),
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    from src.models import Collection, Database
+    from src.relation.documents.ingest_jobs import create_job, job_dict
+    from src.user.permissions.service import PermissionService
+
+    if body.confirm is not True:
+        raise HTTPException(status_code=422, detail="导入知识库需要用户确认")
+    session = await service.get_session(user, session_id)
+    try:
+        aid = UUID(str(artifact_id))
+    except ValueError:
+        raise HTTPException(status_code=404, detail="产物不存在")
+    artifact = await relation_db.get(Artifact, aid)
+    if artifact is None or artifact.session_id != session.id or artifact.user_id != user.id:
+        raise HTTPException(status_code=404, detail="产物不存在")
+    if getattr(artifact, "deleted_at", None) is not None:
+        raise HTTPException(status_code=404, detail="产物已移入回收站，请先恢复")
+    workspace = await service.get_workspace(user, str(session.workspace_id))
+    perm = PermissionService(relation_db)
+    await perm.require_write_database(user.id, body.database_name)
+    row = (
+        await relation_db.execute(
+            select(Collection, Database)
+            .join(Database, Database.id == Collection.database_id)
+            .where(Collection.name == body.collection_name)
+        )
+    ).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Collection not found")
+    collection, database_row = row
+    if database_row.name != body.database_name:
+        raise HTTPException(
+            status_code=409,
+            detail=f"集合 {body.collection_name} 属于知识库 {database_row.name}",
+        )
+    await perm.require_write_source(user.id, body.database_name, body.collection_name)
+    job = await create_job(
+        relation_db,
+        collection_id=collection.id,
+        user_id=user.id,
+        tenant_id=database_row.tenant_id,
+        job_type="import",
+        payload={
+            "artifact_id": str(artifact.id),
+            "database_name": body.database_name,
+            "collection_name": body.collection_name,
+            "user_id": user.id,
+            "workspace_id": str(workspace.id),
+        },
+        filename=artifact.title or artifact.path,
+    )
+    return job_dict(job)
+
+
 def _grant_token(request: Request) -> Optional[str]:
     raw = request.headers.get("authorization") or ""
     return raw[7:].strip() if raw.lower().startswith("bearer ") else None
@@ -993,6 +1060,8 @@ async def build_tool_kb_search(
     body: KbSearchIn,
     request: Request,
     relation_db: AsyncSession = Depends(get_relation_db),
+    llm_service=Depends(get_llm_service),
+    vector_document_service=Depends(get_vector_document_service),
 ):
     _grant, user = await _grant_user(request, relation_db)
     return await build_context_service.kb_search(
@@ -1002,6 +1071,8 @@ async def build_tool_kb_search(
         collection_name=body.collection_name,
         query=body.query,
         limit=body.limit,
+        llm_service=llm_service,
+        vector_document_service=vector_document_service,
     )
 
 

@@ -21,7 +21,7 @@ def _load_script(name: str):
 
 def test_doctor_alembic_head_and_plist_inspection(tmp_path):
     doctor = _load_script("doctor.py")
-    assert doctor.alembic_head() == "a9f0b1c2d3e4"
+    assert doctor.alembic_head() == "c1d2e3f4a5b6"
     plist = tmp_path / "svc.plist"
     plist.write_bytes(plistlib.dumps({
         "Label": "com.example.x",

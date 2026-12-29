@@ -37,12 +37,20 @@ import {
   useCreateDatabase,
   useDeleteChunk,
   useDeleteDocument,
+  useActivateDocumentVersion,
+  useBatchUploadDocuments,
+  useEnqueueReindexJob,
+  useKbJobAction,
+  useKbJobs,
+  useKbReviews,
+  useKbVersions,
   useKnowledgeIndex,
+  useResolveKbReview,
   useSetChunkEnabled,
   useSetDocumentEnabled,
   useTenants,
   useUpdateChunk,
-  useUploadDocument,
+  useUpdateDocumentMetadata,
 } from "../hooks/queries";
 import { useChunks } from "../hooks/queries";
 import { useToast } from "../hooks/useToast";
@@ -603,7 +611,11 @@ function RecallPanel({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [rerank, setRerank] = useState(true);
+  const [deep, setDeep] = useState(false);
   const [topK, setTopK] = useState(10);
+  const [status, setStatus] = useState("active");
+  const [domain, setDomain] = useState("");
+  const [language, setLanguage] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<RecallResult | null>(null);
 
@@ -619,6 +631,10 @@ function RecallPanel({
           query: q,
           top_k: topK,
           rerank,
+          status: status === "active" ? undefined : status,
+          domain: domain.trim() || undefined,
+          language: language.trim() || undefined,
+          deep,
         }),
       );
     } catch (e) {
@@ -660,6 +676,31 @@ function RecallPanel({
               className="min-w-[12rem] flex-1"
             />
             <Select
+              label={t("admin.vector.recallStatus")}
+              value={status}
+              onChange={(v) => setStatus(String(v))}
+              className="!w-32"
+              options={[
+                { value: "active", label: t("admin.vector.recallStatusActive") },
+                { value: "all", label: t("admin.vector.recallStatusAll") },
+                { value: "draft", label: t("admin.vector.statusDraft") },
+                { value: "superseded", label: t("admin.vector.statusSuperseded") },
+                { value: "archived", label: t("admin.vector.statusArchived") },
+              ]}
+            />
+            <TextInput
+              label={t("admin.vector.recallDomain")}
+              value={domain}
+              onChange={(e) => setDomain(e.target.value)}
+              className="!w-28"
+            />
+            <TextInput
+              label={t("admin.vector.recallLanguage")}
+              value={language}
+              onChange={(e) => setLanguage(e.target.value)}
+              className="!w-24"
+            />
+            <Select
               aria-label={t("chat.topK")}
               label={t("admin.vector.recallTopK")}
               value={topK}
@@ -677,19 +718,36 @@ function RecallPanel({
             </button>
           </div>
 
-          <div className="mt-2">
+          <div className="mt-2 flex flex-wrap items-center gap-4">
             <Toggle checked={rerank} onChange={setRerank} label={t("admin.vector.recallUseRerank")} />
+            <Toggle checked={deep} onChange={setDeep} label={t("admin.vector.recallDeep")} />
           </div>
 
           {result && (
             <div className="mt-3">
-              <p className="mb-2 text-[11px] text-ink-subtle tnum">
+              <p className="mb-1 text-[11px] text-ink-subtle tnum">
                 {t("admin.vector.recallSummary", {
                   mode: result.mode,
                   candidates: result.candidate_count,
                   returned: result.returned,
                 })}
               </p>
+              {result.trace && (
+                <p className="mb-2 text-[11px] text-ink-subtle tnum">
+                  {t("admin.vector.recallStages", {
+                    vector: result.trace.vector_candidates ?? 0,
+                    lexical: result.trace.lexical_candidates ?? 0,
+                    candidates: result.trace.candidates ?? result.candidate_count,
+                    returned: result.trace.returned ?? result.returned,
+                    ms: result.trace.elapsed_ms ?? 0,
+                  })}
+                </p>
+              )}
+              {result.degraded && (
+                <p className="mb-2 rounded-[--radius-md] border border-warning-border bg-warning-soft px-3 py-2 text-[11px] text-warning">
+                  {t("admin.vector.recallDegraded", { reason: result.degraded })}
+                </p>
+              )}
               {!result.results.length ? (
                 <p className="rounded-[--radius-md] border border-warning-border bg-warning-soft px-3 py-2 text-[--text-sm] text-ink">
                   {t("admin.vector.recallEmpty")}
@@ -718,6 +776,18 @@ function RecallPanel({
                               })}
                         </span>
                       </div>
+                      {(h.version_label || h.status || h.section_path || h.page) && (
+                        <p className="mb-1 truncate text-[10px] text-ink-subtle">
+                          {h.version_label || h.status
+                            ? t("admin.vector.recallVersion", {
+                                v: h.version_label || "—",
+                                status: h.status || "—",
+                              })
+                            : ""}
+                          {h.section_path ? ` · ${h.section_path}` : ""}
+                          {h.page != null ? ` · ${t("admin.vector.recallPage", { n: h.page })}` : ""}
+                        </p>
+                      )}
                       <p className="line-clamp-3 whitespace-pre-wrap text-[--text-sm] leading-relaxed text-ink">
                         {h.text}
                       </p>
@@ -733,6 +803,351 @@ function RecallPanel({
   );
 }
 
+function DocStatusBadge({ status }: { status?: KbDocument["status"] }) {
+  const { t } = useI18n();
+  const value = status || "active";
+  const label =
+    value === "draft"
+      ? t("admin.vector.statusDraft")
+      : value === "superseded"
+        ? t("admin.vector.statusSuperseded")
+        : value === "archived"
+          ? t("admin.vector.statusArchived")
+          : t("admin.vector.statusActive");
+  const tone = value === "active" ? "success" : value === "draft" ? "warning" : "neutral";
+  return <StatusBadge tone={tone}>{label}</StatusBadge>;
+}
+
+function MetadataModal({ doc, onClose }: { doc: KbDocument; onClose: () => void }) {
+  const { t } = useI18n();
+  const update = useUpdateDocumentMetadata();
+  const activate = useActivateDocumentVersion();
+  const versions = useKbVersions(String(doc.id));
+  const [form, setForm] = useState({
+    domain: doc.domain ?? "",
+    language: doc.language ?? "",
+    version_label: doc.version_label ?? "",
+    doc_group_id: doc.doc_group_id ?? "",
+    status: (doc.status ?? "active") as NonNullable<KbDocument["status"]>,
+    valid_from: doc.valid_from ? String(doc.valid_from).slice(0, 16) : "",
+    valid_to: doc.valid_to ? String(doc.valid_to).slice(0, 16) : "",
+    source_url: doc.source_url ?? "",
+    tags: (doc.tags ?? []).join(", "),
+  });
+
+  const save = () => {
+    update.mutate(
+      {
+        documentId: String(doc.id),
+        body: {
+          domain: form.domain.trim() || null,
+          language: form.language.trim() || null,
+          version_label: form.version_label.trim() || null,
+          doc_group_id: form.doc_group_id.trim() || null,
+          status: form.status,
+          valid_from: form.valid_from ? new Date(form.valid_from).toISOString() : null,
+          valid_to: form.valid_to ? new Date(form.valid_to).toISOString() : null,
+          source_url: form.source_url.trim() || null,
+          tags: form.tags
+            .split(",")
+            .map((item) => item.trim())
+            .filter(Boolean),
+        },
+      },
+      { onSuccess: onClose },
+    );
+  };
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={t("admin.vector.metadataTitle")}
+      description={t("admin.vector.metadataDesc")}
+      width="max-w-2xl"
+      footer={
+        <>
+          <button type="button" className="a-btn a-btn-ghost" onClick={onClose}>
+            {t("common.cancel")}
+          </button>
+          <button
+            type="button"
+            className="a-btn a-btn-primary"
+            disabled={update.isPending}
+            onClick={save}
+          >
+            {update.isPending ? t("common.loading") : t("admin.vector.metadataSave")}
+          </button>
+        </>
+      }
+    >
+      <div className="grid gap-3 sm:grid-cols-2">
+        <TextInput
+          label={t("admin.vector.fieldDomain")}
+          value={form.domain}
+          onChange={(e) => setForm({ ...form, domain: e.target.value })}
+        />
+        <TextInput
+          label={t("admin.vector.fieldLanguage")}
+          value={form.language}
+          onChange={(e) => setForm({ ...form, language: e.target.value })}
+        />
+        <TextInput
+          label={t("admin.vector.fieldVersion")}
+          value={form.version_label}
+          onChange={(e) => setForm({ ...form, version_label: e.target.value })}
+        />
+        <TextInput
+          label={t("admin.vector.fieldGroup")}
+          value={form.doc_group_id}
+          onChange={(e) => setForm({ ...form, doc_group_id: e.target.value })}
+        />
+        <Select
+          label={t("admin.vector.fieldStatus")}
+          value={form.status}
+          onChange={(v) =>
+            setForm({ ...form, status: String(v) as KbDocument["status"] & string })
+          }
+          options={[
+            { value: "active", label: t("admin.vector.statusActive") },
+            { value: "draft", label: t("admin.vector.statusDraft") },
+            { value: "superseded", label: t("admin.vector.statusSuperseded") },
+            { value: "archived", label: t("admin.vector.statusArchived") },
+          ]}
+        />
+        <TextInput
+          label={t("admin.vector.fieldTags")}
+          value={form.tags}
+          onChange={(e) => setForm({ ...form, tags: e.target.value })}
+        />
+        <TextInput
+          type="datetime-local"
+          label={t("admin.vector.fieldValidFrom")}
+          value={form.valid_from}
+          onChange={(e) => setForm({ ...form, valid_from: e.target.value })}
+        />
+        <TextInput
+          type="datetime-local"
+          label={t("admin.vector.fieldValidTo")}
+          value={form.valid_to}
+          onChange={(e) => setForm({ ...form, valid_to: e.target.value })}
+        />
+        <div className="sm:col-span-2">
+          <TextInput
+            label={t("admin.vector.fieldSourceUrl")}
+            value={form.source_url}
+            onChange={(e) => setForm({ ...form, source_url: e.target.value })}
+          />
+        </div>
+      </div>
+
+      <div className="mt-4 border-t border-line-subtle pt-3">
+        <p className="mb-2 text-[--text-sm] font-medium text-ink">
+          {t("admin.vector.versionsTitle")}
+        </p>
+        {!versions.data?.items.length ? (
+          <p className="text-[11px] text-ink-subtle">{t("admin.vector.versionsEmpty")}</p>
+        ) : (
+          <ul className="space-y-1.5">
+            {versions.data.items.map((item) => (
+              <li
+                key={item.id}
+                className="flex flex-wrap items-center gap-2 rounded-[--radius-md] border border-line bg-surface-sunken px-2.5 py-2 text-[11px]"
+              >
+                <span className="min-w-0 flex-1 truncate text-ink">
+                  {item.title} · {item.version_label || "—"}
+                </span>
+                <DocStatusBadge status={item.status} />
+                {item.id !== doc.id && (item.can_write ?? doc.can_write) && (
+                  <button
+                    type="button"
+                    className="a-btn a-btn-outline !py-0.5 text-[10px]"
+                    disabled={activate.isPending}
+                    onClick={() => activate.mutate(String(item.id))}
+                  >
+                    {t("admin.vector.versionActivate")}
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+function GovernancePanel({ collection }: { collection: KbCollection }) {
+  const { t } = useI18n();
+  const jobs = useKbJobs(collection.id);
+  const reviews = useKbReviews(collection.id, "pending");
+  const jobAction = useKbJobAction();
+  const resolve = useResolveKbReview();
+
+  const jobStatusLabel = (status: string) =>
+    status === "running"
+      ? t("admin.vector.jobStatusRunning")
+      : status === "done"
+        ? t("admin.vector.jobStatusDone")
+        : status === "failed"
+          ? t("admin.vector.jobStatusFailed")
+          : status === "cancelled"
+            ? t("admin.vector.jobStatusCancelled")
+            : t("admin.vector.jobStatusPending");
+  const jobTypeLabel = (type: string) =>
+    type === "reindex"
+      ? t("admin.vector.jobTypeReindex")
+      : type === "import"
+        ? t("admin.vector.jobTypeImport")
+        : type === "rebuild_collection"
+          ? t("admin.vector.jobTypeRebuild")
+          : t("admin.vector.jobTypeUpload");
+
+  return (
+    <div className="mb-4 grid gap-3 lg:grid-cols-2">
+      <Panel title={t("admin.vector.jobsTitle")} bodyClass="px-4 py-3">
+        {!jobs.data?.length ? (
+          <p className="text-[11px] text-ink-subtle">{t("admin.vector.jobsEmpty")}</p>
+        ) : (
+          <ul className="space-y-2">
+            {jobs.data.slice(0, 10).map((job) => (
+              <li
+                key={job.id}
+                className="rounded-[--radius-md] border border-line bg-surface-sunken px-2.5 py-2"
+              >
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="a-badge border-line bg-surface text-ink-subtle">
+                    {jobTypeLabel(job.job_type)}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-ink">
+                    {job.filename || job.id.slice(0, 8)}
+                  </span>
+                  <StatusBadge
+                    tone={
+                      job.status === "done"
+                        ? "success"
+                        : job.status === "failed"
+                          ? "danger"
+                          : job.status === "running"
+                            ? "warning"
+                            : "neutral"
+                    }
+                  >
+                    {jobStatusLabel(job.status)}
+                  </StatusBadge>
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-ink-subtle tnum">
+                  <span>
+                    {t("admin.vector.jobsAttempt", {
+                      n: job.attempts,
+                      max: job.max_attempts,
+                    })}
+                  </span>
+                  {(job.status === "pending" || job.status === "running") && (
+                    <button
+                      type="button"
+                      className="a-btn a-btn-ghost !py-0.5 text-[10px]"
+                      disabled={jobAction.isPending}
+                      onClick={() =>
+                        jobAction.mutate({ jobId: job.id, action: "cancel" })
+                      }
+                    >
+                      {t("admin.vector.jobsCancel")}
+                    </button>
+                  )}
+                  {(job.status === "failed" || job.status === "cancelled") && (
+                    <button
+                      type="button"
+                      className="a-btn a-btn-outline !py-0.5 text-[10px]"
+                      disabled={jobAction.isPending}
+                      onClick={() =>
+                        jobAction.mutate({ jobId: job.id, action: "retry" })
+                      }
+                    >
+                      {t("admin.vector.jobsRetry")}
+                    </button>
+                  )}
+                </div>
+                {job.last_error && (
+                  <p className="mt-1 line-clamp-2 text-[10px] text-danger">
+                    {job.last_error}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
+
+      <Panel title={t("admin.vector.reviewsTitle")} bodyClass="px-4 py-3">
+        {!reviews.data?.length ? (
+          <p className="text-[11px] text-ink-subtle">{t("admin.vector.reviewsEmpty")}</p>
+        ) : (
+          <ul className="space-y-2">
+            {reviews.data.map((review) => (
+              <li
+                key={review.id}
+                className="rounded-[--radius-md] border border-line bg-surface-sunken px-2.5 py-2"
+              >
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <StatusBadge tone={review.kind === "version_conflict" ? "warning" : "neutral"}>
+                    {review.kind === "version_conflict"
+                      ? t("admin.vector.reviewKindConflict")
+                      : t("admin.vector.reviewKindNear")}
+                  </StatusBadge>
+                  <span className="min-w-0 flex-1 truncate text-ink">
+                    {review.document_title || review.document_id.slice(0, 8)}
+                  </span>
+                  {review.score != null && (
+                    <span className="text-[10px] text-ink-subtle tnum">
+                      {t("admin.vector.reviewScore", { n: Number(review.score).toFixed(2) })}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 truncate text-[10px] text-ink-subtle">
+                  {t("admin.vector.reviewMatch")}:{" "}
+                  {review.matched_document_title || review.matched_document_id || "—"}
+                </p>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    className="a-btn a-btn-ghost !py-0.5 text-[10px]"
+                    disabled={resolve.isPending}
+                    onClick={() =>
+                      resolve.mutate({ reviewId: review.id, action: "ignore" })
+                    }
+                  >
+                    {t("admin.vector.reviewIgnore")}
+                  </button>
+                  <button
+                    type="button"
+                    className="a-btn a-btn-outline !py-0.5 text-[10px]"
+                    disabled={resolve.isPending}
+                    onClick={() =>
+                      resolve.mutate({ reviewId: review.id, action: "merge" })
+                    }
+                  >
+                    {t("admin.vector.reviewMerge")}
+                  </button>
+                  <button
+                    type="button"
+                    className="a-btn a-btn-outline !py-0.5 text-[10px]"
+                    disabled={resolve.isPending}
+                    onClick={() =>
+                      resolve.mutate({ reviewId: review.id, action: "supersede" })
+                    }
+                  >
+                    {t("admin.vector.reviewSupersede")}
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
+    </div>
+  );
+}
 
 function ChunkRow({
   chunk,
@@ -787,6 +1202,16 @@ function ChunkRow({
         {!pendingReview && chunk.inherit_acl === false && (
           <span className="a-badge border-line bg-surface text-ink-muted">
             {t("admin.acl.independentBadge")}
+          </span>
+        )}
+        {chunk.section_path && (
+          <span className="a-badge max-w-[14rem] truncate border-line bg-surface text-ink-subtle">
+            {chunk.section_path}
+          </span>
+        )}
+        {chunk.page != null && (
+          <span className="a-badge border-line bg-surface text-ink-subtle tnum">
+            p.{chunk.page}
           </span>
         )}
         <span className="ml-auto text-[11px] text-ink-subtle tnum">
@@ -985,9 +1410,11 @@ function DocumentList({
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [viewing, setViewing] = useState<KbDocument | null>(null);
+  const [editingMeta, setEditingMeta] = useState<KbDocument | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const upload = useUploadDocument({ onUploaded: () => setUploading(false) });
+  const upload = useBatchUploadDocuments({ onUploaded: () => setUploading(false) });
+  const reindex = useEnqueueReindexJob();
 
   const rows = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -1002,14 +1429,17 @@ function DocumentList({
   const paged = paginate(rows, page);
 
   const submitFiles = (files: FileList | null) => {
-    const file = files?.[0];
-    if (!file) return;
+    const list = files ? Array.from(files) : [];
+    if (!list.length) return;
     setUploading(true);
-    upload.mutate({
-      file,
-      collectionName: collection.name,
-      databaseName: database.name,
-    });
+    upload.mutate(
+      {
+        files: list,
+        collectionName: collection.name,
+        databaseName: database.name,
+      },
+      { onError: () => setUploading(false) },
+    );
   };
 
   const columns: Column<KbDocument>[] = [
@@ -1030,6 +1460,17 @@ function DocumentList({
               {doc.inherit_acl === false && (
                 <span className="ml-1.5 text-ink-muted">
                   · {t("admin.acl.independentBadge")}
+                </span>
+              )}
+              {doc.version_label && (
+                <span className="ml-1.5 text-ink-muted">· v{doc.version_label}</span>
+              )}
+              {doc.domain && (
+                <span className="ml-1.5 text-ink-muted">· {doc.domain}</span>
+              )}
+              {doc.valid_from && (
+                <span className="ml-1.5 text-ink-muted tnum">
+                  · {String(doc.valid_from).slice(0, 10)}
                 </span>
               )}
             </p>
@@ -1058,7 +1499,12 @@ function DocumentList({
       key: "status",
       header: t("admin.vector.indexStatus"),
       width: "10rem",
-      cell: (doc) => <IndexStatusBadge doc={doc} />,
+      cell: (doc) => (
+        <div className="flex flex-col items-start gap-1">
+          <IndexStatusBadge doc={doc} />
+          <DocStatusBadge status={doc.status} />
+        </div>
+      ),
     },
     {
       key: "chunks",
@@ -1097,7 +1543,7 @@ function DocumentList({
       key: "actions",
       header: "",
       align: "right",
-      width: "12rem",
+      width: "16rem",
       cell: (doc) => {
         const s = stats.data?.[String(doc.id)];
         // 整篇的开关只是「把它的所有分块一起翻」的快捷方式，状态从现算的计数读，
@@ -1114,6 +1560,25 @@ function DocumentList({
             >
               {t("admin.vector.viewChunks")}
             </button>
+            {canWriteDoc && (
+              <button
+                type="button"
+                className="a-btn a-btn-outline !py-1 text-[11px]"
+                onClick={() => setEditingMeta(doc)}
+              >
+                {t("admin.vector.metadataButton")}
+              </button>
+            )}
+            {canWriteDoc && doc.source_available !== false && (
+              <button
+                type="button"
+                className="a-btn a-btn-outline !py-1 text-[11px]"
+                disabled={reindex.isPending}
+                onClick={() => reindex.mutate(String(doc.id))}
+              >
+                {t("admin.vector.reindexButton")}
+              </button>
+            )}
             {canWriteDoc && (
               <button
                 type="button"
@@ -1183,6 +1648,7 @@ function DocumentList({
       />
 
       <RecallPanel database={database} collection={collection} />
+      <GovernancePanel collection={collection} />
 
       {canWriteCollection && (
         <div className="mb-4">
@@ -1204,6 +1670,7 @@ function DocumentList({
             <input
               ref={inputRef}
               type="file"
+              multiple
               hidden
               // 与后端白名单（LOADER_MAPPING）逐一对应：以前这里写着 .png/.jpg 却没有 OCR，
               // 用户挑得到、后端必然回 415 —— accept 属性不是装饰，它是承诺。
@@ -1287,6 +1754,13 @@ function DocumentList({
           documentTitle={viewing.title || t("rag.untitled")}
           canWrite={viewing.can_write ?? isAdmin}
           onClose={() => setViewing(null)}
+        />
+      )}
+      {editingMeta && (
+        <MetadataModal
+          key={editingMeta.id}
+          doc={editingMeta}
+          onClose={() => setEditingMeta(null)}
         />
       )}
     </>

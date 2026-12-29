@@ -127,21 +127,33 @@ class LLMService:
             )
         return out
 
-    async def hydrate_texts(self, ranked: list[dict], limit: int = p) -> list[dict]:
+    async def hydrate_texts(
+        self, ranked: list[dict], limit: int = p, document_filter=None
+    ) -> list[dict]:
         """给向量排序路径补上正文，让 prompt 与引用跟重排路径同构。
 
         取不到正文的（分块被停用、被删除、或向量是孤儿）先剔掉，再截前 limit 条，
         这样名额留给真正能进 prompt 的内容。
         """
         pairs = [(r["doc_id"], r["chunk_id"]) for r in ranked]
-        chunks = await self.relation_service.documentService.chunk_get_many_service(pairs)
-        by_key = {(str(c.doc_id), c.id): c.content for c in chunks}
+        chunks = await self.relation_service.documentService.chunk_get_many_service(
+            pairs, document_filter=document_filter
+        )
+        by_key = {(str(c.doc_id), c.id): c for c in chunks}
         for r in ranked:
-            r["text"] = by_key.get((str(r["doc_id"]), r["chunk_id"]))
-        return [r for r in ranked if r["text"]][:limit]
+            chunk = by_key.get((str(r["doc_id"]), r["chunk_id"]))
+            if chunk is None:
+                r["text"] = None
+                continue
+            r["text"] = chunk.content
+            r["section_path"] = getattr(chunk, "section_path", None)
+            r["ordinal"] = getattr(chunk, "ordinal", None)
+            r["page"] = getattr(chunk, "page", None)
+            r["content_hash"] = getattr(chunk, "content_hash", None)
+        return [r for r in ranked if r.get("text")][:limit]
 
     async def rerank(
-        self, question: str, context: list[dict], collection_name: str
+        self, question: str, context: list[dict], collection_name: str, document_filter=None
     ) -> list[dict]:
         """一次批量重排，替掉「每个向量命中各打一次重排模型」。
 
@@ -157,7 +169,9 @@ class LLMService:
         ]
         if not pairs:
             return []
-        chunks = await self.relation_service.documentService.chunk_get_many_service(pairs)
+        chunks = await self.relation_service.documentService.chunk_get_many_service(
+            pairs, document_filter=document_filter
+        )
         if not chunks:
             return []
         document = [
@@ -176,7 +190,15 @@ class LLMService:
         不开第二套排序规则。
         """
         document = [
-            {"text": item["text"], "doc_id": item["doc_id"], "chunk_id": item["chunk_id"]}
+            {
+                "text": item["text"],
+                "doc_id": item["doc_id"],
+                "chunk_id": item["chunk_id"],
+                "section_path": item.get("section_path"),
+                "ordinal": item.get("ordinal"),
+                "page": item.get("page"),
+                "content_hash": item.get("content_hash"),
+            }
             for item in items
             if item.get("text")
         ]
@@ -209,9 +231,14 @@ class LLMService:
         for item in res["results"]:
             idx = item.get("index")
             src = document[idx] if isinstance(idx, int) and 0 <= idx < len(document) else None
-            item["metadata"] = (
-                {"doc_id": src["doc_id"], "chunk_id": src["chunk_id"]} if src else {}
-            )
+            if src:
+                metadata = {"doc_id": src["doc_id"], "chunk_id": src["chunk_id"]}
+                for key in ("section_path", "ordinal", "page", "content_hash"):
+                    if src.get(key) is not None:
+                        metadata[key] = src.get(key)
+                item["metadata"] = metadata
+            else:
+                item["metadata"] = {}
         return res
 
     def unify_filter(
@@ -246,6 +273,9 @@ class LLMService:
                     "chunk_id": metadata.get("chunk_id"),
                     "relevance_score": score,
                 }
+                for key in ("section_path", "ordinal", "page", "content_hash"):
+                    if metadata.get(key) is not None:
+                        candidate[key] = metadata.get(key)
                 current = best.get(key)
                 if current is None or score > current["relevance_score"]:
                     best[key] = candidate

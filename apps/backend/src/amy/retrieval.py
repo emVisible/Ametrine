@@ -13,6 +13,7 @@ from sqlalchemy import case, func, or_, select, tuple_
 from src.llm.service import LLMService
 from src.middleware.logger import config_logger
 from src.models import Collection, Database, Document, DocumentChunk
+from src.relation.documents.versioning import DocumentFilter, document_filter_clause
 from src.vector.documents.fusion import rrf_merge
 from src.vector.documents.service import DocumentService
 
@@ -94,6 +95,7 @@ async def lexical_search(
     query: str,
     *,
     limit: int = DEFAULT_LIMIT,
+    document_filter: DocumentFilter | None = None,
 ) -> list[dict[str, Any]]:
     """Postgres trigram/ILIKE 词法召回：仅参与已授权且启用的 chunk。"""
     if not sources or not query.strip():
@@ -120,6 +122,7 @@ async def lexical_search(
         .join(Database, Database.id == Collection.database_id)
         .where(
             DocumentChunk.enabled.is_not(False),
+            document_filter_clause(document_filter),
             or_(*clauses),
             tuple_(Database.name, Collection.name).in_(sources),
         )
@@ -178,6 +181,49 @@ async def _vector_run(
     )
 
 
+async def _eligible_doc_filter_expr(
+    relation_db,
+    pairs: list[tuple[str, str]],
+    document_filter: DocumentFilter | None,
+) -> str | None:
+    """把统一文档过滤条件下推到向量检索（PG 计算 doc_id；过多或异常则交给 hydrate 兜底）。"""
+    if relation_db is None or not hasattr(relation_db, "execute"):
+        return None
+    try:
+        rows = await relation_db.execute(
+            select(Document.id)
+            .join(Collection, Collection.id == Document.collection_id)
+            .join(Database, Database.id == Collection.database_id)
+            .where(
+                tuple_(Database.name, Collection.name).in_(pairs),
+                document_filter_clause(document_filter),
+            )
+        )
+        ids = [str(value) for value in rows.scalars().all()]
+    except Exception:  # noqa: BLE001 测试桩/旧 schema 不阻塞检索；正文补全仍会过滤
+        return None
+    if not ids:
+        return ""
+    if len(ids) > 500:
+        return None
+    quoted = ", ".join('"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"' for value in ids)
+    return f"doc_id in [{quoted}]"
+
+
+def _filter_trace(document_filter: DocumentFilter | None) -> dict[str, Any]:
+    filt = document_filter or DocumentFilter()
+    as_of = filt.as_of
+    if as_of is not None and not isinstance(as_of, str):
+        as_of = as_of.isoformat()
+    return {
+        "status": filt.status,
+        "as_of": as_of,
+        "domain": filt.domain,
+        "language": filt.language,
+        "doc_group_id": filt.doc_group_id,
+    }
+
+
 async def retrieve_once(
     *,
     llm_service: LLMService,
@@ -189,22 +235,43 @@ async def retrieve_once(
     limit: int = DEFAULT_LIMIT,
     user_id: int | None = None,
     permission_service=None,
+    document_filter: DocumentFilter | None = None,
+    rerank: bool = True,
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any], str | None]:
     """单轮：向量 + 词法 → RRF → 正文补全 → 可选重排 → citation。"""
     started = perf_counter()
     pairs = [(item["database_name"], item["collection_name"]) for item in sources]
     degraded: str | None = None
+    effective_filter = document_filter or DocumentFilter()
     filters: dict[tuple[str, str], str] | None = None
     if permission_service is not None and user_id is not None:
         from src.vector.documents.acl import build_source_filters  # noqa: PLC0415
 
         filters = await build_source_filters(permission_service, user_id, pairs)
+    doc_expr = await _eligible_doc_filter_expr(relation_db, pairs, effective_filter)
+    if doc_expr is not None:
+        filters = dict(filters or {})
+        for pair in pairs:
+            existing = filters.get(pair)
+            if existing == "":
+                continue
+            if doc_expr == "":
+                filters[pair] = ""
+            elif existing:
+                filters[pair] = f"({existing}) and ({doc_expr})"
+            else:
+                filters[pair] = doc_expr
     vector_run = await _vector_run(
         document_service, pairs, query, limit=limit, filters=filters
     )
     lexical_run: list[dict[str, Any]] = []
     try:
-        lexical_run = await lexical_search(relation_db, pairs, query, limit=limit)
+        try:
+            lexical_run = await lexical_search(
+                relation_db, pairs, query, limit=limit, document_filter=effective_filter
+            )
+        except TypeError:  # 兼容旧测试桩签名
+            lexical_run = await lexical_search(relation_db, pairs, query, limit=limit)
     except Exception as exc:  # noqa: BLE001 词法异常回退向量并标记降级
         config_logger.warning("amy lexical search degraded: %s", type(exc).__name__)
         degraded = "lexical_unavailable"
@@ -212,27 +279,42 @@ async def retrieve_once(
     if permission_service is not None and user_id is not None:
         vector_run = await permission_service.filter_chunk_hits(user_id, vector_run)
         lexical_run = await permission_service.filter_chunk_hits(user_id, lexical_run)
-    candidates = len(vector_run) + len(lexical_run)
+    vector_candidates = len(vector_run)
+    lexical_candidates = len(lexical_run)
+    candidates = vector_candidates + lexical_candidates
     merged = rrf_merge([run for run in (vector_run, lexical_run) if run]) if (vector_run or lexical_run) else []
     output: list[dict[str, Any]] = []
     if merged:
-        hydrated = await llm_service.hydrate_texts(merged, limit=len(merged))
+        try:
+            hydrated = await llm_service.hydrate_texts(
+                merged, limit=len(merged), document_filter=effective_filter
+            )
+        except TypeError:  # 兼容旧测试桩签名
+            hydrated = await llm_service.hydrate_texts(merged, limit=len(merged))
         if hydrated:
-            try:
-                output = await llm_service.rerank_items(query, hydrated)
-            except Exception as exc:  # noqa: BLE001 重排不可用回退 RRF 顺序
-                config_logger.warning("amy rerank unavailable: %s", type(exc).__name__)
-                degraded = degraded or "rerank_unavailable"
+            if not rerank:
                 output = hydrated[:limit]
+            else:
+                try:
+                    output = await llm_service.rerank_items(query, hydrated)
+                except Exception as exc:  # noqa: BLE001 重排不可用回退 RRF 顺序
+                    config_logger.warning("amy rerank unavailable: %s", type(exc).__name__)
+                    degraded = degraded or "rerank_unavailable"
+                    output = hydrated[:limit]
     citations, source_texts = await build_citations(output, relation_docs)
     trace = {
         "queries": [query],
         "rounds": 1,
         "candidates": candidates,
+        "vector_candidates": vector_candidates,
+        "lexical_candidates": lexical_candidates,
         "returned": len(citations),
         "degraded": degraded,
         "elapsed_ms": int((perf_counter() - started) * 1000),
         "strategy": "single",
+        "rerank": bool(rerank),
+        "filter": _filter_trace(effective_filter),
+        "top_k": limit,
     }
     return citations, source_texts, trace, degraded
 
@@ -263,6 +345,13 @@ async def build_citations(
             continue
         chunk_id = item.get("chunk_id")
         index = len(citations) + 1
+        locator = {"chunk_id": chunk_id} if chunk_id is not None else None
+        for key in ("section_path", "ordinal", "page"):
+            value = item.get(key)
+            if value is not None:
+                if locator is None:
+                    locator = {}
+                locator[key] = value
         citations.append(
             {
                 "index": index,
@@ -276,9 +365,25 @@ async def build_citations(
                 "relevance_score": item.get("relevance_score"),
                 "available": True,
                 "usage": "retrieved",
-                "locator": {"chunk_id": chunk_id} if chunk_id is not None else None,
+                "locator": locator,
+                "section_path": item.get("section_path"),
+                "ordinal": item.get("ordinal"),
+                "page": item.get("page"),
             }
         )
+        for key in (
+            "doc_group_id",
+            "version_label",
+            "status",
+            "valid_from",
+            "valid_to",
+            "domain",
+            "language",
+            "source_url",
+        ):
+            value = described.get(key)
+            if value is not None:
+                citations[-1][key] = value
         source_texts.append(text[:1800])
     return citations, source_texts
 
@@ -344,10 +449,14 @@ async def retrieve_with_policy(
     budget_seconds: float | None = None,
     user_id: int | None = None,
     permission_service=None,
+    document_filter: DocumentFilter | None = None,
+    deep: bool = False,
+    rerank: bool = True,
+    limit: int | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any], str | None]:
     started = perf_counter()
     base_query = prepare_query(message, history)
-    if intent == "research":
+    if intent == "research" or deep:
         rounds_limit = max_rounds if max_rounds is not None else research_max_rounds()
         budget = budget_seconds if budget_seconds is not None else research_budget_seconds()
         token_budget = research_token_budget()
@@ -362,6 +471,8 @@ async def retrieve_with_policy(
     seen: set[tuple[Any, Any]] = set()
     queries: list[str] = []
     total_candidates = 0
+    total_vector_candidates = 0
+    total_lexical_candidates = 0
     degraded: str | None = None
     stopped = "sufficient"
     rounds = 0
@@ -387,6 +498,11 @@ async def retrieve_with_policy(
                 sources=sources,
                 user_id=user_id,
                 permission_service=permission_service,
+                **(
+                    {"document_filter": document_filter or DocumentFilter()}
+                ),
+                **({"rerank": rerank} if not rerank else {}),
+                **({"limit": limit} if limit is not None else {}),
             )
         except HTTPException:
             raise
@@ -396,6 +512,8 @@ async def retrieve_with_policy(
             stopped = "error"
             break
         total_candidates += int(one_trace.get("candidates") or 0)
+        total_vector_candidates += int(one_trace.get("vector_candidates") or 0)
+        total_lexical_candidates += int(one_trace.get("lexical_candidates") or 0)
         if one_degraded:
             degraded = one_degraded
         new_count = 0
@@ -421,11 +539,16 @@ async def retrieve_with_policy(
         "queries": queries,
         "rounds": rounds,
         "candidates": total_candidates,
+        "vector_candidates": total_vector_candidates,
+        "lexical_candidates": total_lexical_candidates,
         "returned": len(citations),
         "estimated_tokens": estimated_tokens,
         "degraded": degraded,
         "elapsed_ms": int((perf_counter() - started) * 1000),
         "strategy": "bounded" if intent == "research" else "single",
         "stopped": stopped,
+        "rerank": bool(rerank),
+        "filter": _filter_trace(document_filter),
+        "top_k": limit or DEFAULT_LIMIT,
     }
     return citations, source_texts, trace, degraded

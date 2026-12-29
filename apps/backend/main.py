@@ -74,6 +74,7 @@ from src.offline.controller import route_offline
 from src.personal.controller import route_personal
 from src.personal.memory_controller import route_memory
 from src.personal.worker import memory_worker_loop
+from src.relation.documents.ingest_jobs import kb_ingest_worker_loop
 from src.jobs.registry import WorkerRegistry, set_worker_registry
 from src.pa.controller import route_pa
 from src.pa.effects_worker import effect_worker_loop
@@ -222,6 +223,7 @@ async def lifespan(app: FastAPI):
         registry.register("pa_project_sync", project_sync_loop)
         registry.register("pa_effects", effect_worker_loop)
         registry.register("memory_worker", memory_worker_loop)
+        registry.register("kb_ingest", kb_ingest_worker_loop)
         registry.register("mobile_push", mobile_push.mobile_push_loop)
         registry.register("kernel_update", dsh_kernel.auto_update_loop)
         registry.register("build_warmer", warm_build_engine, kind="task")

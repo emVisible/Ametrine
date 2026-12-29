@@ -125,6 +125,15 @@ async def create_rollback_gate() -> None:
 
     pg = {"deleted": [], "created": []}
 
+    class AllowManage:
+        async def require_manage_database(self, *_args, **_kwargs):
+            return None
+
+    current_user = SimpleNamespace(id=1, name="selfcheck", tenant_id=1)
+    # 自检不连模型：名称/回滚/权限之后才会用到维度，这里给一个确定值
+    orig_dim = col_ctl.inference_bindings.embedding_dimension_current
+    col_ctl.inference_bindings.embedding_dimension_current = lambda: 1024
+
     class RelColSvc:
         async def collection_create_service(self, name, database_id, description):
             pg["created"].append(name)
@@ -152,6 +161,7 @@ async def create_rollback_gate() -> None:
     try:
         await col_ctl.create_collection(
             name="rollback_probe", database_id=1, description="",
+            current_user=current_user, perm_service=AllowManage(),
             service=RelColSvc(), db_service=DbLookup(),
             vector_collection_service=VecColSvc(boom=True),
         )
@@ -167,6 +177,7 @@ async def create_rollback_gate() -> None:
     try:
         await col_ctl.create_collection(
             name="faman-collection", database_id=1, description="",
+            current_user=current_user, perm_service=AllowManage(),
             service=RelColSvc(), db_service=DbLookup(),
             vector_collection_service=VecColSvc(boom=False),
         )
@@ -178,6 +189,7 @@ async def create_rollback_gate() -> None:
     # 2c. 正常路径不受影响
     ok = await col_ctl.create_collection(
         name="good_name", database_id=1, description="",
+        current_user=current_user, perm_service=AllowManage(),
         service=RelColSvc(), db_service=DbLookup(),
         vector_collection_service=VecColSvc(boom=False),
     )
@@ -572,6 +584,9 @@ async def delete_load_gate() -> None:
 
     class Perm:
         async def require_write_database(self, user_id, database_name):
+            return True
+
+        async def require_write_document(self, user_id, document_id):
             return True
 
     pg = Pg()

@@ -84,6 +84,7 @@ class PreparedAmyTurn:
     agent_mode: str | None = None
     agent_policy: Any | None = None
     agent_policy_source: str | None = None
+    deep: bool = False
 
 
 def sse(event_type: str, **payload) -> str:
@@ -286,6 +287,7 @@ async def prepare_amy_turn(
         agent_mode=resolved_agent.policy.mode,
         agent_policy=resolved_agent.policy,
         agent_policy_source=resolved_agent.mode_source,
+        deep=bool(getattr(dto, "deep", False)),
     )
 
 
@@ -386,6 +388,7 @@ async def _retrieve_kb(
     intent: str = "answer",
     user_id: int | None = None,
     permission_service=None,
+    deep: bool = False,
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any], str | None]:
     if relation_db is None:
         relation_db = getattr(
@@ -399,18 +402,23 @@ async def _retrieve_kb(
         relation_docs = getattr(
             getattr(llm_service, "relation_service", None), "documentService", None
         )
-    return await retrieve_with_policy(
+    from src.retrieval.service import RetrievalService  # noqa: PLC0415
+
+    result = await RetrievalService(
         llm_service=llm_service,
         document_service=document_service,
         relation_db=relation_db,
         relation_docs=relation_docs,
-        message=query,
+    ).retrieve(
+        query=query,
+        sources=sources,
         history=history,
         intent=intent,
-        sources=sources,
         user_id=user_id,
         permission_service=permission_service,
+        deep=deep,
     )
+    return result.citations, result.source_texts, result.trace, result.degraded
 
 
 def _build_messages(
@@ -952,6 +960,7 @@ async def stream_amy_turn(
                     intent=pc.intent,
                     user_id=pc.user.id,
                     permission_service=PermissionService(history_service.relation_db),
+                    deep=bool(getattr(pc, "deep", False)),
                 )
             except HTTPException as exc:
                 _code, detail = _public_error(exc)

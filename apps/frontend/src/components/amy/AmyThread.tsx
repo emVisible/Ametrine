@@ -364,6 +364,19 @@ function SourceDrawer({
                 ? ` · ${t("amy.thread.sourceChunk", { id: citation.chunk_id })}`
                 : ""}
             </p>
+            {(citation.version_label || citation.status || citation.valid_from) && (
+              <p className="mt-0.5 text-[10px] text-ink-subtle tnum">
+                {citation.version_label || citation.status
+                  ? t("amy.thread.sourceVersion", {
+                      v: citation.version_label || "—",
+                      status: citation.status || "active",
+                    })
+                  : ""}
+                {citation.valid_from ? ` · ${String(citation.valid_from).slice(0, 10)}` : ""}
+                {citation.section_path ? ` · ${citation.section_path}` : ""}
+                {citation.page != null ? ` · p.${citation.page}` : ""}
+              </p>
+            )}
           </div>
           <button
             type="button"
@@ -479,6 +492,15 @@ function CitationSection({
                   <span className="mt-1 block truncate text-[10px] text-ink-subtle">
                     {[
                       status,
+                      citation.version_label
+                        ? t("amy.thread.sourceVersion", {
+                            v: citation.version_label,
+                            status: citation.status || "active",
+                          })
+                        : citation.status && citation.status !== "active"
+                          ? citation.status
+                          : "",
+                      citation.valid_from ? String(citation.valid_from).slice(0, 10) : "",
                       citation.database_name,
                       locator,
                     ]

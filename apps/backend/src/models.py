@@ -214,6 +214,23 @@ class Document(Base):
     uploader = Column(String, index=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     meta = Column(JSONB, nullable=True)
+    # 知识治理字段：版本、状态与有效期。旧文档迁移后缺省为 active / 无有效期。
+    doc_group_id = Column(String(64), nullable=True, index=True)
+    version_label = Column(String(64), nullable=True)
+    status = Column(
+        String(16), nullable=False, default="active", server_default=text("'active'")
+    )
+    valid_from = Column(DateTime(timezone=True), nullable=True)
+    valid_to = Column(DateTime(timezone=True), nullable=True)
+    source_url = Column(String(1024), nullable=True)
+    language = Column(String(16), nullable=True)
+    domain = Column(String(64), nullable=True, index=True)
+    tags = Column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    normalized_hash = Column(String(64), nullable=True, index=True)
+    superseded_by = Column(String(64), nullable=True)
+    supersedes_id = Column(String(64), nullable=True)
     inherit_acl = Column(Boolean, nullable=False, default=True, server_default=text("true"))
     classification = Column(
         String(16), nullable=False, default="internal", server_default="internal"
@@ -247,6 +264,11 @@ class DocumentChunk(Base):
     # 检索召回的 (doc_id, chunk_id) 到那里查不到行就等于不存在。
     # 用 server_default 是为了让已有的 9 条历史分块默认参与检索，而不是全部消失。
     enabled = Column(Boolean, nullable=False, server_default=text("true"))
+    # 分块结构元数据：标题路径、块序号、页码与归一化内容哈希。
+    section_path = Column(Text, nullable=True)
+    ordinal = Column(Integer, nullable=True)
+    page = Column(Integer, nullable=True)
+    content_hash = Column(String(64), nullable=True, index=True)
     # False = 分块级独立/受限 ACL；默认继承文档权限。
     inherit_acl = Column(Boolean, nullable=False, default=True, server_default=text("true"))
     # 分块 ACL 的内容锚点（重分块时迁移权限；待映射的进 fail-closed 待复核）
@@ -255,6 +277,64 @@ class DocumentChunk(Base):
 
     doc_id = Column(UUID(as_uuid=True), ForeignKey("document.id"), index=True)
     document = relationship("Document", back_populates="chunks")
+
+
+class KbIngestJob(Base):
+    """知识库异步入库/重建/导入任务（复用 jobs/queue 原语）。"""
+
+    __tablename__ = "kb_ingest_job"
+
+    id = Column(String(40), primary_key=True)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    collection_id = Column(
+        Integer, ForeignKey("collection.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    document_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    job_type = Column(String(24), nullable=False, default="upload")
+    filename = Column(String(255), nullable=True)
+    source_path = Column(String(1024), nullable=True)
+    payload = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    status = Column(String(16), nullable=False, default="pending", index=True)
+    attempts = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=3)
+    available_at = Column(DateTime(timezone=True), server_default=func.now())
+    locked_at = Column(DateTime(timezone=True), nullable=True)
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+    last_error = Column(Text, nullable=True)
+    result = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class KbReviewCandidate(Base):
+    """知识库重复/版本冲突待审阅候选；只标记，不自动删除或覆盖文档。"""
+
+    __tablename__ = "kb_review_candidate"
+
+    id = Column(String(40), primary_key=True)
+    tenant_id = Column(Integer, ForeignKey("tenant.id", ondelete="SET NULL"), nullable=True, index=True)
+    user_id = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True, index=True)
+    collection_id = Column(
+        Integer, ForeignKey("collection.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    document_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    matched_document_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    matched_chunk_id = Column(Integer, nullable=True)
+    kind = Column(String(32), nullable=False, default="near_duplicate")
+    score = Column(Float, nullable=True)
+    status = Column(String(16), nullable=False, default="pending", index=True)
+    detail = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
 
 class Conversation(Base):
