@@ -977,7 +977,13 @@ function MetadataModal({ doc, onClose }: { doc: KbDocument; onClose: () => void 
   );
 }
 
-function GovernancePanel({ collection }: { collection: KbCollection }) {
+function GovernancePanel({
+  collection,
+  canWrite,
+}: {
+  collection: KbCollection;
+  canWrite: boolean;
+}) {
   const { t } = useI18n();
   const jobs = useKbJobs(collection.id);
   const reviews = useKbReviews(collection.id, "pending");
@@ -1043,7 +1049,7 @@ function GovernancePanel({ collection }: { collection: KbCollection }) {
                       max: job.max_attempts,
                     })}
                   </span>
-                  {(job.status === "pending" || job.status === "running") && (
+                  {canWrite && job.status === "pending" && (
                     <button
                       type="button"
                       className="a-btn a-btn-ghost !py-0.5 text-[10px]"
@@ -1055,7 +1061,9 @@ function GovernancePanel({ collection }: { collection: KbCollection }) {
                       {t("admin.vector.jobsCancel")}
                     </button>
                   )}
-                  {(job.status === "failed" || job.status === "cancelled") && (
+                  {canWrite &&
+                    (job.can_retry ??
+                      (job.status === "failed" || job.status === "cancelled")) && (
                     <button
                       type="button"
                       className="a-btn a-btn-outline !py-0.5 text-[10px]"
@@ -1108,6 +1116,7 @@ function GovernancePanel({ collection }: { collection: KbCollection }) {
                   {t("admin.vector.reviewMatch")}:{" "}
                   {review.matched_document_title || review.matched_document_id || "—"}
                 </p>
+                {canWrite && (
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
                   <button
                     type="button"
@@ -1140,6 +1149,7 @@ function GovernancePanel({ collection }: { collection: KbCollection }) {
                     {t("admin.vector.reviewSupersede")}
                   </button>
                 </div>
+                )}
               </li>
             ))}
           </ul>
@@ -1648,7 +1658,7 @@ function DocumentList({
       />
 
       <RecallPanel database={database} collection={collection} />
-      <GovernancePanel collection={collection} />
+      <GovernancePanel collection={collection} canWrite={canWriteCollection} />
 
       {canWriteCollection && (
         <div className="mb-4">

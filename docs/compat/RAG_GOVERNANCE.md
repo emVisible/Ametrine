@@ -67,20 +67,29 @@
 
 ## 8. Golden 评测与基线
 
-- 固定数据集：`apps/backend/tests/fixtures/rag_golden.jsonl`（8 条，覆盖 game 事实、综合、不可答、旧版本、重复、冲突）。
-- 在线评测（需 PG/Milvus/embedding 与目标集合中存在对应 golden 语料）：
-  ```bash
-  apps/backend/.venv/bin/python scripts/rag_eval.py \
-    --database game --collection test \
-    --json-out /tmp/rag-eval.json
-  ```
+- 固定数据集：`apps/backend/tests/fixtures/rag_golden.jsonl`（8 条，覆盖 game 事实、综合、不可答、旧版本、重复、冲突）；配套语料 `rag_golden_corpus.json`（6 篇：代理指南 v2.1、计费旧版 v1.0 + 生效版 2026-11、治理基线 v1.0、归档副本、草稿冲突）。
+- 在线评测：
+  - 针对已存在语料的集合：
+    ```bash
+    apps/backend/.venv/bin/python scripts/rag_eval.py \
+      --database game --collection test \
+      --json-out /tmp/rag-eval.json
+    ```
+  - 自包含可复现基线（创建临时隔离集合 → 导入固定 golden 语料 → 评测 → 清理集合/文档/向量/原文）：
+    ```bash
+    apps/backend/.venv/bin/python scripts/rag_eval.py --seed --database game \
+      --json-out docs/compat/rag_eval_baseline.json
+    ```
   指标定义：`hit_at_k` 与 `mrr` 按期望文档标题+版本匹配；`citation_accuracy` 为每个可答问题返回了匹配期望的引用（不可答问题无引用记为正确）；`unsupported_answer_rate` 为不可答问题仍返回引用的比例；`old_version_error_rate` 为出现禁止版本/非 active 状态/禁止标题的比例；同时输出平均与 p95 延迟。超过阈值以非零退出。
 - 离线自检（不连库，验证指标/门禁逻辑）：`apps/backend/.venv/bin/python scripts/rag_eval.py --self-test`（当前仓库最小基线：8 条、hit@k=0.875、MRR=0.875、citation_accuracy=1.0、unsupported=0、old_version_error=0；这是理想检索自检基线，不等于线上语料质量基线）。
-- 线上真实基线：先把 golden 语料（含 v2.1 生效版、v1.0 旧版、重复副本、冲突草稿等）导入隔离集合后运行同一命令并保存 JSON 报告；不要把自检指标冒充线上基线。每次改动检索/过滤/重排后复跑并对比 JSON。
+- 线上真实基线（2026-12-29 本机 live，PG + Milvus + 远端 embedding qwen3-embedding-8b；rerank 未绑定）：
+  - 报告：`docs/compat/rag_eval_baseline.json`（`--seed` 临时集合已清理）。
+  - 指标：8 条，`hit_at_k=0.875`、`mrr=0.875`、`citation_accuracy=0.875`、`unsupported_answer_rate=0.125`、`old_version_error_rate=0.0`、`avg_latency_ms≈4073`、`p95≈5598`（远端 embedding 网络波动下约 4.1s / 5.6–6.6s），阈值门通过。
+  - 解读：唯一未命中的是明显不可答问题（火星办公室租金）；在 rerank 未绑定、降级为向量/RRF 直出时没有相关性阈值，因此不可答问题仍会带回 3 条 active 文档（unsupported=0.125）。这是环境缺 rerank 绑定的真实损失，不能当作已解决；绑定可用 rerank 后应复跑同一 `--seed` 命令对比该指标。旧版本（计费 v1.0）、归档副本、草稿冲突在默认 active 查询中均未出现（old_version_error=0）。
 - 2026-12-29 本机 live 冒烟（临时后端 3199 连接真实 PG/Milvus/远端 embedding，game/test 17 篇文档）：
   - `/api/relation/document/parsers` 返回可用/不可用矩阵；统一命中测试走 `RetrievalService`，rerank 未绑定时返回 `mode=vector`、`degraded=rerank_unavailable`（显式降级，不冒充重排）；
   - 异步上传 v1/v2 任务由 `kb_ingest` worker 完成；v2 激活后 v1 变 `superseded` 且 `supersedes_id/superseded_by` 成对；默认 active 检索不再返回 v1，显式 `status=superseded` 历史查询返回 v1 并带版本/状态；近似重复生成 `version_conflict` 待审阅候选；
-  - 冒烟文档、向量、原文、任务与审阅候选已清理，live 文档数恢复 17。live 语料 golden 基线仍按上面命令在导入 golden 语料后记录（本次未伪造线上指标）。
+  - 冒烟文档、向量、原文、任务与审阅候选已清理，live 文档数恢复 17。
 
 ## 9. 备份与恢复
 

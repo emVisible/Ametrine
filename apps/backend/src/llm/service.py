@@ -175,7 +175,15 @@ class LLMService:
         if not chunks:
             return []
         document = [
-            {"text": chunk.content, "doc_id": chunk.doc_id, "chunk_id": chunk.id}
+            {
+                "text": chunk.content,
+                "doc_id": chunk.doc_id,
+                "chunk_id": chunk.id,
+                "section_path": getattr(chunk, "section_path", None),
+                "ordinal": getattr(chunk, "ordinal", None),
+                "page": getattr(chunk, "page", None),
+                "content_hash": getattr(chunk, "content_hash", None),
+            }
             for chunk in chunks
         ]
         part_res = await self.rerank_loop(document=document, question=question)

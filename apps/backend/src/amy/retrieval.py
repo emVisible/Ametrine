@@ -545,7 +545,7 @@ async def retrieve_with_policy(
         "estimated_tokens": estimated_tokens,
         "degraded": degraded,
         "elapsed_ms": int((perf_counter() - started) * 1000),
-        "strategy": "bounded" if intent == "research" else "single",
+        "strategy": "bounded" if (intent == "research" or deep) else "single",
         "stopped": stopped,
         "rerank": bool(rerank),
         "filter": _filter_trace(document_filter),

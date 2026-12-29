@@ -104,6 +104,7 @@ export interface KbIngestJob {
   filename?: string | null;
   attempts: number;
   max_attempts: number;
+  can_retry?: boolean;
   last_error?: string | null;
   result?: Record<string, unknown>;
   payload?: Record<string, unknown>;

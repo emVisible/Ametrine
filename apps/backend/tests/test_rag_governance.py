@@ -36,7 +36,11 @@ from src.models import (
     User,
 )
 from src.relation.documents import ingest_jobs
-from src.relation.documents.controller import resolve_kb_review
+from src.relation.documents.controller import (
+    DocumentMetadataIn,
+    resolve_kb_review,
+    update_document_metadata,
+)
 from src.relation.documents.dedupe import (
     backfill_document_hashes,
     dedupe_chunks,
@@ -344,10 +348,20 @@ def test_ingest_core_versions_dedupe_cleanup_and_review_candidates(monkeypatch, 
             )
             await db.flush()
             db.add(DocumentChunk(doc_id=legacy_id, content="old chunk"))
+            db.add(
+                Document(
+                    id=uuid.uuid4(),
+                    title="legacy-empty",
+                    uploader="owner",
+                    collection_id=seed.collection.id,
+                )
+            )
             await db.commit()
             filled = await backfill_document_hashes(db)
-            assert filled["documents_updated"] >= 1 and filled["chunks_updated"] >= 1
-            assert (await backfill_document_hashes(db))["documents_updated"] == 0
+            assert filled["documents_updated"] == 1 and filled["chunks_updated"] == 1
+            assert filled["remaining"] == 0
+            again = await backfill_document_hashes(db)
+            assert again["documents_updated"] == 0 and again["chunks_updated"] == 0
 
     _with_db(run)
 
@@ -423,7 +437,7 @@ def test_ingest_jobs_success_retry_final_cleanup_and_cancel(monkeypatch, tmp_pat
             assert "duplicate" in (failed_bad.last_error or "")
             assert not bad_source.exists()
 
-            # 取消/重试幂等
+            # 取消/重试幂等：upload 取消清理暂存文件后不可重试；running 任务不可取消
             cancel_source = tmp_path / "cancel.md"
             cancel_source.write_text("cancel", encoding="utf-8")
             pending = await ingest_jobs.create_job(
@@ -438,13 +452,42 @@ def test_ingest_jobs_success_retry_final_cleanup_and_cancel(monkeypatch, tmp_pat
             )
             cancelled = await ingest_jobs.cancel_job(db, pending)
             assert cancelled.status == "cancelled" and not cancel_source.exists()
+            assert ingest_jobs.job_dict(cancelled)["can_retry"] is False
             assert (await ingest_jobs.cancel_job(db, cancelled)).status == "cancelled"
-            retried = await ingest_jobs.retry_job(db, cancelled)
+            with pytest.raises(HTTPException) as retry_missing:
+                await ingest_jobs.retry_job(db, cancelled)
+            assert retry_missing.value.status_code == 409
+
+            running_job = await ingest_jobs.create_job(
+                db,
+                collection_id=seed.collection.id,
+                user_id=seed.admin.id,
+                tenant_id=seed.tenant.id,
+                job_type="upload",
+                payload={},
+                filename="running.md",
+            )
+            claimed_running = await claim_one(db, KbIngestJob)
+            assert claimed_running.id == running_job.id
+            with pytest.raises(HTTPException) as cannot_cancel:
+                await ingest_jobs.cancel_job(db, claimed_running)
+            assert cannot_cancel.value.status_code == 409
+
+            # 非 upload 任务取消后仍可重试
+            rebuild_job = await ingest_jobs.create_job(
+                db,
+                collection_id=seed.collection.id,
+                user_id=seed.admin.id,
+                tenant_id=seed.tenant.id,
+                job_type="rebuild_collection",
+                payload={"database_name": "db", "collection_name": "col"},
+            )
+            cancelled_rebuild = await ingest_jobs.cancel_job(db, rebuild_job)
+            assert ingest_jobs.job_dict(cancelled_rebuild)["can_retry"] is True
+            retried = await ingest_jobs.retry_job(db, cancelled_rebuild)
             assert retried.status == "pending" and retried.attempts == 0
-            with pytest.raises(HTTPException):
-                retried.status = "running"
-                await db.commit()
-                await ingest_jobs.retry_job(db, retried)
+            retried.status = "failed"
+            await db.commit()
 
             # 成功完成
             async def ok_dispatch(*_args, **_kwargs):
@@ -681,6 +724,30 @@ def test_unified_retrieval_default_active_filter_history_and_rerank_degrade():
             assert [c["document_id"] for c in old_citations] == [str(old.id)]
             assert old_citations[0]["status"] == "superseded"
             assert old_trace["filter"]["status"] == "superseded"
+
+            # 时间点历史查询：as_of 时旧版还在有效期内，应返回 active+superseded
+            hist_citations, _ht, hist_trace, _hd = await retrieve_once(
+                llm_service=_FakeLLM(db),
+                document_service=_FakeVector(hits),
+                relation_db=db,
+                relation_docs=relation_docs,
+                query="ERR_QUOTA_EXCEEDED",
+                sources=[
+                    {
+                        "database_name": seed.database.name,
+                        "collection_name": seed.collection.name,
+                    }
+                ],
+                document_filter=DocumentFilter(
+                    status="active", as_of=now - timedelta(hours=1)
+                ),
+                rerank=True,
+            )
+            assert {c["document_id"] for c in hist_citations} == {
+                str(active.id),
+                str(old.id),
+            }
+            assert hist_trace["filter"]["as_of"]
 
             # rerank 不可用：显式降级，仍返回按融合顺序的证据
             degraded_citations, _t, deg_trace, deg = await retrieve_once(
@@ -1107,3 +1174,86 @@ def test_rebuild_collection_writes_schema_v2_fields(monkeypatch):
 
     _with_db(run)
 
+def test_metadata_active_audits_activation_and_chunk_edit_updates_hash_and_delete_cleans_reviews():
+    async def run(factory):
+        seed = await _seed_kb(factory)
+        async with factory() as db:
+            old = Document(
+                id=uuid.uuid4(),
+                title="Old Active",
+                uploader="owner",
+                collection_id=seed.collection.id,
+                status="active",
+                doc_group_id="meta-group",
+                version_label="v1",
+            )
+            draft = Document(
+                id=uuid.uuid4(),
+                title="New Draft",
+                uploader="owner",
+                collection_id=seed.collection.id,
+                status="draft",
+                doc_group_id="meta-group",
+                version_label="v2",
+            )
+            db.add_all([old, draft])
+            await db.flush()
+            db.add(DocumentChunk(doc_id=draft.id, content="old chunk body"))
+            review = KbReviewCandidate(
+                id=uuid.uuid4().hex[:32],
+                tenant_id=seed.tenant.id,
+                user_id=seed.admin.id,
+                collection_id=seed.collection.id,
+                document_id=draft.id,
+                matched_document_id=old.id,
+                kind="version_conflict",
+                status="pending",
+                detail={},
+            )
+            db.add(review)
+            await db.commit()
+
+            class _Perm:
+                async def require_write_document(self, *_args, **_kwargs):
+                    return None
+
+                async def can_access_document(self, *_args, **_kwargs):
+                    return True
+
+                async def _document_info(self, *_args, **_kwargs):
+                    return None
+
+            class _Pg:
+                def __init__(self):
+                    self.relation_db = db
+
+            pg_service = DocumentService(db)
+            out = await update_document_metadata(
+                document_id=draft.id,
+                body=DocumentMetadataIn(status="active"),
+                current_user=seed.admin,
+                perm_service=_Perm(),
+                pg_service=pg_service,
+            )
+            assert out["status"] == "active"
+            await db.refresh(old)
+            await db.refresh(draft)
+            assert old.status == "superseded" and old.superseded_by == str(draft.id)
+            assert draft.status == "active"
+
+            # 编辑分块正文必须同步更新 content_hash
+            chunk = (
+                await db.execute(
+                    select(DocumentChunk).where(DocumentChunk.doc_id == draft.id)
+                )
+            ).scalar_one()
+            await pg_service.chunk_touch_service(draft.id, "new chunk body", chunk.id)
+            await db.refresh(chunk)
+            assert chunk.content == "new chunk body"
+            assert chunk.content_hash == chunk_content_hash("new chunk body")
+
+            # 删除文档时清理其审阅候选，避免管理台出现悬空行
+            await pg_service.document_delete_service(draft.id, None)
+            assert await db.get(KbReviewCandidate, review.id) is None
+
+    _with_db(run)

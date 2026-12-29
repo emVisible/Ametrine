@@ -972,6 +972,11 @@ async def update_document_metadata(
     fields = body.model_dump(exclude_unset=True)
     try:
         document = await pg_service.document_update_metadata_service(document_id, fields)
+        if fields.get("status") == "active":
+            # 状态改为 active 必须走版本激活，不能只改一个字段导致同组出现两个 active
+            document = await pg_service.activate_document_version(
+                document_id, actor=current_user.name
+            )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return await _version_payload(pg_service, perm_service, current_user.id, document)
@@ -1455,27 +1460,31 @@ async def _stage_job_file(
     except Exception:
         destination.unlink(missing_ok=True)
         raise
-    tenant_id = await collection_tenant_id(pg_service.relation_db, collection_id)
-    payload = {
-        **scope,
-        "document_id": str(document_id),
-        "relative_path": destination.name,
-        "sha256": digest,
-        "size_bytes": written,
-        "uploader": current_user.name,
-        **({"batch_id": batch_id} if batch_id else {}),
-    }
-    job = await create_job(
-        pg_service.relation_db,
-        collection_id=collection_id,
-        user_id=current_user.id,
-        tenant_id=tenant_id,
-        job_type="upload",
-        payload=payload,
-        filename=safe_filename,
-        source_path=str(destination),
-        document_id=document_id,
-    )
+    try:
+        tenant_id = await collection_tenant_id(pg_service.relation_db, collection_id)
+        payload = {
+            **scope,
+            "document_id": str(document_id),
+            "relative_path": destination.name,
+            "sha256": digest,
+            "size_bytes": written,
+            "uploader": current_user.name,
+            **({"batch_id": batch_id} if batch_id else {}),
+        }
+        job = await create_job(
+            pg_service.relation_db,
+            collection_id=collection_id,
+            user_id=current_user.id,
+            tenant_id=tenant_id,
+            job_type="upload",
+            payload=payload,
+            filename=safe_filename,
+            source_path=str(destination),
+            document_id=document_id,
+        )
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
     return job_dict(job)
 
 

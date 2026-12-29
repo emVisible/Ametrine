@@ -392,7 +392,12 @@ export function useKbJobs(collectionId: number | null) {
     queryKey: qk.kbJobs(collectionId ?? 0),
     queryFn: () => documentAPI.listJobs({ collection_id: collectionId ?? undefined }),
     enabled: collectionId != null,
-    refetchInterval: 2500,
+    refetchInterval: (query) => {
+      const rows = query.state.data as KbIngestJob[] | undefined;
+      return rows?.some((job) => job.status === "pending" || job.status === "running")
+        ? 2500
+        : false;
+    },
   });
 }
 

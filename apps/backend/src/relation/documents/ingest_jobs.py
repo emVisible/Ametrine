@@ -31,10 +31,20 @@ JOB_TYPES = ("upload", "reindex", "import", "rebuild_collection")
 NON_RETRYABLE_HTTP = {400, 403, 404, 409, 413, 415, 422, 501}
 
 
+def _job_can_retry(job: KbIngestJob) -> bool:
+    if job.status not in ("failed", "cancelled"):
+        return False
+    if job.job_type != "upload":
+        return True
+    path = _inside_doc_addr(job.source_path)
+    return path is not None and path.is_file()
+
+
 def job_dict(job: KbIngestJob) -> dict:
     return {
         "id": job.id,
         "status": job.status,
+        "can_retry": _job_can_retry(job),
         "job_type": job.job_type,
         "collection_id": job.collection_id,
         "document_id": str(job.document_id) if job.document_id else None,
@@ -155,10 +165,10 @@ def _inside_doc_addr(raw: str | None) -> Path | None:
 
 
 async def cancel_job(db: AsyncSession, job: KbIngestJob) -> KbIngestJob:
-    if job.status == "cancelled":
+    if job.status in ("cancelled", "done"):
         return job
-    if job.status == "done":
-        return job
+    if job.status == "running":
+        raise HTTPException(status_code=409, detail="任务正在执行，无法取消；请等待完成")
     if job.status == "failed":
         job.status = "cancelled"
         job.finished_at = datetime.now(timezone.utc)
@@ -184,11 +194,19 @@ async def retry_job(db: AsyncSession, job: KbIngestJob) -> KbIngestJob:
         raise HTTPException(status_code=409, detail="任务正在执行，无法重试")
     if job.status == "done":
         return job
+    if job.job_type == "upload":
+        path = _inside_doc_addr(job.source_path)
+        if path is None or not path.is_file():
+            raise HTTPException(
+                status_code=409,
+                detail="原始上传暂存文件已清理，无法重试；请重新上传文件",
+            )
     job.status = "pending"
     job.attempts = 0
     job.last_error = None
     job.locked_at = None
     job.finished_at = None
+    job.result = {}
     job.available_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(job)
@@ -240,6 +258,10 @@ async def _dispatch_job(
                 if existing_doc is not None:
                     try:
                         milvus.use_database(db_name=database_name)
+                        try:
+                            milvus.load_collection(collection_name=collection_name)
+                        except Exception:  # noqa: BLE001
+                            pass
                         milvus.delete(
                             collection_name=collection_name,
                             filter=f'doc_id == "{old}"',
@@ -284,8 +306,7 @@ async def _dispatch_job(
         )
     if job.job_type == "reindex":
         from .controller import reindex_document  # noqa: PLC0415
-        from .service import DocumentService, get_document_service  # noqa: PLC0415
-        from src.llm.service import LLMService  # noqa: PLC0415
+        from .service import DocumentService  # noqa: PLC0415
 
         if job.document_id is None:
             raise HTTPException(status_code=422, detail="重建任务缺少文档 id")
@@ -361,9 +382,18 @@ async def process_claimed_job(
         await db.refresh(job)
         if job.status == "cancelled":
             return job
-        if isinstance(exc, HTTPException) and exc.status_code in NON_RETRYABLE_HTTP:
+        from src.vector.documents.loader import ParserUnavailable  # noqa: PLC0415
+
+        if (
+            isinstance(exc, HTTPException)
+            and exc.status_code in NON_RETRYABLE_HTTP
+        ) or isinstance(exc, ParserUnavailable):
             job.attempts = job.max_attempts
-            error_text = f"HTTP {exc.status_code}: {exc.detail}"
+            error_text = (
+                f"HTTP {exc.status_code}: {exc.detail}"
+                if isinstance(exc, HTTPException)
+                else f"{type(exc).__name__}: {exc}"
+            )
         else:
             error_text = f"{type(exc).__name__}: {exc}"
         await fail_row(db, KbIngestJob, job, error_text)

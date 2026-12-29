@@ -72,29 +72,30 @@ def chunk_content_hash(text: str | None) -> str:
 def document_filter_clause(
     document_filter: DocumentFilter | None = None, now: datetime | None = None
 ):
-    """SQLAlchemy 条件：按统一文档过滤规则筛选文档。"""
+    """SQLAlchemy 条件：按统一文档过滤规则筛选文档。
+
+    - 默认/active 查询只看当前 active 且有效期内的文档；
+    - 显式 as_of + active 是时间点历史查询：包含当时处于有效期内的 active/superseded 版本；
+    - 显式 superseded/archived/draft 或 status=None（all）不套当前有效期；
+      若同时给 as_of，则按该时间点判断有效期。
+    """
     filt = document_filter or DocumentFilter()
-    moment = ensure_aware(filt.as_of) or ensure_aware(now) or datetime.now(timezone.utc)
-    clauses = []
+    explicit_as_of = ensure_aware(filt.as_of)
+    moment = explicit_as_of or ensure_aware(now) or datetime.now(timezone.utc)
     status = normalize_status(filt.status) if filt.status else None
-    # 默认/active 查询严格套有效期；显式历史查询（superseded/archived/all）或 as_of
-    # 不能因为旧版本被写入 valid_to=替代时间就从历史视图里消失。
-    if status == ACTIVE_STATUS:
-        clauses.extend(
-            [
-                or_(Document.valid_from.is_(None), Document.valid_from <= moment),
-                or_(Document.valid_to.is_(None), Document.valid_to > moment),
-            ]
-        )
-    elif ensure_aware(filt.as_of) is not None:
-        clauses.extend(
-            [
-                or_(Document.valid_from.is_(None), Document.valid_from <= moment),
-                or_(Document.valid_to.is_(None), Document.valid_to > moment),
-            ]
-        )
+    clauses = []
     if status:
-        clauses.append(Document.status == status)
+        if status == ACTIVE_STATUS and explicit_as_of is not None:
+            clauses.append(Document.status.in_((ACTIVE_STATUS, "superseded")))
+        else:
+            clauses.append(Document.status == status)
+    if status == ACTIVE_STATUS or explicit_as_of is not None:
+        clauses.extend(
+            [
+                or_(Document.valid_from.is_(None), Document.valid_from <= moment),
+                or_(Document.valid_to.is_(None), Document.valid_to > moment),
+            ]
+        )
     if filt.domain:
         clauses.append(Document.domain == str(filt.domain)[:64])
     if filt.language:

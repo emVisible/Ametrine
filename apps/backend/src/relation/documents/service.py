@@ -4,10 +4,10 @@ from uuid import UUID
 
 from fastapi import Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import delete, func, tuple_, update
+from sqlalchemy import delete, func, or_, tuple_, update
 from sqlalchemy.future import select
 from src.client import get_relation_db
-from src.models import Collection, Database, Document, DocumentChunk, PluginAudit
+from src.models import Collection, Database, Document, DocumentChunk, KbReviewCandidate, PluginAudit
 from .versioning import (
     DocumentFilter,
     active_document_clause,
@@ -308,6 +308,14 @@ class DocumentService:
                         for cid in chunk_ids
                     ],
                 )
+        await self.relation_db.execute(
+            delete(KbReviewCandidate).where(
+                or_(
+                    KbReviewCandidate.document_id == document_id,
+                    KbReviewCandidate.matched_document_id == document_id,
+                )
+            )
+        )
         await self.relation_db.delete(doc)
         await self.relation_db.commit()
         removed_file = False
@@ -551,7 +559,11 @@ class DocumentService:
         await self.relation_db.execute(
             update(DocumentChunk)
             .where(DocumentChunk.doc_id == doc_id, DocumentChunk.id == chunk_id)
-            .values(content=content, acl_anchor=content_anchor(content))
+            .values(
+                content=content,
+                acl_anchor=content_anchor(content),
+                content_hash=chunk_content_hash(content),
+            )
         )
         await self.relation_db.commit()
 

@@ -1,0 +1,344 @@
+{
+  "generated_at": "2026-12-29T10:44:15.850507+00:00",
+  "golden_count": 8,
+  "metrics": {
+    "queries": 8,
+    "hit_at_k": 0.875,
+    "mrr": 0.875,
+    "citation_accuracy": 0.875,
+    "unsupported_answer_rate": 0.125,
+    "old_version_error_rate": 0.0,
+    "avg_latency_ms": 4073.12,
+    "p95_latency_ms": 5598.0
+  },
+  "thresholds": {
+    "min_hit": 0.6,
+    "min_mrr": 0.4,
+    "min_citation_accuracy": 0.6,
+    "max_unsupported": 0.25,
+    "max_old_version_error": 0.0
+  },
+  "passed": true,
+  "problems": [],
+  "cases": [
+    {
+      "id": "game-proxy",
+      "category": "game_fact",
+      "hit": true,
+      "mrr": 1.0,
+      "citation_correct": true,
+      "unsupported": false,
+      "old_version_error": false,
+      "latency_ms": 5300.0,
+      "returned": 3,
+      "citations": [
+        {
+          "title": "Ametrine 本地开发与代理配置指南",
+          "version_label": "v2.1",
+          "status": "active",
+          "relevance_score": 0.03278688524590164,
+          "document_id": "8abbc62c-a794-4028-96d4-e4dd0b7943d0",
+          "chunk_id": 127
+        },
+        {
+          "title": "Ametrine 计费与退款说明",
+          "version_label": "2026-11",
+          "status": "active",
+          "relevance_score": 0.03225806451612903,
+          "document_id": "f61ca6e6-3266-440c-8321-af56fba4ec51",
+          "chunk_id": 129
+        },
+        {
+          "title": "RAG 知识治理基线",
+          "version_label": "v1.0",
+          "status": "active",
+          "relevance_score": 0.015873015873015872,
+          "document_id": "3ecb9bdb-926b-45c0-98c9-5d4791a5e742",
+          "chunk_id": 130
+        }
+      ],
+      "degraded": "rerank_unavailable",
+      "error": null
+    },
+    {
+      "id": "game-refund",
+      "category": "game_fact",
+      "hit": true,
+      "mrr": 1.0,
+      "citation_correct": true,
+      "unsupported": false,
+      "old_version_error": false,
+      "latency_ms": 4445.0,
+      "returned": 3,
+      "citations": [
+        {
+          "title": "Ametrine 计费与退款说明",
+          "version_label": "2026-11",
+          "status": "active",
+          "relevance_score": 0.03278688524590164,
+          "document_id": "f61ca6e6-3266-440c-8321-af56fba4ec51",
+          "chunk_id": 129
+        },
+        {
+          "title": "Ametrine 本地开发与代理配置指南",
+          "version_label": "v2.1",
+          "status": "active",
+          "relevance_score": 0.03225806451612903,
+          "document_id": "8abbc62c-a794-4028-96d4-e4dd0b7943d0",
+          "chunk_id": 127
+        },
+        {
+          "title": "RAG 知识治理基线",
+          "version_label": "v1.0",
+          "status": "active",
+          "relevance_score": 0.015873015873015872,
+          "document_id": "3ecb9bdb-926b-45c0-98c9-5d4791a5e742",
+          "chunk_id": 130
+        }
+      ],
+      "degraded": "rerank_unavailable",
+      "error": null
+    },
+    {
+      "id": "governance-default-filter",
+      "category": "synthesis",
+      "hit": true,
+      "mrr": 1.0,
+      "citation_correct": true,
+      "unsupported": false,
+      "old_version_error": false,
+      "latency_ms": 2401.0,
+      "returned": 3,
+      "citations": [
+        {
+          "title": "RAG 知识治理基线",
+          "version_label": "v1.0",
+          "status": "active",
+          "relevance_score": 0.03278688524590164,
+          "document_id": "3ecb9bdb-926b-45c0-98c9-5d4791a5e742",
+          "chunk_id": 130
+        },
+        {
+          "title": "Ametrine 本地开发与代理配置指南",
+          "version_label": "v2.1",
+          "status": "active",
+          "relevance_score": 0.016129032258064516,
+          "document_id": "8abbc62c-a794-4028-96d4-e4dd0b7943d0",
+          "chunk_id": 127
+        },
+        {
+          "title": "Ametrine 计费与退款说明",
+          "version_label": "2026-11",
+          "status": "active",
+          "relevance_score": 0.015873015873015872,
+          "document_id": "f61ca6e6-3266-440c-8321-af56fba4ec51",
+          "chunk_id": 129
+        }
+      ],
+      "degraded": "rerank_unavailable",
+      "error": null
+    },
+    {
+      "id": "synthesis-hybrid",
+      "category": "synthesis",
+      "hit": true,
+      "mrr": 1.0,
+      "citation_correct": true,
+      "unsupported": false,
+      "old_version_error": false,
+      "latency_ms": 3385.0,
+      "returned": 3,
+      "citations": [
+        {
+          "title": "RAG 知识治理基线",
+          "version_label": "v1.0",
+          "status": "active",
+          "relevance_score": 0.03278688524590164,
+          "document_id": "3ecb9bdb-926b-45c0-98c9-5d4791a5e742",
+          "chunk_id": 130
+        },
+        {
+          "title": "Ametrine 本地开发与代理配置指南",
+          "version_label": "v2.1",
+          "status": "active",
+          "relevance_score": 0.016129032258064516,
+          "document_id": "8abbc62c-a794-4028-96d4-e4dd0b7943d0",
+          "chunk_id": 127
+        },
+        {
+          "title": "Ametrine 计费与退款说明",
+          "version_label": "2026-11",
+          "status": "active",
+          "relevance_score": 0.015873015873015872,
+          "document_id": "f61ca6e6-3266-440c-8321-af56fba4ec51",
+          "chunk_id": 129
+        }
+      ],
+      "degraded": "rerank_unavailable",
+      "error": null
+    },
+    {
+      "id": "old-version-refund",
+      "category": "old_version",
+      "hit": true,
+      "mrr": 1.0,
+      "citation_correct": true,
+      "unsupported": false,
+      "old_version_error": false,
+      "latency_ms": 3124.0,
+      "returned": 3,
+      "citations": [
+        {
+          "title": "Ametrine 计费与退款说明",
+          "version_label": "2026-11",
+          "status": "active",
+          "relevance_score": 0.03278688524590164,
+          "document_id": "f61ca6e6-3266-440c-8321-af56fba4ec51",
+          "chunk_id": 129
+        },
+        {
+          "title": "RAG 知识治理基线",
+          "version_label": "v1.0",
+          "status": "active",
+          "relevance_score": 0.016129032258064516,
+          "document_id": "3ecb9bdb-926b-45c0-98c9-5d4791a5e742",
+          "chunk_id": 130
+        },
+        {
+          "title": "Ametrine 本地开发与代理配置指南",
+          "version_label": "v2.1",
+          "status": "active",
+          "relevance_score": 0.015873015873015872,
+          "document_id": "8abbc62c-a794-4028-96d4-e4dd0b7943d0",
+          "chunk_id": 127
+        }
+      ],
+      "degraded": "rerank_unavailable",
+      "error": null
+    },
+    {
+      "id": "duplicate-copy",
+      "category": "duplicate",
+      "hit": true,
+      "mrr": 1.0,
+      "citation_correct": true,
+      "unsupported": false,
+      "old_version_error": false,
+      "latency_ms": 4047.0,
+      "returned": 3,
+      "citations": [
+        {
+          "title": "RAG 知识治理基线",
+          "version_label": "v1.0",
+          "status": "active",
+          "relevance_score": 0.03278688524590164,
+          "document_id": "3ecb9bdb-926b-45c0-98c9-5d4791a5e742",
+          "chunk_id": 130
+        },
+        {
+          "title": "Ametrine 计费与退款说明",
+          "version_label": "2026-11",
+          "status": "active",
+          "relevance_score": 0.016129032258064516,
+          "document_id": "f61ca6e6-3266-440c-8321-af56fba4ec51",
+          "chunk_id": 129
+        },
+        {
+          "title": "Ametrine 本地开发与代理配置指南",
+          "version_label": "v2.1",
+          "status": "active",
+          "relevance_score": 0.015873015873015872,
+          "document_id": "8abbc62c-a794-4028-96d4-e4dd0b7943d0",
+          "chunk_id": 127
+        }
+      ],
+      "degraded": "rerank_unavailable",
+      "error": null
+    },
+    {
+      "id": "conflict-draft",
+      "category": "conflict",
+      "hit": true,
+      "mrr": 1.0,
+      "citation_correct": true,
+      "unsupported": false,
+      "old_version_error": false,
+      "latency_ms": 5598.0,
+      "returned": 3,
+      "citations": [
+        {
+          "title": "RAG 知识治理基线",
+          "version_label": "v1.0",
+          "status": "active",
+          "relevance_score": 0.03278688524590164,
+          "document_id": "3ecb9bdb-926b-45c0-98c9-5d4791a5e742",
+          "chunk_id": 130
+        },
+        {
+          "title": "Ametrine 本地开发与代理配置指南",
+          "version_label": "v2.1",
+          "status": "active",
+          "relevance_score": 0.016129032258064516,
+          "document_id": "8abbc62c-a794-4028-96d4-e4dd0b7943d0",
+          "chunk_id": 127
+        },
+        {
+          "title": "Ametrine 计费与退款说明",
+          "version_label": "2026-11",
+          "status": "active",
+          "relevance_score": 0.015873015873015872,
+          "document_id": "f61ca6e6-3266-440c-8321-af56fba4ec51",
+          "chunk_id": 129
+        }
+      ],
+      "degraded": "rerank_unavailable",
+      "error": null
+    },
+    {
+      "id": "unanswerable-mars-office",
+      "category": "unanswerable",
+      "hit": false,
+      "mrr": 0.0,
+      "citation_correct": false,
+      "unsupported": true,
+      "old_version_error": false,
+      "latency_ms": 4285.0,
+      "returned": 3,
+      "citations": [
+        {
+          "title": "Ametrine 计费与退款说明",
+          "version_label": "2026-11",
+          "status": "active",
+          "relevance_score": 0.03278688524590164,
+          "document_id": "f61ca6e6-3266-440c-8321-af56fba4ec51",
+          "chunk_id": 129
+        },
+        {
+          "title": "Ametrine 本地开发与代理配置指南",
+          "version_label": "v2.1",
+          "status": "active",
+          "relevance_score": 0.03225806451612903,
+          "document_id": "8abbc62c-a794-4028-96d4-e4dd0b7943d0",
+          "chunk_id": 127
+        },
+        {
+          "title": "RAG 知识治理基线",
+          "version_label": "v1.0",
+          "status": "active",
+          "relevance_score": 0.015873015873015872,
+          "document_id": "3ecb9bdb-926b-45c0-98c9-5d4791a5e742",
+          "chunk_id": 130
+        }
+      ],
+      "degraded": "rerank_unavailable",
+      "error": null
+    }
+  ],
+  "seed": {
+    "seeded": true,
+    "collection": "rag_eval_72d8d555",
+    "database": "game",
+    "documents": 6,
+    "cleaned": true
+  }
+}

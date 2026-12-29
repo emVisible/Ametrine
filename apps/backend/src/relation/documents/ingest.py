@@ -71,6 +71,10 @@ async def parse_unique_chunks(
 
 async def _safe_delete_vectors(milvus, collection_name: str, document_id) -> None:
     try:
+        try:
+            milvus.load_collection(collection_name=collection_name)
+        except Exception:  # noqa: BLE001 新集合可能还没被加载；delete 失败由外层兜住
+            pass
         milvus.delete(
             collection_name=collection_name,
             filter='doc_id == "%s"' % str(document_id),

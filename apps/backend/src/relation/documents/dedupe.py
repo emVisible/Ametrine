@@ -249,7 +249,9 @@ async def backfill_document_hashes(db: AsyncSession, *, limit: int = 500) -> dic
     docs = list(
         (
             await db.execute(
-                select(Document).where(Document.normalized_hash.is_(None)).limit(limit)
+                select(Document)
+                .where(Document.normalized_hash.is_(None), Document.chunks.any())
+                .limit(limit)
             )
         ).scalars().all()
     )

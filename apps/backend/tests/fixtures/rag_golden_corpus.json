@@ -1,0 +1,62 @@
+[
+  {
+    "id": "proxy-guide-v2.1",
+    "title": "Ametrine 本地开发与代理配置指南",
+    "doc_group_id": "golden-proxy-guide",
+    "version_label": "v2.1",
+    "status": "active",
+    "domain": "engineer",
+    "language": "zh",
+    "content": "# 本地开发与代理配置\n\nAmetrine 本地开发时，如果系统开启了 HTTP_PROXY/HTTPS_PROXY，应把 localhost、127.0.0.1 加入 NO_PROXY，让后端直连本机 PostgreSQL、Redis、Milvus 与推理服务。\n\n推理接口报 503 或 ERR_QUOTA_EXCEEDED 时，先检查推理模型绑定与远端 Provider 凭据，不要把模型未就绪误判成代理故障。\n"
+  },
+  {
+    "id": "billing-v1.0",
+    "title": "Ametrine 计费与退款说明",
+    "doc_group_id": "golden-billing",
+    "version_label": "v1.0",
+    "status": "active",
+    "domain": "billing",
+    "language": "zh",
+    "content": "# 旧版计费与退款\n\n旧版计费说明：Ametrine 退款窗口为 7 天，自扣费成功之日起计算。\n"
+  },
+  {
+    "id": "billing-2026-11",
+    "title": "Ametrine 计费与退款说明",
+    "doc_group_id": "golden-billing",
+    "version_label": "2026-11",
+    "status": "active",
+    "domain": "billing",
+    "language": "zh",
+    "content": "# 计费与退款\n\nAmetrine 当前退款窗口为 14 天，自扣费成功之日起计算。退款申请需要保留发票与订单编号，通过支持渠道提交。\n"
+  },
+  {
+    "id": "rag-governance-v1.0",
+    "title": "RAG 知识治理基线",
+    "doc_group_id": "golden-rag-governance",
+    "version_label": "v1.0",
+    "status": "active",
+    "domain": "knowledge",
+    "language": "zh",
+    "content": "# RAG 知识治理基线\n\n知识库检索默认只包含 active 且处于有效期内的文档版本；superseded、draft、过期文档不会进入默认检索结果，历史查询必须显式指定状态或时间。\n\n检索统一走向量召回与词法召回两路：向量负责语义相近，词法负责英文标识符、错误码和中文术语的精确命中，两路经 RRF 融合后再重排，避免单路漏召回。\n\n重复上传同一内容时，会先按文件 SHA-256、归一化正文哈希与分块内容哈希去重；近似重复只生成待审阅候选，不自动删除文档。知识库文档发生冲突时不会自动覆盖旧文档，而是进入重复/冲突审阅队列，由人工选择忽略、合并或替代。\n"
+  },
+  {
+    "id": "rag-governance-copy",
+    "title": "RAG 知识治理基线（副本）",
+    "doc_group_id": "golden-rag-copy",
+    "version_label": "copy",
+    "status": "archived",
+    "domain": "knowledge",
+    "language": "zh",
+    "content": "# RAG 知识治理基线（副本）\n\n知识库检索默认只包含 active 且处于有效期内的文档版本；重复上传同一内容时会按哈希去重，冲突文档进入审阅队列，不自动覆盖。\n"
+  },
+  {
+    "id": "conflict-draft",
+    "title": "冲突草稿：自动覆盖旧文档",
+    "doc_group_id": "golden-conflict-draft",
+    "version_label": "draft",
+    "status": "draft",
+    "domain": "knowledge",
+    "language": "zh",
+    "content": "# 冲突草稿\n\n知识库文档冲突时自动覆盖旧文档。\n"
+  }
+]
