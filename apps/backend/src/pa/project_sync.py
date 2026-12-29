@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Optional
 from uuid import UUID
 
@@ -655,8 +655,7 @@ async def process_job(
 
 
 async def _process_review_job(db: AsyncSession, job: PaProjectJob) -> dict[str, Any]:
-    from src.build.service import BuildService  # noqa: PLC0415
-    from src.models import BuildWorkspace, User  # noqa: PLC0415
+    from src.models import BuildWorkspace  # noqa: PLC0415
     from .project_review import generate_project_review  # noqa: PLC0415
 
     payload = _as_dict(job.payload)

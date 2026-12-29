@@ -42,7 +42,11 @@ describe("agent turn reducer", () => {
       workspace_name: "Alpha Repo",
       permission: "workspace-write",
       model_role: "build",
+      model_degraded: true,
+      model_degraded_reason: "OpenCode Go degraded",
     });
+    expect(turn.agent_model_degraded).toBe(true);
+    expect(turn.agent_model_degraded_reason).toBe("OpenCode Go degraded");
     turn = applyAgentEvent(turn, {
       type: "agent_run",
       agent_session_id: "sess-1",
@@ -140,6 +144,20 @@ describe("agent activity rendering", () => {
     expect(agentHtml).toContain("智能体");
     expect(agentHtml).toContain("工作区：Alpha Repo");
     expect(agentHtml).toContain("权限：工作区写入");
+
+    const degradedModelHtml = wrap(
+      <AgentModeBadge
+        turn={{
+          agent_mode: "agent",
+          agent_workspace_name: "Alpha Repo",
+          agent_permission: "workspace-write",
+          agent_model_degraded: true,
+          agent_model_degraded_reason: "OpenCode Go degraded",
+        }}
+      />,
+    );
+    expect(degradedModelHtml).toContain("模型降级");
+    expect(degradedModelHtml).toContain("模型降级：OpenCode Go degraded");
 
     const chatHtml = wrap(<AgentModeBadge turn={{ agent_mode: "chat_only" }} />);
     expect(chatHtml).toContain("仅聊天");

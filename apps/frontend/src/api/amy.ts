@@ -131,6 +131,8 @@ export interface AmyTurnMeta {
   agent_workspace_name?: string;
   agent_permission?: string;
   agent_model_role?: string;
+  agent_model_degraded?: boolean;
+  agent_model_degraded_reason?: string | null;
   agent_policy_source?: string;
   agent_tool_summary?: AmyAgentToolEvent[];
   agent_interactions?: AmyAgentInteraction[];

@@ -231,13 +231,38 @@ class AgentRuntime:
             context_refs=context_refs or None,
             context_text=context_text or "",
         )
-        if not isinstance(result, dict) or not result.get("run_id"):
+        if not isinstance(result, dict):
+            raise RuntimeError("agent runtime 返回无效结果")
+        if not result.get("run_id"):
+            input_id = result.get("input_id")
+            if input_id:
+                await self._cancel_queued_input(input_id)
+            if result.get("queued"):
+                raise HTTPException(
+                    status_code=409,
+                    detail="智能体会话正在运行，请先等待或取消上一轮",
+                )
             raise RuntimeError("agent runtime 未返回 run_id")
         return {
             "run_id": str(result["run_id"]),
             "session_id": str(result.get("session_id") or session_id),
             "queued": bool(result.get("queued")),
         }
+
+    async def _cancel_queued_input(self, input_id: Any) -> None:
+        """取消 supervisor 在忙时顺手写入的排队输入，避免脱离 Amy bridge 的幽灵 turn。"""
+        try:
+            from src.build.service import BuildService  # noqa: PLC0415
+
+            factory = self._session_factory
+            if factory is None:
+                from src.client import async_session as factory  # noqa: PLC0415
+            async with factory() as db:
+                await BuildService(db).finish_input(
+                    UUID(str(input_id)), status="cancelled", error="agent_busy"
+                )
+        except Exception as exc:  # noqa: BLE001 清理失败只记录，仍返回明确 busy 错误
+            config_logger.warning("cancel queued agent input failed: %s", exc)
 
     async def respond_interaction(
         self,
@@ -277,8 +302,10 @@ class AgentRuntime:
         if status.get("build_bound") is False:
             return False, "build 模型未绑定（请在模型推理中绑定 build 角色）"
         if status.get("build_degraded"):
-            reason = status.get("build_degraded_reason") or "build 模型不可用"
-            return False, str(reason)
+            # degraded 表示工具历史兼容性降级（如 OpenCode Go），不是不可用：
+            # 仍由 dsh 执行完整工具链，并把警告带入 turn meta / UI。
+            reason = status.get("build_degraded_reason") or "build 模型处于降级模式"
+            return True, str(reason)
         return True, ""
 
     async def load_session_for_user(
@@ -308,8 +335,9 @@ class AgentRuntime:
         after_seq: int = 0,
         poll_interval: float = 0.15,
         timeout_seconds: float | None = None,
+        max_turns: int | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
-        """轮询 BuildEvent/live，产出归一化事件直到 run 终态/超时。"""
+        """轮询 BuildEvent/live，产出归一化事件直到 run 终态/超时/超过轮次上限。"""
         from src.client import async_session  # noqa: PLC0415
 
         factory = self._session_factory or async_session
@@ -317,6 +345,7 @@ class AgentRuntime:
         rid = UUID(str(run_id))
         last_seq = int(after_seq or 0)
         live_seen = ""
+        steps = 0
         started = time.monotonic()
         while True:
             snapshot = live.snapshot(str(sid))
@@ -340,6 +369,21 @@ class AgentRuntime:
             for row in rows:
                 last_seq = max(last_seq, int(row.seq))
                 data = _event_data(row.payload)
+                if row.type == "step/start" and row.run_id == rid:
+                    steps += 1
+                    if max_turns is not None and steps > int(max_turns):
+                        yield {
+                            "type": "error",
+                            "code": "max_turns",
+                            "message": f"已达到最大轮次上限（{int(max_turns)}）",
+                            "run_id": str(rid),
+                        }
+                        yield {
+                            "type": "done",
+                            "status": "max_turns",
+                            "run_id": str(rid),
+                        }
+                        return
                 event = normalize_event(
                     row.type,
                     data,

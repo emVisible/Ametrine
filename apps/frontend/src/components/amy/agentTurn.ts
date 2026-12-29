@@ -51,6 +51,14 @@ export function applyAgentEvent(turn: AmyTurnMeta, event: AmyEvent): AmyTurnMeta
           typeof event.permission === "string" ? event.permission : turn.agent_permission,
         agent_model_role:
           typeof event.model_role === "string" ? event.model_role : turn.agent_model_role,
+        agent_model_degraded:
+          typeof event.model_degraded === "boolean"
+            ? event.model_degraded
+            : turn.agent_model_degraded,
+        agent_model_degraded_reason:
+          typeof event.model_degraded_reason === "string"
+            ? event.model_degraded_reason
+            : turn.agent_model_degraded_reason,
       };
     case "agent_run":
       return {

@@ -14,7 +14,13 @@ from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from src.agent.policy import AgentPolicy, AgentPolicyPatch, ToolGroupPolicy, apply_policy_patch
+from src.agent.policy import (
+    AgentBudgets,
+    AgentPolicy,
+    AgentPolicyPatch,
+    ToolGroupPolicy,
+    apply_policy_patch,
+)
 from src.amy import agent_runtime as amy_agent
 from src.amy import service as amy_service
 from src.amy.agent_runtime import answer_amy_interaction
@@ -28,6 +34,7 @@ from src.chat.dto import ChatRequest
 from src.chat.history import ChatHistoryService
 from src.config import postgre_addr
 from src.models import (
+    AgentSetting,
     Base,
     BuildInteraction,
     BuildSession,
@@ -124,12 +131,15 @@ class FakeRuntime:
         )
         return {"run_id": "run-fake-1", "session_id": str(session_id), "queued": False}
 
-    async def iter_run_events(self, session_id, run_id, *, timeout_seconds=None, **kwargs):
+    async def iter_run_events(
+        self, session_id, run_id, *, timeout_seconds=None, max_turns=None, **kwargs
+    ):
         self.event_calls.append(
             {
                 "session_id": str(session_id),
                 "run_id": str(run_id),
                 "timeout_seconds": timeout_seconds,
+                "max_turns": max_turns,
             }
         )
         for event in self.events:
@@ -230,6 +240,15 @@ def test_agent_turn_streams_tools_interactions_persists_meta_and_skips_task_prop
     async def _run(factory):
         user, ws = await _seed(factory, tmp_path)
         async with factory() as db:
+            db.add(
+                AgentSetting(
+                    id=1,
+                    policy=AgentPolicy(
+                        budgets=AgentBudgets(project_brief_chars=260, max_turns=5)
+                    ).model_dump(mode="json"),
+                )
+            )
+            await db.commit()
             history = ChatHistoryService(db)
             dto = ChatRequest(
                 message="帮我修改 README 并跑测试",
@@ -237,6 +256,16 @@ def test_agent_turn_streams_tools_interactions_persists_meta_and_skips_task_prop
                 project_id=str(ws.id),
                 attachments=[{"name": "note.txt", "kind": "text", "text": "附件内容"}],
             )
+            from src.pa import project_service as pa_project_service
+
+            captured_brief: dict[str, object] = {}
+            original_context = pa_project_service.amy_project_context
+
+            async def spy_context(*args, **kwargs):
+                captured_brief.update(kwargs)
+                return await original_context(*args, **kwargs)
+
+            monkeypatch.setattr(pa_project_service, "amy_project_context", spy_context)
             pc = await prepare_amy_turn(
                 user=user,
                 dto=dto,
@@ -244,6 +273,8 @@ def test_agent_turn_streams_tools_interactions_persists_meta_and_skips_task_prop
                 perm_service=None,
                 personal_service=_Personal(),
             )
+            assert captured_brief.get("max_chars") == 260
+            assert pc.agent_policy.budgets.max_turns == 5
             assert pc.intent == "answer" and pc.intent_source == "auto"
             assert pc.agent_mode == "agent" and pc.agent_policy is not None
             assert pc.agent_policy.permission == "workspace-write"
@@ -310,6 +341,7 @@ def test_agent_turn_streams_tools_interactions_persists_meta_and_skips_task_prop
             assert "<memory_evidence>" in started["context_text"]
             assert "用户偏好简洁回答" in started["context_text"]
             assert runtime.event_calls[0]["timeout_seconds"] == 900
+            assert runtime.event_calls[0]["max_turns"] == 5
             sessions = (
                 await db.execute(
                     select(BuildSession).where(BuildSession.meta["surface"].astext == "amy")
@@ -339,6 +371,7 @@ def test_agent_turn_streams_tools_interactions_persists_meta_and_skips_task_prop
             assert assistant.content == "你好！"
             turn = assistant.meta["turn"]
             assert turn["agent_mode"] == "agent"
+            assert turn["agent_model_degraded"] is False
             assert turn["agent_session_id"] == str(hidden.id)
             assert turn["agent_run_id"] == "run-fake-1"
             assert turn["agent_workspace_id"] == str(ws.id)
@@ -363,18 +396,166 @@ async def _record(target, value):
     return None
 
 
-def test_agent_cancel_and_error_paths_save_partial_and_cancel_runtime(monkeypatch, tmp_path):
+def test_agent_degraded_build_warning_runs_and_disconnect_cancels_started_run(
+    monkeypatch, tmp_path
+):
     monkeypatch.setenv("AMETRINE_AMY_METRICS_FILE", str(tmp_path / "metrics.jsonl"))
     monkeypatch.setattr(amy_service.activity, "record_chat", _noop_async)
     monkeypatch.setattr(amy_service, "_schedule_memory_extract", _noop_async)
 
-    async def _make_pc(db, user, ws):
-        history = ChatHistoryService(db)
-        dto = ChatRequest(message="跑一下测试", surface="amy", project_id=str(ws.id), memory_mode="off")
-        return await prepare_amy_turn(
-            user=user, dto=dto, history_service=history, perm_service=None,
-            personal_service=SimpleNamespace(context_for=lambda *a, **k: _empty_personal(), tenant_id=lambda *a: _none()),
-        )
+    async def _run(factory):
+        user, ws = await _seed(factory, tmp_path)
+        async with factory() as db:
+            history = ChatHistoryService(db)
+
+            async def _empty_personal():
+                return {"prompt": "", "references": [], "event_ids": []}
+
+            async def _none():
+                return None
+
+            personal = SimpleNamespace(
+                context_for=lambda *a, **k: _empty_personal(),
+                tenant_id=lambda *a: _none(),
+            )
+
+            # degraded build（如 OpenCode Go）仍走 dsh，并显式标记模型降级
+            pc = await prepare_amy_turn(
+                user=user,
+                dto=ChatRequest(
+                    message="用工具看一下", surface="amy", project_id=str(ws.id),
+                    memory_mode="off",
+                ),
+                history_service=history, perm_service=None, personal_service=personal,
+            )
+            runtime = FakeRuntime(
+                [{"type": "message", "text": "好的"}, {"type": "done", "status": "done"}],
+                ready=True,
+                reason="OpenCode Go 对原生工具历史的兼容性不稳定",
+            )
+            events = await _collect(
+                stream_amy_turn(
+                    pc, history_service=history, llm_service=object(),
+                    document_service=SimpleNamespace(), agent_runtime=runtime,
+                )
+            )
+            mode_evt = next(e for e in events if e["type"] == "agent_mode")
+            assert mode_evt["mode"] == "agent"
+            assert mode_evt["model_degraded"] is True
+            assert "OpenCode Go" in mode_evt["model_degraded_reason"]
+            assert runtime.started, "degraded build should still run dsh agent"
+            assistant = (
+                await db.execute(
+                    select(Message)
+                    .where(Message.conversation_id == pc.conversation.id)
+                    .order_by(Message.created_at.asc())
+                )
+            ).scalars().all()[-1]
+            assert assistant.meta["turn"]["agent_model_degraded"] is True
+            assert "OpenCode Go" in assistant.meta["turn"]["agent_model_degraded_reason"]
+
+            # 客户端在 agent_run 后断开：已启动的 run 必须被取消，不留悬挂 dsh run
+            pc2 = await prepare_amy_turn(
+                user=user,
+                dto=ChatRequest(
+                    message="断开测试", surface="amy", project_id=str(ws.id),
+                    memory_mode="off",
+                ),
+                history_service=history, perm_service=None, personal_service=personal,
+            )
+            runtime2 = FakeRuntime([{"type": "token", "text": "部分"}])
+            agen = stream_amy_turn(
+                pc2, history_service=history, llm_service=object(),
+                document_service=SimpleNamespace(), agent_runtime=runtime2,
+            )
+            saw_run = False
+            async for raw in agen:
+                if not raw.startswith("data: "):
+                    continue
+                if json.loads(raw[6:].strip()).get("type") == "agent_run":
+                    saw_run = True
+                    break
+            assert saw_run is True
+            session_id = runtime2.started[0]["session_id"]
+            await agen.aclose()
+            assert runtime2.cancelled == [session_id]
+
+    _with_db(monkeypatch, _run)
+
+
+def test_agent_binding_rollback_still_emits_structured_error(monkeypatch, tmp_path):
+    monkeypatch.setenv("AMETRINE_AMY_METRICS_FILE", str(tmp_path / "metrics.jsonl"))
+    recorded = []
+
+    async def _record(**kwargs):
+        recorded.append(kwargs)
+
+    monkeypatch.setattr(amy_service.activity, "record_chat", _record)
+    monkeypatch.setattr(amy_service, "_schedule_memory_extract", _noop_async)
+
+    async def _run(factory):
+        user, ws = await _seed(factory, tmp_path)
+        uid = int(user.id)
+        async with factory() as db:
+            history = ChatHistoryService(db)
+
+            async def _empty_personal():
+                return {"prompt": "", "references": [], "event_ids": []}
+
+            async def _none():
+                return None
+
+            personal = SimpleNamespace(
+                context_for=lambda *a, **k: _empty_personal(),
+                tenant_id=lambda *a: _none(),
+            )
+            pc = await prepare_amy_turn(
+                user=user,
+                dto=ChatRequest(
+                    message="触发绑定失败", surface="amy", project_id=str(ws.id),
+                    memory_mode="off",
+                ),
+                history_service=history, perm_service=None, personal_service=personal,
+            )
+            conversation_id = str(pc.conversation.id)
+
+            async def _boom(db, user, conversation, **kwargs):
+                await db.rollback()
+                raise RuntimeError("binding failed")
+
+            monkeypatch.setattr(amy_agent, "ensure_conversation_binding", _boom)
+            runtime = FakeRuntime([{"type": "done"}])
+            events = await _collect(
+                stream_amy_turn(
+                    pc, history_service=history, llm_service=object(),
+                    document_service=SimpleNamespace(), agent_runtime=runtime,
+                )
+            )
+            assert any(
+                e["type"] == "error" and e["code"] == "stream_failed" for e in events
+            )
+            assert events[-1]["type"] == "done"
+            assert events[-1]["conversation_id"] == conversation_id
+            rows = (
+                await db.execute(
+                    select(Message)
+                    .where(Message.conversation_id == conversation_id)
+                    .order_by(Message.created_at.asc())
+                )
+            ).scalars().all()
+            assert rows[-1].role == "assistant" and rows[-1].status == "failed"
+            assert rows[-1].meta["turn"]["status"] == "failed"
+            assert recorded and recorded[-1]["user"].id == uid
+            assert recorded[-1]["conversation_id"] == conversation_id
+            assert runtime.started == []
+
+    _with_db(monkeypatch, _run)
+
+
+def test_agent_cancel_and_error_paths_save_partial_and_cancel_runtime(monkeypatch, tmp_path):
+    monkeypatch.setenv("AMETRINE_AMY_METRICS_FILE", str(tmp_path / "metrics.jsonl"))
+    monkeypatch.setattr(amy_service.activity, "record_chat", _noop_async)
+    monkeypatch.setattr(amy_service, "_schedule_memory_extract", _noop_async)
 
     async def _empty_personal():
         return {"prompt": "", "references": [], "event_ids": []}

@@ -21,6 +21,8 @@ from src.models import (
     PaProjectState,
     PaTask,
     PaTaskEvent,
+    PaTaskInput,
+    PaTaskReport,
     Role,
     User,
 )
@@ -276,5 +278,82 @@ def test_list_projects_query_count_is_constant(monkeypatch, tmp_path):
         # 1 个项目与 5 个项目查询次数相同（无逐项 N+1）；且总查询数在常数上限内
         assert counts[0] == counts[1], counts
         assert counts[0] <= 10, counts
+
+    _with_db(monkeypatch, run)
+
+
+def test_get_project_task_views_batched_constant_queries(monkeypatch, tmp_path):
+    async def run(factory, engine):
+        async with factory() as db:
+            db.add(Role(id=1, name="user"))
+            await db.flush()
+            users = []
+            for idx, task_count in enumerate((1, 5)):
+                user = User(
+                    name=f"g{idx}-{uuid.uuid4().hex[:6]}",
+                    password="x", role_id=1, is_active=True, token_version=0, preferences={},
+                )
+                db.add(user)
+                await db.flush()
+                root = tmp_path / f"g{idx}"
+                root.mkdir(parents=True, exist_ok=True)
+                ws = BuildWorkspace(
+                    user_id=user.id, name=f"Project {idx}", path=str(root),
+                    root_path=str(root), slug=f"g-{idx}-{uuid.uuid4().hex[:4]}",
+                    capabilities={},
+                )
+                db.add(ws)
+                await db.flush()
+                for n in range(task_count):
+                    task = PaTask(
+                        user_id=user.id, title=f"T{n}", goal="g", stage="working",
+                        workspace_id=ws.id,
+                    )
+                    db.add(task)
+                    await db.flush()
+                    db.add(
+                        PaTaskReport(
+                            task_id=task.id, state="progress", summary=f"summary {n}",
+                            source="worker", evidence={}, usage={},
+                        )
+                    )
+                    db.add(
+                        PaAttention(
+                            task_id=task.id, user_id=user.id, workspace_id=ws.id,
+                            kind="question", human_action=f"q {n}", status="pending",
+                        )
+                    )
+                    db.add(
+                        PaTaskInput(
+                            task_id=task.id, kind="message", text=f"input {n}",
+                            status="done",
+                        )
+                    )
+                users.append((user, ws))
+            await db.commit()
+            ids = [(u.id, w.id) for u, w in users]
+
+        counts = []
+        for uid, wid in ids:
+            selects = []
+
+            def _count(conn, cursor, statement, parameters, context, executemany):
+                if statement.lstrip().upper().startswith("SELECT"):
+                    selects.append(statement)
+
+            event.listen(engine.sync_engine, "before_cursor_execute", _count)
+            try:
+                async with factory() as db:
+                    user = await db.get(User, uid)
+                    detail = await PaProjectService(db).get_project(user, str(wid))
+                    counts.append(len(selects))
+                    expected = 1 if uid == ids[0][0] else 5
+                    assert len(detail["tasks"]) == expected
+                    for task in detail["tasks"]:
+                        assert task["latest_report"] is not None
+                        assert task["pending_attention"] is not None
+            finally:
+                event.remove(engine.sync_engine, "before_cursor_execute", _count)
+        assert counts[0] == counts[1], counts
 
     _with_db(monkeypatch, run)

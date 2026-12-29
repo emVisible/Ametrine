@@ -269,11 +269,24 @@ class WorkItemsMixin:
             return ["continue", "done", "stop"]
         return []
 
-    async def _serialize_task(self, task: PaTask, *, detail: bool = False) -> dict[str, Any]:
-        session = await self._session_for(task)
-        latest_report = await self._latest_report(task.id)
-        pending = await self._pending_attentions(task.id)
-        latest_input = await self._latest_input(task.id)
+    async def _serialize_task(
+        self,
+        task: PaTask,
+        *,
+        detail: bool = False,
+        preloaded: dict[str, dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        entry = (preloaded or {}).get(str(task.id))
+        if entry is not None:
+            session = entry.get("session")
+            latest_report = entry.get("latest_report")
+            pending = list(entry.get("pending") or [])
+            latest_input = entry.get("latest_input")
+        else:
+            session = await self._session_for(task)
+            latest_report = await self._latest_report(task.id)
+            pending = await self._pending_attentions(task.id)
+            latest_input = await self._latest_input(task.id)
         stage = task.stage
         stage_detail = ""
         if stage == "needs_you" and pending:

@@ -21,12 +21,13 @@ from src.models import (
     PaProjectLog,
     PaProjectState,
     PaTask,
+    PaTaskInput,
+    PaTaskReport,
     PluginAudit,
     User,
 )
 
 from . import project_state
-from .dto import TaskSpecIn
 
 ENTRY_KINDS = ("note", "decision", "constraint", "open_loop", "next_step")
 
@@ -512,6 +513,87 @@ class PaProjectService:
             )
         return {"items": items, "total": len(items)}
 
+    async def _preload_task_views(
+        self, tasks: list[PaTask]
+    ) -> dict[str, dict[str, Any]]:
+        """批量加载任务展示所需关联（会话/报告/待处理注意力/最新输入），避免 N+1。"""
+        if not tasks:
+            return {}
+        ids = [task.id for task in tasks]
+        session_ids = {
+            sid
+            for task in tasks
+            for sid in (
+                getattr(task, "session_id", None) or getattr(task, "build_session_id", None),
+            )
+            if sid is not None
+        }
+        sessions: dict[UUID, BuildSession] = {}
+        if session_ids:
+            sessions = {
+                row.id: row
+                for row in (
+                    await self.db.execute(
+                        select(BuildSession).where(BuildSession.id.in_(session_ids))
+                    )
+                ).scalars().all()
+            }
+        latest_reports: dict[UUID, PaTaskReport] = {}
+        reports = (
+            await self.db.execute(
+                select(PaTaskReport)
+                .where(
+                    PaTaskReport.task_id.in_(ids),
+                    PaTaskReport.source != "adapter",
+                )
+                .order_by(
+                    PaTaskReport.task_id.asc(),
+                    PaTaskReport.created_at.desc(),
+                    PaTaskReport.id.desc(),
+                )
+            )
+        ).scalars().all()
+        for row in reports:
+            latest_reports.setdefault(row.task_id, row)
+        pending_by_task: dict[UUID, list[PaAttention]] = {}
+        attentions = (
+            await self.db.execute(
+                select(PaAttention)
+                .where(
+                    PaAttention.task_id.in_(ids),
+                    PaAttention.status == "pending",
+                )
+                .order_by(PaAttention.task_id.asc(), PaAttention.created_at.asc())
+            )
+        ).scalars().all()
+        for row in attentions:
+            if row.task_id is not None:
+                pending_by_task.setdefault(row.task_id, []).append(row)
+        latest_inputs: dict[UUID, PaTaskInput] = {}
+        inputs = (
+            await self.db.execute(
+                select(PaTaskInput)
+                .where(PaTaskInput.task_id.in_(ids))
+                .order_by(
+                    PaTaskInput.task_id.asc(),
+                    PaTaskInput.created_at.desc(),
+                    PaTaskInput.id.desc(),
+                )
+            )
+        ).scalars().all()
+        for row in inputs:
+            latest_inputs.setdefault(row.task_id, row)
+        out: dict[str, dict[str, Any]] = {}
+        for task in tasks:
+            sid = getattr(task, "session_id", None) or getattr(task, "build_session_id", None)
+            out[str(task.id)] = {
+                "session": sessions.get(sid) if sid is not None else None,
+                "latest_report": latest_reports.get(task.id),
+                "pending": pending_by_task.get(task.id, []),
+                "latest_input": latest_inputs.get(task.id),
+            }
+        return out
+
     async def get_project(self, user: User, workspace_id: str) -> dict[str, Any]:
         workspace = await self._workspace(user, workspace_id, permission="read")
         state_row = await self._state_row(workspace.id)
@@ -589,7 +671,11 @@ class PaProjectService:
         task_service = __import__("src.pa.service", fromlist=["PaTaskService"]).PaTaskService(
             self.db
         )
-        tasks_out = [await task_service._serialize_task(row) for row in tasks]
+        preloaded_tasks = await self._preload_task_views(list(tasks))
+        tasks_out = [
+            await task_service._serialize_task(row, preloaded=preloaded_tasks)
+            for row in tasks
+        ]
         meta = dict(workspace.meta or {})
         primary = await self._resolved_primary_session(user, workspace)
         reviews = (
@@ -983,6 +1069,8 @@ async def amy_project_context(
     user: User,
     message: str,
     project_id: Optional[str] = None,
+    *,
+    max_chars: int | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Amy 项目问答：解析项目并构造有预算的项目上下文与来源引用。
 
@@ -1031,7 +1119,10 @@ async def amy_project_context(
     if workspace is None:
         return "", {}
     brief_result = await project_context.build_project_brief(
-        db, workspace.id, workspace=workspace, max_chars=2000
+        db,
+        workspace.id,
+        workspace=workspace,
+        max_chars=max_chars if max_chars is not None else 2000,
     )
     revision = int(brief_result.get("revision") or 0)
     logs = (

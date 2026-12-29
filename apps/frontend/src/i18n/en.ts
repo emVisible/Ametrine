@@ -2251,6 +2251,8 @@ export const en: Messages = {
       modeChatOnly: "Chat only",
       modeDegraded: "Tools unavailable",
       degradedReason: "Tools unavailable: {reason}",
+      modelDegraded: "Model degraded",
+      modelDegradedReason: "Model degraded: {reason}",
       workspaceLabel: "Workspace: {name}",
       permissionLabel: "Permission: {permission}",
       toolsTitle: "Tool calls ({n})",

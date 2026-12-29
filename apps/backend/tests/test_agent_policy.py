@@ -125,20 +125,38 @@ def test_agent_setting_migration_upgrade_and_downgrade(monkeypatch):
             conn = await db.connection()
 
             def _run(sync_conn):
+                schema_name = sync_conn.exec_driver_sql("SELECT current_schema()").scalar()
                 # 模拟升级前 schema：先去掉 create_all 建出的新表
                 sync_conn.exec_driver_sql("DROP TABLE IF EXISTS agent_setting")
-                ctx = MigrationContext.configure(sync_conn)
-                with Operations.context(ctx):
+                with Operations.context(MigrationContext.configure(sync_conn)):
                     module.upgrade()
-                assert "agent_setting" in inspect(sync_conn).get_table_names()
-                columns = {c["name"] for c in inspect(sync_conn).get_columns("agent_setting")}
+                assert "agent_setting" in inspect(sync_conn).get_table_names(
+                    schema=schema_name
+                )
+                columns = {
+                    c["name"]
+                    for c in inspect(sync_conn).get_columns(
+                        "agent_setting", schema=schema_name
+                    )
+                }
                 assert {"id", "policy", "updated_at", "updated_by"} <= columns
-                with Operations.context(ctx):
+                with Operations.context(MigrationContext.configure(sync_conn)):
                     module.downgrade()
-                assert "agent_setting" not in inspect(sync_conn).get_table_names()
+                assert (
+                    sync_conn.exec_driver_sql(
+                        "SELECT to_regclass(format('%I.agent_setting', current_schema()))"
+                    ).scalar()
+                    is None
+                )
                 # downgrade 后再恢复，便于同一 schema 继续使用模型
-                with Operations.context(ctx):
+                with Operations.context(MigrationContext.configure(sync_conn)):
                     module.upgrade()
+                assert (
+                    sync_conn.exec_driver_sql(
+                        "SELECT to_regclass(format('%I.agent_setting', current_schema()))"
+                    ).scalar()
+                    is not None
+                )
 
             await conn.run_sync(_run)
             await db.commit()

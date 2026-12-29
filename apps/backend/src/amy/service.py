@@ -6,11 +6,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from json import dumps
 from time import perf_counter
+from types import SimpleNamespace
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import inspect as sa_inspect
+from sqlalchemy import select, update
 
 from src.activity import service as activity
 from src.attachments import (
@@ -205,12 +207,20 @@ async def prepare_amy_turn(
         except TypeError:  # legacy fixtures with context_for(user)
             personal = await personal_service.context_for(user)
 
+    from src.agent.policy import resolve_agent_policy  # noqa: PLC0415
+
+    resolved_agent = await resolve_agent_policy(history_service.relation_db, user)
+
     project_context_text, project_meta = "", {}
     try:
         from src.pa.project_service import amy_project_context  # noqa: PLC0415
 
         project_context_text, project_meta = await amy_project_context(
-            db, user, dto.message, getattr(dto, "project_id", None)
+            db,
+            user,
+            dto.message,
+            getattr(dto, "project_id", None),
+            max_chars=resolved_agent.policy.budgets.project_brief_chars,
         )
     except Exception as exc:  # noqa: BLE001 项目上下文失败不阻塞回答
         config_logger.warning("amy project context failed: %s", exc)
@@ -254,9 +264,6 @@ async def prepare_amy_turn(
             )
         except Exception as exc:  # noqa: BLE001 explicit memory command must not break chat
             config_logger.warning("explicit memory command failed: %s", type(exc).__name__)
-    from src.agent.policy import resolve_agent_policy  # noqa: PLC0415
-
-    resolved_agent = await resolve_agent_policy(history_service.relation_db, user)
     return PreparedAmyTurn(
         user=user,
         dto=dto,
@@ -338,16 +345,31 @@ async def _schedule_memory_extract(
 
 async def _save_assistant(
     history_service: ChatHistoryService,
-    conversation: Conversation,
+    conversation: Conversation | Any,
     content: str,
     meta: dict[str, Any],
     *,
     status: str | None = None,
+    conversation_id: str | UUID | None = None,
 ) -> Message:
+    cid = conversation_id if conversation_id is not None else conversation.id
     saved = await history_service.create_message(
-        conversation.id, "assistant", content, status=status, meta=meta
+        cid, "assistant", content, status=status, meta=meta
     )
-    conversation.updated_at = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc)
+    try:
+        expired = bool(sa_inspect(conversation).expired)
+    except Exception:  # noqa: BLE001 测试用轻量对象
+        expired = False
+    if not expired:
+        conversation.updated_at = now
+    else:
+        # 请求事务 rollback 后 ORM 实例已过期，直接访问属性会触发异步懒加载。
+        await history_service.relation_db.execute(
+            update(Conversation)
+            .where(Conversation.id == UUID(str(cid)))
+            .values(updated_at=now)
+        )
     await history_service.relation_db.commit()
     return saved
 
@@ -441,10 +463,18 @@ async def _stream_agent_turn(
     meta_turn: dict[str, Any],
     metric,
     partial_box: dict[str, str],
+    model_warning: str = "",
 ):
     from src.amy import agent_runtime as amy_agent  # noqa: PLC0415
 
     db = history_service.relation_db
+    conversation_id = str(pc.conversation.id)
+    user_message_id = str(pc.user_message.id)
+    activity_user = SimpleNamespace(
+        id=int(pc.user.id),
+        name=str(getattr(pc.user, "name", "") or ""),
+        tenant_id=getattr(pc.user, "tenant_id", None),
+    )
     binding = await amy_agent.ensure_conversation_binding(
         db,
         pc.user,
@@ -452,7 +482,7 @@ async def _stream_agent_turn(
         project_id=getattr(pc.dto, "project_id", None),
         message=pc.dto.message,
         policy=policy,
-        exclude_message_id=str(pc.user_message.id),
+        exclude_message_id=user_message_id,
     )
     session = binding.session
     workspace = binding.workspace
@@ -470,6 +500,8 @@ async def _stream_agent_turn(
             "agent_permission": policy.permission,
             "agent_model_role": policy.model_role,
             "agent_policy_source": getattr(pc, "agent_policy_source", None) or "admin",
+            "agent_model_degraded": bool(model_warning),
+            "agent_model_degraded_reason": model_warning or None,
             **ctx_meta,
             "status": "streaming",
         }
@@ -482,6 +514,8 @@ async def _stream_agent_turn(
         permission=policy.permission,
         model_role=policy.model_role,
         workspace_reason=binding.workspace_reason,
+        model_degraded=bool(model_warning),
+        model_degraded_reason=model_warning or None,
     )
     attachments = (
         [
@@ -500,7 +534,6 @@ async def _stream_agent_turn(
     )
     run_id = str(started["run_id"])
     meta_turn["agent_run_id"] = run_id
-    yield sse("agent_run", agent_session_id=str(session.id), run_id=run_id)
     assistant_content = ""
     tool_log: list[dict[str, Any]] = []
     interactions: list[dict[str, Any]] = []
@@ -508,10 +541,12 @@ async def _stream_agent_turn(
     cancelled = False
     finished = False
     try:
+        yield sse("agent_run", agent_session_id=str(session.id), run_id=run_id)
         async for event in runtime.iter_run_events(
             str(session.id),
             run_id,
             timeout_seconds=int(getattr(policy.budgets, "turn_timeout_seconds", 900)),
+            max_turns=int(getattr(policy.budgets, "max_turns", 12)),
         ):
             etype = event.get("type")
             if etype == "token":
@@ -595,12 +630,13 @@ async def _stream_agent_turn(
             assistant_content,
             {"mode": "amy", "surface": "amy", "turn": meta_turn},
             status="failed",
+            conversation_id=conversation_id,
         )
         await activity.record_chat(
-            user=pc.user,
+            user=activity_user,
             mode="amy",
             prompt=pc.dto.message,
-            conversation_id=str(pc.conversation.id),
+            conversation_id=conversation_id,
             message_id=str(saved.id),
             references=[],
             status="failed",
@@ -621,7 +657,7 @@ async def _stream_agent_turn(
         )
         yield sse(
             "done",
-            conversation_id=str(pc.conversation.id),
+            conversation_id=conversation_id,
             turn_id=pc.turn_id,
             message_id=str(saved.id),
         )
@@ -651,13 +687,14 @@ async def _stream_agent_turn(
         pc.conversation,
         assistant_content,
         {"mode": "amy", "surface": "amy", "turn": meta_turn},
+        conversation_id=conversation_id,
     )
     await _schedule_memory_extract(history_service, pc, saved_message)
     await activity.record_chat(
-        user=pc.user,
+        user=activity_user,
         mode="amy",
         prompt=pc.dto.message,
-        conversation_id=str(pc.conversation.id),
+        conversation_id=conversation_id,
         message_id=str(saved_message.id),
         references=citations,
         status="done",
@@ -678,7 +715,7 @@ async def _stream_agent_turn(
     )
     yield sse(
         "done",
-        conversation_id=str(pc.conversation.id),
+        conversation_id=conversation_id,
         turn_id=pc.turn_id,
         message_id=str(saved_message.id),
     )
@@ -696,7 +733,16 @@ async def stream_amy_turn(
     """SSE 生成器：先事件/提案，确认前零副作用；最终保存助手消息与 turn meta。"""
     pc = prepared
     turn_started_at = perf_counter()
-    inference_usage.enter(user_id=pc.user.id, conversation_id=str(pc.conversation.id))
+    # 请求事务可能在中途 rollback 并使 ORM 实例过期；错误收口路径只用快照。
+    user_id = int(pc.user.id)
+    conversation_id = str(pc.conversation.id)
+    user_message_id = str(pc.user_message.id)
+    activity_user = SimpleNamespace(
+        id=user_id,
+        name=str(getattr(pc.user, "name", "") or ""),
+        tenant_id=getattr(pc.user, "tenant_id", None),
+    )
+    inference_usage.enter(user_id=user_id, conversation_id=conversation_id)
 
     def _metric(
         outcome: str,
@@ -714,8 +760,8 @@ async def stream_amy_turn(
         citations_item = citations or []
         record_metric(
             "turn",
-            user_id=pc.user.id,
-            conversation_id=str(pc.conversation.id),
+            user_id=user_id,
+            conversation_id=conversation_id,
             turn_id=pc.turn_id,
             task_id=task_id,
             intent=pc.intent,
@@ -761,9 +807,9 @@ async def stream_amy_turn(
 
     yield sse(
         "turn_started",
-        conversation_id=str(pc.conversation.id),
+        conversation_id=conversation_id,
         turn_id=pc.turn_id,
-        message_id=str(pc.user_message.id),
+        message_id=user_message_id,
         intent=pc.intent,
         intent_source=pc.intent_source,
     )
@@ -787,12 +833,13 @@ async def stream_amy_turn(
                 pc.conversation,
                 assistant_content,
                 {"mode": "amy", "surface": "amy", "turn": meta_turn},
+                conversation_id=conversation_id,
             )
             await activity.record_chat(
-                user=pc.user,
+                user=activity_user,
                 mode="amy",
                 prompt=pc.dto.message,
-                conversation_id=str(pc.conversation.id),
+                conversation_id=conversation_id,
                 message_id=str(saved_message.id),
                 status="done",
                 extra={"intent": pc.intent, "intent_source": pc.intent_source},
@@ -800,7 +847,7 @@ async def stream_amy_turn(
             _metric("memory_proposal", scope=pc.scope)
             yield sse(
                 "done",
-                conversation_id=str(pc.conversation.id),
+                conversation_id=conversation_id,
                 turn_id=pc.turn_id,
                 message_id=str(saved_message.id),
             )
@@ -813,7 +860,7 @@ async def stream_amy_turn(
             spec = dict(result["spec"] or {})
             spec["origin"] = {
                 **dict(spec.get("origin") or {}),
-                "thread_id": str(pc.conversation.id),
+                "thread_id": conversation_id,
                 "turn_id": pc.turn_id,
                 "thread_scope": _compact_scope(pc.scope),
             }
@@ -829,6 +876,7 @@ async def stream_amy_turn(
                 pc.conversation,
                 assistant_content,
                 {"mode": "amy", "surface": "amy", "turn": meta_turn},
+                conversation_id=conversation_id,
             )
             # 线程关联必须指向这条助手提案消息本身：前端靠它的 meta.turn.task_id
             # 在刷新后恢复已派发状态；指向用户消息会让刷新后又回到待确认卡片。
@@ -838,10 +886,10 @@ async def stream_amy_turn(
             await history_service.relation_db.commit()
             yield sse("task_proposal", spec=spec, project=project)
             await activity.record_chat(
-                user=pc.user,
+                user=activity_user,
                 mode="amy",
                 prompt=pc.dto.message,
-                conversation_id=str(pc.conversation.id),
+                conversation_id=conversation_id,
                 message_id=str(saved_message.id),
                 status="done",
                 extra={"intent": pc.intent, "intent_source": pc.intent_source},
@@ -849,7 +897,7 @@ async def stream_amy_turn(
             _metric("task_proposal", scope=pc.scope)
             yield sse(
                 "done",
-                conversation_id=str(pc.conversation.id),
+                conversation_id=conversation_id,
                 turn_id=pc.turn_id,
                 message_id=str(saved_message.id),
             )
@@ -1015,7 +1063,7 @@ async def stream_amy_turn(
                 runtime = AgentRuntime()
             ready, reason = await runtime.readiness(agent_policy)
             if ready:
-                async for raw in _stream_agent_turn(
+                agent_stream = _stream_agent_turn(
                     pc,
                     history_service=history_service,
                     policy=agent_policy,
@@ -1029,8 +1077,13 @@ async def stream_amy_turn(
                     meta_turn=meta_turn,
                     metric=_metric,
                     partial_box=partial_box,
-                ):
-                    yield raw
+                    model_warning=reason or "",
+                )
+                try:
+                    async for raw in agent_stream:
+                        yield raw
+                finally:
+                    await agent_stream.aclose()
                 return
             if getattr(agent_policy, "fallback_on_unavailable", "chat_degraded") == "error":
                 raise HTTPException(status_code=503, detail=f"智能体暂不可用：{reason}")
@@ -1050,16 +1103,16 @@ async def stream_amy_turn(
         meta_turn.update(prompt_meta)
         task_type = TaskType.RAG if citations else TaskType.LLM
         token_seen = False
-        async with inference_slot(task_type, redis_client, pc.user.id):
+        async with inference_slot(task_type, redis_client, user_id):
             with inference_usage.scope(
-                user_id=pc.user.id, conversation_id=str(pc.conversation.id)
+                user_id=user_id, conversation_id=conversation_id
             ):
                 res = llm_service.llm_model.chat(
                     messages=messages,
                     generate_config={
                         "stream": True,
                         "max_tokens": max_model_len,
-                        "session_id": str(pc.conversation.id),
+                        "session_id": conversation_id,
                     },
                 )
                 async for chunk in aiter_sync(res):
@@ -1097,13 +1150,14 @@ async def stream_amy_turn(
             pc.conversation,
             assistant_content,
             {"mode": "amy", "surface": "amy", "turn": meta_turn},
+            conversation_id=conversation_id,
         )
         await _schedule_memory_extract(history_service, pc, saved_message)
         await activity.record_chat(
-            user=pc.user,
+            user=activity_user,
             mode="amy",
             prompt=pc.dto.message,
-            conversation_id=str(pc.conversation.id),
+            conversation_id=conversation_id,
             message_id=str(saved_message.id),
             references=citations,
             status="done",
@@ -1124,7 +1178,7 @@ async def stream_amy_turn(
         )
         yield sse(
             "done",
-            conversation_id=str(pc.conversation.id),
+            conversation_id=conversation_id,
             turn_id=pc.turn_id,
             message_id=str(saved_message.id),
         )
@@ -1153,6 +1207,7 @@ async def stream_amy_turn(
                     assistant_content,
                     {"mode": "amy", "surface": "amy", "turn": meta_turn},
                     status="failed",
+                    conversation_id=conversation_id,
                 )
             except Exception:  # noqa: BLE001 落库失败不能盖掉原始错误
                 config_logger.exception("amy failed to persist error message")
@@ -1166,17 +1221,17 @@ async def stream_amy_turn(
         )
         if saved_message is not None:
             await activity.record_chat(
-                user=pc.user,
+                user=activity_user,
                 mode="amy",
                 prompt=pc.dto.message,
-                conversation_id=str(pc.conversation.id),
+                conversation_id=conversation_id,
                 message_id=str(saved_message.id),
                 status="failed",
                 extra={"intent": pc.intent, "intent_source": pc.intent_source, "error": code},
             )
         yield sse(
             "done",
-            conversation_id=str(pc.conversation.id),
+            conversation_id=conversation_id,
             turn_id=pc.turn_id,
             message_id=str(saved_message.id) if saved_message is not None else None,
         )

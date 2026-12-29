@@ -4,7 +4,7 @@ from typing import Any, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.build import gateway
@@ -39,7 +39,6 @@ from .dto import (
     TaskReportIn,
     TaskSpecIn,
 )
-from . import project_sync
 from .proactive import PaSourceService
 from .project_service import PaProjectService
 from .service import PaTaskService, resolve_active_task

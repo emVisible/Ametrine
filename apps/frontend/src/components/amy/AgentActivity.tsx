@@ -67,6 +67,20 @@ export function AgentModeBadge({ turn }: { turn: AmyTurnMeta }) {
           {t("amy.agent.degradedReason", { reason: turn.agent_reason })}
         </span>
       )}
+      {isAgent && turn.agent_model_degraded && (
+        <span
+          className="inline-flex shrink-0 items-center rounded-full border border-warning-border bg-warning-soft px-1.5 py-0.5 text-[10px] text-warning"
+          title={
+            turn.agent_model_degraded_reason
+              ? t("amy.agent.modelDegradedReason", {
+                  reason: turn.agent_model_degraded_reason,
+                })
+              : t("amy.agent.modelDegraded")
+          }
+        >
+          {t("amy.agent.modelDegraded")}
+        </span>
+      )}
     </span>
   );
 }

@@ -2197,6 +2197,8 @@ export const zh = {
       modeChatOnly: "仅聊天",
       modeDegraded: "工具不可用",
       degradedReason: "工具暂不可用：{reason}",
+      modelDegraded: "模型降级",
+      modelDegradedReason: "模型降级：{reason}",
       workspaceLabel: "工作区：{name}",
       permissionLabel: "权限：{permission}",
       toolsTitle: "工具调用（{n}）",

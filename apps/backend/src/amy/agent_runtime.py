@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
@@ -21,11 +20,11 @@ from src.agent.context import (
     build_amy_chat_bundle,
     fit_sections,
 )
-from src.agent.policy import PERMISSION_RANK, AgentPolicy
+from src.agent.policy import AgentPolicy
 from src.build import projects as build_projects
 from src.build import workspace_access
 from src.build.service import BuildService
-from src.build.session_scope import HIDDEN_SESSION_SURFACES, is_hidden_session
+from src.build.session_scope import is_hidden_session
 from src.middleware.logger import config_logger
 from src.models import (
     BuildInteraction,

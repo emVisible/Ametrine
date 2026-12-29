@@ -17,7 +17,7 @@ from src.agent.runtime import AgentRuntime, normalize_event, redact_text
 from src.build import live
 from src.build.service import BuildService
 from src.config import postgre_addr
-from src.models import Base, BuildEvent, BuildRun, BuildSession, BuildWorkspace, Role, User
+from src.models import Base, BuildEvent, BuildInput, BuildRun, BuildSession, BuildWorkspace, Role, User
 
 
 def _with_db(monkeypatch, callback):
@@ -180,10 +180,94 @@ def test_agent_runtime_facade_delegates_and_handles_bad_results():
             async def start_turn(self, *args, **kwargs):
                 return {"queued": True}
 
-        with pytest.raises(RuntimeError, match="未返回 run_id"):
+        with pytest.raises(HTTPException) as busy:
             await AgentRuntime(supervisor=BadSupervisor()).start_turn(user, "s1", "x")
+        assert busy.value.status_code == 409
+
+        class StatusSupervisor(FakeSupervisor):
+            def __init__(self, status_dict):
+                super().__init__()
+                self.status_dict = status_dict
+
+            async def ensure_profiles(self):
+                return None
+
+            async def status(self):
+                return dict(self.status_dict)
+
+        degraded_ready = AgentRuntime(
+            supervisor=StatusSupervisor(
+                {
+                    "ready": True,
+                    "build_bound": True,
+                    "build_degraded": True,
+                    "build_degraded_reason": "OpenCode Go degraded",
+                }
+            )
+        )
+        ready, warning = await degraded_ready.readiness(SimpleNamespace())
+        assert ready is True and warning == "OpenCode Go degraded"
+
+        unbound = AgentRuntime(
+            supervisor=StatusSupervisor(
+                {"ready": True, "build_bound": False, "build_degraded": False}
+            )
+        )
+        ready, reason = await unbound.readiness(SimpleNamespace())
+        assert ready is False and "未绑定" in reason
 
     asyncio.run(run())
+
+
+def test_start_turn_cancels_queued_input_when_agent_busy(monkeypatch, tmp_path):
+    async def run(factory):
+        async with factory() as db:
+            db.add(Role(id=1, name="user"))
+            await db.flush()
+            owner = User(name=f"q-{uuid.uuid4().hex[:6]}", password="x", role_id=1, is_active=True, token_version=0)
+            db.add(owner)
+            await db.flush()
+            ws = BuildWorkspace(
+                user_id=owner.id, name="Repo", path=str(tmp_path), root_path=str(tmp_path),
+                slug=f"q-{uuid.uuid4().hex[:5]}", capabilities={},
+            )
+            db.add(ws)
+            await db.flush()
+            session = BuildSession(workspace_id=ws.id, user_id=owner.id, title="agent", status="running")
+            db.add(session)
+            await db.flush()
+            queued = BuildInput(
+                session_id=session.id, text="queued", mode="queue", status="pending", meta={}
+            )
+            db.add(queued)
+            await db.commit()
+            await db.refresh(owner)
+            await db.refresh(queued)
+            ids = {"owner": owner.id, "session": session.id, "input": queued.id}
+
+        class BusySupervisor:
+            async def start_turn(self, *args, **kwargs):
+                return {
+                    "session_id": str(ids["session"]),
+                    "run_id": None,
+                    "queued": True,
+                    "input_id": str(ids["input"]),
+                    "mode": "queue",
+                }
+
+        async with factory() as db:
+            owner = await db.get(User, ids["owner"])
+            runtime = AgentRuntime(supervisor=BusySupervisor(), session_factory=factory)
+            with pytest.raises(HTTPException) as busy:
+                await runtime.start_turn(owner, str(ids["session"]), "next")
+            assert busy.value.status_code == 409
+        async with factory() as db:
+            row = await db.get(BuildInput, ids["input"])
+            assert row.status == "cancelled"
+            assert row.error == "agent_busy"
+            assert row.finished_at is not None
+
+    _with_db(monkeypatch, run)
 
 
 def test_hidden_sessions_filtered_from_build_list_and_owner_only(monkeypatch, tmp_path):
@@ -334,5 +418,31 @@ def test_iter_run_events_streams_tokens_events_and_timeout(monkeypatch, tmp_path
         ]
         assert [e["type"] for e in timed] == ["error", "done"]
         assert timed[0]["code"] == "timeout" and timed[1]["status"] == "timeout"
+
+        # max_turns 上限：按当前 run 的 step/start 计数，超限产出 error(max_turns)+done
+        async with factory() as db:
+            run2 = BuildRun(session_id=ids["session"], status="running")
+            db.add(run2)
+            await db.flush()
+            for idx in range(3):
+                db.add(
+                    BuildEvent(
+                        session_id=ids["session"],
+                        run_id=run2.id,
+                        seq=10 + idx,
+                        type="step/start",
+                        payload={"data": {}},
+                    )
+                )
+            await db.commit()
+            run2_id = run2.id
+        limited = [
+            ev
+            async for ev in runtime.iter_run_events(
+                str(ids["session"]), str(run2_id), poll_interval=0.01, max_turns=2
+            )
+        ]
+        assert [e["type"] for e in limited] == ["error", "done"]
+        assert limited[0]["code"] == "max_turns" and limited[1]["status"] == "max_turns"
 
     _with_db(monkeypatch, run)
