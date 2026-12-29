@@ -816,6 +816,19 @@ class InferenceSetting(Base):
     updated_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
 
 
+class AgentSetting(Base):
+    """全局 Agent 能力策略（单行 JSONB）：mode/tool_groups/permission/approval/budgets。"""
+
+    __tablename__ = "agent_setting"
+
+    id = Column(Integer, primary_key=True)
+    policy = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    updated_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+
+
 class InferencePrice(Base):
     """远端模型单价：每百万 token，按 (provider_id, model) 唯一。
 
@@ -1350,6 +1363,7 @@ class PaTask(Base):
     approval_policy = Column(String(16), nullable=False, default="standard")
     proactive = Column(JSONB, nullable=True)
     stage = Column(String(24), nullable=False, default="queued", index=True)
+    # deprecated: 旧单会话指针；新代码用 workspace_id/session_id，保留兼容读取。
     build_session_id = Column(UUID(as_uuid=True), nullable=True, index=True)
     workspace_id = Column(
         UUID(as_uuid=True),

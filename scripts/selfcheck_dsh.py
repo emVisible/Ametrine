@@ -506,7 +506,14 @@ def event_types(events: list[dict]) -> list[str]:
     return [str(ev.get("type")) for ev in events]
 
 
-def write_overlay(path: Path, port: int, *, creator: bool = False) -> None:
+def write_overlay(
+    path: Path,
+    port: int,
+    *,
+    creator: bool = False,
+    disabled_rows: tuple[str, ...] = (),
+    persona_prefix: str | None = None,
+) -> None:
     lines = [
         "- insert:",
         "    - id: llm-pi-ai-ametrine",
@@ -539,7 +546,14 @@ def write_overlay(path: Path, port: int, *, creator: bool = False) -> None:
         ]
     )
     preset = "cordis" if creator else "standard"
-    lines.append(preset_block(RUNTIME_DIR, preset).rstrip())
+    lines.append(
+        preset_block(
+            RUNTIME_DIR,
+            preset,
+            disabled_rows=disabled_rows,
+            persona_prefix=persona_prefix,
+        ).rstrip()
+    )
     # 与生产 overlay 一致：使用 dsh 原生 permission presets。
     lines += [
         "- id: permission",
@@ -648,10 +662,17 @@ def main() -> int:
     overlay = tmp_root / "overlay.yml"
     creator_overlay = tmp_root / "overlay-creator.yml"
     approval_overlay = tmp_root / "overlay-approval.yml"
+    policy_overlay = tmp_root / "overlay-policy.yml"
     write_overlay(overlay, gateway.port)
     write_overlay(creator_overlay, gateway.port, creator=True)
     # 审批通道用完整原生工具面验证（plugin_manager 调用触发 approval/request）。
     write_overlay(approval_overlay, gateway.port)
+    write_overlay(
+        policy_overlay,
+        gateway.port,
+        disabled_rows=("tool-web", "tool-bash"),
+        persona_prefix="Amy Policy Probe",
+    )
     write_spike_bundle(bundle_dir)
     pm_out = tmp_root / "plugin-manager.json"
     runtimes: list[DshRuntime] = []
@@ -842,6 +863,63 @@ def main() -> int:
         )
         check("批准 allowed-once 后工具继续执行", "manager result ok" in event_texts(turn4["events"]), event_texts(turn4["events"])[:120])
         rt_approval.shutdown()
+
+        section("3b) 能力策略：禁用工具组不删声明，bundle 工具按 env 过滤")
+        policy_block = preset_block(
+            RUNTIME_DIR,
+            "standard",
+            disabled_rows=("tool-web", "tool-bash"),
+            persona_prefix="Amy Policy Probe",
+        )
+        check(
+            "策略 overlay 注入 persona 且保留未禁用工具行",
+            'prefix: "Amy Policy Probe"' in policy_block
+            and "id: tool-web" in policy_block
+            and "disabled: true" in policy_block
+            and "id: tool-fs" in policy_block
+            and "id: tool-skill" in policy_block,
+        )
+        try:
+            preset_block(RUNTIME_DIR, "standard", disabled_rows=("tool-not-exist",))
+            missing_closed = False
+        except RuntimeError:
+            missing_closed = True
+        check("策略要求禁用的未知行 fail-closed", missing_closed)
+
+        rt_policy = DshRuntime(
+            home=home,
+            profile="ametrine-build-spike",
+            overlay=policy_overlay,
+            workspace=workspace,
+            gateway=gateway,
+            extra_env={"AMETRINE_AGENT_BUNDLE_TOOLS_DISABLED": "1"},
+        )
+        runtimes.append(rt_policy)
+        rt_policy.initialize(workspace)
+        before_policy = len(gateway.requests)
+        rt_policy.turn("spike-policy-1", "policy probe")
+        policy_tools: set[str] = set()
+        for request in gateway.requests[before_policy:]:
+            policy_tools |= {
+                str(t.get("function", {}).get("name"))
+                for t in (request.get("payload", {}).get("tools") or [])
+            }
+        check(
+            "禁用组后 web_search/bash 不可用，未禁用工具仍可用",
+            "web_search" not in policy_tools
+            and "bash" not in policy_tools
+            and "plugin_manager" in policy_tools
+            and bool(policy_tools),
+            f"tools={len(policy_tools)}",
+        )
+        check(
+            "bundle 工具组按 env 禁用（ametrine_context/project/pa-task 不注册）",
+            "ametrine_context" not in policy_tools
+            and "ametrine_project_state" not in policy_tools
+            and "pa_task_report" not in policy_tools,
+            f"tools={len(policy_tools)}",
+        )
+        rt_policy.shutdown()
 
         section("4) session 持久化、shutdown 与跨进程 resume")
         session_files = list((home / "sessions").rglob("*"))

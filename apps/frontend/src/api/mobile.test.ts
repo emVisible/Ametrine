@@ -137,9 +137,15 @@ describe("mobileAPI", () => {
     await mobileAdminAPI.devices();
     expect(calls2[0]?.url).toBe("/api/mobile/devices");
 
-    const calls3 = mockFetch({ ok: true, id: "d1" });
-    await mobileAdminAPI.revokeDevice("d1");
-    expect(calls3[0]?.url).toBe("/api/mobile/devices/d1");
+    const calls3 = mockFetch({ ok: true, id: "d/1" });
+    await mobileAdminAPI.revokeDevice("d/1");
+    expect(calls3[0]?.url).toBe("/api/mobile/devices/d%2F1");
     expect(calls3[0]?.init?.method).toBe("DELETE");
+    expect((calls3[0]?.init?.headers as Record<string, string>).Authorization).toBe(
+      "Bearer desktop-jwt",
+    );
+    // 非管理员/设备不存在时错误要传给调用方，不能把撤销当成功
+    mockFetch({ code: 404, message: "设备不存在", data: null }, 404);
+    await expect(mobileAdminAPI.revokeDevice("missing")).rejects.toThrow();
   });
 });

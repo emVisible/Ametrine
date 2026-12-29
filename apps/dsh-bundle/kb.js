@@ -37,7 +37,10 @@ async function callBackend(path, token, payload) {
   return { ok: true, data }
 }
 
+import { bundleToolsDisabled } from './policy.js'
+
 export function apply(ctx) {
+  if (bundleToolsDisabled()) return
   ctx.tools.register({
     name: 'ametrine_kb_list',
     description:

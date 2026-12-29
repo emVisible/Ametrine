@@ -5,6 +5,7 @@ from fastapi import Depends, HTTPException
 from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.client import get_relation_db
+from src.middleware.logger import config_logger
 from src.models import Conversation, Message, MessageFeedback, User
 
 # `message.status` 早就存在，但从来没有被真正写全、也没有被读出来（见交接文档 §3.3）。
@@ -103,6 +104,14 @@ class ConversationService:
         )
         conv = result.scalar_one_or_none()
         if conv:
+            try:
+                from src.amy.agent_runtime import close_conversation_agent_session  # noqa: PLC0415
+
+                await close_conversation_agent_session(
+                    self.relation_db, conv, reason="conversation_deleted"
+                )
+            except Exception as exc:  # noqa: BLE001 清理失败不阻塞删线程
+                config_logger.warning("close conversation agent session failed: %s", exc)
             await self.relation_db.delete(conv)
             await self.relation_db.commit()
             return True

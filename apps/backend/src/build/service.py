@@ -831,9 +831,12 @@ class BuildService:
     ) -> dict[str, Any]:
         limit = max(1, min(int(limit), 200))
         offset = max(0, int(offset))
+        from src.build.session_scope import not_hidden_session_clause  # noqa: PLC0415
+
         conds: list[Any] = [
             BuildSession.user_id == user.id,
             BuildSession.archived == bool(archived),
+            not_hidden_session_clause(),
         ]
         if workspace_id:
             workspace = await self.get_workspace(user, workspace_id, permission="read")

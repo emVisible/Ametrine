@@ -190,6 +190,23 @@ apps/backend/.venv/bin/python scripts/selfcheck_dsh.py
   `plugin_manager` / `plugin_market`, skills, MCP, schedules, subagents, workflows) and use dsh's
   native `read-only` / `workspace-write` / `danger-full-access` permission presets; Ametrine does not
   wrap the runtime in an outer sandbox or proxy. See `docs/compat/ARCHITECTURE_LAYERS.md`.
+- **Amy agent + configurable capability policy**: Amy conversations now run on the same dsh
+  runtime/core as Build by default (full `standard` preset tools: web search/fetch, filesystem,
+  bash, skills/plugins, subagents, planning, compaction, plus Ametrine context/KB/project/task
+  tools). Whether/how it is enabled is configuration, not code trimming: admins manage
+  `GET/PUT /api/agent/policy` (mode, tool groups, native permission/approval, fallback, budgets);
+  users may switch agent/chat when allowed (`PUT /api/agent/preferences`). `chat-only` and
+  unavailable-runtime fallback are explicit (`agent_mode=chat_only` / `degraded` + reason + UI
+  badge), never silent. Hidden Amy sessions are owner-scoped, excluded from Build lists/project
+  primary-session selection, and pure Q&A does not write project checkpoints. See
+  `docs/compat/DSH_INTEGRATION.md` §10 and `docs/compat/PA_DATA_BOUNDARIES.md`.
+- **PA control plane refactor**: `PaTaskService` remains the compatible facade over
+  `pa/work_items`, `pa/dispatch`, `pa/attention`, `pa/reports`; project projections are
+  viewer-scoped and shared by Web/Mobile/Amy (batch queries, shared-workspace isolation);
+  `PaProjectLog` is the project source of truth with task events written through one helper;
+  DB job primitives, a worker registry, a real `PaEffect` task-input worker, and an
+  admin-scoped health snapshot (`/api/agent/health`, plus Settings → Amy agent) close the queue
+  and observability gaps.
 - **PA × Build continuous work**: every Build session (task-linked or not) emits deterministic
   checkpoints into a project log; confirmed project state (focus/decisions/constraints/open loops)
   is injected into new turns as a budgeted `<project_state>` brief and exposed to dsh through the

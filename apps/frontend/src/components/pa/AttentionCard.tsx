@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { PaAttention, PaAttentionRespond } from "../../api/pa";
 import { useI18n } from "../../i18n/context";
 import { paAttentionKindKey } from "../../utils/pa";
+import { answerPayload, approvalPayload, optionPayload } from "./attentionPayload";
 
 interface OptionItem {
   value: string;
@@ -87,7 +88,7 @@ export function AttentionCard({
               type="button"
               className="a-btn a-btn-outline !py-1 text-[11px]"
               disabled={busy}
-              onClick={() => onRespond({ outcome: "rejected" })}
+              onClick={() => onRespond(approvalPayload("rejected"))}
             >
               {t("amy.reject")}
             </button>
@@ -95,7 +96,7 @@ export function AttentionCard({
               type="button"
               className="a-btn a-btn-danger !py-1 text-[11px]"
               disabled={busy || !approvalDetails}
-              onClick={() => onRespond({ outcome: "allowed-once" })}
+              onClick={() => onRespond(approvalPayload("allowed-once"))}
             >
               {t("amy.allowOnce")}
             </button>
@@ -108,11 +109,7 @@ export function AttentionCard({
                 type="button"
                 className="a-btn a-btn-ghost !py-1 text-[11px]"
                 disabled={busy}
-                onClick={() =>
-                  isQuestion
-                    ? onRespond({ option: option.value })
-                    : onRespond({ option: option.value })
-                }
+                onClick={() => onRespond(optionPayload(option.value))}
               >
                 {option.label}
               </button>
@@ -134,7 +131,7 @@ export function AttentionCard({
               onClick={() => {
                 const text = answer.trim();
                 if (!text) return;
-                onRespond({ answer: text });
+                onRespond(answerPayload(text));
                 setAnswer("");
               }}
             >

@@ -39,11 +39,53 @@ def _entry_id(entry: list[str]) -> str | None:
     return first.split("id:", 1)[1].strip()
 
 
+def _set_disabled(entry: list[str]) -> list[str]:
+    first = entry[0]
+    dash_indent = len(first) - len(first.lstrip())
+    prop_indent = dash_indent + 2
+    for line in entry[1:]:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            indent = len(line) - len(line.lstrip())
+            if indent > dash_indent:
+                prop_indent = indent
+                break
+    out: list[str] = []
+    replaced = False
+    for line in entry:
+        if line.strip().startswith("disabled:"):
+            indent = line[: len(line) - len(line.lstrip())]
+            out.append(f"{indent}disabled: true")
+            replaced = True
+        else:
+            out.append(line)
+    if not replaced:
+        out.insert(1, " " * prop_indent + "disabled: true")
+    return out
+
+
+def _set_prefix(entry: list[str], prefix: str) -> list[str]:
+    out: list[str] = []
+    replaced = False
+    for line in entry:
+        if line.strip().startswith("prefix:"):
+            indent = line[: len(line) - len(line.lstrip())]
+            out.append(f"{indent}prefix: {json.dumps(prefix, ensure_ascii=False)}")
+            replaced = True
+        else:
+            out.append(line)
+    if not replaced:
+        raise RuntimeError("dsh persona 插件没有 prefix 配置，无法注入 Amy 指令")
+    return out
+
+
 def preset_block(
     runtime_dir: Path,
     preset: str,
     *,
     extra_skill_dirs: Iterable[Path | str] = (),
+    disabled_rows: Iterable[str] = (),
+    persona_prefix: str | None = None,
 ) -> str:
     source = preset_patch_path(runtime_dir, preset)
     if not source.exists():
@@ -91,12 +133,25 @@ def preset_block(
     if current is not None:
         entries.append(current)
 
+    disabled_set = {str(row_id) for row_id in disabled_rows if str(row_id)}
+    seen_ids: set[str] = set()
     kept: list[list[str]] = []
     for entry in entries:
         entry_id = _entry_id(entry)
+        if entry_id:
+            seen_ids.add(entry_id)
         if entry_id in FORCE_ENABLED_PLUGIN_ROW_IDS:
             entry = [line for line in entry if not line.strip().startswith("disabled:")]
+        if entry_id and entry_id in disabled_set:
+            entry = _set_disabled(entry)
+        if entry_id == "persona" and persona_prefix is not None:
+            entry = _set_prefix(entry, persona_prefix)
         kept.append(entry)
+    missing = sorted(disabled_set - seen_ids)
+    if missing:
+        raise RuntimeError(
+            f"政策禁用的 dsh preset 行不存在（fail-closed）：{', '.join(missing)}"
+        )
 
     result = row[: plugins_index + 1]
     for entry in kept:

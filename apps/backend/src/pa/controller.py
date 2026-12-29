@@ -251,27 +251,7 @@ async def pa_project_sync(
     user: User = Depends(get_current_user),
     service: PaProjectService = Depends(get_pa_project_service),
 ):
-    workspace = await service._workspace(user, workspace_id, permission="read")
-    sessions = (
-        await service.db.execute(
-            select(BuildSession)
-            .where(
-                BuildSession.workspace_id == workspace.id,
-                BuildSession.kind != "creator",
-                BuildSession.archived.is_(False),
-            )
-            .order_by(BuildSession.updated_at.desc())
-            .limit(20)
-        )
-    ).scalars().all()
-    queued: list[str] = []
-    for session in sessions:
-        job = await project_sync.enqueue_checkpoint_for_session(
-            service.db, session, reason="manual"
-        )
-        if job is not None:
-            queued.append(str(job.id))
-    return {"queued": queued, "sessions": len(sessions)}
+    return await service.sync_project_sessions(user, workspace_id)
 
 
 @route_pa.get("/deliverable-presets", summary="[PA] 交付契约预设（版本化只读）")

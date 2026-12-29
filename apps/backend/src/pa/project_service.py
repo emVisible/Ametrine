@@ -6,12 +6,13 @@ from typing import Any, Optional
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.build import projects as build_projects
 from src.build import workspace_access
 from src.build.service import BuildService
+from src.build.session_scope import is_hidden_session, not_hidden_session_clause
 from src.models import (
     BuildSession,
     BuildWorkspace,
@@ -34,6 +35,27 @@ def _iso(value: Any) -> Optional[str]:
     return value.isoformat() if value is not None and hasattr(value, "isoformat") else None
 
 
+def _entry_brief(entry: Any) -> dict[str, Any]:
+    if not isinstance(entry, dict):
+        return {}
+    return {
+        "log_id": entry.get("log_id"),
+        "text": str(entry.get("text") or "")[:300],
+        "created_at": entry.get("created_at"),
+    }
+
+
+def _session_brief(session: Optional[BuildSession]) -> Optional[dict[str, Any]]:
+    if session is None:
+        return None
+    return {
+        "id": str(session.id),
+        "title": session.title,
+        "status": session.status,
+        "updated_at": _iso(session.updated_at),
+    }
+
+
 class PaProjectService:
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -48,14 +70,32 @@ class PaProjectService:
     async def _state_row(self, workspace_id: UUID) -> Optional[PaProjectState]:
         return await self.db.get(PaProjectState, workspace_id)
 
-    async def _latest_checkpoint(self, workspace_id: UUID) -> Optional[PaProjectLog]:
+    async def _latest_checkpoint(
+        self, workspace_id: UUID, viewer_id: int | None = None
+    ) -> Optional[PaProjectLog]:
+        conds = [
+            PaProjectLog.workspace_id == workspace_id,
+            PaProjectLog.kind == "checkpoint",
+        ]
+        if viewer_id is not None:
+            visible_sessions = select(BuildSession.id).where(
+                BuildSession.workspace_id == workspace_id,
+                BuildSession.user_id == int(viewer_id),
+                not_hidden_session_clause(),
+            )
+            conds.append(
+                or_(
+                    PaProjectLog.session_id.in_(visible_sessions),
+                    and_(
+                        PaProjectLog.session_id.is_(None),
+                        PaProjectLog.user_id == int(viewer_id),
+                    ),
+                )
+            )
         return (
             await self.db.execute(
                 select(PaProjectLog)
-                .where(
-                    PaProjectLog.workspace_id == workspace_id,
-                    PaProjectLog.kind == "checkpoint",
-                )
+                .where(*conds)
                 .order_by(PaProjectLog.id.desc())
                 .limit(1)
             )
@@ -129,12 +169,7 @@ class PaProjectService:
     ) -> Optional[BuildSession]:
         from src.pa.service import PaTaskService  # noqa: PLC0415
 
-        session = await PaTaskService(self.db).primary_session_for(workspace)
-        if session is None:
-            return None
-        if session.user_id != user.id:
-            return None
-        return session
+        return await PaTaskService(self.db).primary_session_for(workspace, user)
 
     async def send_project_message(
         self,
@@ -169,20 +204,20 @@ class PaProjectService:
             if (
                 getattr(candidate, "kind", "build") == "creator"
                 or bool(getattr(candidate, "archived", False))
+                or is_hidden_session(candidate)
             ):
                 raise HTTPException(status_code=422, detail="目标会话不可发送消息")
             session = candidate
         else:
             from src.pa.service import PaTaskService  # noqa: PLC0415
 
-            session = await PaTaskService(self.db).primary_session_for(workspace)
+            session = await PaTaskService(self.db).primary_session_for(workspace, user)
             if session is None:
                 raise HTTPException(status_code=422, detail="项目没有可发送消息的主会话")
-            if session.user_id != user.id:
-                raise HTTPException(status_code=404, detail="会话不存在")
             if (
                 getattr(session, "kind", "build") == "creator"
                 or bool(getattr(session, "archived", False))
+                or is_hidden_session(session)
             ):
                 raise HTTPException(status_code=422, detail="目标会话不可发送消息")
         if supervisor is None:
@@ -285,40 +320,194 @@ class PaProjectService:
         }
 
     async def list_projects(self, user: User) -> dict[str, Any]:
+        """项目列表：固定次数批量查询（state/checkpoint/候选/注意力/主会话），无逐项 N+1。"""
         workspaces = await BuildService(self.db).list_workspaces(user)
-        items: list[dict[str, Any]] = []
+        parsed: list[tuple[dict[str, Any], UUID]] = []
         for ws in workspaces:
             try:
-                ws_id = UUID(str(ws["id"]))
+                parsed.append((ws, UUID(str(ws["id"]))))
             except (KeyError, ValueError):
                 continue
-            state_row = await self._state_row(ws_id)
+        if not parsed:
+            return {"items": [], "total": 0}
+        all_ids = [ws_id for _, ws_id in parsed]
+        workspace_rows = {
+            row.id: row
+            for row in (
+                await self.db.execute(
+                    select(BuildWorkspace).where(BuildWorkspace.id.in_(all_ids))
+                )
+            ).scalars().all()
+        }
+        parsed = [
+            (ws, ws_id)
+            for ws, ws_id in parsed
+            if not bool(((workspace_rows.get(ws_id).meta or {}) if workspace_rows.get(ws_id) else {}).get("agent_default"))
+        ]
+        if not parsed:
+            return {"items": [], "total": 0}
+        ids = [ws_id for _, ws_id in parsed]
+
+        state_rows = {
+            row.workspace_id: row
+            for row in (
+                await self.db.execute(
+                    select(PaProjectState).where(PaProjectState.workspace_id.in_(ids))
+                )
+            ).scalars().all()
+        }
+
+        visible_sessions = (
+            await self.db.execute(
+                select(BuildSession)
+                .where(
+                    BuildSession.workspace_id.in_(ids),
+                    BuildSession.user_id == user.id,
+                    BuildSession.kind != "creator",
+                    BuildSession.archived.is_(False),
+                    not_hidden_session_clause(),
+                )
+                .order_by(BuildSession.updated_at.desc(), BuildSession.created_at.desc())
+            )
+        ).scalars().all()
+        sessions_by_ws: dict[UUID, list[BuildSession]] = {}
+        for session in visible_sessions:
+            sessions_by_ws.setdefault(session.workspace_id, []).append(session)
+        visible_session_ids = [session.id for session in visible_sessions]
+
+        checkpoint_conds = [
+            PaProjectLog.workspace_id.in_(ids),
+            PaProjectLog.kind == "checkpoint",
+        ]
+        visibility = []
+        if visible_session_ids:
+            visibility.append(PaProjectLog.session_id.in_(visible_session_ids))
+        visibility.append(
+            and_(
+                PaProjectLog.session_id.is_(None),
+                PaProjectLog.user_id == user.id,
+            )
+        )
+        checkpoint_conds.append(or_(*visibility))
+        latest_checkpoints: dict[UUID, PaProjectLog] = {}
+        checkpoint_rows = (
+            await self.db.execute(
+                select(PaProjectLog)
+                .where(*checkpoint_conds)
+                .distinct(PaProjectLog.workspace_id)
+                .order_by(PaProjectLog.workspace_id, PaProjectLog.id.desc())
+            )
+        ).scalars().all()
+        for row in checkpoint_rows:
+            latest_checkpoints[row.workspace_id] = row
+
+        log_rows = (
+            await self.db.execute(
+                select(
+                    PaProjectLog.workspace_id,
+                    PaProjectLog.id,
+                    PaProjectLog.status,
+                    PaProjectLog.kind,
+                    PaProjectLog.target_log_id,
+                ).where(
+                    PaProjectLog.workspace_id.in_(ids),
+                    or_(
+                        PaProjectLog.status == "candidate",
+                        and_(
+                            PaProjectLog.status == "applied",
+                            PaProjectLog.kind.in_(("confirm", "reject", "supersede")),
+                        ),
+                    ),
+                )
+            )
+        ).all()
+        resolved_by_ws: dict[UUID, set[int]] = {}
+        candidate_ids_by_ws: dict[UUID, list[int]] = {}
+        for ws_id, log_id, status, kind, target_log_id in log_rows:
+            if status == "applied" and kind in ("confirm", "reject", "supersede") and target_log_id is not None:
+                resolved_by_ws.setdefault(ws_id, set()).add(int(target_log_id))
+            elif status == "candidate":
+                candidate_ids_by_ws.setdefault(ws_id, []).append(int(log_id))
+        candidate_counts = {
+            ws_id: sum(
+                1
+                for log_id in candidate_ids
+                if log_id not in resolved_by_ws.get(ws_id, set())
+            )
+            for ws_id, candidate_ids in candidate_ids_by_ws.items()
+        }
+
+        attention_rows = (
+            await self.db.execute(
+                select(PaAttention.workspace_id, func.count())
+                .where(
+                    PaAttention.user_id == user.id,
+                    PaAttention.workspace_id.in_(ids),
+                    PaAttention.status == "pending",
+                )
+                .group_by(PaAttention.workspace_id)
+            )
+        ).all()
+        attention_counts = {ws_id: int(count) for ws_id, count in attention_rows}
+
+        def _primary_for(ws_id: UUID, row: BuildWorkspace | None) -> BuildSession | None:
+            candidates = sessions_by_ws.get(ws_id) or []
+            raw = (row.meta or {}).get("pa_primary_session_id") if row is not None else None
+            if raw:
+                for session in candidates:
+                    if str(session.id) == str(raw):
+                        return session
+            return candidates[0] if candidates else None
+
+        items: list[dict[str, Any]] = []
+        for ws, ws_id in parsed:
+            workspace_row = workspace_rows.get(ws_id)
+            state_row = state_rows.get(ws_id)
             state = state_row.state if state_row is not None else project_state.empty_state()
-            checkpoint = await self._latest_checkpoint(ws_id)
-            candidates = await project_state.pending_candidates(self.db, ws_id)
-            attention_count = await self._pending_attention_count(user, ws_id)
+            updated_at = _iso(state_row.updated_at) if state_row is not None else None
             items.append(
                 {
                     "id": str(ws_id),
                     "name": ws.get("name") or "",
                     "slug": ws.get("slug") or "",
                     "root_path": ws.get("root_path") or ws.get("path") or "",
-                    "archived": build_projects.is_archived_workspace(
-                        await self.db.get(BuildWorkspace, ws_id)
-                    )
-                    if await self.db.get(BuildWorkspace, ws_id) is not None
-                    else False,
+                    "archived": (
+                        build_projects.is_archived_workspace(workspace_row)
+                        if workspace_row is not None
+                        else False
+                    ),
                     "state": {
                         "revision": int(state_row.revision) if state_row is not None else 0,
                         "focus": str(state.get("focus") or ""),
                         "open_loops": len(state.get("open_loops") or []),
                         "decisions": len(state.get("decisions") or []),
                         "constraints": len(state.get("constraints") or []),
-                        "pending_candidates": len(candidates),
-                        "updated_at": _iso(state_row.updated_at) if state_row is not None else None,
+                        "next_steps": len(state.get("next_steps") or []),
+                        "pending_candidates": int(candidate_counts.get(ws_id, 0)),
+                        "updated_at": updated_at,
                     },
-                    "latest_checkpoint": self._checkpoint_brief(checkpoint),
-                    "pending_attention_count": attention_count,
+                    "confirmed": {
+                        "decisions": len(state.get("decisions") or []),
+                        "constraints": len(state.get("constraints") or []),
+                        "open_loops": len(state.get("open_loops") or []),
+                        "next_steps": len(state.get("next_steps") or []),
+                    },
+                    "open_loops": [
+                        _entry_brief(entry)
+                        for entry in list(state.get("open_loops") or [])[-3:]
+                    ],
+                    "next_steps": [
+                        _entry_brief(entry)
+                        for entry in list(state.get("next_steps") or [])[-3:]
+                    ],
+                    "primary_session": _session_brief(
+                        _primary_for(ws_id, workspace_row)
+                    ),
+                    "latest_checkpoint": self._checkpoint_brief(
+                        latest_checkpoints.get(ws_id)
+                    ),
+                    "pending_attention_count": attention_counts.get(ws_id, 0),
+                    "updated_at": updated_at,
                 }
             )
         return {"items": items, "total": len(items)}
@@ -330,17 +519,33 @@ class PaProjectService:
         sessions = (
             await self.db.execute(
                 select(BuildSession)
-                .where(BuildSession.workspace_id == workspace.id)
+                .where(
+                    BuildSession.workspace_id == workspace.id,
+                    BuildSession.user_id == user.id,
+                    not_hidden_session_clause(),
+                )
                 .order_by(BuildSession.updated_at.desc(), BuildSession.created_at.desc())
                 .limit(50)
             )
         ).scalars().all()
+        visible_session_ids = select(BuildSession.id).where(
+            BuildSession.workspace_id == workspace.id,
+            BuildSession.user_id == user.id,
+            not_hidden_session_clause(),
+        )
         logs = (
             await self.db.execute(
                 select(PaProjectLog)
                 .where(
                     PaProjectLog.workspace_id == workspace.id,
                     PaProjectLog.kind == "checkpoint",
+                    or_(
+                        PaProjectLog.session_id.in_(visible_session_ids),
+                        and_(
+                            PaProjectLog.session_id.is_(None),
+                            PaProjectLog.user_id == user.id,
+                        ),
+                    ),
                 )
                 .order_by(PaProjectLog.id.desc())
                 .limit(20)
@@ -371,10 +576,11 @@ class PaProjectService:
             await self.db.execute(
                 select(PaTask)
                 .where(
+                    PaTask.user_id == user.id,
                     or_(
                         PaTask.workspace_id == workspace.id,
                         PaTask.project_ref["workspace_id"].astext == str(workspace.id),
-                    )
+                    ),
                 )
                 .order_by(PaTask.created_at.desc())
                 .limit(30)
@@ -427,6 +633,61 @@ class PaProjectService:
             ),
         }
 
+    async def sync_project_sessions(
+        self, user: User, workspace_id: str
+    ) -> dict[str, Any]:
+        """手动触发当前用户可见会话的 checkpoint 同步（viewer-scoped）。"""
+        from . import project_sync  # noqa: PLC0415
+
+        workspace = await self._workspace(user, workspace_id, permission="read")
+        sessions = (
+            await self.db.execute(
+                select(BuildSession)
+                .where(
+                    BuildSession.workspace_id == workspace.id,
+                    BuildSession.user_id == user.id,
+                    BuildSession.kind != "creator",
+                    BuildSession.archived.is_(False),
+                    not_hidden_session_clause(),
+                )
+                .order_by(BuildSession.updated_at.desc(), BuildSession.created_at.desc())
+                .limit(20)
+            )
+        ).scalars().all()
+        queued: list[str] = []
+        for session in sessions:
+            job = await project_sync.enqueue_checkpoint_for_session(
+                self.db, session, reason="manual"
+            )
+            if job is not None:
+                queued.append(str(job.id))
+        return {"queued": queued, "sessions": len(sessions)}
+
+    async def workspace_session_options(
+        self, user: User, workspace_id: str
+    ) -> dict[str, Any]:
+        """派发/选择目标用的 viewer-scoped 会话摘要（Web/Mobile/Amy 共用）。"""
+        workspace = await self._workspace(user, workspace_id, permission="read")
+        primary = await self._resolved_primary_session(user, workspace)
+        sessions = (
+            await self.db.execute(
+                select(BuildSession)
+                .where(
+                    BuildSession.workspace_id == workspace.id,
+                    BuildSession.user_id == user.id,
+                    BuildSession.kind != "creator",
+                    BuildSession.archived.is_(False),
+                    not_hidden_session_clause(),
+                )
+                .order_by(BuildSession.updated_at.desc(), BuildSession.created_at.desc())
+                .limit(10)
+            )
+        ).scalars().all()
+        return {
+            "primary_session": _session_brief(primary),
+            "sessions": [_session_brief(row) for row in sessions],
+        }
+
     async def list_session_checkpoints(
         self,
         user: User,
@@ -442,7 +703,12 @@ class PaProjectService:
         except ValueError as exc:
             raise HTTPException(status_code=404, detail="会话不存在") from exc
         session = await self.db.get(BuildSession, sid)
-        if session is None or session.workspace_id != workspace.id:
+        if (
+            session is None
+            or session.workspace_id != workspace.id
+            or session.user_id != user.id
+            or is_hidden_session(session)
+        ):
             raise HTTPException(status_code=404, detail="会话不存在")
         lim = max(1, min(int(limit), 200))
         off = max(0, int(offset))
@@ -487,6 +753,8 @@ class PaProjectService:
             raise HTTPException(status_code=422, detail="Creator 会话不能作为项目主会话")
         if bool(getattr(session, "archived", False)):
             raise HTTPException(status_code=422, detail="已归档会话不能作为项目主会话")
+        if is_hidden_session(session):
+            raise HTTPException(status_code=422, detail="该会话不能作为项目主会话")
         workspace.meta = {
             **(workspace.meta or {}),
             "pa_primary_session_id": str(session.id),

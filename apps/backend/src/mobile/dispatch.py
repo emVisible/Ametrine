@@ -40,8 +40,9 @@ def _now() -> datetime:
 async def _dispatch_workspaces(
     db: AsyncSession, user: User
 ) -> list[BuildWorkspace]:
-    """用户可派发的项目：顺序与默认解析一致，排除内部任务 worktree。"""
-    return await list_projects(db, user)
+    """用户可派发的项目：顺序与默认解析一致，排除内部 worktree 与 Amy 默认工作区。"""
+    rows = await list_projects(db, user)
+    return [row for row in rows if not bool((row.meta or {}).get("agent_default"))]
 
 
 async def memory_recall(
@@ -64,54 +65,19 @@ def _memory_refs(event_ids: list[str]) -> list[dict[str, Any]]:
 
 async def get_dispatch_options(db: AsyncSession, user: User) -> dict[str, Any]:
     """GET /api/mobile/dispatch-options 的投影：只有安全 id/名称/会话摘要，不泄露本机路径。"""
-    from src.models import BuildSession  # noqa: PLC0415
-    from src.pa.service import PaTaskService  # noqa: PLC0415
+    from src.pa.project_service import PaProjectService  # noqa: PLC0415
 
     rows = await _dispatch_workspaces(db, user)
-    task_service = PaTaskService(db)
+    service = PaProjectService(db)
     workspaces: list[dict[str, Any]] = []
     for row in rows:
-        primary = await task_service.primary_session_for(row)
-        sessions = (
-            await db.execute(
-                select(BuildSession)
-                .where(
-                    BuildSession.workspace_id == row.id,
-                    BuildSession.user_id == user.id,
-                    BuildSession.kind != "creator",
-                    BuildSession.archived.is_(False),
-                )
-                .order_by(BuildSession.updated_at.desc(), BuildSession.created_at.desc())
-                .limit(10)
-            )
-        ).scalars().all()
+        options = await service.workspace_session_options(user, str(row.id))
         workspaces.append(
             {
                 "id": str(row.id),
                 "name": row.name,
-                "primary_session": (
-                    {
-                        "id": str(primary.id),
-                        "title": primary.title,
-                        "status": primary.status,
-                        "updated_at": primary.updated_at.isoformat()
-                        if primary.updated_at is not None
-                        else None,
-                    }
-                    if primary is not None
-                    else None
-                ),
-                "sessions": [
-                    {
-                        "id": str(item.id),
-                        "title": item.title,
-                        "status": item.status,
-                        "updated_at": item.updated_at.isoformat()
-                        if item.updated_at is not None
-                        else None,
-                    }
-                    for item in sessions
-                ],
+                "primary_session": options.get("primary_session"),
+                "sessions": options.get("sessions") or [],
             }
         )
     return {

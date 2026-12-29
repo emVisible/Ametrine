@@ -19,6 +19,7 @@ import { TenantRolesPanel } from "../components/TenantRolesPanel";
 import { OfflinePanel } from "../components/OfflinePanel";
 import { ShareContractsPanel } from "../components/ShareContractsPanel";
 import { KernelPanel } from "../components/KernelPanel";
+import { AgentPolicyPanel } from "../components/AgentPolicyPanel";
 import { useCurrentUser, useIsAdmin } from "../hooks/useAuth";
 import { CheckIcon, InfoIcon, MoonIcon, SunIcon, WarningIcon } from "../components/icons";
 import { getAmyScope, type AmyDefaults, type AmySourceRef, type MemoryPreferences } from "../api/amy";
@@ -29,11 +30,12 @@ import {
   CAP_SETTINGS_MANAGE,
 } from "../utils/capabilities";
 
-type Tab = "general" | "quota" | "devices" | "offline" | "share" | "kernel" | "access";
+type Tab = "general" | "agent" | "quota" | "devices" | "offline" | "share" | "kernel" | "access";
 
 /** 存文案键而不是文案：切语言时不必重建这张表 */
 const TABS: { key: Tab; labelKey: MsgKey }[] = [
   { key: "general", labelKey: "settings.tabGeneral" },
+  { key: "agent", labelKey: "settings.tabAgent" },
   { key: "quota", labelKey: "settings.tabQuota" },
   { key: "devices", labelKey: "settings.tabDevices" },
   { key: "offline", labelKey: "settings.tabOffline" },
@@ -678,6 +680,8 @@ export default function SettingsPage() {
         </div>
       ) : activeTab === "general" ? (
         <PreferencesPanel key={user.id} user={user} />
+      ) : activeTab === "agent" ? (
+        <AgentPolicyPanel />
       ) : activeTab === "quota" ? (
         <QuotaPanel key={user.id} user={user} />
       ) : activeTab === "devices" ? (

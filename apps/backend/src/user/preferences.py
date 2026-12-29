@@ -54,6 +54,23 @@ class AmyDefaults(BaseModel):
     knowledge_default_scope: AmyDefaultScope = Field(default_factory=AmyDefaultScope)
 
 
+class AgentUserPreferences(BaseModel):
+    """用户级 Amy 模式偏好；是否允许覆盖全局策略由管理员策略决定。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    mode: Literal["agent", "chat"] | None = None
+
+
+def normalize_agent_preferences(raw: Any) -> dict[str, Any]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("preferences.agent 必须是对象")
+    data = AgentUserPreferences.model_validate(raw).model_dump(exclude_none=True)
+    return data
+
+
 def normalize_memory_preferences(raw: Any) -> dict[str, Any]:
     if raw is None:
         return MemoryPreferences().model_dump()
@@ -219,6 +236,8 @@ def normalize_user_preferences(raw: Any) -> dict[str, Any]:
         out["memory"] = normalize_memory_preferences(out.get("memory"))
     if "amy_defaults" in out:
         out["amy_defaults"] = normalize_amy_defaults(out.get("amy_defaults"))
+    if "agent" in out:
+        out["agent"] = normalize_agent_preferences(out.get("agent"))
     return out
 
 

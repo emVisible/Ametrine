@@ -60,12 +60,12 @@ async def build_project_brief(
     if workspace is None:
         workspace = await db.get(BuildWorkspace, workspace_id)
     if workspace is not None and not brief_enabled(workspace):
-        return {"text": "", "revision": 0, "sections": {}}
+        return {"text": "", "revision": 0, "sections": {}, "truncated": False}
     if workspace is None and not brief_enabled():
-        return {"text": "", "revision": 0, "sections": {}}
+        return {"text": "", "revision": 0, "sections": {}, "truncated": False}
     row = await db.get(PaProjectState, workspace_id)
     if row is None:
-        return {"text": "", "revision": 0, "sections": {}}
+        return {"text": "", "revision": 0, "sections": {}, "truncated": False}
     state = dict(row.state or {})
     revision = int(row.revision or 0)
     sections: dict[str, list[str]] = {}
@@ -100,7 +100,7 @@ async def build_project_brief(
         sections["recent_changes"] = change_lines
 
     if not any(sections.values()) and not memory_text.strip():
-        return {"text": "", "revision": revision, "sections": sections}
+        return {"text": "", "revision": revision, "sections": sections, "truncated": False}
 
     budget = max_chars if max_chars is not None else brief_chars_limit()
     header = (
@@ -110,6 +110,7 @@ async def build_project_brief(
     footer = "</project_state>"
     lines: list[str] = [header]
     used = len(header) + len(footer) + 2
+    truncated = False
     for bucket in (
         "focus",
         "brief",
@@ -123,20 +124,31 @@ async def build_project_brief(
         for line in sections.get(bucket, []):
             extra = len(line) + 1
             if used + extra > budget:
+                truncated = True
                 continue
             lines.append(line)
             used += extra
     if memory_text.strip():
         remaining = budget - used - 1
         if remaining > 40:
-            snippet = memory_text.strip()[:remaining]
+            raw_memory = memory_text.strip()
+            snippet = raw_memory[:remaining]
+            if len(snippet) < len(raw_memory):
+                truncated = True
             lines.append("相关项目记忆：")
             lines.append(snippet)
             used += len(snippet) + 8
+        else:
+            truncated = True
     if len(lines) == 1:
-        return {"text": "", "revision": revision, "sections": sections}
+        return {"text": "", "revision": revision, "sections": sections, "truncated": False}
     lines.append(footer)
-    return {"text": "\n".join(lines), "revision": revision, "sections": sections}
+    return {
+        "text": "\n".join(lines),
+        "revision": revision,
+        "sections": sections,
+        "truncated": truncated,
+    }
 
 
 async def preview_brief(

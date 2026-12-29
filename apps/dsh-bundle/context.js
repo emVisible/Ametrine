@@ -5,7 +5,10 @@
 export const name = 'ametrine-context'
 export const inject = ['tools']
 
+import { bundleToolsDisabled } from './policy.js'
+
 export function apply(ctx) {
+  if (bundleToolsDisabled()) return
   ctx.tools.register({
     name: 'ametrine_context',
     description:

@@ -45,7 +45,10 @@ async function request(path, init) {
   }
 }
 
+import { bundleToolsDisabled } from './policy.js'
+
 export function apply(ctx) {
+  if (bundleToolsDisabled()) return
   ctx.tools.register({
     name: 'ametrine_project_state',
     description:

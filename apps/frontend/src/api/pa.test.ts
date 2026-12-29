@@ -65,6 +65,8 @@ describe("pa API", () => {
     const calls = mockFetch({ items: [], total: 0 });
     await paAPI.listAttention({ status: "pending", task_id: "t1" });
     await paAPI.respondAttention("a1", { outcome: "allowed-once" });
+    await paAPI.respondAttention("a2", { option: "main" });
+    await paAPI.respondAttention("a3", { answer: "feature-x" });
     await paAPI.listNotifications({ status: "pending" });
     await paAPI.withdrawNotification("n1");
     expect(calls[0]?.url).toContain("/pa/attention?");
@@ -72,8 +74,12 @@ describe("pa API", () => {
     expect(calls[0]?.url).toContain("task_id=t1");
     expect(calls[1]?.url).toContain("/pa/attention/a1/respond");
     expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({ outcome: "allowed-once" });
-    expect(calls[2]?.url).toContain("/pa/notifications?status=pending");
-    expect(calls[3]?.url).toContain("/pa/notifications/n1/withdraw");
+    expect(calls[2]?.url).toContain("/pa/attention/a2/respond");
+    expect(JSON.parse(String(calls[2]?.init?.body))).toEqual({ option: "main" });
+    expect(calls[3]?.url).toContain("/pa/attention/a3/respond");
+    expect(JSON.parse(String(calls[3]?.init?.body))).toEqual({ answer: "feature-x" });
+    expect(calls[4]?.url).toContain("/pa/notifications?status=pending");
+    expect(calls[5]?.url).toContain("/pa/notifications/n1/withdraw");
   });
 
   it("calls health, effects and input endpoints", async () => {

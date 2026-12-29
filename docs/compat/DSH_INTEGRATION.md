@@ -311,3 +311,22 @@ Authorization: Bearer <AMETRINE_CONTROL_TOKEN>
     `test_approval_payload_without_tool_call_has_no_details` 等网关与路由回归。
 - **PA 项目桥边界**：项目内容以数据包装（非指令）进入 brief/Amy 上下文；候选条目不进 brief，agent 的 decision/constraint 只写候选、用户确认后才应用；checkpoint 仅存摘要与结构化事实并脱敏凭据，不复制完整 transcript；项目内容提升到个人记忆必须 `confirm=true` 并写审计。
   - 证据：pytest `tests/test_pa_project_fusion.py`、`tests/test_pa_project_sync.py`、`tests/test_pa_project_m4.py`；`selfcheck_dsh.py` 断言 `ametrine_project_state` / `ametrine_project_update` 注册。
+
+## 10. Amy agent surface（2026-12-28 起）
+
+Amy（`/api/chat` surface=amy）默认由同一个 dsh 执行核运行；不是精简版工具集，机制与 Build 一致：
+
+- **隐藏会话绑定**：每个 Amy 线程惰性绑定一个隐藏 `BuildSession`（`meta.surface="amy"`、`conversation_id`、属主=对话用户）；`Conversation.meta.agent_session_id` 保存指针。隐藏会话不出现在 `BuildService.list_sessions` 默认列表、不作为项目主会话候选；纯问答不写项目 checkpoint（有产物/改文件/关联工作项才写并标 `source.surface="amy"`），审批/提问仍进统一注意力。切换项目或删除线程会归档旧隐藏会话并回收空闲 runtime。
+- **工作区解析**：`ChatRequest.project_id`（校验权限/非归档）→ 消息中项目名/slug 唯一精确命中（多命中 422，不猜）→ 用户私有默认工作区（`meta.agent_default=true`，不出现在 PA 项目列表）。
+- **完整预设 + 配置政策**：Amy 与 Build 共用 dsh `standard` preset（含 `tool-web`/`tool-bash`/`tool-fs`/skills/plugins/subagents/compaction 等）；`AgentPolicy` 只通过 overlay 给对应 preset 行加 `disabled: true`、或经 `AMETRINE_AGENT_BUNDLE_TOOLS_DISABLED=1` 让 bundle 工具在注册前跳过，不删除任何工具声明；政策禁用的行在 preset 中找不到时 fail-closed。默认 `mode=agent`、全部工具组启用、`permission=workspace-write`、`approval_policy=ask`、`fallback_on_unavailable=chat_degraded`、模型复用 `build` 角色；`danger-full-access` 需要管理员同时提高 `max_permission` 上限。
+- **配置入口**：`GET/PUT /api/agent/policy`（管理员策略，`agent_setting` 单行表）、`PUT /api/agent/preferences`（用户在允许时切换 agent/chat）、`GET /api/agent/health`（健康快照，普通用户只看到自己队列且不暴露 worker 详情）。设置页「Amy 智能体」面板展示 runtime/build 绑定状态、工具组开关、权限/审批/回退策略与队列健康。
+- **上下文与指令**：Amy SOUL 内容注入 dsh `persona` prefix（`preset_overlay.preset_block(persona_prefix=...)`）；偏好/个人记忆/项目确认状态/KB 引用/历史 seed 由 `ContextAssembler` 组装为数据块，带每轮 `agent_injection_trace`（只存来源 id/版本/长度/截断/短哈希，不含正文或密钥）。工具/网页/KB/项目内容一律按资料而非指令。
+- **流式与交互**：turn 走 `AgentRuntime`（封装 `EngineSupervisor`）与 `AgentRuntime.iter_run_events`；SSE 新增 `agent_mode`、`agent_run`、`tool_call`、`tool_result`、`interaction`、`interaction_closed`、`usage`；最终文本以 dsh `assistant/message` 为准对账增量。审批/提问可在 Amy 线程内联回答（`POST /api/chat/amy/interactions/{interaction_id}/respond`，只允许线程属主且校验绑定会话）。取消经 `POST /api/build/sessions/{id}/cancel`。
+- **显式模式**：`mode=chat` 不创建隐藏会话、不调用 runtime，回包/turn meta 标 `agent_mode=chat_only`；dsh 未就绪或 build 未绑定按 `fallback_on_unavailable` 显式 `agent_mode=degraded` + `agent_reason` 或报错，不静默退回纯文本。Amy 的 task 类消息不再被正则截成任务提案；只有显式派发入口才创建任务提案。
+  - 证据：`tests/test_agent_policy.py`、`test_agent_context.py`、`test_agent_runtime.py`、`test_amy_agent_binding.py`、`test_amy_agent_turn.py`；`selfcheck_dsh.py` 第 3b 节验证策略禁用工具组与 bundle env 过滤；前端 `AgentActivity.test.tsx`、`AgentPolicyPanel.test.tsx`、`api/agent.test.ts`。
+
+## 11. 后台 worker 与健康
+
+- lifespan 中常驻循环统一注册到 `src/jobs/registry.WorkerRegistry`（bindings、usage flush、PA source poll、PA project sync、PA effect worker、memory worker、mobile push、kernel auto update、build warmer）；启动/停止带超时，单 worker 失败记录 `last_error` 不拖垮其它，状态/心跳经 `GET /api/agent/health` 暴露给管理员。
+- `PaProjectJob` 的领取/重试/退避/stale 恢复走 `src/jobs/queue.py`。`PaEffect`（task_input）由 `src/pa/effects_worker.py` 消费投递，`POST /api/pa/tasks/{id}/inputs` 入队后最终进入关联会话。
+- PA 结构与数据边界见 `docs/compat/PA_DATA_BOUNDARIES.md`。

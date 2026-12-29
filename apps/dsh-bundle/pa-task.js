@@ -66,7 +66,10 @@ function textTool(name, description, properties, required, path) {
   }
 }
 
+import { bundleToolsDisabled } from './policy.js'
+
 export function apply(ctx) {
+  if (bundleToolsDisabled()) return
   ctx.tools.register(
     textTool(
       'pa_task_report',

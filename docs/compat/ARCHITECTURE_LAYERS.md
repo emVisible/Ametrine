@@ -29,15 +29,18 @@ Ametrine 不实现、不替换、也不裁剪 dsh 的原生能力；内核更新
 | 层 | 代码位置 | 只负责 | 明确不负责 |
 | --- | --- | --- | --- |
 | dsh 内核层 | `@deepseek-ai/dsh`（安装于 `~/.ametrine/dsh/runtimes/<version>/`）；生命周期管理在 `apps/backend/src/kernel/` | 全部 agent/build 原生能力与内核版本更新 | KB、PA、Ametrine 用户/租户业务 |
-| 接入层 | `apps/backend/src/build/`、`apps/dsh-bundle/` | 进程与协议适配、模型路由网关、审批/问答桥、上下文与事件对接、KB/PA 工具注入、profile 管理 | 自建沙箱/网络代理/Git 凭据库；删改 dsh preset 自带工具；复制 dsh 插件管理逻辑 |
-| 产品层 | `apps/backend/src/pa/`、`src/personal/`、`src/chat/`、`apps/frontend/` 等 | KB 与个人 PA 能力、界面、账号/租户/配额/审计 | 代替 dsh 执行工具、持久化会话或管理插件 |
+| 接入层 | `apps/backend/src/build/`、`src/agent/`、`apps/dsh-bundle/` | 进程与协议适配、模型路由网关、审批/问答桥、统一 `AgentRuntime` 外观与事件归一化、`AgentPolicy` 能力策略、`ContextAssembler` 上下文块、KB/PA 工具注入、profile 管理 | 自建沙箱/网络代理/Git 凭据库；删改 dsh preset 自带工具；复制 dsh 插件管理逻辑 |
+| 策略/上下文/记忆平面 | `src/agent/policy.py`、`src/agent/context.py`、`src/personal/`、`src/pa/project_context.py` | 管理员/用户策略解析与校验、section 预算与注入 trace、Memory Core、KB scope、项目 brief | 执行工具、进程管理、任务阶段 |
+| 产品层 | `apps/backend/src/pa/`（work_items/dispatch/attention/reports + service facade）、`src/jobs/`、`src/personal/`、`src/chat/`、`apps/frontend/` 等 | KB 与个人 PA 控制面（项目状态/工作项/注意力/队列/健康）、界面、账号/租户/配额/审计 | 代替 dsh 执行工具、持久化会话或管理插件 |
 
 ## 2. 边界规则
 
 1. **内核能力只走原生入口。** 权限用 dsh 原生 `read-only` / `workspace-write` / `danger-full-access` preset；插件管理/市场、skills、MCP、schedule、subagents、workflow 等原生工具在 Build 会话里完整保留（只注入 Ametrine 技能目录与插件市场索引，`preset_overlay.py` 不再删除任何原生工具）。
 2. **接入层只加不改。** 会话 overlay 只设置模型 provider、`plugin-market` 索引、原生 permission preset 与技能目录；不改 dsh 安装目录、不 fork；`apps/dsh-bundle` 只通过公开扩展点挂载。
 3. **内核生命周期归内核层。** 版本指针、安装、更新自检、回滚、自动更新策略都在 `src/kernel/` 与 `~/.ametrine/dsh/kernel.json`；`build.lock` 只读取当前生效版本，不自己解析更新状态；不依赖 KB/PA/Build 业务代码。
-4. **产品层只加自己的东西。** KB 与 PA 通过接入层的工具/上下文桥（`ametrine-kb`、`ametrine-pa-task`、`ametrine-project` 等）进入 Build，不在 dsh 里另造第二套执行、权限或会话系统；项目连续工作态（ProjectState/Log）由 PA 产品层维护，经 brief 与 runtime token 工具回注 Build。
+4. **产品层只加自己的东西。** KB 与 PA 通过接入层的工具/上下文桥（`ametrine-kb`、`ametrine-pa-task`、`ametrine-project` 等）进入 Build 与 Amy，不在 dsh 里另造第二套执行、权限或会话系统；项目连续工作态（ProjectState/Log）由 PA 产品层维护，经 brief 与 runtime token 工具回注 Build，PA 任务/注意力/队列/健康是控制面。Amy 与 Build 共用 dsh 执行核（隐藏 BuildSession 绑定），能力开关由 `AgentPolicy` 政策层控制而非裁剪 preset。
+5. **机制与政策分离。** dsh `standard` preset 是完整机制；`AgentPolicy` 只通过 overlay `disabled` 行 / bundle env 过滤 / dsh 原生 permission+approval 表达政策；缺行 fail-closed。上下文由 `ContextAssembler` 统一产出 section/预算/注入 trace（不含正文/密钥）；个人记忆、项目知识、会话状态分域，agent 只读/提案不直写长期记忆。
+6. **队列与 worker 单一入口。** DB 作业原语在 `src/jobs/queue.py`（领约/重试/stale 恢复）；常驻循环注册到 `WorkerRegistry`；`PaEffect` 由 effect worker 消费；`GET /api/agent/health` 聚合 runtime/队列/worker 并按权限脱敏。
 
 ## 3. 内核更新（自动与手动）
 

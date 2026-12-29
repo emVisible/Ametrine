@@ -1,0 +1,52 @@
+# PA 数据边界、事实源与兼容清单
+
+- 日期：2026-12-28
+- 适用基线：`8a53a71` 起、`docs/plans/2026-12-28-pa-amy-dsh-refactor-blueprint.md`（M4）之后。
+
+## 1. 事实源矩阵
+
+| 数据 | 权威源 | 投影/派生 | 写入入口 | 边界 |
+| --- | --- | --- | --- | --- |
+| 项目状态 / 项目时间线 / checkpoint | `pa_project_log`（append-only） | `pa_project_state`（可重建归约） | `src/pa/project_state.append_project_log()`（唯一写入口，支持 `dedupe_key` 幂等） | 项目知识只在确认区注入；候选需用户确认 |
+| 任务时间线（兼容 API） | `pa_task_event` | 任务详情/时间线 API | `src/pa/events.append_task_event()`（`PaTaskService._append_event` 委托） | 仅任务时间线，不参与项目状态重建 |
+| 任务 / 工作项 | `pa_task` | `PaTaskService._serialize_task` | `src/pa/work_items.py` / `dispatch.py`（facade `PaTaskService`） | 活跃任务同一会话最多一个；终态不自动变 ready |
+| 审批 / 提问注意力 | `pa_attention` | 统一收件箱 / 移动端 Inbox | `src/pa/attention.py` 单入口；BuildInteraction `reply_to` 幂等 | `user_id` 归属校验；隐藏 Amy 会话审批可进收件箱 |
+| 通知 outbox | `pa_notification` | 移动端 push loop | `pa/attention.py`（`_ensure_notification` / `_withdraw_notification`） | 与注意力状态同步撤回 |
+| 项目会话投影 | `build_session` / `build_run` / `build_event` | `PaProjectService` viewer-scoped 投影（Web/Mobile/Amy 共用） | `src/pa/project_service.py` | 会话、主会话、任务、注意力、checkpoint 引用按 viewer 过滤并排除隐藏 surface |
+| 执行事件 / 流式 token | dsh 会话日志 + `build_event`；live 仅瞬时体验 | Amy `Message`（对话/审计） | `EngineSupervisor` / `AgentRuntime` | 不把工具原始输出/全文复制进 PA；Amy 结果以最终 `assistant/message` 为准 |
+| 活动审计 | `activity_event` | 活动流 | `src/activity` | 仅审计，不参与项目状态重建 |
+| 个人长期记忆 | Memory Core（`personal_*`） | 注入摘要/引用 | 显式命令/提案/worker 规则 | 项目知识不自动进入；显式提升才写入 |
+
+## 2. 2026-12-28 PA 结构收敛
+
+- `src/pa/service.py` 保留 `PaTaskService` 兼容 facade（导入路径、方法、全部 helper re-export 不变）。
+- 实现按变化原因拆分：
+  - `src/pa/common.py`：常量、序列化、`resolve_active_task` 等无状态 helper。
+  - `src/pa/work_items.py`：任务生命周期/阶段/控制/查询/Amy 提案。
+  - `src/pa/dispatch.py`：workspace/worktree 解析、派发、`primary_session_for`、主会话消息与派发槽位。
+  - `src/pa/attention.py`：注意力/通知/回答闭环。
+  - `src/pa/reports.py`：报告/证据/输入/effect/health/导出/提示词版本/Amy 记忆写入。
+  - `src/pa/events.py`：任务时间线单 writer。
+- 项目列表 `PaProjectService.list_projects` 改为固定次数批量查询（workspace/state/checkpoint/候选/注意力/会话一次分组），`get_project` 的会话与 checkpoint 由列表查询后映射，无逐会话查询；Mobile/Amy 项目上下文复用同一 service。
+
+## 3. 兼容与退役清单（本轮只盘点/标注，不 drop 表列）
+
+| 对象 | 现状调用点 | 处置 |
+| --- | --- | --- |
+| `PaTask.build_session_id` / `project_ref` | 旧任务兼容、部分 Controller/Mobile 读取 | 保留；新代码优先 `workspace_id`/`session_id`；模型与文档标 legacy/deprecated，后续迁移后移除 |
+| `PaTask.network` | 旧 payload 兼容校验（`_normalize_task_network`） | 保留字段；dsh 原生 permission 不再消费 allowlist |
+| `PaPromptVersion` / `/api/pa/prompts*` | `reports.py` 提示词版本 API、PA 测试 | 保留兼容；前端已无入口，标 legacy 候选（后续确认无调用再清理） |
+| `PaSource` / `PaTrigger` / `PaPolicy` | `proactive.py` + PA 路由 + 测试 | 保留（主动信息/跟进功能在用）；`PaTrigger` 同时被 `project_followup.py` 复用 |
+| `PaEffect` | `reports.py` `enqueue_effect`/`claim_effect`/`process_effect`，任务输入入队 | 保留并接线生产 worker（M5-T2）；不是死表 |
+| `PaNotification` | `attention.py` + `mobile/push.py` | 保留（通知 outbox 在用） |
+| `PaEvidence`（task_id 绑定） | 报告/预检/证据收集在用 | 保留；项目级证据以 checkpoint/log 为源 |
+| `PaTaskInput` 排队输入 | `enqueue_task_input` + M5 effect worker | 保留；M5 接通自动投递 |
+| 旧 `/api/pa/*` 与 `/api/mobile/*` 路由 | 现有桌面/移动端/测试 | 不删除；`/api/pa/prompts*` 文档标 legacy，接口保持兼容 |
+| `PaTaskEvent` | 任务时间线 API 兼容 | 保留；统一由 `pa/events.py` 写，不再散落直插 |
+
+## 4. 约束
+
+- 新写入项目知识必须经 `project_state.append_project_log`；需要幂等时提供 `dedupe_key`。
+- 新写入任务时间线必须经 `pa/events.append_task_event`（或 `PaTaskService._append_event`）。
+- 新项目投影不得直接查询 `BuildSession` 并按 workspace 裸返回；走 `PaProjectService` viewer-scoped 方法。
+- 隐藏 Amy 会话（`meta.surface="amy"`）默认不进入 Build 列表、项目主会话候选与项目列表 checkpoint；纯问答不生成项目 checkpoint。

@@ -64,41 +64,34 @@ def _session_brief(session: BuildSession) -> dict[str, Any]:
 
 
 async def list_projects(db: AsyncSession, ctx: MobileContext) -> dict[str, Any]:
-    service = PaProjectService(db)
-    listing = await service.list_projects(ctx.user)
+    # 统一从 PaProjectService 的 viewer-scoped 投影裁剪，不在移动端重复查库/拼主会话。
+    listing = await PaProjectService(db).list_projects(ctx.user)
     items: list[dict[str, Any]] = []
     for item in listing.get("items", []):
-        ws_id = UUID(str(item["id"]))
-        workspace = await db.get(BuildWorkspace, ws_id)
-        if workspace is None:
-            continue
-        state_row = await db.get(PaProjectState, ws_id)
-        state = state_row.state if state_row is not None else {}
-        primary = await PaTaskService(db).primary_session_for(workspace)
+        state = item.get("state") or {}
         latest = item.get("latest_checkpoint") or None
+        confirmed = item.get("confirmed") or {}
         items.append(
             {
-                "id": str(ws_id),
-                "name": workspace.name,
+                "id": str(item.get("id") or ""),
+                "name": str(item.get("name") or ""),
                 "focus": str(state.get("focus") or ""),
                 "confirmed": {
-                    "decisions": len(state.get("decisions") or []),
-                    "constraints": len(state.get("constraints") or []),
-                    "open_loops": len(state.get("open_loops") or []),
-                    "next_steps": len(state.get("next_steps") or []),
+                    "decisions": int(confirmed.get("decisions") or state.get("decisions") or 0),
+                    "constraints": int(confirmed.get("constraints") or state.get("constraints") or 0),
+                    "open_loops": int(confirmed.get("open_loops") or state.get("open_loops") or 0),
+                    "next_steps": int(confirmed.get("next_steps") or state.get("next_steps") or 0),
                 },
-                "pending_candidates": int(
-                    (item.get("state") or {}).get("pending_candidates") or 0
-                ),
+                "pending_candidates": int(state.get("pending_candidates") or 0),
                 "open_loops": [
                     _entry_brief(entry)
-                    for entry in list(state.get("open_loops") or [])[-3:]
+                    for entry in list(item.get("open_loops") or [])[-3:]
                 ],
                 "next_steps": [
                     _entry_brief(entry)
-                    for entry in list(state.get("next_steps") or [])[-3:]
+                    for entry in list(item.get("next_steps") or [])[-3:]
                 ],
-                "primary_session": _session_brief(primary) if primary else None,
+                "primary_session": item.get("primary_session"),
                 "latest_checkpoint": (
                     {
                         "log_id": latest.get("log_id"),
@@ -109,7 +102,7 @@ async def list_projects(db: AsyncSession, ctx: MobileContext) -> dict[str, Any]:
                     if latest
                     else None
                 ),
-                "updated_at": _iso(state_row.updated_at) if state_row else None,
+                "updated_at": item.get("updated_at") or state.get("updated_at"),
             }
         )
     return {"items": items, "total": len(items)}
@@ -120,7 +113,7 @@ async def get_project(
 ) -> dict[str, Any]:
     service = PaProjectService(db)
     detail = await service.get_project(ctx.user, workspace_id)
-    workspace = await service._workspace(ctx.user, workspace_id, permission="read")
+    project_meta = detail.get("project") or {}
     state_raw = (detail.get("state") or {}).get("state") or {}
     state = {
         "focus": str(state_raw.get("focus") or ""),
@@ -155,18 +148,16 @@ async def get_project(
     for session in detail.get("sessions") or []:
         if session.get("kind") == "creator" or session.get("archived"):
             continue
-        brief = _session_brief(
-            BuildSession(
-                id=UUID(str(session["id"])),
-                title=session.get("title") or "",
-                status=session.get("status") or "idle",
-                updated_at=None,
-            )
+        sessions.append(
+            {
+                "id": str(session.get("id") or ""),
+                "title": session.get("title") or "",
+                "status": session.get("status") or "idle",
+                "updated_at": session.get("updated_at"),
+                "kind": session.get("kind") or "build",
+                "latest_checkpoint": session.get("latest_checkpoint"),
+            }
         )
-        brief["kind"] = session.get("kind") or "build"
-        brief["updated_at"] = session.get("updated_at")
-        brief["latest_checkpoint"] = session.get("latest_checkpoint")
-        sessions.append(brief)
     tasks = [
         {
             "id": str(task.get("id")),
@@ -211,7 +202,10 @@ async def get_project(
             "updated_at": sessions[0].get("updated_at"),
         }
     return {
-        "project": {"id": str(workspace.id), "name": workspace.name},
+        "project": {
+            "id": str(project_meta.get("id") or workspace_id),
+            "name": str(project_meta.get("name") or ""),
+        },
         "primary_session": primary_out,
         "state": {
             "revision": int((detail.get("state") or {}).get("revision") or 0),

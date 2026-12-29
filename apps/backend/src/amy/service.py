@@ -79,6 +79,9 @@ class PreparedAmyTurn:
     companion_profile: str = ""
     project_context: str = ""
     project_meta: dict[str, Any] = field(default_factory=dict)
+    agent_mode: str | None = None
+    agent_policy: Any | None = None
+    agent_policy_source: str | None = None
 
 
 def sse(event_type: str, **payload) -> str:
@@ -251,6 +254,9 @@ async def prepare_amy_turn(
             )
         except Exception as exc:  # noqa: BLE001 explicit memory command must not break chat
             config_logger.warning("explicit memory command failed: %s", type(exc).__name__)
+    from src.agent.policy import resolve_agent_policy  # noqa: PLC0415
+
+    resolved_agent = await resolve_agent_policy(history_service.relation_db, user)
     return PreparedAmyTurn(
         user=user,
         dto=dto,
@@ -270,6 +276,9 @@ async def prepare_amy_turn(
         companion_profile=render_companion_profile(companion_row),
         project_context=project_context_text,
         project_meta=project_meta,
+        agent_mode=resolved_agent.policy.mode,
+        agent_policy=resolved_agent.policy,
+        agent_policy_source=resolved_agent.mode_source,
     )
 
 
@@ -332,9 +341,11 @@ async def _save_assistant(
     conversation: Conversation,
     content: str,
     meta: dict[str, Any],
+    *,
+    status: str | None = None,
 ) -> Message:
     saved = await history_service.create_message(
-        conversation.id, "assistant", content, meta=meta
+        conversation.id, "assistant", content, status=status, meta=meta
     )
     conversation.updated_at = datetime.now(timezone.utc)
     await history_service.relation_db.commit()
@@ -387,50 +398,290 @@ def _build_messages(
     evidence_status: str,
     evidence_reason: str | None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    has_citations = bool(citations)
-    system_prompt, prompt_meta = build_amy_system_prompt(
-        prepared.soul,
-        has_citations=has_citations,
-        evidence_status=evidence_status,
-    )
-    preference_block, preference_meta = render_user_preferences(prepared.user)
-    memory_pref_block, memory_pref_meta = render_memory_preferences(prepared.user)
-    memory_block = wrap_memory_evidence(prepared.personal.get("prompt") or "")
+    from src.agent.context import build_amy_chat_bundle  # noqa: PLC0415
 
+    has_citations = bool(citations)
+    bundle = build_amy_chat_bundle(
+        prepared,
+        citations,
+        source_texts,
+        evidence_status,
+        evidence_reason,
+    )
     parts: list[str] = []
     if has_citations:
         parts.append(f"用户问题：{prepared.dto.message}")
     else:
         parts.append(prepared.dto.message)
-    if preference_block:
-        parts.append(preference_block)
-    companion_profile = getattr(prepared, "companion_profile", "")
-    if companion_profile:
-        parts.append(companion_profile)
-    if memory_pref_block:
-        parts.append(memory_pref_block)
-    if memory_block:
-        parts.append(memory_block)
-    if getattr(prepared, "project_context", ""):
-        parts.append(prepared.project_context)
-    if has_citations:
-        blocks = []
-        for idx, citation in enumerate(citations):
-            text = source_texts[idx] if idx < len(source_texts) else citation.get("snippet", "")
-            blocks.append(f"[{citation['index']}] 《{citation['title']}》\n{text}")
-        reference_block = wrap_reference_material(blocks)
-        if reference_block:
-            parts.append(reference_block)
+    parts.extend(bundle.blocks())
     user_text = "\n\n".join(parts)
     messages = [
-        {"role": "system", "content": system_prompt},
+        {"role": "system", "content": bundle.system_prompt},
         *prepared.history,
         {
             "role": "user",
             "content": chat_user_content(user_text, prepared.dto.attachments),
         },
     ]
-    return messages, {**prompt_meta, **preference_meta, **memory_pref_meta}
+    return messages, {**bundle.prompt_meta, **bundle.meta}
+
+
+async def _stream_agent_turn(
+    pc: PreparedAmyTurn,
+    *,
+    history_service: ChatHistoryService,
+    policy,
+    runtime,
+    citations: list[dict[str, Any]],
+    source_texts: list[str],
+    evidence_status: str,
+    evidence_reason: str | None,
+    trace: dict[str, Any],
+    scope: dict[str, Any],
+    meta_turn: dict[str, Any],
+    metric,
+    partial_box: dict[str, str],
+):
+    from src.amy import agent_runtime as amy_agent  # noqa: PLC0415
+
+    db = history_service.relation_db
+    binding = await amy_agent.ensure_conversation_binding(
+        db,
+        pc.user,
+        pc.conversation,
+        project_id=getattr(pc.dto, "project_id", None),
+        message=pc.dto.message,
+        policy=policy,
+        exclude_message_id=str(pc.user_message.id),
+    )
+    session = binding.session
+    workspace = binding.workspace
+    await amy_agent.sync_session_policy(db, session, policy, runtime=runtime)
+    context_text, ctx_meta = amy_agent.build_agent_context(
+        pc, binding, citations, source_texts, evidence_status, evidence_reason, policy
+    )
+    meta_turn.update(
+        {
+            "route": "agent",
+            "agent_mode": "agent",
+            "agent_session_id": str(session.id),
+            "agent_workspace_id": str(workspace.id),
+            "agent_workspace_name": workspace.name,
+            "agent_permission": policy.permission,
+            "agent_model_role": policy.model_role,
+            "agent_policy_source": getattr(pc, "agent_policy_source", None) or "admin",
+            **ctx_meta,
+            "status": "streaming",
+        }
+    )
+    yield sse(
+        "agent_mode",
+        mode="agent",
+        workspace_id=str(workspace.id),
+        workspace_name=workspace.name,
+        permission=policy.permission,
+        model_role=policy.model_role,
+        workspace_reason=binding.workspace_reason,
+    )
+    attachments = (
+        [
+            a.model_dump() if hasattr(a, "model_dump") else dict(a)
+            for a in pc.dto.attachments
+        ]
+        if pc.dto.attachments
+        else None
+    )
+    started = await runtime.start_turn(
+        pc.user,
+        str(session.id),
+        pc.dto.message,
+        attachments,
+        context_text=context_text,
+    )
+    run_id = str(started["run_id"])
+    meta_turn["agent_run_id"] = run_id
+    yield sse("agent_run", agent_session_id=str(session.id), run_id=run_id)
+    assistant_content = ""
+    tool_log: list[dict[str, Any]] = []
+    interactions: list[dict[str, Any]] = []
+    usage: dict[str, Any] | None = None
+    cancelled = False
+    finished = False
+    try:
+        async for event in runtime.iter_run_events(
+            str(session.id),
+            run_id,
+            timeout_seconds=int(getattr(policy.budgets, "turn_timeout_seconds", 900)),
+        ):
+            etype = event.get("type")
+            if etype == "token":
+                delta = str(event.get("text") or "")
+                if delta:
+                    assistant_content += delta
+                    partial_box["content"] = assistant_content
+                    yield sse("token", content=delta)
+            elif etype == "message":
+                text = str(event.get("text") or "")
+                if text:
+                    if text.startswith(assistant_content):
+                        delta = text[len(assistant_content) :]
+                        if delta:
+                            assistant_content += delta
+                            yield sse("token", content=delta)
+                    elif not assistant_content:
+                        assistant_content = text
+                        yield sse("token", content=text)
+                    else:
+                        assistant_content = text
+                    partial_box["content"] = assistant_content
+                if isinstance(event.get("usage"), dict):
+                    usage = event["usage"]
+                    yield sse("usage", usage=usage)
+            elif etype in ("tool_call", "tool_result"):
+                entry = {
+                    key: value
+                    for key, value in event.items()
+                    if key not in ("type", "seq", "run_id")
+                }
+                if len(tool_log) < 80:
+                    tool_log.append({"type": etype, **entry})
+                yield sse(etype, **entry)
+            elif etype == "interaction":
+                item = {
+                    key: value
+                    for key, value in event.items()
+                    if key not in ("type", "seq", "run_id")
+                }
+                item["status"] = "pending"
+                if len(interactions) < 20:
+                    interactions.append(item)
+                yield sse("interaction", **item)
+            elif etype == "interaction_closed":
+                item = {
+                    key: value
+                    for key, value in event.items()
+                    if key not in ("type", "seq", "run_id")
+                }
+                for existing in interactions:
+                    if existing.get("interaction_id") == item.get("interaction_id"):
+                        existing["status"] = item.get("status") or "answered"
+                yield sse("interaction_closed", **item)
+            elif etype == "cancelled":
+                cancelled = True
+                break
+            elif etype == "error":
+                raise RuntimeError(str(event.get("message") or "智能体运行失败"))
+            elif etype == "done":
+                break
+        finished = True
+    finally:
+        if not finished and not cancelled:
+            try:
+                await runtime.cancel_session(pc.user, str(session.id))
+            except Exception:  # noqa: BLE001
+                pass
+    if cancelled:
+        meta_turn.update(
+            status="cancelled",
+            error={"code": "cancelled", "message": "已取消"},
+            agent_tool_summary=tool_log[:20],
+            agent_interactions=interactions,
+            agent_usage=usage or {},
+            citations=[],
+        )
+        saved = await _save_assistant(
+            history_service,
+            pc.conversation,
+            assistant_content,
+            {"mode": "amy", "surface": "amy", "turn": meta_turn},
+            status="failed",
+        )
+        await activity.record_chat(
+            user=pc.user,
+            mode="amy",
+            prompt=pc.dto.message,
+            conversation_id=str(pc.conversation.id),
+            message_id=str(saved.id),
+            references=[],
+            status="failed",
+            extra={
+                "intent": pc.intent,
+                "intent_source": pc.intent_source,
+                "agent_mode": "agent",
+                "error": "cancelled",
+            },
+        )
+        metric("failed", scope=scope, error_code="cancelled")
+        yield sse(
+            "error",
+            code="cancelled",
+            message="已取消",
+            retryable=False,
+            partial=bool(assistant_content),
+        )
+        yield sse(
+            "done",
+            conversation_id=str(pc.conversation.id),
+            turn_id=pc.turn_id,
+            message_id=str(saved.id),
+        )
+        return
+    if not assistant_content.strip():
+        raise RuntimeError("empty model answer")
+    if citations:
+        citations, any_cited = detect_citation_usage(assistant_content, citations)
+        trace["cited"] = sum(1 for item in citations if item.get("usage") == "cited")
+        trace["citation_detected"] = any_cited
+        yield sse("citation", data=citations, final=True)
+    meta_turn.update(
+        kind="answer",
+        status="done",
+        citations=citations,
+        retrieval_trace_summary=trace,
+        evidence_status=evidence_status,
+        evidence_reason=evidence_reason,
+        memory_context=pc.personal.get("references") or [],
+        project_context=getattr(pc, "project_meta", {}) or {},
+        agent_tool_summary=tool_log[:20],
+        agent_interactions=interactions,
+        agent_usage=usage or {},
+    )
+    saved_message = await _save_assistant(
+        history_service,
+        pc.conversation,
+        assistant_content,
+        {"mode": "amy", "surface": "amy", "turn": meta_turn},
+    )
+    await _schedule_memory_extract(history_service, pc, saved_message)
+    await activity.record_chat(
+        user=pc.user,
+        mode="amy",
+        prompt=pc.dto.message,
+        conversation_id=str(pc.conversation.id),
+        message_id=str(saved_message.id),
+        references=citations,
+        status="done",
+        extra={
+            "intent": pc.intent,
+            "intent_source": pc.intent_source,
+            "evidence_status": evidence_status,
+            "agent_mode": "agent",
+            "agent_session_id": str(session.id),
+        },
+    )
+    metric(
+        "answered",
+        scope=scope,
+        trace=trace,
+        citations=citations,
+        evidence_status=evidence_status,
+    )
+    yield sse(
+        "done",
+        conversation_id=str(pc.conversation.id),
+        turn_id=pc.turn_id,
+        message_id=str(saved_message.id),
+    )
 
 
 async def stream_amy_turn(
@@ -440,6 +691,7 @@ async def stream_amy_turn(
     llm_service: LLMService,
     document_service: DocumentService,
     redis_client=None,
+    agent_runtime=None,
 ):
     """SSE 生成器：先事件/提案，确认前零副作用；最终保存助手消息与 turn meta。"""
     pc = prepared
@@ -503,6 +755,7 @@ async def stream_amy_turn(
         **preference_snapshot(pc.user),
     }
     assistant_content = ""
+    partial_box: dict[str, str] = {"content": ""}
     saved_message: Message | None = None
     meta_turn: dict[str, Any] = {**base_turn, "status": "streaming", "kind": pc.intent}
 
@@ -752,6 +1005,45 @@ async def stream_amy_turn(
         )
         yield sse("trace_summary", **trace)
 
+        agent_mode = getattr(pc, "agent_mode", None)
+        agent_policy = getattr(pc, "agent_policy", None)
+        if agent_mode == "agent" and agent_policy is not None:
+            runtime = agent_runtime
+            if runtime is None:
+                from src.agent.runtime import AgentRuntime  # noqa: PLC0415
+
+                runtime = AgentRuntime()
+            ready, reason = await runtime.readiness(agent_policy)
+            if ready:
+                async for raw in _stream_agent_turn(
+                    pc,
+                    history_service=history_service,
+                    policy=agent_policy,
+                    runtime=runtime,
+                    citations=citations,
+                    source_texts=source_texts,
+                    evidence_status=evidence_status,
+                    evidence_reason=evidence_reason,
+                    trace=trace,
+                    scope=scope,
+                    meta_turn=meta_turn,
+                    metric=_metric,
+                    partial_box=partial_box,
+                ):
+                    yield raw
+                return
+            if getattr(agent_policy, "fallback_on_unavailable", "chat_degraded") == "error":
+                raise HTTPException(status_code=503, detail=f"智能体暂不可用：{reason}")
+            meta_turn["agent_mode"] = "degraded"
+            meta_turn["agent_reason"] = reason
+            meta_turn["route"] = "chat_degraded"
+            yield sse("agent_mode", mode="degraded", reason=reason)
+            degraded = "agent_unavailable"
+        elif agent_mode == "chat":
+            meta_turn["agent_mode"] = "chat_only"
+            meta_turn["route"] = "chat_only"
+            yield sse("agent_mode", mode="chat_only")
+
         messages, prompt_meta = _build_messages(
             pc, citations, source_texts, evidence_status, evidence_reason
         )
@@ -846,6 +1138,8 @@ async def stream_amy_turn(
             exc,
             exc_info=True,
         )
+        if not assistant_content and partial_box.get("content"):
+            assistant_content = partial_box["content"]
         meta_turn.update(
             status="failed",
             error={"code": code, "message": message},
@@ -858,6 +1152,7 @@ async def stream_amy_turn(
                     pc.conversation,
                     assistant_content,
                     {"mode": "amy", "surface": "amy", "turn": meta_turn},
+                    status="failed",
                 )
             except Exception:  # noqa: BLE001 落库失败不能盖掉原始错误
                 config_logger.exception("amy failed to persist error message")

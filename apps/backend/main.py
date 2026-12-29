@@ -21,6 +21,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.activity.controller import route_activity
+from src.agent.controller import route_agent
 from src.build.controller import route_build
 from src.build.control import get_control
 from src.build.dsh import get_supervisor
@@ -73,7 +74,9 @@ from src.offline.controller import route_offline
 from src.personal.controller import route_personal
 from src.personal.memory_controller import route_memory
 from src.personal.worker import memory_worker_loop
+from src.jobs.registry import WorkerRegistry, set_worker_registry
 from src.pa.controller import route_pa
+from src.pa.effects_worker import effect_worker_loop
 from src.pa.proactive import source_poll_loop
 from src.pa.project_sync import project_sync_loop
 from src.production import (
@@ -189,13 +192,6 @@ async def lifespan(app: FastAPI):
         except Exception as exc:  # noqa: BLE001
             config_logger.warning("build state reconciliation failed: %s", exc)
         await bootstrap_inference()
-        refresher = asyncio.create_task(keep_bindings_fresh())
-        usage_flusher = asyncio.create_task(inference_usage.flush_loop())
-        pa_source_poller = asyncio.create_task(source_poll_loop())
-        pa_project_syncer = asyncio.create_task(project_sync_loop())
-        memory_worker = asyncio.create_task(memory_worker_loop())
-        # 未配置 VAPID / 间隔 <=0 时循环自行快速返回，不伪造送达。
-        mobile_pusher = asyncio.create_task(mobile_push.mobile_push_loop())
 
         async def warm_build_engine():
             # dsh profile 初始化会跑一次 pnpm；放到后台，别让 /health 等它。
@@ -205,7 +201,6 @@ async def lifespan(app: FastAPI):
             except Exception as exc:  # noqa: BLE001
                 config_logger.warning("dsh build profiles not ready: %s", exc)
 
-        build_warmer = asyncio.create_task(warm_build_engine())
         dsh_kernel = get_dsh_kernel()
 
         async def refresh_profiles_after_kernel_switch(version: str) -> None:
@@ -220,18 +215,24 @@ async def lifespan(app: FastAPI):
                 )
 
         dsh_kernel.add_switch_listener(refresh_profiles_after_kernel_switch)
-        kernel_updater = asyncio.create_task(dsh_kernel.auto_update_loop())
+        registry = WorkerRegistry()
+        registry.register("bindings", keep_bindings_fresh)
+        registry.register("usage_flush", inference_usage.flush_loop)
+        registry.register("pa_source_poll", source_poll_loop)
+        registry.register("pa_project_sync", project_sync_loop)
+        registry.register("pa_effects", effect_worker_loop)
+        registry.register("memory_worker", memory_worker_loop)
+        registry.register("mobile_push", mobile_push.mobile_push_loop)
+        registry.register("kernel_update", dsh_kernel.auto_update_loop)
+        registry.register("build_warmer", warm_build_engine, kind="task")
+        set_worker_registry(registry)
+        await registry.start_all()
         try:
             yield
         finally:
-            refresher.cancel()
-            usage_flusher.cancel()
-            pa_source_poller.cancel()
-            pa_project_syncer.cancel()
-            memory_worker.cancel()
-            mobile_pusher.cancel()
-            build_warmer.cancel()
-            kernel_updater.cancel()
+            # 先停 worker（带超时取消 + 等待），再收 dsh runtime 与控制桥，最后关数据库/GPU。
+            await registry.stop_all(timeout=5.0)
+            set_worker_registry(None)
             # 先收掉 dsh runtime 与控制桥，再关数据库/GPU 资源；它们是子进程，不能随 uvicorn 一起失控。
             try:
                 await get_supervisor().close()
@@ -303,6 +304,7 @@ app.include_router(route_auth, prefix=route_prefix)
 app.include_router(route_relation, prefix=route_prefix)
 app.include_router(route_vector_milvus, prefix=route_prefix)
 app.include_router(route_chat, prefix=route_prefix)
+app.include_router(route_agent, prefix=route_prefix)
 app.include_router(route_activity, prefix=route_prefix)
 app.include_router(route_build, prefix=route_prefix)
 app.include_router(route_plugins, prefix=route_prefix)

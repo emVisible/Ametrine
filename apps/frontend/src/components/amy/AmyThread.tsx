@@ -7,6 +7,7 @@ import { personalAPI } from "../../api/personal";
 import {
   getAmyScope,
   recordAmyMetric,
+  respondAmyInteraction,
   streamAmyTurn,
   type AmyCitation,
   type AmyEvent,
@@ -18,6 +19,12 @@ import {
   type AmyTaskProposal,
   type AmyTurnMeta,
 } from "../../api/amy";
+import {
+  AgentInteractionCard,
+  AgentModeBadge,
+  AgentToolList,
+} from "./AgentActivity";
+import { applyAgentEvent, setInteractionStatus } from "./agentTurn";
 import { paAPI, type PaTaskSpec } from "../../api/pa";
 import { useCurrentUser } from "../../hooks/useAuth";
 import { documentAPI } from "../../api/rag";
@@ -938,6 +945,7 @@ export function AmyThread() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const activeAgentSessionRef = useRef<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -1147,6 +1155,22 @@ export function AmyThread() {
               }));
               break;
             }
+            case "agent_mode":
+            case "agent_run":
+            case "tool_call":
+            case "tool_result":
+            case "interaction":
+            case "interaction_closed":
+            case "usage": {
+              patchAssistant((message) => ({
+                ...message,
+                turn: applyAgentEvent(message.turn || {}, event),
+              }));
+              if (event.type === "agent_run" && typeof event.agent_session_id === "string") {
+                activeAgentSessionRef.current = event.agent_session_id;
+              }
+              break;
+            }
             case "memory_change": {
               const change: AmyMemoryChange = {
                 action: String(event.action || ""),
@@ -1228,6 +1252,7 @@ export function AmyThread() {
         controller.signal,
       );
       abortRef.current = null;
+      activeAgentSessionRef.current = null;
       setSending(false);
       patchAssistant((message) => ({ ...message, streaming: false }));
       const finalConversationId = conversationIdRef.current;
@@ -1574,6 +1599,7 @@ export function AmyThread() {
                         <span className="text-[12px] font-semibold text-ink">
                           {activeCompanionName}
                         </span>
+                        <AgentModeBadge turn={turn} />
                       </header>
 
                       {message.content ? (
@@ -1627,6 +1653,33 @@ export function AmyThread() {
                           }
                         />
                       )}
+                      <AgentToolList
+                        events={turn.agent_tool_summary}
+                        streaming={Boolean(message.streaming && turn.agent_mode === "agent")}
+                      />
+                      {(turn.agent_interactions ?? []).map((item) => (
+                        <AgentInteractionCard
+                          key={item.interaction_id}
+                          interaction={item}
+                          onRespond={async (interactionId, body) => {
+                            await respondAmyInteraction(interactionId, body);
+                            mutateMessages((prev) =>
+                              prev.map((row) =>
+                                row.key === message.key
+                                  ? {
+                                      ...row,
+                                      turn: setInteractionStatus(
+                                        row.turn || {},
+                                        interactionId,
+                                        "answered",
+                                      ),
+                                    }
+                                  : row,
+                              ),
+                            );
+                          }}
+                        />
+                      ))}
 
                       {kind === "memory_proposal" && turn.memory_proposal && (
                         <MemoryProposalCard
@@ -1751,6 +1804,11 @@ export function AmyThread() {
           busy={sending}
           onStop={() => {
             recordAmyMetric("stop_requested", { conversation_id: conversationId ?? undefined });
+            const sid = activeAgentSessionRef.current;
+            activeAgentSessionRef.current = null;
+            if (sid) {
+              void buildAPI.cancel(sid).catch(() => undefined);
+            }
             abortRef.current?.abort();
           }}
           placeholder={t("amy.thread.placeholder")}

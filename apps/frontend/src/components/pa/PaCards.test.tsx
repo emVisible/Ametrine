@@ -11,6 +11,7 @@ import { PaWorkbenchView } from "./PaWorkbenchView";
 import { ProactiveCandidateCard } from "./ProactiveCandidateCard";
 import { TaskCard } from "./TaskCard";
 import { AttentionCard } from "./AttentionCard";
+import { answerPayload, approvalPayload, optionPayload } from "./attentionPayload";
 
 function wrap(node: React.ReactNode) {
   return renderToStaticMarkup(
@@ -440,6 +441,13 @@ describe("PA cards", () => {
     expect(html).toContain("允许一次");
     expect(html).toContain("拒绝");
     expect(html).toContain("修复登录问题");
+  });
+
+  it("AttentionCard response payloads match backend AttentionRespondIn fields", () => {
+    expect(approvalPayload("allowed-once")).toEqual({ outcome: "allowed-once" });
+    expect(approvalPayload("rejected")).toEqual({ outcome: "rejected" });
+    expect(optionPayload("main")).toEqual({ option: "main" });
+    expect(answerPayload("feature-x")).toEqual({ answer: "feature-x" });
   });
 
   it("AttentionCard renders question options and custom answer input", () => {

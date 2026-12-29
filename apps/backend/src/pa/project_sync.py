@@ -28,6 +28,8 @@ from src.models import (
     PaTask,
 )
 
+from src.build.session_scope import is_hidden_session, session_surface
+
 from . import project_state
 from .export import redact
 
@@ -127,6 +129,81 @@ async def enqueue_project_job(
     return row
 
 
+_MUTATING_TOOL_HINTS = (
+    "write",
+    "edit",
+    "patch",
+    "apply",
+    "bash",
+    "shell",
+    "exec",
+)
+
+
+async def _hidden_session_has_work_signals(
+    db: AsyncSession, session: BuildSession, to_seq: int
+) -> bool:
+    """隐藏 Amy 会话只有产生真实工作信号时才写项目 checkpoint（纯问答不污染）。"""
+    if getattr(session, "task_id", None):
+        return True
+    linked_task = (
+        await db.execute(
+            select(PaTask.id)
+            .where(
+                (PaTask.session_id == session.id)
+                | (PaTask.build_session_id == session.id)
+            )
+            .limit(1)
+        )
+    ).first()
+    if linked_task is not None:
+        return True
+    artifact = (
+        await db.execute(
+            select(Artifact.id)
+            .where(Artifact.session_id == session.id, Artifact.deleted_at.is_(None))
+            .limit(1)
+        )
+    ).first()
+    if artifact is not None:
+        return True
+    last_log = (
+        await db.execute(
+            select(PaProjectLog)
+            .where(
+                PaProjectLog.workspace_id == session.workspace_id,
+                PaProjectLog.session_id == session.id,
+                PaProjectLog.kind == "checkpoint",
+            )
+            .order_by(PaProjectLog.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    prev_seq = int(((last_log.source or {}) if last_log is not None else {}).get("to_seq") or 0)
+    events = (
+        await db.execute(
+            select(BuildEvent)
+            .where(
+                BuildEvent.session_id == session.id,
+                BuildEvent.seq > prev_seq,
+                BuildEvent.seq <= int(to_seq),
+            )
+            .order_by(BuildEvent.seq.asc())
+            .limit(MAX_EVENTS_PER_CHECKPOINT)
+        )
+    ).scalars().all()
+    for event in events:
+        if event.type in ("job/registered", "job/settled"):
+            return True
+        if event.type != "tool/call":
+            continue
+        data = _as_dict(event.payload.get("data")) if isinstance(event.payload, dict) else {}
+        name = str(data.get("name") or data.get("toolName") or "").lower()
+        if any(hint in name for hint in _MUTATING_TOOL_HINTS):
+            return True
+    return False
+
+
 async def enqueue_checkpoint_for_session(
     db: AsyncSession,
     session: BuildSession,
@@ -146,6 +223,9 @@ async def enqueue_checkpoint_for_session(
     )
     if to_seq <= 0:
         return None
+    if is_hidden_session(session) and session_surface(session) == "amy":
+        if not await _hidden_session_has_work_signals(db, session, to_seq):
+            return None
     run_uuid: Optional[UUID] = None
     if run_id:
         try:
@@ -182,55 +262,31 @@ async def enqueue_checkpoint_for_session(
 async def recover_stale_jobs(
     db: AsyncSession, *, stale_seconds: int = 300, now: Optional[datetime] = None
 ) -> int:
-    moment = now or _now()
-    threshold = moment - timedelta(seconds=max(0, stale_seconds))
-    rows = (
-        await db.execute(select(PaProjectJob).where(PaProjectJob.status == "running"))
-    ).scalars().all()
-    recovered = 0
-    for row in rows:
-        locked = row.locked_at
-        if locked is not None and locked.tzinfo is None:
-            locked = locked.replace(tzinfo=timezone.utc)
-        if stale_seconds > 0 and locked is not None and locked > threshold:
-            continue
-        if int(row.attempts or 0) >= int(row.max_attempts or 3):
-            row.status = "failed"
-            row.finished_at = moment
-            row.last_error = row.last_error or "启动恢复：超过最大重试次数"
-        else:
-            row.status = "pending"
-            row.available_at = moment
-            row.locked_at = None
-        recovered += 1
-    if recovered:
-        await db.commit()
-    return recovered
+    from src.jobs.queue import recover_stale  # noqa: PLC0415
+
+    return await recover_stale(
+        db,
+        PaProjectJob,
+        stale_seconds=stale_seconds,
+        now=now,
+        stale_error="启动恢复：超过最大重试次数",
+    )
 
 
 async def claim_next_job(
     db: AsyncSession, *, now: Optional[datetime] = None
 ) -> Optional[PaProjectJob]:
-    moment = now or _now()
-    stmt = (
-        select(PaProjectJob)
-        .where(
-            PaProjectJob.status == "pending",
-            PaProjectJob.available_at <= moment,
-        )
-        .order_by(PaProjectJob.created_at.asc(), PaProjectJob.id.asc())
-        .limit(1)
-        .with_for_update(skip_locked=True)
+    from src.jobs.queue import claim_one  # noqa: PLC0415
+
+    return await claim_one(
+        db,
+        PaProjectJob,
+        now=now,
+        order_fields=(
+            PaProjectJob.created_at.asc(),
+            PaProjectJob.id.asc(),
+        ),
     )
-    row = (await db.execute(stmt)).scalar_one_or_none()
-    if row is None:
-        return None
-    row.status = "running"
-    row.attempts = int(row.attempts or 0) + 1
-    row.locked_at = moment
-    await db.commit()
-    await db.refresh(row)
-    return row
 
 
 async def _previous_checkpoint_to_seq(
@@ -534,6 +590,9 @@ async def process_job(
             "reason": str(payload.get("reason") or ""),
             "workspace_id": str(session.workspace_id),
         }
+        surface = session_surface(session)
+        if surface:
+            source["surface"] = surface
         task_id = None
         from .service import resolve_active_task  # noqa: PLC0415
 
@@ -587,15 +646,11 @@ async def process_job(
         job = await db.get(PaProjectJob, job.id)
         if job is None:
             return {"job_id": "?", "status": "failed", "error": str(exc)}
-        job.last_error = f"{type(exc).__name__}: {exc}"[:2000]
-        if int(job.attempts or 0) >= int(job.max_attempts or 3):
-            job.status = "failed"
-            job.finished_at = _now()
-        else:
-            job.status = "pending"
-            job.available_at = _now() + timedelta(seconds=_backoff_seconds(int(job.attempts or 0)))
-            job.locked_at = None
-        await db.commit()
+        from src.jobs.queue import fail_row  # noqa: PLC0415
+
+        job = await fail_row(
+            db, PaProjectJob, job, exc, now=_now(), backoff_fn=_backoff_seconds
+        )
         return {"job_id": str(job.id), "status": job.status, "error": job.last_error}
 
 
@@ -637,15 +692,11 @@ async def _process_review_job(db: AsyncSession, job: PaProjectJob) -> dict[str, 
         job = await db.get(PaProjectJob, job.id)
         if job is None:
             return {"job_id": "?", "status": "failed", "error": str(exc)}
-        job.last_error = f"{type(exc).__name__}: {exc}"[:2000]
-        if int(job.attempts or 0) >= int(job.max_attempts or 3):
-            job.status = "failed"
-            job.finished_at = _now()
-        else:
-            job.status = "pending"
-            job.available_at = _now() + timedelta(seconds=_backoff_seconds(int(job.attempts or 0)))
-            job.locked_at = None
-        await db.commit()
+        from src.jobs.queue import fail_row  # noqa: PLC0415
+
+        job = await fail_row(
+            db, PaProjectJob, job, exc, now=_now(), backoff_fn=_backoff_seconds
+        )
         return {"job_id": str(job.id), "kind": "review", "status": job.status, "error": job.last_error}
 
 

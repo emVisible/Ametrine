@@ -96,9 +96,45 @@ export interface AmyProjectContext {
   }[];
 }
 
+export interface AmyAgentToolEvent {
+  type?: "tool_call" | "tool_result" | string;
+  call_id?: string;
+  name?: string;
+  status?: string;
+  summary?: string;
+  args_chars?: number;
+  chars?: number;
+}
+
+export interface AmyAgentInteractionOption {
+  value?: string;
+  label?: string;
+}
+
+export interface AmyAgentInteraction {
+  interaction_id: string;
+  kind: string;
+  human_action: string;
+  options?: Array<AmyAgentInteractionOption | string>;
+  payload?: Record<string, unknown>;
+  status?: "pending" | "answered" | "cancelled" | "timed_out" | string;
+}
+
 export interface AmyTurnMeta {
   turn_id?: string;
   route?: string;
+  agent_mode?: "agent" | "chat_only" | "degraded" | string;
+  agent_reason?: string;
+  agent_session_id?: string;
+  agent_run_id?: string;
+  agent_workspace_id?: string;
+  agent_workspace_name?: string;
+  agent_permission?: string;
+  agent_model_role?: string;
+  agent_policy_source?: string;
+  agent_tool_summary?: AmyAgentToolEvent[];
+  agent_interactions?: AmyAgentInteraction[];
+  agent_usage?: Record<string, unknown>;
   intent?: AmyIntent;
   intent_source?: "auto" | "override" | string;
   memory_change?: AmyMemoryChange | null;
@@ -280,6 +316,29 @@ export interface AmySoulPreview {
   changed: boolean;
   diff: string;
   sha256: string;
+}
+
+export interface AmyInteractionRespondBody {
+  outcome?: "allowed-once" | "rejected" | "cancelled";
+  option?: string;
+  answer?: string;
+  answers?: Array<Record<string, unknown>>;
+  response?: Record<string, unknown>;
+}
+
+export function respondAmyInteraction(
+  interactionId: string,
+  body: AmyInteractionRespondBody,
+): Promise<{
+  ok: boolean;
+  interaction_id: string;
+  status: string;
+  response: Record<string, unknown>;
+}> {
+  return apiClient(
+    `/chat/amy/interactions/${encodeURIComponent(interactionId)}/respond`,
+    { method: "POST", body },
+  );
 }
 
 export const amyAPI = {

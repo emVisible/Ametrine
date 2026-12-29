@@ -17,8 +17,11 @@ from src.llm.prompt import (
 )
 from src.llm.service import LLMService, get_llm_service
 from src.inference import usage as inference_usage
+from src.agent.runtime import AgentRuntime, get_agent_runtime
+from src.amy.agent_runtime import answer_amy_interaction
 from src.amy.dto import SoulPreviewIn, SoulRollbackIn, SoulVersionIn
 from src.amy.metrics import record_metric
+from src.pa.dto import AttentionRespondIn
 from src.amy.scope import resolve_scope
 from src.amy.service import prepare_amy_turn, stream_amy_turn
 from src.amy.soul_service import AmySoulService
@@ -102,6 +105,26 @@ async def amy_soul_rollback(
         target_version=body.version,
         base_version=body.base_version,
         note=body.note,
+    )
+
+
+@route_chat.post(
+    "/amy/interactions/{interaction_id}/respond",
+    summary="[Amy] 回答当前线程绑定会话的审批/提问",
+)
+async def amy_respond_interaction(
+    interaction_id: str,
+    body: AttentionRespondIn,
+    current_user=Depends(get_current_user),
+    history_service: ChatHistoryService = Depends(get_chat_history_service),
+    runtime: AgentRuntime = Depends(get_agent_runtime),
+):
+    return await answer_amy_interaction(
+        history_service.relation_db,
+        current_user,
+        interaction_id,
+        body,
+        runtime=runtime,
     )
 
 
