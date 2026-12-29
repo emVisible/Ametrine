@@ -1361,7 +1361,7 @@ async def recall_test(
         ),
         deep=deep,
         rerank=rerank,
-        limit=max(page, 10),
+        limit=page,
     )
     return {
         "mode": result.mode,

@@ -38,6 +38,7 @@ from src.models import (
 from src.relation.documents import ingest_jobs
 from src.relation.documents.controller import (
     DocumentMetadataIn,
+    recall_test,
     resolve_kb_review,
     update_document_metadata,
 )
@@ -1255,5 +1256,73 @@ def test_metadata_active_audits_activation_and_chunk_edit_updates_hash_and_delet
             # 删除文档时清理其审阅候选，避免管理台出现悬空行
             await pg_service.document_delete_service(draft.id, None)
             assert await db.get(KbReviewCandidate, review.id) is None
+
+    _with_db(run)
+
+def test_recall_top_k_caps_returned_and_results():
+    async def run(factory):
+        seed = await _seed_kb(factory)
+        async with factory() as db:
+            docs = []
+            chunks = []
+            for idx in range(3):
+                doc = Document(
+                    id=uuid.uuid4(),
+                    title=f"Recall {idx}",
+                    uploader="owner",
+                    collection_id=seed.collection.id,
+                    status="active",
+                    version_label=f"v{idx}",
+                    normalized_hash=f"h-{idx}",
+                )
+                db.add(doc)
+                await db.flush()
+                chunk = DocumentChunk(
+                    id=9200 + idx,
+                    doc_id=doc.id,
+                    content=f"recall token body {idx}",
+                    enabled=True,
+                    content_hash=f"c-{idx}",
+                )
+                db.add(chunk)
+                docs.append(doc)
+                chunks.append(chunk)
+            await db.commit()
+            hits = [
+                {"entity": {"doc_id": str(d.id), "chunk_id": c.id}, "distance": 0.1 + i}
+                for i, (d, c) in enumerate(zip(docs, chunks))
+            ]
+
+            class _Perm:
+                async def require_read_source(self, *_args, **_kwargs):
+                    return None
+
+                async def chunk_filter_for_source(self, *_args, **_kwargs):
+                    return None
+
+                async def filter_chunk_hits(self, _user_id, hits, **_kwargs):
+                    return hits
+
+            out = await recall_test(
+                collection_name=seed.collection.name,
+                database_name=seed.database.name,
+                query="recall token",
+                top_k=2,
+                rerank=False,
+                status=None,
+                domain=None,
+                language=None,
+                as_of=None,
+                deep=False,
+                current_user=seed.admin,
+                perm_service=_Perm(),
+                document_service=DocumentService(db),
+                vector_document_service=_FakeVector(hits),
+                llm_service=_FakeLLM(db),
+            )
+            assert out["returned"] == 2
+            assert len(out["results"]) == 2
+            assert out["candidate_count"] >= 2
+            assert out["trace"]["filter"]["status"] == "active"
 
     _with_db(run)
