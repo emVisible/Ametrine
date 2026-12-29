@@ -3,6 +3,7 @@ import {
   DEFAULT_TASK_ACCEPTANCE,
   buildTaskCreateSpec,
   groupTasksByBoard,
+  memoryRecallKey,
   memoryRecallRefs,
   memorySnapshotItems,
   paAttentionKindKey,
@@ -121,6 +122,26 @@ describe("PA presentation utils", () => {
     expect("network" in (spec ?? {})).toBe(false);
   });
 
+  it("uses memory_item refs for Memory Core recall items and keeps legacy quotes", () => {
+    const items = [
+      {
+        event_id: "msg-source-1",
+        memory_id: "mem-abc123",
+        excerpt: "回答先给结论再解释",
+      },
+      { event_id: "ev-000008", excerpt: "不要用 pnpm" },
+    ];
+    expect(memoryRecallKey(items[0]!)).toBe("mem-abc123");
+    expect(memoryRecallKey(items[1]!)).toBe("ev-000008");
+    expect(memoryRecallRefs(items)).toEqual([
+      { type: "memory_item", memory_id: "mem-abc123", label: "回答先给结论再解释" },
+      { type: "personal_quote", event_id: "ev-000008", label: "不要用 pnpm" },
+    ]);
+    expect(memoryRecallRefs(items, ["mem-abc123"])).toEqual([
+      { type: "personal_quote", event_id: "ev-000008", label: "不要用 pnpm" },
+    ]);
+  });
+
   it("reads memory snapshots first and falls back to personal_quote refs", () => {
     expect(
       memorySnapshotItems({
@@ -158,12 +179,14 @@ describe("PA presentation utils", () => {
         context_refs: [
           { type: "personal_quote", event_id: "ev-000009", label: "先列事实" },
           { type: "personal_quote", event_id: "ev-000010", label: "个人原话 ev-000010" },
+          { type: "memory_item", memory_id: "mem-000011", label: "记忆 preference" },
           { type: "kb_document", document_id: "d1", label: "guide.md" },
         ],
       }),
     ).toEqual([
       { event_id: "ev-000009", excerpt: "先列事实" },
       { event_id: "ev-000010", excerpt: "" },
+      { event_id: "mem-000011", excerpt: "" },
     ]);
     expect(memorySnapshotItems({ meta: {}, context_refs: [] })).toEqual([]);
   });

@@ -57,8 +57,12 @@ export function TaskSpecCard({
     () => spec.context_refs ?? [],
   );
   const [localRefsOpen, setLocalRefsOpen] = useState(false);
-  const memoryRefs = contextRefs.filter((ref) => ref.type === "personal_quote");
-  const otherRefs = contextRefs.filter((ref) => ref.type !== "personal_quote");
+  const memoryRefs = contextRefs.filter(
+    (ref) => ref.type === "personal_quote" || ref.type === "memory_item",
+  );
+  const otherRefs = contextRefs.filter(
+    (ref) => ref.type !== "personal_quote" && ref.type !== "memory_item",
+  );
 
   const addLocalRef = (ref: BuildContextRef) => {
     setContextRefs((current) => mergeContextRef(current, ref));
@@ -246,9 +250,9 @@ export function TaskSpecCard({
                         <p className="text-[12px] leading-relaxed text-ink">
                           {contextRefLabel(ref)}
                         </p>
-                        {ref.event_id && (
+                        {(ref.memory_id || ref.event_id) && (
                           <p className="mt-0.5 font-mono text-[10px] text-ink-subtle">
-                            {ref.event_id}
+                            {ref.memory_id || ref.event_id}
                           </p>
                         )}
                       </div>

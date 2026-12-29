@@ -45,6 +45,7 @@ ALLOWED_REF_TYPES = (
     "attachment",
     "url",
     "personal_quote",
+    "memory_item",
     "local_file",
     "local_dir",
 )
@@ -90,6 +91,7 @@ def _sanitize_ref(raw: Any) -> dict[str, Any]:
         "attachment": ("name", "text", "mime_type", "size"),
         "url": ("url", "title", "text"),
         "personal_quote": ("event_id",),
+        "memory_item": ("memory_id",),
         "local_file": ("root_id", "path"),
         "local_dir": ("root_id", "path"),
     }
@@ -202,6 +204,8 @@ class ContextResolver:
             return self._resolve_url(ref)
         if kind == "personal_quote":
             return await self._resolve_personal_quote(user, ref)
+        if kind == "memory_item":
+            return await self._resolve_memory_item(user, ref)
         if kind == "local_file":
             return await self._resolve_local_file(user, ref)
         if kind == "local_dir":
@@ -435,7 +439,29 @@ class ContextResolver:
             text = text + "\n…[文件内容已截断]"
         return f"产物 {artifact.path}", text, digest or artifact.sha256 or _hash_text(text)
 
+    async def _resolve_memory_item(self, user, ref: dict[str, Any]):
+        from src.models import PersonalMemoryItem  # noqa: PLC0415
+        from src.personal.service import PersonalService  # noqa: PLC0415
+
+        memory_id = str(ref.get("memory_id") or "").strip()
+        if not memory_id:
+            raise HTTPException(status_code=422, detail="记忆引用缺少 memory_id")
+        tenant_id = await PersonalService(self.relation_db).tenant_id(user)
+        row = await self.relation_db.get(PersonalMemoryItem, memory_id)
+        if row is None or int(row.tenant_id) != int(tenant_id):
+            raise HTTPException(status_code=404, detail="记忆不存在")
+        if row.status != "active":
+            raise HTTPException(
+                status_code=403,
+                detail="该记忆已撤回/暂不使用/待确认或不在有效状态，不能引用",
+            )
+        if row.valid_until is not None and row.valid_until <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=403, detail="该记忆已过期，不能引用")
+        text = " ".join(str(row.text or "").split())
+        return f"记忆 {row.memory_type}", text, str(row.content_hash or _hash_text(text))
+
     async def _resolve_personal_quote(self, user, ref: dict[str, Any]):
+        from src.models import PersonalMemoryItem  # noqa: PLC0415
         from src.personal.service import PersonalService  # noqa: PLC0415
 
         event_id = ref.get("event_id")
@@ -445,10 +471,53 @@ class ContextResolver:
         tenant_id = await service.tenant_id(user)
         row = await service.by_id(tenant_id, event_id)
         if row is None:
-            raise HTTPException(status_code=404, detail="个人原话不存在")
+            # 兼容旧版任务提案：曾把 Memory Core 召回项的 citation_id 误写成
+            # personal_quote.event_id。这里按当前有效记忆门解析，仍拒绝跨租户/失效项。
+            now = datetime.now(timezone.utc)
+            direct = await self.relation_db.get(PersonalMemoryItem, str(event_id))
+            if direct is not None and int(direct.tenant_id) != int(tenant_id):
+                direct = None
+            if direct is not None:
+                if direct.status != "active":
+                    raise HTTPException(
+                        status_code=403,
+                        detail="该记忆已撤回/暂不使用/待确认或不在有效状态，不能引用",
+                    )
+                if direct.valid_until is not None and direct.valid_until <= now:
+                    raise HTTPException(status_code=403, detail="该记忆已过期，不能引用")
+                text = " ".join(str(direct.text or "").split())
+                return f"记忆 {direct.memory_type}", text, str(
+                    direct.content_hash or _hash_text(text)
+                )
+            matches = (
+                await self.relation_db.execute(
+                    select(PersonalMemoryItem).where(
+                        PersonalMemoryItem.tenant_id == int(tenant_id),
+                        PersonalMemoryItem.evidence.contains([{"source_id": event_id}]),
+                    )
+                )
+            ).scalars().all()
+            active = next(
+                (
+                    item
+                    for item in matches
+                    if item.status == "active"
+                    and (item.valid_until is None or item.valid_until > now)
+                ),
+                None,
+            )
+            if active is None:
+                if matches:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="该记忆已撤回/暂不使用/待确认或不在有效状态，不能引用",
+                    )
+                raise HTTPException(status_code=404, detail="个人原话不存在")
+            text = " ".join(str(active.text or "").split())
+            return f"记忆 {active.memory_type}", text, str(
+                active.content_hash or _hash_text(text)
+            )
         # 解析边界先看 Memory Core 投影：撤回/候选/屏蔽/替代/过期件一律 fail-closed。
-        from src.models import PersonalMemoryItem  # noqa: PLC0415
-
         projected = (
             await self.relation_db.execute(
                 select(PersonalMemoryItem).where(

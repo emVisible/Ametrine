@@ -153,6 +153,7 @@ export interface BuildContextRef {
     | "build_session"
     | "build_artifact"
     | "personal_quote"
+    | "memory_item"
     | "local_file"
     | "local_dir"
     | string;
@@ -162,6 +163,7 @@ export interface BuildContextRef {
   collection_name?: string;
   document_id?: string;
   event_id?: string;
+  memory_id?: string;
   artifact_id?: string;
   session_id?: string;
   root_id?: string;

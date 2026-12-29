@@ -222,4 +222,19 @@ describe("build context utils", () => {
       ).map(contextRefKey),
     ).toEqual(["kb_document:d1"]);
   });
+
+  it("keys memory items by memory id and keeps their label", () => {
+    const memory = {
+      type: "memory_item",
+      memory_id: "mem-000011",
+      label: "偏好先给结论",
+    };
+    expect(contextRefKey(memory)).toBe("memory_item:mem-000011");
+    expect(contextRefKey({ ...memory, label: "changed" })).toBe("memory_item:mem-000011");
+    expect(contextRefLabel(memory)).toBe("偏好先给结论");
+    expect(contextRefLabel({ type: "memory_item", memory_id: "mem-000012" })).toBe(
+      "记忆 mem-000012",
+    );
+    expect(contextRefLabel({ type: "memory_item" })).toBe("记忆");
+  });
 });

@@ -419,6 +419,30 @@ class DispatchMixin:
                     "actor": row.get("actor") or "",
                     "date": str(row.get("occurred_at") or "")[:10],
                 })
+        memory_item_refs = [
+            ref for ref in context_refs
+            if ref.get("type") == "memory_item"
+        ]
+        if memory_item_refs:
+            from src.models import PersonalMemoryItem  # noqa: PLC0415
+
+            for ref in memory_item_refs:
+                row = await self.db.get(
+                    PersonalMemoryItem, str(ref.get("memory_id") or "")
+                )
+                if row is None:
+                    continue
+                text = " ".join(str(row.text or "").split())
+                observed = row.observed_at or row.valid_from or row.created_at
+                memory_snapshot.append({
+                    "event_id": row.id,
+                    "memory_id": row.id,
+                    "excerpt": text[:160],
+                    "hash": ref.get("source_hash") or row.content_hash,
+                    "kind": row.memory_type,
+                    "actor": row.origin or "",
+                    "date": str(observed or "")[:10],
+                })
         dispatch_mode = str(getattr(spec, "dispatch_mode", "auto") or "auto")
         legacy_workspace_mode = str((spec.project_ref or {}).get("workspace_mode") or "")
         if dispatch_mode == "auto" and legacy_workspace_mode == "worktree":

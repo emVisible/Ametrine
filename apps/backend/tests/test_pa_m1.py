@@ -852,6 +852,89 @@ def test_pa_amy_memory_gate_and_agent_tool_auth(monkeypatch, tmp_path):
     _with_db(monkeypatch, run)
 
 
+def test_pa_memory_core_propose_carries_memory_item_and_blocks_withheld(monkeypatch, tmp_path):
+    from src.build.context import ContextResolver
+    from src.personal.projection import MemoryProjection
+
+    async def run(factory):
+        seed = await _seed(factory, tmp_path, with_kb=False)
+        async with factory() as db:
+            user = await db.get(User, seed.user.id)
+            tenant = Tenant(name=f"pa-mem-core-{uuid.uuid4().hex[:6]}", mode="personal")
+            db.add(tenant)
+            await db.flush()
+            db.add(TenantMember(tenant_id=tenant.id, user_id=user.id, role="owner"))
+            user.personal_tenant_id = tenant.id
+            await db.commit()
+            await db.refresh(user)
+
+            projection = MemoryProjection(db)
+            item = await projection.remember(
+                tenant.id,
+                actor="me",
+                text="整理报告时先给结论再展开细节",
+                memory_type="preference",
+                evidence=[
+                    {
+                        "source_kind": "message",
+                        "source_id": "msg-memory-core-1",
+                        "quote": "整理报告时先给结论再展开细节",
+                    }
+                ],
+            )
+            service = PaTaskService(db)
+            recalled = await pa_memory_recall(q="整理报告", limit=6, user=user, db=db)
+            assert recalled["count"] >= 1
+            first = recalled["items"][0]
+            assert first["memory_id"] == item.id
+            assert first["event_id"] == "msg-memory-core-1"
+            assert first["kind"] == "preference" and first["phase"] == "active"
+
+            proposed = await service.amy_propose_task(
+                user, AmyProposeIn(message="整理报告", project_id=str(seed.workspace.id))
+            )
+            refs = proposed["spec"]["context_refs"]
+            assert len(refs) == 1
+            assert refs[0]["type"] == "memory_item"
+            assert refs[0]["memory_id"] == item.id
+
+            sup = FakeSupervisor()
+            task = await service._create_task(
+                user,
+                TaskSpecIn.model_validate(proposed["spec"]),
+                start=True,
+                supervisor=sup,
+            )
+            detail = await service.get_task(user, str(task.id))
+            assert detail["context_refs"][0]["type"] == "memory_item"
+            stored = await db.get(PaTask, task.id)
+            assert "先给结论" in (stored.context_text or "")
+            assert "先给结论" in sup.started[-1]["context_text"]
+            assert sup.started[-1]["context_refs"][0]["type"] == "memory_item"
+            snapshot = detail["meta"]["memory_snapshot"]
+            assert snapshot[0]["memory_id"] == item.id
+            assert snapshot[0]["event_id"] == item.id
+            assert "先给结论" in snapshot[0]["excerpt"]
+
+            # 旧版已渲染提案把 citation_id 写成 personal_quote.event_id：兼容可解析
+            legacy = await ContextResolver(db).resolve(
+                user, [{"type": "personal_quote", "event_id": "msg-memory-core-1"}]
+            )
+            assert "先给结论" in legacy["text"]
+
+            # 非 active 不可引用，也不因兼容路径泄露
+            await projection.withhold(tenant.id, item.id, actor="me")
+            for ref in (
+                {"type": "memory_item", "memory_id": item.id},
+                {"type": "personal_quote", "event_id": "msg-memory-core-1"},
+            ):
+                with pytest.raises(HTTPException) as denied:
+                    await ContextResolver(db).resolve(user, [ref])
+                assert denied.value.status_code == 403
+
+    _with_db(monkeypatch, run)
+
+
 def test_pa_task_network_override_validation_and_persistence(monkeypatch, tmp_path):
     async def run(factory):
         seed = await _seed(factory, tmp_path, with_kb=False)

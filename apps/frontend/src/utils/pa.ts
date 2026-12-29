@@ -123,19 +123,31 @@ export const PA_DISPATCH_MODES: {
   { id: "new_worktree", labelKey: "workbench.dispatchWorktree", hintKey: "workbench.dispatchWorktreeHint" },
 ];
 
-/** 勾选的召回记忆 → personal_quote 引用；只携带用户没取消的条目。 */
+export function memoryRecallKey(item: MemoryRecallItem): string {
+  return item.memory_id || item.event_id;
+}
+
+/** 勾选的召回记忆 → 上下文引用；Memory Core 用 memory_item，旧账本用 personal_quote。 */
 export function memoryRecallRefs(
   items: MemoryRecallItem[],
   excluded: Iterable<string> = [],
 ): BuildContextRef[] {
   const skipped = new Set(excluded);
   return items
-    .filter((item) => !skipped.has(item.event_id))
-    .map((item) => ({
-      type: "personal_quote",
-      event_id: item.event_id,
-      label: item.excerpt,
-    }));
+    .filter((item) => !skipped.has(memoryRecallKey(item)))
+    .map((item) =>
+      item.memory_id
+        ? {
+            type: "memory_item",
+            memory_id: item.memory_id,
+            label: item.excerpt,
+          }
+        : {
+            type: "personal_quote",
+            event_id: item.event_id,
+            label: item.excerpt,
+          },
+    );
 }
 
 /** 工作台新建任务表单 → POST /api/pa/tasks 的纯映射；不携带网络等危险自定义。 */
@@ -213,7 +225,9 @@ export function memorySnapshotItems(task: {
     for (const item of raw) {
       if (!item || typeof item !== "object") continue;
       const row = item as Record<string, unknown>;
-      const eventId = typeof row.event_id === "string" ? row.event_id : "";
+      const eventId =
+        (typeof row.event_id === "string" && row.event_id) ||
+        (typeof row.memory_id === "string" ? row.memory_id : "");
       if (!eventId) continue;
       out.push({
         event_id: eventId,
@@ -227,13 +241,17 @@ export function memorySnapshotItems(task: {
   }
   if (out.length > 0) return out;
   for (const ref of task.context_refs ?? []) {
-    if (ref?.type !== "personal_quote") continue;
-    const eventId = ref.event_id || "";
+    if (ref?.type !== "personal_quote" && ref?.type !== "memory_item") continue;
+    const eventId = ref.memory_id || ref.event_id || "";
     if (!eventId) continue;
     out.push({
       event_id: eventId,
       excerpt:
-        ref.label && !ref.label.startsWith("个人原话") ? ref.label : "",
+        ref.label &&
+        !ref.label.startsWith("个人原话") &&
+        !ref.label.startsWith("记忆")
+          ? ref.label
+          : "",
     });
   }
   return out;

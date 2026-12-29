@@ -67,7 +67,7 @@ export function PaWorkbenchView({
   const evidence = selected?.evidence ?? [];
   const memoryItems = selected ? memorySnapshotItems(selected) : [];
   const explicitRefs = (selected?.context_refs ?? []).filter(
-    (ref) => ref.type !== "personal_quote",
+    (ref) => ref.type !== "personal_quote" && ref.type !== "memory_item",
   );
   const contextTruncated =
     Boolean(selected?.context_truncated) ||

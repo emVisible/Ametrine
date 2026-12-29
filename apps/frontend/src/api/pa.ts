@@ -290,11 +290,14 @@ export interface PaTaskEvidence {
 
 export interface MemoryRecallItem {
   event_id: string;
+  memory_id?: string;
   excerpt: string;
   kind?: string;
   phase?: string;
   reasons?: string[];
   date?: string;
+  space?: string;
+  score?: number;
 }
 
 export interface MemoryRecallResult {

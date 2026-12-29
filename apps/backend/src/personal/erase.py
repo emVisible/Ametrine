@@ -95,11 +95,17 @@ def _filter_personal_refs(
 ) -> list[Any]:
     kept: list[Any] = []
     for ref in refs:
-        if isinstance(ref, dict) and ref.get("type") == "personal_quote":
-            event_id = str(ref.get("event_id") or "")
+        if isinstance(ref, dict):
+            ref_type = ref.get("type")
+            ref_id = ""
+            if ref_type == "personal_quote":
+                ref_id = str(ref.get("event_id") or "")
+            elif ref_type == "memory_item":
+                ref_id = str(ref.get("memory_id") or "")
             label = str(ref.get("label") or "")
-            if event_id == item_id or event_id in evidence_ids or any(
-                needle in label for needle in sensitive
+            if (ref_id and (ref_id == item_id or ref_id in evidence_ids)) or (
+                ref_type in ("personal_quote", "memory_item")
+                and any(needle in label for needle in sensitive)
             ):
                 continue
         kept.append(_scrub_json(ref, sensitive))
@@ -143,9 +149,14 @@ def _scrub_task(task: PaTask, item_id: str, evidence_ids: set[str], sensitive: l
         for entry in snapshot:
             if isinstance(entry, dict):
                 event_id = str(entry.get("event_id") or "")
+                memory_id = str(entry.get("memory_id") or "")
                 excerpt = str(entry.get("excerpt") or "")
-                if event_id == item_id or event_id in evidence_ids or any(
-                    needle in excerpt for needle in sensitive
+                if (
+                    event_id == item_id
+                    or memory_id == item_id
+                    or event_id in evidence_ids
+                    or memory_id in evidence_ids
+                    or any(needle in excerpt for needle in sensitive)
                 ):
                     continue
             kept.append(_scrub_json(entry, sensitive))

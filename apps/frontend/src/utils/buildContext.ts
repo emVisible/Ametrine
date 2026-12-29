@@ -112,6 +112,9 @@ export function contextRefLabel(ref: BuildContextRef): string {
   if (ref.type === "personal_quote") {
     return ref.label || (ref.event_id ? `个人原话 ${ref.event_id}` : "个人原话");
   }
+  if (ref.type === "memory_item") {
+    return ref.label || (ref.memory_id ? `记忆 ${ref.memory_id}` : "记忆");
+  }
   if (ref.type === "local_file") return ref.path ? `本地文件 ${ref.path}` : "本地文件";
   if (ref.type === "local_dir") return ref.path ? `本地文件夹 ${ref.path}` : "本地文件夹";
   return ref.type;
@@ -181,6 +184,9 @@ export function contextRefKey(ref: BuildContextRef): string {
   if (ref.type === "build_session") return `build_session:${ref.session_id || ""}`;
   if (ref.type === "personal_quote") {
     return `personal_quote:${ref.event_id || ref.label || ""}`;
+  }
+  if (ref.type === "memory_item") {
+    return `memory_item:${ref.memory_id || ref.label || ""}`;
   }
   if (ref.type === "local_file" || ref.type === "local_dir") return localRefKey(ref);
   return `${ref.type}:${ref.label || ""}`;

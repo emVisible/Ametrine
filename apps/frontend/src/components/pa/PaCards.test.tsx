@@ -554,9 +554,14 @@ describe("PA cards", () => {
       event_id: "ev-000007",
       label: "回答先给结论再解释",
     };
+    const memoryItemRef = {
+      type: "memory_item",
+      memory_id: "mem-000008",
+      label: "整理报告先列事实",
+    };
     const html = wrap(
       <TaskSpecCard
-        spec={{ ...spec, context_refs: [memoryRef, ...spec.context_refs] }}
+        spec={{ ...spec, context_refs: [memoryRef, memoryItemRef, ...spec.context_refs] }}
         projects={[{ id: "p1", name: "Ametrine", root_path: "/tmp/ametrine" }]}
         onConfirm={() => {}}
         onCancel={() => {}}
@@ -565,20 +570,23 @@ describe("PA cards", () => {
     expect(html).toContain("将带入的记忆");
     expect(html).toContain("回答先给结论再解释");
     expect(html).toContain("ev-000007");
+    expect(html).toContain("整理报告先列事实");
+    expect(html).toContain("mem-000008");
     expect(html).toContain("只带入这里保留的个人记忆");
     expect(html).not.toContain("@回答先给结论再解释");
+    expect(html).not.toContain("@整理报告先列事实");
     expect(html).toContain("@guide.md");
 
     const kept = confirmedTaskSpec(
-      { ...spec, context_refs: [memoryRef] },
-      [memoryRef],
+      { ...spec, context_refs: [memoryRef, memoryItemRef] },
+      [memoryRef, memoryItemRef],
       "p1",
       "standard",
       undefined,
     );
-    expect(kept.context_refs).toEqual([memoryRef]);
+    expect(kept.context_refs).toEqual([memoryRef, memoryItemRef]);
     const removed = confirmedTaskSpec(
-      { ...spec, context_refs: [memoryRef] },
+      { ...spec, context_refs: [memoryRef, memoryItemRef] },
       [],
       "p1",
       "standard",
@@ -599,7 +607,7 @@ describe("PA cards", () => {
         {...baseProps}
         memoryItems={[
           { event_id: "ev-000007", excerpt: "回答先给结论再解释" },
-          { event_id: "ev-000008", excerpt: "不要用 pnpm" },
+          { event_id: "msg-source-1", memory_id: "mem-000008", excerpt: "不要用 pnpm" },
         ]}
       />,
     );
@@ -607,6 +615,7 @@ describe("PA cards", () => {
     expect(withMemory).toContain("回答先给结论再解释");
     expect(withMemory).toContain("ev-000007");
     expect(withMemory).toContain("不要用 pnpm");
+    expect(withMemory).toContain("mem-000008");
     expect(withMemory).toContain("来自个人记忆");
     expect(withMemory).toMatch(/type="checkbox"[^>]*checked/);
 

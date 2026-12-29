@@ -132,13 +132,55 @@ def recall(payloads: list[dict], query: str, *, today: date | None = None,
 
 
 def public_items(pack: dict, limit: int | None = None) -> list[dict]:
-    """Preview fields safe for UI pickers: no full text or prompt."""
-    out = [{
-        "event_id": item.get("event_id"),
-        "excerpt": item.get("excerpt") or "",
-        "kind": item.get("kind") or "",
-        "phase": item.get("phase") or "",
-        "reasons": list(item.get("reasons") or []),
-        "date": item.get("date") or "",
-    } for item in (pack or {}).get("items") or []]
+    """Preview fields safe for UI pickers: no full text or prompt.
+
+    Supports both legacy ledger recall items and Memory Core recall_v2 items.
+    """
+    out: list[dict] = []
+    for item in (pack or {}).get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        memory_id = str(item.get("id") or "").strip()
+        if memory_id or item.get("citation_id") or item.get("memory_type") is not None:
+            mtype = str(item.get("memory_type") or item.get("kind") or "fact")
+            date_value = (
+                item.get("date")
+                or item.get("observed_at")
+                or item.get("valid_from")
+                or item.get("created_at")
+                or ""
+            )
+            out.append(
+                {
+                    "event_id": str(
+                        item.get("citation_id")
+                        or item.get("event_id")
+                        or memory_id
+                        or ""
+                    ),
+                    "memory_id": memory_id or None,
+                    "excerpt": item.get("excerpt") or str(item.get("text") or "")[:160],
+                    "kind": mtype,
+                    "phase": str(item.get("status") or item.get("phase") or "active"),
+                    "reasons": list(item.get("reasons") or [mtype]),
+                    "date": str(date_value)[:10],
+                    **(
+                        {"space": item.get("space")}
+                        if item.get("space") is not None
+                        else {}
+                    ),
+                    **({"score": item.get("score")} if item.get("score") is not None else {}),
+                }
+            )
+            continue
+        out.append(
+            {
+                "event_id": item.get("event_id"),
+                "excerpt": item.get("excerpt") or "",
+                "kind": item.get("kind") or "",
+                "phase": item.get("phase") or "",
+                "reasons": list(item.get("reasons") or []),
+                "date": item.get("date") or "",
+            }
+        )
     return out[:limit] if limit is not None else out

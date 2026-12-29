@@ -13,6 +13,7 @@ import {
   PA_DELIVERY_PRESETS,
   PA_DISPATCH_MODES,
   buildTaskCreateSpec,
+  memoryRecallKey,
   memoryRecallRefs,
   paDeliveryPreset,
   paDeliveryPresetLabel,
@@ -96,11 +97,11 @@ export function TaskCreateForm({
     ),
   });
 
-  const toggleMemory = (eventId: string) => {
+  const toggleMemory = (memoryKey: string) => {
     setExcludedMemoryIds((current) => {
       const next = new Set(current);
-      if (next.has(eventId)) next.delete(eventId);
-      else next.add(eventId);
+      if (next.has(memoryKey)) next.delete(memoryKey);
+      else next.add(memoryKey);
       return next;
     });
   };
@@ -170,21 +171,22 @@ export function TaskCreateForm({
             <>
               <ul className="mt-1.5 space-y-1">
                 {memoryItems.map((item) => {
-                  const checked = !excludedMemoryIds.has(item.event_id);
+                  const memoryKey = memoryRecallKey(item);
+                  const checked = !excludedMemoryIds.has(memoryKey);
                   return (
-                    <li key={item.event_id}>
+                    <li key={memoryKey}>
                       <label className="flex cursor-pointer items-start gap-2 text-[11px] leading-relaxed text-ink">
                         <input
                           type="checkbox"
                           className="mt-0.5"
                           checked={checked}
                           disabled={busy}
-                          onChange={() => toggleMemory(item.event_id)}
+                          onChange={() => toggleMemory(memoryKey)}
                         />
                         <span className="min-w-0 flex-1">
                           <span>{item.excerpt}</span>
                           <span className="ml-1.5 font-mono text-[10px] text-ink-subtle">
-                            {item.event_id}
+                            {memoryKey}
                           </span>
                         </span>
                       </label>

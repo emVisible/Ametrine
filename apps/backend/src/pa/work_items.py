@@ -936,14 +936,27 @@ class WorkItemsMixin:
         recalled = await PersonalService(self.db).recall(
             user, message, limit=4, companion_id=None
         )
-        context_refs = [
-            {
-                "type": "personal_quote",
-                "event_id": item["event_id"],
-                "label": (item.get("excerpt") or item["event_id"])[:120],
-            }
-            for item in recalled.get("items") or []
-        ]
+        context_refs: list[dict[str, Any]] = []
+        for item in recalled.get("items") or []:
+            memory_id = str(item.get("id") or "").strip()
+            if memory_id:
+                context_refs.append(
+                    {
+                        "type": "memory_item",
+                        "memory_id": memory_id,
+                        "label": (item.get("excerpt") or memory_id)[:120],
+                    }
+                )
+                continue
+            event_id = str(item.get("event_id") or "").strip()
+            if event_id:
+                context_refs.append(
+                    {
+                        "type": "personal_quote",
+                        "event_id": event_id,
+                        "label": (item.get("excerpt") or event_id)[:120],
+                    }
+                )
         spec = TaskSpecIn(
             title=title,
             goal=message,
