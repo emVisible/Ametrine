@@ -12,6 +12,7 @@ import {
   agentToolRows,
   answerResponseBody,
   applyAgentEvent,
+  applyAssistantStreamEvent,
   approvalResponseBody,
   normalizedOptions,
   optionResponseBody,
@@ -107,6 +108,18 @@ describe("agent turn reducer", () => {
     expect(
       setInteractionStatus(turn, "i1", "answered").agent_interactions?.[0]?.status,
     ).toBe("answered");
+  });
+
+  it("replaces streamed assistant text on message_replace without appending", () => {
+    let content = applyAssistantStreamEvent("", { type: "token", content: "先快速验证" });
+    content = applyAssistantStreamEvent(content, { type: "token", content: "一下" });
+    expect(content).toBe("先快速验证一下");
+    content = applyAssistantStreamEvent(content, {
+      type: "message_replace",
+      content: "现在可以了。",
+    });
+    expect(content).toBe("现在可以了。");
+    expect(applyAssistantStreamEvent(content, { type: "tool_call" })).toBe("现在可以了。");
   });
 
   it("normalizes interaction options and pairs result events even without call ids", () => {

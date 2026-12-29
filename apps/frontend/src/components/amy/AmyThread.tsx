@@ -24,7 +24,11 @@ import {
   AgentModeBadge,
   AgentToolList,
 } from "./AgentActivity";
-import { applyAgentEvent, setInteractionStatus } from "./agentTurn";
+import {
+  applyAgentEvent,
+  applyAssistantStreamEvent,
+  setInteractionStatus,
+} from "./agentTurn";
 import { paAPI, type PaTaskSpec } from "../../api/pa";
 import { useCurrentUser } from "../../hooks/useAuth";
 import { documentAPI } from "../../api/rag";
@@ -1096,9 +1100,10 @@ export function AmyThread() {
               break;
             }
             case "token":
+            case "message_replace":
               patchAssistant((message) => ({
                 ...message,
-                content: message.content + String(event.content || ""),
+                content: applyAssistantStreamEvent(message.content, event),
               }));
               break;
             case "scope": {

@@ -36,6 +36,13 @@ function optionValue(option: Record<string, unknown>): string | null {
 }
 
 /** 把 agent SSE 事件归并进当前 assistant turn（纯函数，便于刷新/测试复用）。 */
+/** 流式助手正文更新：普通 token 追加，message_replace 覆盖为最终文本。 */
+export function applyAssistantStreamEvent(content: string, event: AmyEvent): string {
+  if (event.type === "token") return content + String(event.content || "");
+  if (event.type === "message_replace") return String(event.content || "");
+  return content;
+}
+
 export function applyAgentEvent(turn: AmyTurnMeta, event: AmyEvent): AmyTurnMeta {
   switch (event.type) {
     case "agent_mode":

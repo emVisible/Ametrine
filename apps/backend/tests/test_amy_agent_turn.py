@@ -483,6 +483,70 @@ def test_agent_degraded_build_warning_runs_and_disconnect_cancels_started_run(
     _with_db(monkeypatch, _run)
 
 
+def test_agent_message_replace_emits_event_and_persists_final(monkeypatch, tmp_path):
+    monkeypatch.setenv("AMETRINE_AMY_METRICS_FILE", str(tmp_path / "metrics.jsonl"))
+    monkeypatch.setattr(amy_service.activity, "record_chat", _noop_async)
+    monkeypatch.setattr(amy_service, "_schedule_memory_extract", _noop_async)
+
+    async def _run(factory):
+        user, ws = await _seed(factory, tmp_path)
+
+        async def _empty_personal():
+            return {"prompt": "", "references": [], "event_ids": []}
+
+        async def _none():
+            return None
+
+        async with factory() as db:
+            history = ChatHistoryService(db)
+            personal = SimpleNamespace(
+                context_for=lambda *a, **k: _empty_personal(),
+                tenant_id=lambda *a: _none(),
+            )
+            pc = await prepare_amy_turn(
+                user=user,
+                dto=ChatRequest(
+                    message="用工具看一下", surface="amy", project_id=str(ws.id),
+                    memory_mode="off",
+                ),
+                history_service=history, perm_service=None, personal_service=personal,
+            )
+            runtime = FakeRuntime(
+                [
+                    {"type": "message", "text": "先快速验证一下"},
+                    {"type": "tool_call", "call_id": "c1", "name": "bash", "summary": "ls"},
+                    {
+                        "type": "message",
+                        "text": "先快速验证一下，再继续",
+                    },
+                    {"type": "message", "text": "现在可以了。"},
+                    {"type": "done", "status": "done"},
+                ]
+            )
+            events = await _collect(
+                stream_amy_turn(
+                    pc, history_service=history, llm_service=object(),
+                    document_service=SimpleNamespace(), agent_runtime=runtime,
+                )
+            )
+            tokens = [e for e in events if e["type"] == "token"]
+            assert "".join(e["content"] for e in tokens) == "先快速验证一下，再继续"
+            replaces = [e for e in events if e["type"] == "message_replace"]
+            assert [e["content"] for e in replaces] == ["现在可以了。"]
+            assert events[-1]["type"] == "done"
+            rows = (
+                await db.execute(
+                    select(Message)
+                    .where(Message.conversation_id == pc.conversation.id)
+                    .order_by(Message.created_at.asc())
+                )
+            ).scalars().all()
+            assert rows[-1].role == "assistant"
+            assert rows[-1].content == "现在可以了。"
+
+    _with_db(monkeypatch, _run)
+
+
 def test_agent_binding_rollback_still_emits_structured_error(monkeypatch, tmp_path):
     monkeypatch.setenv("AMETRINE_AMY_METRICS_FILE", str(tmp_path / "metrics.jsonl"))
     recorded = []

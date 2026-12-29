@@ -567,7 +567,9 @@ async def _stream_agent_turn(
                         assistant_content = text
                         yield sse("token", content=text)
                     else:
+                        # 最终回答覆盖中间进度说明时，必须显式通知已连接前端替换气泡文本
                         assistant_content = text
+                        yield sse("message_replace", content=text)
                     partial_box["content"] = assistant_content
                 if isinstance(event.get("usage"), dict):
                     usage = event["usage"]
