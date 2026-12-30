@@ -23,6 +23,8 @@ from src.authz_policy import (
 )
 from src.capability.service import CapabilityContext, CapabilityService, normalize_scopes
 from src.models import (
+    Artifact,
+    BuildWorkspace,
     Database,
     Device,
     PluginAudit,
@@ -32,11 +34,13 @@ from src.models import (
     TenantMember,
     User,
 )
+from src.build import files as build_files
+from src.rls import activate_rls_tenant, current_rls_context
 from src.share import keywrap
 
 SHARE_MODES = ("trusted_local_node", "e2ee_space")
 SHARE_SCOPES = ("read", "write")
-SHARE_RESOURCE_TYPES = ("database",)
+SHARE_RESOURCE_TYPES = ("database", "artifact")
 SHARE_CAPABILITY_AUDIENCE = "share.contract"
 SHARE_CAPABILITY_PREFIX_SCOPES = {"read": "share:read", "write": "share:write"}
 DEFAULT_SHARE_CAPABILITY_TTL = 900
@@ -287,6 +291,19 @@ class ShareContractService:
             )
         )
 
+    async def _owner_workspace(
+        self, workspace_id: Any, owner_tenant_id: int
+    ) -> BuildWorkspace | None:
+        """显式跨租户读取 owner 工作区（仅合同校验/产物访问，短作用域后恢复 RLS 上下文）。"""
+        previous = current_rls_context()
+        await activate_rls_tenant(
+            self.db, int(owner_tenant_id), bypass=True
+        )
+        try:
+            return await self.db.get(BuildWorkspace, workspace_id)
+        finally:
+            await activate_rls_tenant(self.db, previous[0], bypass=previous[1])
+
     async def _contract_database(self, row: ShareContract) -> Database | None:
         try:
             db_id = int(row.resource_id)
@@ -297,19 +314,93 @@ class ShareContractService:
     async def _require_contract_clearance(
         self, user_id: int, row: ShareContract
     ) -> None:
-        database = await self._contract_database(row)
-        if database is None:
-            raise HTTPException(status_code=404, detail="共享资源不存在")
-        if database.classification == "restricted":
-            raise HTTPException(
-                status_code=403, detail="restricted 密级资源默认禁止跨租户共享"
-            )
+        classification = "internal"
+        if row.resource_type == "artifact":
+            artifact = await self._contract_artifact(row)
+            if artifact is None:
+                raise HTTPException(status_code=404, detail="共享资源不存在")
+        else:
+            database = await self._contract_database(row)
+            if database is None:
+                raise HTTPException(status_code=404, detail="共享资源不存在")
+            classification = database.classification
+            if classification == "restricted":
+                raise HTTPException(
+                    status_code=403, detail="restricted 密级资源默认禁止跨租户共享"
+                )
         actor = await load_tenant_actor(self.db, user_id, int(row.grantee_tenant_id))
         clearance = actor.clearance if actor is not None else DEFAULT_CLEARANCE
-        if not policy_engine.clearance_allows(clearance, database.classification):
+        if not policy_engine.clearance_allows(clearance, classification):
             raise HTTPException(
                 status_code=403, detail="当前 clearance 低于共享资源密级"
             )
+
+    async def _contract_artifact(self, row: ShareContract) -> Artifact | None:
+        if row.resource_type != "artifact":
+            return None
+        try:
+            aid = UUID(str(row.resource_id))
+        except (TypeError, ValueError):
+            return None
+        artifact = await self.db.get(Artifact, aid)
+        if artifact is None or artifact.deleted_at is not None:
+            return None
+        workspace = await self._owner_workspace(
+            artifact.workspace_id, int(row.owner_tenant_id)
+        )
+        if workspace is None:
+            return None
+        owner_tid = (
+            artifact.tenant_id
+            if artifact.tenant_id is not None
+            else workspace.tenant_id
+        )
+        if owner_tid is None or int(owner_tid) != int(row.owner_tenant_id):
+            return None
+        return artifact
+
+    async def _validate_artifact_resource(
+        self, owner_tenant_id: int, resource_id: str
+    ) -> tuple[Artifact, BuildWorkspace]:
+        try:
+            aid = UUID(str(resource_id))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="产物资源 ID 不合法") from exc
+        artifact = await self.db.get(Artifact, aid)
+        if artifact is None or artifact.deleted_at is not None:
+            raise HTTPException(status_code=404, detail="共享资源不存在")
+        workspace = await self._owner_workspace(
+            artifact.workspace_id, int(owner_tenant_id)
+        )
+        if workspace is None:
+            raise HTTPException(status_code=404, detail="共享资源不存在")
+        owner_tid = (
+            artifact.tenant_id
+            if artifact.tenant_id is not None
+            else workspace.tenant_id
+        )
+        if owner_tid is None or int(owner_tid) != int(owner_tenant_id):
+            raise HTTPException(status_code=404, detail="共享资源不存在")
+        return artifact, workspace
+
+    async def _load_artifact_for_contract(
+        self, row: ShareContract
+    ) -> tuple[Artifact, BuildWorkspace, Any]:
+        if row.resource_type != "artifact":
+            raise HTTPException(status_code=409, detail="该合同不是产物共享合同")
+        artifact = await self._contract_artifact(row)
+        if artifact is None:
+            raise HTTPException(status_code=404, detail="共享产物不存在或已删除")
+        workspace = await self._owner_workspace(
+            artifact.workspace_id, int(row.owner_tenant_id)
+        )
+        if workspace is None:
+            raise HTTPException(status_code=404, detail="共享产物不存在或已删除")
+        try:
+            path = build_files.resolve_workspace_file(workspace, artifact.path)
+        except build_files.WorkspaceError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        return artifact, workspace, path
 
     async def _require_manager(self, user: User, tenant_id: int) -> None:
         if user is None or user.is_active is False:
@@ -459,10 +550,36 @@ class ShareContractService:
             raise HTTPException(status_code=404, detail="目标租户不存在")
         if int(grantee_tenant_id) == int(owner_tid):
             raise HTTPException(status_code=422, detail="跨租户共享的目标租户不能是当前租户")
-        database = await self._validate_database_resource(
-            int(owner_tid), resource_type, resource_id
-        )
-        if database.classification == "restricted":
+        if resource_type not in SHARE_RESOURCE_TYPES:
+            raise HTTPException(status_code=422, detail="不支持的共享资源类型")
+        resource_key = ""
+        resource_meta: dict[str, Any] = {}
+        classification = "internal"
+        if resource_type == "database":
+            database = await self._validate_database_resource(
+                int(owner_tid), resource_type, resource_id
+            )
+            resource_key = str(database.id)
+            classification = database.classification
+        else:
+            artifact, workspace = await self._validate_artifact_resource(
+                int(owner_tid), resource_id
+            )
+            if mode != "trusted_local_node":
+                raise HTTPException(
+                    status_code=422, detail="产物共享仅支持 trusted_local_node 模式"
+                )
+            if scope_tuple != ("read",):
+                raise HTTPException(
+                    status_code=422, detail="产物共享仅支持 read 只读范围"
+                )
+            resource_key = str(artifact.id)
+            resource_meta = {
+                "artifact_title": artifact.title or artifact.path,
+                "artifact_sha256": artifact.sha256,
+                "workspace_id": str(workspace.id),
+            }
+        if classification == "restricted":
             raise HTTPException(
                 status_code=403,
                 detail="restricted 密级资源默认禁止跨租户共享",
@@ -472,7 +589,7 @@ class ShareContractService:
             owner_actor.clearance if owner_actor is not None else DEFAULT_CLEARANCE
         )
         if not policy_engine.clearance_allows(
-            owner_clearance, database.classification
+            owner_clearance, classification
         ):
             raise HTTPException(
                 status_code=403,
@@ -488,7 +605,7 @@ class ShareContractService:
                     ShareContract.owner_tenant_id == int(owner_tid),
                     ShareContract.grantee_tenant_id == int(grantee_tenant_id),
                     ShareContract.resource_type == resource_type,
-                    ShareContract.resource_id == str(database.id),
+                    ShareContract.resource_id == resource_key,
                     ShareContract.mode == mode,
                     ShareContract.status.in_(("pending", "active")),
                 )
@@ -521,14 +638,14 @@ class ShareContractService:
             owner_tenant_id=int(owner_tid),
             grantee_tenant_id=int(grantee_tenant_id),
             resource_type=resource_type,
-            resource_id=str(database.id),
+            resource_id=resource_key,
             mode=mode,
             scopes=list(scope_tuple),
             status="pending",
             key_version=1,
             expires_at=expires,
             created_by=user.id,
-            meta=dict(meta or {}),
+            meta={**(meta or {}), **resource_meta},
         )
         self.db.add(row)
         self.db.add(
@@ -551,7 +668,7 @@ class ShareContractService:
             detail={
                 "grantee_tenant_id": int(grantee_tenant_id),
                 "resource_type": resource_type,
-                "resource_id": str(database.id),
+                "resource_id": resource_key,
                 "mode": mode,
                 "scopes": list(scope_tuple),
                 "key_version": 1,
@@ -903,6 +1020,70 @@ class ShareContractService:
         if int(meta.get("key_version") or 0) != int(row.key_version or 0):
             raise HTTPException(status_code=403, detail="共享密钥已轮换，请重新签发能力令牌")
         return ctx, row
+
+    async def access_artifact(
+        self, token: str | None, contract_id: str
+    ) -> dict[str, Any]:
+        ctx, row = await self.verify_capability(token, contract_id, permission="read")
+        await self._require_contract_clearance(int(ctx.user_id), row)
+        artifact, workspace, _path = await self._load_artifact_for_contract(row)
+        caps = mode_capabilities(row.mode)
+        self._audit(
+            ctx.user_id,
+            int(row.grantee_tenant_id),
+            action="artifact_metadata",
+            target=str(row.id),
+            detail={
+                "artifact_id": str(artifact.id),
+                "sha256": artifact.sha256,
+                "size": int(artifact.size or 0),
+                "key_version": int(row.key_version or 0),
+            },
+        )
+        await self.db.commit()
+        return {
+            "contract_id": str(row.id),
+            "resource_type": "artifact",
+            "artifact": {
+                "id": str(artifact.id),
+                "title": artifact.title or artifact.path,
+                "path": artifact.path,
+                "kind": artifact.kind,
+                "size": int(artifact.size or 0),
+                "sha256": artifact.sha256,
+                "workspace_id": str(artifact.workspace_id),
+                "created_at": _iso(artifact.created_at),
+            },
+            "mode": row.mode,
+            "scopes": list(row.scopes or []),
+            "key_version": int(row.key_version or 0),
+            "capabilities": caps,
+            "degraded": list(caps["degraded"]),
+            "degraded_reasons": dict(caps["degraded_reasons"]),
+            "notice": caps["notice"],
+            "recall_notice": caps["recall_notice"],
+            "content_endpoint": f"/api/share/access/contracts/{row.id}/artifact/content",
+        }
+
+    async def access_artifact_content(
+        self, token: str | None, contract_id: str
+    ) -> tuple[Any, Artifact]:
+        ctx, row = await self.verify_capability(token, contract_id, permission="read")
+        await self._require_contract_clearance(int(ctx.user_id), row)
+        artifact, _workspace, path = await self._load_artifact_for_contract(row)
+        self._audit(
+            ctx.user_id,
+            int(row.grantee_tenant_id),
+            action="artifact_content_fetch",
+            target=str(row.id),
+            detail={
+                "artifact_id": str(artifact.id),
+                "bytes": int(artifact.size or 0),
+                "key_version": int(row.key_version or 0),
+            },
+        )
+        await self.db.commit()
+        return path, artifact
 
     async def access_key(self, token: str | None, contract_id: str) -> dict[str, Any]:
         ctx, row = await self.verify_capability(token, contract_id, permission="read")

@@ -1,6 +1,7 @@
 // src/api/share.ts
 // 跨租户共享合同、密钥轮换与能力令牌 API 客户端。
 import { apiClient } from "./client";
+import { API_BASE } from "./base";
 
 export type ShareMode = "trusted_local_node" | "e2ee_space";
 export type ShareContractStatus =
@@ -65,9 +66,35 @@ export interface ShareContract {
   meta: Record<string, unknown>;
 }
 
+export interface ShareArtifactMeta {
+  id: string;
+  title: string;
+  path: string;
+  kind: string;
+  size: number;
+  sha256: string;
+  workspace_id: string;
+  created_at?: string | null;
+}
+
+export interface ShareArtifactAccess {
+  contract_id: string;
+  resource_type: "artifact";
+  artifact: ShareArtifactMeta;
+  mode: ShareMode;
+  scopes: string[];
+  key_version: number;
+  capabilities: ShareCapabilities;
+  degraded: string[];
+  degraded_reasons: Record<string, string>;
+  notice: string;
+  recall_notice: string;
+  content_endpoint: string;
+}
+
 export interface ShareContractCreateBody {
   grantee_tenant_id: number;
-  resource_type?: "database";
+  resource_type?: "database" | "artifact";
   resource_id: string;
   mode: ShareMode;
   scopes: string[];
@@ -88,6 +115,18 @@ export interface ShareCapabilityResult {
   degraded: string[];
   notice: string;
   recall_notice: string;
+}
+
+async function readShareError(res: Response): Promise<string> {
+  const raw = await res.text().catch(() => "");
+  if (!raw) return `HTTP ${res.status}`;
+  try {
+    const parsed = JSON.parse(raw) as { message?: unknown; detail?: unknown };
+    const text = [parsed.message, parsed.detail].find((value) => typeof value === "string");
+    return typeof text === "string" && text ? text : raw;
+  } catch {
+    return raw;
+  }
 }
 
 export const shareAPI = {
@@ -134,4 +173,21 @@ export const shareAPI = {
       `/share/contracts/${encodeURIComponent(id)}/capabilities`,
       { method: "POST", body },
     ),
+  artifactAccess: async (id: string, token: string): Promise<ShareArtifactAccess> => {
+    const res = await fetch(
+      `${API_BASE}/share/access/contracts/${encodeURIComponent(id)}/artifact`,
+      { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+    );
+    if (!res.ok) throw new Error(await readShareError(res));
+    const body = (await res.json()) as { data?: ShareArtifactAccess } & ShareArtifactAccess;
+    return body.data ?? body;
+  },
+  downloadArtifact: async (id: string, token: string): Promise<Blob> => {
+    const res = await fetch(
+      `${API_BASE}/share/access/contracts/${encodeURIComponent(id)}/artifact/content`,
+      { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+    );
+    if (!res.ok) throw new Error(await readShareError(res));
+    return res.blob();
+  },
 };

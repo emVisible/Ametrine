@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.client import get_relation_db
@@ -165,3 +167,37 @@ async def share_access_content(
     db: AsyncSession = Depends(get_relation_db),
 ):
     return await ShareContractService(db).access_content(_bearer(request), contract_id)
+
+
+@route_share.get(
+    "/access/contracts/{contract_id}/artifact",
+    summary="[Share] 用共享能力令牌获取产物元数据（只读）",
+)
+async def share_access_artifact(
+    contract_id: str,
+    request: Request,
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).access_artifact(
+        _bearer(request), contract_id
+    )
+
+
+@route_share.get(
+    "/access/contracts/{contract_id}/artifact/content",
+    summary="[Share] 用共享能力令牌下载产物内容（只读）",
+)
+async def share_access_artifact_content(
+    contract_id: str,
+    request: Request,
+    db: AsyncSession = Depends(get_relation_db),
+):
+    path, artifact = await ShareContractService(db).access_artifact_content(
+        _bearer(request), contract_id
+    )
+    filename = Path(artifact.title or artifact.path or str(artifact.id)).name or f"artifact-{artifact.id}"
+    return FileResponse(
+        path,
+        media_type="application/octet-stream",
+        filename=filename.replace("\n", " ").replace("\r", " "),
+    )

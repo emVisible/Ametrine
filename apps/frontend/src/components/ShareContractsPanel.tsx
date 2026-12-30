@@ -76,7 +76,9 @@ export function ShareContractsPanel() {
     staleTime: 10_000,
   });
 
+  const [resourceType, setResourceType] = useState<"database" | "artifact">("database");
   const [resourceId, setResourceId] = useState("");
+  const [artifactId, setArtifactId] = useState("");
   const [granteeTenant, setGranteeTenant] = useState("");
   const [mode, setMode] = useState<ShareMode>("trusted_local_node");
   const [scopeMode, setScopeMode] = useState<"read" | "read_write">("read");
@@ -97,15 +99,25 @@ export function ShareContractsPanel() {
     mutationFn: () =>
       shareAPI.create({
         grantee_tenant_id: Number(granteeTenant),
-        resource_type: "database",
-        resource_id: resourceId,
-        mode,
-        scopes: scopeMode === "read_write" ? ["read", "write"] : ["read"],
-        wrapped_key: mode === "e2ee_space" ? wrappedKey.trim() : undefined,
+        resource_type: resourceType,
+        resource_id: resourceType === "artifact" ? artifactId.trim() : resourceId,
+        mode: resourceType === "artifact" ? "trusted_local_node" : mode,
+        scopes:
+          resourceType === "artifact"
+            ? ["read"]
+            : scopeMode === "read_write"
+              ? ["read", "write"]
+              : ["read"],
+        wrapped_key:
+          resourceType === "database" && mode === "e2ee_space"
+            ? wrappedKey.trim()
+            : undefined,
       }),
     onSuccess: () => {
       setWrappedKey("");
       setGranteeTenant("");
+      setResourceId("");
+      setArtifactId("");
       invalidate();
       toast(t("share.created"), "success");
     },
@@ -169,6 +181,33 @@ export function ShareContractsPanel() {
       toast(t("share.actionFailed", { msg: error.message }), "error"),
   });
 
+  const downloadArtifact = useMutation({
+    mutationFn: (vars: { id: string; token: string }) =>
+      shareAPI.downloadArtifact(vars.id, vars.token),
+    onSuccess: (blob, vars) => {
+      const contract = [...(ownedQ.data ?? []), ...(receivedQ.data ?? [])].find(
+        (item) => item.id === vars.id,
+      );
+      const rawTitle =
+        typeof contract?.meta?.artifact_title === "string" && contract.meta.artifact_title
+          ? contract.meta.artifact_title
+          : `artifact-${vars.id.slice(0, 8)}`;
+      const filename = rawTitle.replace(/[\\/]/g, "_");
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      anchor.style.display = "none";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast(t("share.artifactDownloaded"), "success");
+    },
+    onError: (error: Error) =>
+      toast(t("share.artifactDownloadFailed", { msg: error.message }), "error"),
+  });
+
   const capability = useMutation({
     mutationFn: (id: string) => shareAPI.issueCapability(id),
     onSuccess: (data) => {
@@ -215,6 +254,12 @@ export function ShareContractsPanel() {
 
   const renderContract = (contract: ShareContract, side: "owned" | "received") => {
     const isE2ee = contract.mode === "e2ee_space";
+    const isArtifact = contract.resource_type === "artifact";
+    const artifactTitle =
+      typeof contract.meta?.artifact_title === "string" && contract.meta.artifact_title
+        ? contract.meta.artifact_title
+        : `#${contract.resource_id.slice(0, 8)}`;
+    const resourceName = isArtifact ? artifactTitle : dbName(contract.resource_id);
     const otherTenant = side === "owned"
       ? contract.grantee_tenant_id
       : contract.owner_tenant_id;
@@ -228,10 +273,19 @@ export function ShareContractsPanel() {
             {modeLabel(contract.mode, t)}
           </StatusBadge>
           <span className="text-[--text-sm] font-medium text-ink">
-            {t(side === "owned" ? "share.ownedMeta" : "share.receivedMeta", {
-              resource: dbName(contract.resource_id),
-              tenant: otherTenant,
-            })}
+            {t(
+              isArtifact
+                ? side === "owned"
+                  ? "share.ownedArtifactMeta"
+                  : "share.receivedArtifactMeta"
+                : side === "owned"
+                  ? "share.ownedMeta"
+                  : "share.receivedMeta",
+              {
+                resource: resourceName,
+                tenant: otherTenant,
+              },
+            )}
           </span>
           <span className="ml-auto font-mono text-[10px] text-ink-subtle">
             {contract.id.slice(0, 8)}
@@ -447,20 +501,45 @@ export function ShareContractsPanel() {
       >
         <div className="grid gap-3 sm:grid-cols-2">
           <Select
-            label={t("share.resourceLabel")}
-            value={resourceId}
-            onChange={(value) => setResourceId(String(value))}
-            placeholder={
-              databasesList.length
-                ? t("share.resourcePlaceholder")
-                : t("share.noDatabases")
-            }
-            disabled={!canManage || databasesList.length === 0}
-            options={databasesList.map((db) => ({
-              value: String(db.id),
-              label: `${db.name} (#${db.id})`,
-            }))}
+            label={t("share.resourceTypeLabel")}
+            value={resourceType}
+            onChange={(value) => {
+              const next = String(value) === "artifact" ? "artifact" : "database";
+              setResourceType(next);
+              if (next === "artifact") {
+                setMode("trusted_local_node");
+                setScopeMode("read");
+              }
+            }}
+            options={[
+              { value: "database", label: t("share.resourceTypeDatabase") },
+              { value: "artifact", label: t("share.resourceTypeArtifact") },
+            ]}
           />
+          {resourceType === "artifact" ? (
+            <TextInput
+              label={t("share.artifactLabel")}
+              placeholder={t("share.artifactPlaceholder")}
+              value={artifactId}
+              onChange={(e) => setArtifactId(e.target.value)}
+            />
+          ) : (
+            <Select
+              label={t("share.resourceLabel")}
+              value={resourceId}
+              onChange={(value) => setResourceId(String(value))}
+              placeholder={
+                databasesList.length
+                  ? t("share.resourcePlaceholder")
+                  : t("share.noDatabases")
+              }
+              disabled={!canManage || databasesList.length === 0}
+              options={databasesList.map((db) => ({
+                value: String(db.id),
+                label: `${db.name} (#${db.id})`,
+              }))}
+            />
+          )}
           <TextInput
             label={t("share.granteeLabel")}
             placeholder={t("share.granteePlaceholder")}
@@ -470,12 +549,13 @@ export function ShareContractsPanel() {
           />
           <Select
             label={t("share.modeLabel")}
-            value={mode}
+            value={resourceType === "artifact" ? "trusted_local_node" : mode}
             onChange={(value) => {
               const next = String(value) as ShareMode;
               setMode(next);
               if (next === "e2ee_space") setScopeMode("read");
             }}
+            disabled={resourceType === "artifact"}
             options={[
               { value: "trusted_local_node", label: t("share.modeTrusted") },
               { value: "e2ee_space", label: t("share.modeE2ee") },
@@ -483,18 +563,21 @@ export function ShareContractsPanel() {
           />
           <Select
             label={t("share.scopesLabel")}
-            value={scopeMode}
+            value={resourceType === "artifact" ? "read" : scopeMode}
             onChange={(value) =>
               setScopeMode(String(value) as "read" | "read_write")
             }
-            disabled={mode === "e2ee_space"}
+            disabled={mode === "e2ee_space" || resourceType === "artifact"}
             options={[
               { value: "read", label: t("share.scopeRead") },
               { value: "read_write", label: t("share.scopeReadWrite") },
             ]}
           />
         </div>
-        {mode === "e2ee_space" && (
+        {resourceType === "artifact" && (
+          <p className="text-[11px] text-ink-subtle">{t("share.artifactModeHint")}</p>
+        )}
+        {resourceType === "database" && mode === "e2ee_space" && (
           <TextArea
             label={t("share.wrappedKeyLabel")}
             placeholder={t("share.wrappedKeyPlaceholder")}
@@ -517,9 +600,11 @@ export function ShareContractsPanel() {
             disabled={
               create.isPending ||
               !canManage ||
-              !resourceId ||
+              (resourceType === "artifact" ? !artifactId.trim() : !resourceId) ||
               !granteeTenant ||
-              (mode === "e2ee_space" && !wrappedKey.trim())
+              (resourceType === "database" &&
+                mode === "e2ee_space" &&
+                !wrappedKey.trim())
             }
             onClick={() => create.mutate()}
           >
@@ -552,6 +637,27 @@ export function ShareContractsPanel() {
           <p className="text-[11px] leading-relaxed text-ink-muted">
             {issuedCapability.notice}
           </p>
+          {[...(ownedQ.data ?? []), ...(receivedQ.data ?? [])].find(
+            (contract) => contract.id === issuedCapability.contract_id,
+          )?.resource_type === "artifact" && (
+            <div>
+              <button
+                type="button"
+                className="a-btn a-btn-primary !py-1 text-[11px]"
+                disabled={downloadArtifact.isPending}
+                onClick={() =>
+                  downloadArtifact.mutate({
+                    id: issuedCapability.contract_id,
+                    token: issuedCapability.token,
+                  })
+                }
+              >
+                {downloadArtifact.isPending
+                  ? t("share.downloadingArtifact")
+                  : t("share.downloadArtifact")}
+              </button>
+            </div>
+          )}
           {issuedCapability.degraded.length > 0 && (
             <p className="text-[11px] leading-relaxed text-warning">
               {t("share.degradedPrefix")}{" "}

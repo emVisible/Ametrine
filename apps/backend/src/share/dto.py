@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 class ShareContractCreateIn(BaseModel):
     grantee_tenant_id: int = Field(..., ge=1)
-    resource_type: Literal["database"] = "database"
+    resource_type: Literal["database", "artifact"] = "database"
     resource_id: str = Field(..., min_length=1, max_length=128)
     mode: Literal["trusted_local_node", "e2ee_space"] = "trusted_local_node"
     scopes: list[str] = Field(default_factory=lambda: ["read"], min_length=1, max_length=2)
