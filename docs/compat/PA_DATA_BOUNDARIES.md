@@ -16,6 +16,7 @@
 | 执行事件 / 流式 token | dsh 会话日志 + `build_event`；live 仅瞬时体验 | Amy `Message`（对话/审计） | `EngineSupervisor` / `AgentRuntime` | 不把工具原始输出/全文复制进 PA；Amy 结果以最终 `assistant/message` 为准 |
 | 活动审计 | `activity_event` | 活动流 | `src/activity` | 仅审计，不参与项目状态重建 |
 | 个人长期记忆 | Memory Core（`personal_*`） | 注入摘要/引用 | 显式命令/提案/worker 规则 | 项目知识不自动进入；显式提升才写入 |
+| 个人宪章 | `personal_charter_version`（按个人租户 append-only 不可变版本，单 active） | `/api/personal/charter` 当前内容+版本历史；`/api/personal/instance/manifest` 聚合导出 | `PersonalCharterService.create_version`（`base_revision` CAS，写 `PluginAudit`） | 次级于全局 SOUL 与安全/权限规则；按个人租户隔离；只经服务写入 |
 
 ## 2. 2026-12-28 PA 结构收敛
 
@@ -50,3 +51,5 @@
 - 新写入任务时间线必须经 `pa/events.append_task_event`（或 `PaTaskService._append_event`）。
 - 新项目投影不得直接查询 `BuildSession` 并按 workspace 裸返回；走 `PaProjectService` viewer-scoped 方法。
 - 隐藏 Amy 会话（`meta.surface="amy"`）默认不进入 Build 列表、项目主会话候选与项目列表 checkpoint；纯问答不生成项目 checkpoint。
+- 个人宪章只经 `src/personal/charter.py` 的 `PersonalCharterService` 追加版本；不得直接改写历史版本或绕过租户校验。注入顺序恒为 SOUL 公共基线 → 可选个人宪章（次级）→ 安全/上下文规则。
+- 实例清单（`ametrine.instance.v1`）只聚合权威源与既有导出入口，不复制第二份长期记忆/账本；导出内容不得包含密码、令牌等秘密字段。

@@ -256,6 +256,27 @@ export interface PersonalSettings {
   timezone: string;
 }
 
+export interface PersonalCharterEntry {
+  revision: number;
+  sha256: string;
+  note: string;
+  is_active: boolean;
+  created_by: number | null;
+  created_at: string | null;
+  content?: string;
+}
+
+export interface PersonalCharterView {
+  charter: (PersonalCharterEntry & { content: string }) | null;
+  versions: PersonalCharterEntry[];
+}
+
+export interface PersonalCharterInput {
+  content: string;
+  note: string;
+  base_revision: number;
+}
+
 export interface PersonalPassage {
   type: "passage";
   id: string;
@@ -423,6 +444,14 @@ export const personalAPI = {
       method: "PATCH",
       body,
     }),
+  charter: () => apiClient<PersonalCharterView>("/personal/charter"),
+  saveCharter: (body: PersonalCharterInput) =>
+    apiClient<PersonalCharterEntry & { content: string }>("/personal/charter", {
+      method: "PUT",
+      body,
+    }),
+  instanceManifest: () =>
+    apiClient<Record<string, unknown>>("/personal/instance/manifest"),
   exportLedger: async (): Promise<Blob> => {
     const token = useAuthStore.getState().token;
     const response = await fetch(`${API_BASE}/personal/ledger/export`, {

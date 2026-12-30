@@ -12,6 +12,7 @@ import { MemoryHome } from "./MemoryHome";
 import { MemorySystemSection } from "./MemorySystemSection";
 import { ResponsePreferencesPanel } from "./ResponsePreferencesPanel";
 import { SoulPrinciplesPanel } from "./SoulPrinciplesPanel";
+import { PersonalCharterPanel } from "./PersonalCharterPanel";
 import {
   EmptyState,
   ErrorState,
@@ -49,12 +50,16 @@ function SettingsForm({
   onSave,
   onExport,
   exporting,
+  onExportManifest,
+  exportingManifest,
 }: {
   initial: { actor: string; timezone: string };
   saving: boolean;
   onSave: (body: { actor: string; timezone: string }) => void;
   onExport: () => void;
   exporting: boolean;
+  onExportManifest: () => void;
+  exportingManifest: boolean;
 }) {
   const { t } = useI18n();
   const [actor, setActor] = useState(initial.actor);
@@ -91,6 +96,16 @@ function SettingsForm({
           onClick={onExport}
         >
           {t("personal.export")}
+        </button>
+        <button
+          type="button"
+          className="a-btn a-btn-ghost"
+          disabled={exportingManifest}
+          onClick={onExportManifest}
+        >
+          {exportingManifest
+            ? t("personal.manifestExporting")
+            : t("personal.manifestExport")}
         </button>
       </div>
     </div>
@@ -251,6 +266,23 @@ export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
     },
     onError: (error: Error) =>
       toast(t("personal.exportFailed", { msg: error.message }), "error"),
+  });
+  const exportManifest = useMutation({
+    mutationFn: personalAPI.instanceManifest,
+    onSuccess: (data) => {
+      const blob = new Blob([JSON.stringify(data, null, 2)], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "ametrine-instance-manifest.json";
+      link.click();
+      URL.revokeObjectURL(url);
+      toast(t("personal.manifestExported"), "success");
+    },
+    onError: (error: Error) =>
+      toast(t("personal.manifestFailed", { msg: error.message }), "error"),
   });
   const traces = useQuery({
     queryKey: ["personal", "traces"],
@@ -533,6 +565,9 @@ export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
                   />
                 ) : null}
               </Panel>
+              <Panel title={t("personal.charterTitle")} description={t("personal.charterDesc")}>
+                <PersonalCharterPanel />
+              </Panel>
             </div>
           )}
 
@@ -577,6 +612,8 @@ export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
                       onSave={(body) => saveSettings.mutate(body)}
                       onExport={() => exportLedger.mutate()}
                       exporting={exportLedger.isPending}
+                      onExportManifest={() => exportManifest.mutate()}
+                      exportingManifest={exportManifest.isPending}
                     />
                   ) : null}
                 </Panel>

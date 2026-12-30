@@ -2398,3 +2398,35 @@ class PaTaskTemplate(Base):
     __table_args__ = (
         UniqueConstraint("user_id", "name", name="uq_pa_task_template_user_name"),
     )
+
+
+class PersonalCharterVersion(Base):
+    """个人宪章不可变版本：个人实例自己的规范层，与全局 Amy SOUL 分离。"""
+
+    __tablename__ = "personal_charter_version"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    revision = Column(Integer, nullable=False)
+    content = Column(Text, nullable=False)
+    sha256 = Column(String(64), nullable=False)
+    note = Column(String(200), nullable=False, default="", server_default="")
+    is_active = Column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    created_by = Column(
+        Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "revision", name="uq_personal_charter_tenant_revision"),
+        Index(
+            "uq_personal_charter_active_tenant",
+            "tenant_id",
+            unique=True,
+            postgresql_where=text("is_active"),
+        ),
+    )

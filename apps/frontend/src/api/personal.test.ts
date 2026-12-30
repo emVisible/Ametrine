@@ -68,3 +68,38 @@ describe("personal memory APIs", () => {
     expect(JSON.parse(String(calls[9]?.init?.body))).toEqual({ name: "Lin", archived: true });
   });
 });
+
+describe("personal charter and instance manifest APIs", () => {
+  it("reads/saves charter with CAS body and fetches instance manifest", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ url: String(input), init });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ code: 0, message: "ok", data: { revision: 1 } }),
+        };
+      }),
+    );
+    await personalAPI.charter();
+    await personalAPI.saveCharter({
+      content: "我的宪章",
+      note: "初版",
+      base_revision: 0,
+    });
+    await personalAPI.instanceManifest();
+    expect(calls[0]?.url).toContain("/personal/charter");
+    expect(calls[0]?.init?.method).toBe("GET");
+    expect(calls[1]?.url).toContain("/personal/charter");
+    expect(calls[1]?.init?.method).toBe("PUT");
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({
+      content: "我的宪章",
+      note: "初版",
+      base_revision: 0,
+    });
+    expect(calls[2]?.url).toContain("/personal/instance/manifest");
+    expect(calls[2]?.init?.method).toBe("GET");
+  });
+});

@@ -1233,6 +1233,20 @@ class EngineSupervisor:
 
                     soul = await AmySoulService(db).current_snapshot()
                     persona_prefix = soul.content
+                    try:
+                        from src.personal.charter import (  # noqa: PLC0415
+                            compose_persona_with_charter,
+                            current_charter_for_user,
+                        )
+
+                        charter = await current_charter_for_user(db, user)
+                        persona_prefix = compose_persona_with_charter(
+                            persona_prefix, charter
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        config_logger.warning(
+                            "load personal charter for dsh persona failed: %s", exc
+                        )
                 except Exception as exc:  # noqa: BLE001
                     config_logger.warning(
                         "load Amy soul for dsh persona failed: %s", exc

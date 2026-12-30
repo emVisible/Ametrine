@@ -37,6 +37,10 @@ from src.personal.companions import (
     render_companion_profile,
 )
 from src.personal.pipeline import parse_explicit_command as parse_memory_command
+from src.personal.charter import (
+    PersonalCharterDocument,
+    current_charter_for_user,
+)
 from src.amy.metrics import record_metric
 from src.amy.retrieval import retrieve_with_policy
 from src.amy.scope import resolve_scope
@@ -74,6 +78,7 @@ class PreparedAmyTurn:
     scope: dict[str, Any] | None
     personal: dict[str, Any]
     soul: SoulDocument
+    charter: PersonalCharterDocument | None = None
     memory_change: dict[str, Any] | None = None
     memory_mode: str = "auto"
     companion_id: str = "amy"
@@ -128,6 +133,7 @@ async def prepare_amy_turn(
     """校验、判定意图与范围、创建用户消息；在流开始前完成，HTTP 错误能正常返回。"""
     validate_attachment_budget(dto.attachments)
     soul = await AmySoulService(history_service.relation_db).current_snapshot()
+    charter = await current_charter_for_user(history_service.relation_db, user)
     # UI no longer exposes intent modes: direct answer is the default route.
     # Kept as an internal compatibility field for legacy PreparedAmyTurn fixtures.
     intent, intent_source = "answer", "auto"
@@ -318,6 +324,7 @@ async def prepare_amy_turn(
         scope=scope,
         personal=personal,
         soul=soul,
+        charter=charter,
         memory_change=memory_change,
         memory_mode=memory_mode,
         companion_id=companion_id,
@@ -859,6 +866,14 @@ async def stream_amy_turn(
         "soul_version": soul.version,
         "soul_hash": soul.sha256,
         "task_policy_version": TASK_POLICY_VERSION,
+        **(
+            {
+                "charter_revision": pc.charter.revision,
+                "charter_hash": pc.charter.sha256,
+            }
+            if getattr(pc, "charter", None) is not None
+            else {}
+        ),
         **preference_snapshot(pc.user),
     }
     assistant_content = ""

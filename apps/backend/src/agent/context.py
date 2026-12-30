@@ -147,6 +147,7 @@ def build_amy_chat_bundle(
         prepared.soul,
         has_citations=has_citations,
         evidence_status=evidence_status,
+        personal_charter=getattr(prepared, "charter", None),
     )
     preference_block, preference_meta = render_user_preferences(prepared.user)
     memory_pref_block, memory_pref_meta = render_memory_preferences(prepared.user)

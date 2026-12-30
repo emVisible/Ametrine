@@ -135,6 +135,12 @@ class PersonalSettingsOut(PersonalSettingsIn):
     pass
 
 
+class PersonalCharterIn(BaseModel):
+    content: str = Field(..., max_length=6000)
+    note: str = Field("", max_length=200)
+    base_revision: int = Field(0, ge=0)
+
+
 class PersonalQuotaIn(BaseModel):
     daily_token_limit: int = Field(ge=0, le=1_000_000_000)
     monthly_token_limit: int = Field(ge=0, le=1_000_000_000)

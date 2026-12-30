@@ -16,6 +16,7 @@ from .canonical import canonical
 from .dto import (
     PersonalActionIn,
     PersonalBulkIn,
+    PersonalCharterIn,
     PersonalBulkItem,
     PersonalSettingsIn,
     PersonalDecisionOut,
@@ -605,3 +606,45 @@ async def personal_me(
     tenant_id = await service.tenant_id(current_user)
     return {"tenant_id": tenant_id, "user_id": current_user.id,
             "name": current_user.name}
+
+
+@route_personal.get("/charter", summary="[Personal] 当前个人宪章与不可变版本历史")
+async def personal_charter_get(
+    current_user=Depends(get_current_user),
+    service: PersonalService = Depends(get_personal_service),
+):
+    from .charter import PersonalCharterService  # noqa: PLC0415
+
+    tenant_id = await service.tenant_id(current_user)
+    return await PersonalCharterService(service.relation_db).view(tenant_id)
+
+
+@route_personal.put("/charter", summary="[Personal] 保存新的个人宪章版本")
+async def personal_charter_put(
+    body: PersonalCharterIn,
+    current_user=Depends(get_current_user),
+    service: PersonalService = Depends(get_personal_service),
+):
+    from .charter import PersonalCharterService  # noqa: PLC0415
+
+    tenant_id = await service.tenant_id(current_user)
+    return await PersonalCharterService(service.relation_db).create_version(
+        current_user,
+        tenant_id,
+        content=body.content,
+        note=body.note,
+        base_revision=body.base_revision,
+    )
+
+
+@route_personal.get("/instance/manifest", summary="[Personal] 个人实例清单（可携带）")
+async def personal_instance_manifest(
+    current_user=Depends(get_current_user),
+    service: PersonalService = Depends(get_personal_service),
+):
+    from .instance import build_instance_manifest  # noqa: PLC0415
+
+    tenant_id = await service.tenant_id(current_user)
+    return await build_instance_manifest(
+        service.relation_db, current_user, tenant_id, service
+    )

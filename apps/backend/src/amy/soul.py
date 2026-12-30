@@ -13,6 +13,8 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
+from src.personal.charter import PersonalCharterDocument, render_personal_charter
+
 SOUL_PATH = Path(__file__).with_name("soul") / "amy.soul.md"
 SOUL_MAX_CHARS = 12_000
 SOUL_NOTE_MAX_CHARS = 200
@@ -90,10 +92,18 @@ def next_soul_version(version: str) -> str:
 
 
 def build_amy_system_prompt(
-    soul: SoulDocument, *, has_citations: bool, evidence_status: str
+    soul: SoulDocument,
+    *,
+    has_citations: bool,
+    evidence_status: str,
+    personal_charter: PersonalCharterDocument | None = None,
 ) -> tuple[str, dict[str, str]]:
-    """拼装 Amy 的 system 消息：只含当前 SOUL 快照与产品任务协议。"""
-    parts = [soul.content, AMY_CONTEXT_POLICY]
+    """拼装 Amy 的 system 消息：SOUL 公共基线 + 可选个人宪章（次级）+ 产品任务协议。"""
+    parts = [soul.content]
+    charter_block = render_personal_charter(personal_charter)
+    if charter_block:
+        parts.append(charter_block)
+    parts.append(AMY_CONTEXT_POLICY)
     if has_citations:
         parts.append(AMY_CITATION_POLICY)
     if evidence_status in ("none", "insufficient", "degraded"):
@@ -103,4 +113,7 @@ def build_amy_system_prompt(
         "soul_hash": soul.sha256,
         "task_policy_version": TASK_POLICY_VERSION,
     }
+    if personal_charter is not None:
+        meta["charter_revision"] = personal_charter.revision
+        meta["charter_hash"] = personal_charter.sha256
     return "\n\n".join(parts), meta
