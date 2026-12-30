@@ -389,6 +389,14 @@ def test_project_proposal_and_task_input_service_flow():
                         task_rw["token"], task_contract["id"], text=body
                     )
                 assert invalid.value.status_code == expected
+            with pytest.raises(HTTPException) as too_long_request:
+                await service.submit_agent_task_input(
+                    task_rw["token"],
+                    task_contract["id"],
+                    text="x",
+                    request_id="r" * 86,
+                )
+            assert too_long_request.value.status_code == 422
 
             first = await service.submit_agent_task_input(
                 task_rw["token"],

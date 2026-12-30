@@ -980,9 +980,14 @@ class ShareContractService:
         incoming_request_id: str | None = None
         if request_id is not None:
             raw_request = str(request_id).strip()
-            if not raw_request or len(raw_request) > 100:
-                raise HTTPException(status_code=422, detail="request_id 需要 1–100 字符")
-            incoming_request_id = f"share:{row.id}:{raw_request}"
+            prefix = f"share:{row.id}:"
+            max_raw = 128 - len(prefix)
+            if not raw_request or len(raw_request) > max_raw:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"request_id 需要 1–{max_raw} 字符",
+                )
+            incoming_request_id = f"{prefix}{raw_request}"
             existing = await self.db.scalar(
                 select(PaTaskInput).where(
                     PaTaskInput.task_id == task.id,

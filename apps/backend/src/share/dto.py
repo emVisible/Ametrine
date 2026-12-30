@@ -57,4 +57,4 @@ class ShareProposalResolveIn(BaseModel):
 
 class ShareTaskInputIn(BaseModel):
     text: str = Field(..., min_length=1, max_length=4000)
-    request_id: Optional[str] = Field(None, min_length=1, max_length=100)
+    request_id: Optional[str] = Field(None, min_length=1, max_length=85)
