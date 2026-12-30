@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import datetime, timezone
 from typing import Any, Optional
 from uuid import UUID
@@ -47,6 +48,29 @@ MAX_SCOPE_VALUE = 200
 MAX_EVIDENCE = 8
 MAX_DEPS = 12
 MAX_DISTILL_CLAIMS = 5
+
+# 本地绝对路径（POSIX 单斜杠路径 / home / Windows 盘符 / UNC / file://）不得进入项目理解。
+_LOCAL_PATH_RES = (
+    re.compile(r"(?<![\w:/])/(?!/)[^\s\"'<>()\[\]{}，。；：！？]+"),
+    re.compile(r"(?<![\w])~[\\/]"),
+    re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]"),
+    re.compile(r"\\\\[A-Za-z0-9._-]+\\"),
+    re.compile(r"(?i)\bfile://"),
+)
+
+
+def contains_local_absolute_path(text: Any) -> bool:
+    body = str(text or "")
+    return any(pattern.search(body) for pattern in _LOCAL_PATH_RES)
+
+
+async def lock_workspace(db: AsyncSession, workspace_id: UUID) -> None:
+    """在事务内锁住工作区行，串行化同一工作区的理解写入/重建/蒸馏。"""
+    await db.execute(
+        select(BuildWorkspace.id)
+        .where(BuildWorkspace.id == workspace_id)
+        .with_for_update()
+    )
 
 
 def _now() -> datetime:
@@ -104,6 +128,8 @@ def clean_claim_text(raw: Any, *, min_len: int = 1) -> str:
         )
     if looks_like_credential(text):
         raise HTTPException(status_code=422, detail="检测到凭据/密钥内容，拒绝写入项目理解")
+    if contains_local_absolute_path(text):
+        raise HTTPException(status_code=422, detail="项目理解不能包含本地绝对路径")
     cleaned = str(redact(text)).strip()
     if not cleaned or len(cleaned) > MAX_TEXT:
         raise HTTPException(status_code=422, detail="理解内容不合法")
@@ -125,6 +151,8 @@ def clean_scope(raw: Any) -> dict[str, str]:
         raise HTTPException(status_code=422, detail="scope.value 不合法")
     if any(ch in value for ch in ("\x00", "\r", "\n")):
         raise HTTPException(status_code=422, detail="scope.value 不合法")
+    if contains_local_absolute_path(value):
+        raise HTTPException(status_code=422, detail="scope.value 不能包含本地绝对路径")
     return {"type": stype, "value": str(redact(value))[:MAX_SCOPE_VALUE]}
 
 
@@ -176,7 +204,10 @@ async def normalize_evidence_and_deps(
             entry: dict[str, Any] = {"type": "file", "path": path, "sha256": digest}
             note = item.get("note")
             if note:
-                entry["note"] = str(redact(str(note))).strip()[:200]
+                note_text = str(redact(str(note))).strip()[:200]
+                if contains_local_absolute_path(note_text):
+                    raise HTTPException(status_code=422, detail="证据备注不能包含本地绝对路径")
+                entry["note"] = note_text
             if path not in seen_deps:
                 if len(deps) >= MAX_DEPS:
                     raise HTTPException(status_code=422, detail=f"依赖文件最多 {MAX_DEPS} 个")
@@ -194,6 +225,8 @@ async def normalize_evidence_and_deps(
             ref = str(item.get("ref") or "").strip()
             if not ref or len(ref) > 200:
                 raise HTTPException(status_code=422, detail=f"{etype} 证据需要 ref（1–200 字符）")
+            if contains_local_absolute_path(ref):
+                raise HTTPException(status_code=422, detail="证据 ref 不能包含本地绝对路径")
             entry = {"type": etype, "ref": str(redact(ref))[:200]}
             if etype == "test":
                 result = str(item.get("result") or "").strip()
@@ -494,6 +527,9 @@ def serialize_claim(
         stale = bool(freshness.get("stale"))
         reason = freshness.get("stale_reason")
         state = str(freshness.get("state") or state)
+    stale_at_value = val("stale_at")
+    if freshness is not None and not stale:
+        stale_at_value = None
     return {
         "id": str(val("id")),
         "workspace_id": str(val("workspace_id")),
@@ -515,7 +551,7 @@ def serialize_claim(
         "last_verified_at": _iso(val("last_verified_at")),
         "valid_from": _iso(val("valid_from")),
         "invalid_at": _iso(val("invalid_at")),
-        "stale_at": _iso(val("stale_at")),
+        "stale_at": _iso(stale_at_value),
         "stale_reason": reason,
         "stale": stale,
         "freshness": state,

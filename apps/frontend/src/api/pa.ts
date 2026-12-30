@@ -212,6 +212,7 @@ export interface PaBriefPreview {
 }
 
 export interface PaProjectDetail {
+  can_write?: boolean;
   project: {
     id: string;
     name: string;

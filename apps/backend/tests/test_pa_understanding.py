@@ -40,6 +40,7 @@ from src.pa.project_state import append_project_log
 from src.pa.understanding_service import UnderstandingService
 from src.paos.eval import build_baseline
 from src.share.service import ShareContractService
+from src.user.permissions.authz import AuthzService
 
 
 def _with_db(callback):
@@ -304,6 +305,33 @@ def test_understanding_cluster_lifecycle_stale_brief_runtime_share_eval(tmp_path
                     },
                     422,
                 ),
+                (
+                    {
+                        "kind": "gotcha",
+                        "text": "配置文件在 /Users/thawn/secret/config.json 中",
+                        "scope": {"type": "repo", "value": "repo"},
+                        "evidence": [{"type": "file", "path": "src/core.py"}],
+                    },
+                    422,
+                ),
+                (
+                    {
+                        "kind": "gotcha",
+                        "text": "scope 不允许本地绝对路径",
+                        "scope": {"type": "symbol", "value": "~/secret.py"},
+                        "evidence": [{"type": "file", "path": "src/core.py"}],
+                    },
+                    422,
+                ),
+                (
+                    {
+                        "kind": "gotcha",
+                        "text": "非文件证据 ref 不允许本地绝对路径",
+                        "scope": {"type": "repo", "value": "repo"},
+                        "evidence": [{"type": "test", "ref": "/Users/thawn/test.log"}],
+                    },
+                    422,
+                ),
             ]:
                 with pytest.raises(HTTPException) as invalid:
                     await service.create_manual(owner, str(workspace.id), **kwargs)
@@ -320,6 +348,8 @@ def test_understanding_cluster_lifecycle_stale_brief_runtime_share_eval(tmp_path
                     evidence=[{"type": "file", "path": "link.py"}],
                 )
             assert symlink.value.status_code == 422
+            assert u.contains_local_absolute_path("配置在 /Users/thawn/x")
+            assert not u.contains_local_absolute_path("接口见 https://example.com/api/pa")
 
             # log evidence validation + valid log evidence
             with pytest.raises(HTTPException) as bad_log:
@@ -427,6 +457,11 @@ def test_understanding_cluster_lifecycle_stale_brief_runtime_share_eval(tmp_path
             await db.refresh(old_row)
             assert old_row.status == "superseded"
             assert old_row.superseded_by == uuid.UUID(superseded["id"])
+            with pytest.raises(HTTPException) as superseded_again:
+                await service.supersede(
+                    owner, str(workspace.id), created["id"], text="已替代的旧理解不能再次替代。"
+                )
+            assert superseded_again.value.status_code == 409
             brief = await build_project_brief(db, workspace.id, workspace=workspace)
             assert new_text in brief["text"]
             assert "由 VERSION 控制。" not in brief["text"].replace(new_text, "")
@@ -523,6 +558,58 @@ def test_understanding_permissions_and_no_evidence_eval(tmp_path):
                 )
             assert cross_create.value.status_code == 404
 
+            # 只读共享成员：可读 active+fresh，但不可拉取候选/stale，且 can_write=false
+            member = User(
+                name=f"member-{uuid.uuid4().hex[:6]}",
+                password="x",
+                role_id=1,
+                is_active=True,
+                token_version=0,
+                personal_tenant_id=seed["tenant"].id,
+                tenant_id=seed["tenant"].id,
+            )
+            db.add(member)
+            await db.flush()
+            db.add(
+                TenantMember(
+                    tenant_id=seed["tenant"].id, user_id=member.id, role="member"
+                )
+            )
+            await AuthzService(db).grant(
+                tenant_id=workspace.tenant_id,
+                resource_type="workspace",
+                resource_id=str(workspace.id),
+                relation="read",
+                subject_type="user",
+                subject_id=member.id,
+                created_by=owner.id,
+            )
+            await db.commit()
+            owner_claim = await service.create_manual(
+                owner,
+                str(workspace.id),
+                kind="command",
+                text="测试前请先运行项目检查脚本。",
+                scope={"type": "repo", "value": "repo"},
+                evidence=[{"type": "log", "log_id": seed["checkpoint"].id}],
+            )
+            member_list = await service.list_claims(member, str(workspace.id))
+            assert [item["id"] for item in member_list["items"]] == [owner_claim["id"]]
+            for flags in ({"include_candidates": True}, {"include_stale": True}):
+                with pytest.raises(HTTPException) as forbidden:
+                    await service.list_claims(member, str(workspace.id), **flags)
+                assert forbidden.value.status_code == 403
+            owner_flags = await service.list_claims(
+                owner, str(workspace.id), include_stale=True, include_candidates=True
+            )
+            assert owner_flags["total"] >= 1
+            assert (
+                await PaProjectService(db).get_project(owner, str(workspace.id))
+            )["can_write"] is True
+            assert (
+                await PaProjectService(db).get_project(member, str(workspace.id))
+            )["can_write"] is False
+
             # active claim with no evidence is reported as hygiene failure in eval
             bad = PaProjectUnderstanding(
                 id=uuid.uuid4(),
@@ -543,6 +630,53 @@ def test_understanding_permissions_and_no_evidence_eval(tmp_path):
             checks = {item["id"]: item for item in baseline["checks"]}
             assert baseline["metrics"]["understanding"]["active_no_evidence"] == 1
             assert checks["understanding_hygiene"]["status"] == "fail"
+
+    _with_db(run)
+
+
+def test_understanding_supersede_serialized_by_workspace_lock(tmp_path):
+    async def run(factory):
+        seed = await _seed(factory, tmp_path)
+        async with factory() as setup:
+            owner = await setup.get(User, seed["owner"].id)
+            workspace = await setup.get(BuildWorkspace, seed["workspace"].id)
+            owner_id = owner.id
+            wid = str(workspace.id)
+            created = await UnderstandingService(setup).create_manual(
+                owner,
+                wid,
+                kind="architecture",
+                text="初始理解：核心版本常量位于 src/core.py。",
+                scope={"type": "path", "value": "src/core.py"},
+                evidence=[{"type": "file", "path": "src/core.py"}],
+            )
+            claim_id = created["id"]
+
+        # 会话 1 持有工作区行锁时，另一个会话的 supersede 必须等待而不是并发写出第二个 active。
+        async with factory() as holder:
+            await u.lock_workspace(holder, uuid.UUID(wid))
+
+            async def do_supersede():
+                async with factory() as s2:
+                    owner2 = await s2.get(User, owner_id)
+                    return await UnderstandingService(s2).supersede(
+                        owner2,
+                        wid,
+                        claim_id,
+                        text="串行替代后的新理解：核心版本仍位于 src/core.py。",
+                    )
+
+            task = asyncio.create_task(do_supersede())
+            await asyncio.sleep(0.2)
+            assert task.done() is False
+            await holder.commit()
+            result = await asyncio.wait_for(task, timeout=10)
+            assert result["status"] == "active"
+            assert result["id"] != claim_id
+        async with factory() as check:
+            old_row = await check.get(PaProjectUnderstanding, uuid.UUID(claim_id))
+            assert old_row is not None and old_row.status == "superseded"
+            assert old_row.superseded_by == uuid.UUID(result["id"])
 
     _with_db(run)
 

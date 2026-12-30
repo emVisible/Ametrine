@@ -942,15 +942,17 @@ export function ProjectStatePanel({
     queryFn: () => paAPI.briefPreview(workspaceId),
     enabled: !!workspaceId,
   });
+  const canWrite = detail.data?.can_write === true;
   const understandings = useQuery({
-    queryKey: ["pa", "project", "understanding", workspaceId],
+    queryKey: ["pa", "project", "understanding", workspaceId, canWrite],
     queryFn: () =>
-      paAPI.projectUnderstandings(workspaceId, {
-        include_stale: true,
-        include_candidates: true,
-        limit: 200,
-      }),
-    enabled: !!workspaceId,
+      paAPI.projectUnderstandings(
+        workspaceId,
+        canWrite
+          ? { include_stale: true, include_candidates: true, limit: 200 }
+          : { limit: 200 },
+      ),
+    enabled: !!workspaceId && detail.isSuccess,
   });
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["pa", "project", workspaceId] });
@@ -1119,27 +1121,55 @@ export function ProjectStatePanel({
       }}
       onNewTask={onNewTask}
       understandings={understandings.data?.items ?? []}
-      onAddUnderstanding={async (body) => {
-        await addUnderstanding.mutateAsync(body);
-      }}
-      onConfirmUnderstanding={async (id) => {
-        await confirmUnderstanding.mutateAsync(id);
-      }}
-      onRejectUnderstanding={async (id) => {
-        await rejectUnderstanding.mutateAsync(id);
-      }}
-      onRetractUnderstanding={async (id) => {
-        await retractUnderstanding.mutateAsync(id);
-      }}
-      onVerifyUnderstanding={async (id) => {
-        await verifyUnderstanding.mutateAsync(id);
-      }}
-      onSupersedeUnderstanding={async (id, body) => {
-        await supersedeUnderstanding.mutateAsync({ id, body });
-      }}
-      onDistillUnderstanding={async () => {
-        await distillUnderstanding.mutateAsync();
-      }}
+      onAddUnderstanding={
+        canWrite
+          ? async (body) => {
+              await addUnderstanding.mutateAsync(body);
+            }
+          : undefined
+      }
+      onConfirmUnderstanding={
+        canWrite
+          ? async (id) => {
+              await confirmUnderstanding.mutateAsync(id);
+            }
+          : undefined
+      }
+      onRejectUnderstanding={
+        canWrite
+          ? async (id) => {
+              await rejectUnderstanding.mutateAsync(id);
+            }
+          : undefined
+      }
+      onRetractUnderstanding={
+        canWrite
+          ? async (id) => {
+              await retractUnderstanding.mutateAsync(id);
+            }
+          : undefined
+      }
+      onVerifyUnderstanding={
+        canWrite
+          ? async (id) => {
+              await verifyUnderstanding.mutateAsync(id);
+            }
+          : undefined
+      }
+      onSupersedeUnderstanding={
+        canWrite
+          ? async (id, body) => {
+              await supersedeUnderstanding.mutateAsync({ id, body });
+            }
+          : undefined
+      }
+      onDistillUnderstanding={
+        canWrite
+          ? async () => {
+              await distillUnderstanding.mutateAsync();
+            }
+          : undefined
+      }
     />
   );
 }

@@ -390,6 +390,19 @@ def test_understanding_distill_disabled_invalid_budget_and_enqueue(tmp_path, mon
                         ]
                     }
                 ),
+                json.dumps(
+                    {
+                        "claims": [
+                            {
+                                "kind": "gotcha",
+                                "text": "配置集中在 /Users/thawn/secret/config.json，绝对路径不应成为候选。",
+                                "scope": {"type": "repo", "value": "repo"},
+                                "evidence_log_ids": [cp1.id],
+                                "depends_on_paths": [],
+                            }
+                        ]
+                    }
+                ),
             ]
             for idx, raw in enumerate(invalid_outputs):
                 j = _job(
@@ -460,5 +473,107 @@ def test_understanding_distill_disabled_invalid_budget_and_enqueue(tmp_path, mon
                     db, workspace=empty_ws, user_id=owner.id
                 )
             assert no_cp.value.status_code == 409
+
+    _with_db(run)
+
+
+def test_understanding_distill_retracted_dedupe_and_stale_refresh(tmp_path, monkeypatch):
+    async def run(factory):
+        seed = await _seed(factory, tmp_path)
+        async with factory() as db:
+            owner = await db.get(User, seed["user"].id)
+            workspace = await db.get(BuildWorkspace, seed["workspace"].id)
+            cp1, cp2 = seed["cp1"], seed["cp2"]
+            service = UnderstandingService(db)
+            existing = await service.create_manual(
+                owner,
+                str(workspace.id),
+                kind="command",
+                text="修改版本常量后需要重新运行本地测试。",
+                scope={"type": "path", "value": "src/core.py"},
+                evidence=[{"type": "file", "path": "src/core.py"}],
+            )
+            _enable_distill(monkeypatch)
+            captured: list[str] = []
+            rejected_claim = {
+                "kind": "gotcha",
+                "text": "数据库未初始化时测试会失败，需要先确认本地库就绪。",
+                "scope": {"type": "repo", "value": "repo"},
+                "evidence_log_ids": [cp2.id],
+                "depends_on_paths": [],
+            }
+            new_claim = {
+                "kind": "architecture",
+                "text": "核心版本常量位于 src/core.py，并决定运行时行为。",
+                "scope": {"type": "repo", "value": "repo"},
+                "evidence_log_ids": [cp1.id],
+                "depends_on_paths": [],
+            }
+
+            def fake_first(prompt: str) -> str:
+                captured.append(prompt)
+                return json.dumps({"claims": [rejected_claim]}, ensure_ascii=False)
+
+            job = _job(db, workspace, owner, checkpoint_ids=[cp1.id, cp2.id])
+            await db.commit()
+            first = await process_job(db, job, llm_call=fake_first)
+            assert first["status"] == "ok" and first["candidates"] == 1
+            cand = next(
+                row
+                for row in (
+                    await db.execute(
+                        select(PaProjectUnderstanding).where(
+                            PaProjectUnderstanding.workspace_id == workspace.id,
+                            PaProjectUnderstanding.status == "candidate",
+                        )
+                    )
+                ).scalars().all()
+                if row.text == rejected_claim["text"]
+            )
+            rejected = await service.reject(
+                owner, str(workspace.id), str(cand.id), reason="证据不足"
+            )
+            assert rejected["status"] == "retracted"
+
+            # 修改依赖文件，使已有 active claim 变 stale 并持久化 stale 标记
+            (tmp_path / "src" / "core.py").write_text("VERSION = 2\n", encoding="utf-8")
+            stale_list = await service.list_claims(
+                owner, str(workspace.id), include_stale=True
+            )
+            stale_item = next(
+                item for item in stale_list["items"] if item["id"] == existing["id"]
+            )
+            assert stale_item["stale"] is True
+
+            def fake_second(prompt: str) -> str:
+                captured.append(prompt)
+                return json.dumps(
+                    {"claims": [rejected_claim, new_claim]}, ensure_ascii=False
+                )
+
+            job2 = _job(db, workspace, owner, checkpoint_ids=[cp1.id, cp2.id])
+            await db.commit()
+            second = await process_job(db, job2, llm_call=fake_second)
+            assert second["status"] == "ok"
+            assert second["candidates"] == 1
+            assert second["skipped_duplicates"] == 1
+            assert "之前已拒绝或已替代" in captured[-1]
+            assert rejected_claim["text"] in captured[-1]
+
+            rows = (
+                await db.execute(
+                    select(PaProjectUnderstanding).where(
+                        PaProjectUnderstanding.workspace_id == workspace.id
+                    )
+                )
+            ).scalars().all()
+            by_key = {(row.kind, row.text): row.status for row in rows}
+            assert by_key[(rejected_claim["kind"], rejected_claim["text"])] == "retracted"
+            assert by_key[(new_claim["kind"], new_claim["text"])] == "candidate"
+
+            active_row = await db.get(PaProjectUnderstanding, uuid.UUID(existing["id"]))
+            await db.refresh(active_row)
+            assert active_row.stale_at is not None
+            assert active_row.stale_reason == "file_changed:src/core.py"
 
     _with_db(run)

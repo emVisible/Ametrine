@@ -320,8 +320,12 @@ async def rebuild_project_state(
     user_id: Optional[int] = None,
     tenant_id: Optional[int] = None,
     updated_by: Optional[int] = None,
+    commit: bool = True,
 ) -> PaProjectState:
-    """从日志重建 ProjectState；内容变化才递增 revision。"""
+    """从日志重建 ProjectState；内容变化才递增 revision。
+
+    commit=False 时只 flush，留给调用方在同一事务里提交（例如理解簇写入）。
+    """
     logs = await load_logs(db, workspace_id)
     state = reduce_logs(workspace_id, logs)
     row = await db.get(
@@ -337,16 +341,22 @@ async def rebuild_project_state(
             updated_by=updated_by if updated_by is not None else user_id,
         )
         db.add(row)
-        await db.commit()
-        await db.refresh(row)
+        if commit:
+            await db.commit()
+            await db.refresh(row)
+        else:
+            await db.flush()
         return row
     if (row.state or {}) != state:
         row.state = state
         row.revision = int(row.revision or 0) + 1
         row.updated_by = updated_by if updated_by is not None else row.updated_by
         row.updated_at = datetime.now(timezone.utc)
-        await db.commit()
-        await db.refresh(row)
+        if commit:
+            await db.commit()
+            await db.refresh(row)
+        else:
+            await db.flush()
     return row
 
 
@@ -369,8 +379,13 @@ async def append_project_log(
     tenant_id: Optional[int] = None,
     updated_by: Optional[int] = None,
     rebuild: bool = True,
+    commit: bool = True,
 ) -> tuple[PaProjectLog, PaProjectState | None]:
-    """追加日志；dedupe_key 命中则返回已有行（不重复写）。"""
+    """追加日志；dedupe_key 命中则返回已有行（不重复写）。
+
+    commit=False 时只 flush 不提交，调用方可在同一事务内完成审计/投影等写入；
+    此时 dedupe_key 只做事务内预查，不做 IntegrityError 回滚重查。
+    """
     if dedupe_key:
         existing = (
             await db.execute(
@@ -399,20 +414,23 @@ async def append_project_log(
         dedupe_key=dedupe_key[:255] if dedupe_key else None,
     )
     db.add(row)
-    try:
-        await db.commit()
-        await db.refresh(row)
-    except IntegrityError:
-        await db.rollback()
-        existing = (
-            await db.execute(
-                select(PaProjectLog).where(
-                    PaProjectLog.workspace_id == workspace_id,
-                    PaProjectLog.dedupe_key == dedupe_key,
+    if commit:
+        try:
+            await db.commit()
+            await db.refresh(row)
+        except IntegrityError:
+            await db.rollback()
+            existing = (
+                await db.execute(
+                    select(PaProjectLog).where(
+                        PaProjectLog.workspace_id == workspace_id,
+                        PaProjectLog.dedupe_key == dedupe_key,
+                    )
                 )
-            )
-        ).scalar_one()
-        return existing, None
+            ).scalar_one()
+            return existing, None
+    else:
+        await db.flush()
     state_row = None
     if rebuild:
         try:
@@ -422,9 +440,13 @@ async def append_project_log(
                 user_id=user_id,
                 tenant_id=tenant_id,
                 updated_by=updated_by if updated_by is not None else user_id,
+                commit=commit,
             )
         except Exception:  # noqa: BLE001 投影失败不丢日志；可后续 rebuild
-            await db.rollback()
+            if commit:
+                await db.rollback()
+            else:
+                raise
     return row, state_row
 
 

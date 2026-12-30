@@ -682,7 +682,11 @@ class PaProjectService:
             )
         ).scalars().all()
         sync_status = await self._sync_status(workspace.id)
+        can_write = await workspace_access.workspace_allowed(
+            self.db, user, workspace, "write"
+        )
         return {
+            "can_write": can_write,
             "project": {
                 "id": str(workspace.id),
                 "name": workspace.name,
@@ -944,12 +948,18 @@ class PaProjectService:
         )
         from . import understanding  # noqa: PLC0415
 
-        u_rows = await understanding.rebuild_project_understanding(
-            self.db, workspace.id, commit=True
-        )
-        await understanding.refresh_stale_rows(
-            self.db, workspace, u_rows, commit=True
-        )
+        try:
+            await understanding.lock_workspace(self.db, workspace.id)
+            u_rows = await understanding.rebuild_project_understanding(
+                self.db, workspace.id, commit=False
+            )
+            await understanding.refresh_stale_rows(
+                self.db, workspace, u_rows, commit=False
+            )
+            await self.db.commit()
+        except Exception:
+            await self.db.rollback()
+            raise
         return project_state.serialize_state(row, workspace.id)
 
     async def review(
