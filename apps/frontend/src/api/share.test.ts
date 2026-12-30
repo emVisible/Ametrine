@@ -347,3 +347,112 @@ describe("share collaboration notes API", () => {
     expect(resolved.status).toBe("accepted");
   });
 });
+
+describe("share write collaboration API", () => {
+  it("lists/resolves proposals and submits project proposals/task inputs with capability tokens", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        calls.push({ url, init });
+        if (url.includes("/project/proposals")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () =>
+              init?.method === "POST"
+                ? {
+                    data: {
+                      id: "p1",
+                      contract_id: "c1",
+                      kind: "decision",
+                      text: "采用方案 A",
+                      status: "open",
+                    },
+                  }
+                : {
+                    data: {
+                      contract_id: "c1",
+                      proposals: [],
+                    },
+                  },
+          };
+        }
+        if (url.includes("/agent-task/inputs")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              data: {
+                id: "i1",
+                task_id: "t1",
+                kind: "message",
+                text: "补充测试",
+                status: "pending",
+                source: "share_contract",
+                idempotent: false,
+              },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            code: 0,
+            message: "ok",
+            data: url.includes("/resolve")
+              ? { id: "p1", status: "accepted" }
+              : { contract_id: "c1", side: "owner", proposals: [] },
+          }),
+        };
+      }),
+    );
+
+    await shareAPI.listProposals("c1");
+    expect(calls[0]?.url).toContain("/share/contracts/c1/proposals");
+    expect(calls[0]?.init?.method ?? "GET").toBe("GET");
+
+    await shareAPI.resolveProposal("c1", "p1", "accepted");
+    expect(calls[1]?.url).toContain("/share/contracts/c1/proposals/p1/resolve");
+    expect(calls[1]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({ decision: "accepted" });
+
+    await shareAPI.submitProjectProposal("c1", "cap_w", {
+      kind: "decision",
+      text: "采用方案 A",
+    });
+    expect(calls[2]?.url).toContain("/share/access/contracts/c1/project/proposals");
+    expect(calls[2]?.init?.method).toBe("POST");
+    expect((calls[2]?.init?.headers as Record<string, string>).Authorization).toBe(
+      "Bearer cap_w",
+    );
+    expect(JSON.parse(String(calls[2]?.init?.body))).toEqual({
+      kind: "decision",
+      text: "采用方案 A",
+    });
+
+    const tokenList = await shareAPI.listProjectProposalsWithToken("c1", "cap_r");
+    expect(calls[3]?.url).toContain("/share/access/contracts/c1/project/proposals");
+    expect((calls[3]?.init?.headers as Record<string, string>).Authorization).toBe(
+      "Bearer cap_r",
+    );
+    expect(tokenList.proposals).toEqual([]);
+
+    const taskInput = await shareAPI.submitTaskInput("c1", "cap_w", {
+      text: "补充测试",
+      request_id: "r1",
+    });
+    expect(calls[4]?.url).toContain("/share/access/contracts/c1/agent-task/inputs");
+    expect(calls[4]?.init?.method).toBe("POST");
+    expect((calls[4]?.init?.headers as Record<string, string>).Authorization).toBe(
+      "Bearer cap_w",
+    );
+    expect(JSON.parse(String(calls[4]?.init?.body))).toEqual({
+      text: "补充测试",
+      request_id: "r1",
+    });
+    expect(taskInput.source).toBe("share_contract");
+  });
+});

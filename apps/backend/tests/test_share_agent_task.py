@@ -263,7 +263,7 @@ def test_agent_task_contract_lifecycle_access_and_security():
             }
             for kwargs, expected in [
                 ({"mode": "e2ee_space", "wrapped_key": "opaque"}, 422),
-                ({"scopes": ["read", "write"]}, 422),
+                ({"scopes": ["read", "bogus"]}, 422),
                 ({"resource_id": "not-a-uuid"}, 422),
                 ({"resource_id": str(uuid.uuid4())}, 404),
                 ({"resource_id": str(seed["third_task"].id)}, 404),

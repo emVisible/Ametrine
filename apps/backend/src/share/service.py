@@ -28,19 +28,26 @@ from src.models import (
     Database,
     Device,
     PaAttention,
+    PaEffect,
     PaEvidence,
     PaProjectState,
     PaTask,
+    PaTaskInput,
     PaTaskReport,
     PluginAudit,
     ShareContract,
     ShareContractKey,
     ShareContractNote,
+    ShareContractProposal,
     Tenant,
     TenantMember,
     User,
 )
+from src.pa.common import TERMINAL_STAGES
+from src.pa.events import append_task_event
 from src.pa.project_context import build_project_brief
+from src.pa.project_service import ENTRY_KINDS
+from src.pa.project_state import append_project_log
 from src.build import files as build_files
 from src.rls import activate_rls_tenant, current_rls_context
 from src.share import keywrap
@@ -728,6 +735,325 @@ class ShareContractService:
         await self.db.refresh(note)
         return self._serialize_note(note)
 
+    async def _proposal_contract_for_member(
+        self, user: User, contract_id: str, *, require_manager: bool = False
+    ) -> tuple[ShareContract, str]:
+        row = await self._load_contract(contract_id)
+        active = getattr(user, "tenant_id", None)
+        if active is None or int(active) not in (
+            int(row.owner_tenant_id),
+            int(row.grantee_tenant_id),
+        ):
+            raise HTTPException(status_code=404, detail="共享合同不存在")
+        side = "owner" if int(active) == int(row.owner_tenant_id) else "grantee"
+        if require_manager:
+            await self._require_manager(user, int(active))
+        else:
+            await self._require_member(user, int(active))
+        if row.resource_type != "project":
+            raise HTTPException(status_code=409, detail="该合同不支持项目提案")
+        status = effective_status(row)
+        if status != "active":
+            raise HTTPException(
+                status_code=409,
+                detail=f"共享合同当前状态为 {status}，项目协作不可用",
+            )
+        return row, side
+
+    @staticmethod
+    def _serialize_proposal(row: ShareContractProposal) -> dict[str, Any]:
+        return {
+            "id": str(row.id),
+            "contract_id": str(row.contract_id),
+            "kind": row.kind,
+            "text": row.text,
+            "status": row.status,
+            "applied_log_id": (
+                int(row.applied_log_id)
+                if row.applied_log_id is not None
+                else None
+            ),
+            "created_at": _iso(row.created_at),
+            "resolved_at": _iso(row.resolved_at),
+        }
+
+    async def submit_project_proposal(
+        self,
+        token: str | None,
+        contract_id: str,
+        *,
+        kind: str,
+        text: str,
+    ) -> dict[str, Any]:
+        ctx, row = await self.verify_capability(token, contract_id, permission="write")
+        if row.resource_type != "project":
+            raise HTTPException(status_code=409, detail="该合同不是项目共享合同")
+        await self._require_contract_clearance(int(ctx.user_id), row)
+        workspace = await self._contract_workspace(row)
+        if workspace is None:
+            raise HTTPException(status_code=404, detail="共享项目不存在或已归档")
+        clean_kind = (kind or "").strip()
+        if clean_kind not in ENTRY_KINDS:
+            raise HTTPException(status_code=422, detail="提案类型不合法")
+        clean_text = (text or "").strip()
+        if not clean_text or len(clean_text) > 2000:
+            raise HTTPException(status_code=422, detail="提案内容需要 1–2000 字符")
+        proposal = ShareContractProposal(
+            contract_id=row.id,
+            author_tenant_id=int(ctx.tenant_id),
+            author_user_id=int(ctx.user_id),
+            kind=clean_kind,
+            text=clean_text,
+            status="open",
+        )
+        self.db.add(proposal)
+        await self.db.flush()
+        self._audit(
+            ctx.user_id,
+            int(row.grantee_tenant_id),
+            action="project_proposal_submit",
+            target=str(row.id),
+            detail={"proposal_id": str(proposal.id), "kind": clean_kind},
+        )
+        await self.db.commit()
+        await self.db.refresh(proposal)
+        return self._serialize_proposal(proposal)
+
+    async def list_project_proposals(
+        self, token: str | None, contract_id: str
+    ) -> dict[str, Any]:
+        ctx, row = await self.verify_capability(token, contract_id, permission="read")
+        if row.resource_type != "project":
+            raise HTTPException(status_code=409, detail="该合同不是项目共享合同")
+        await self._require_contract_clearance(int(ctx.user_id), row)
+        workspace = await self._contract_workspace(row)
+        if workspace is None:
+            raise HTTPException(status_code=404, detail="共享项目不存在或已归档")
+        rows = (
+            await self.db.execute(
+                select(ShareContractProposal)
+                .where(ShareContractProposal.contract_id == row.id)
+                .order_by(
+                    ShareContractProposal.created_at.asc(),
+                    ShareContractProposal.id.asc(),
+                )
+                .limit(200)
+            )
+        ).scalars().all()
+        return {
+            "contract_id": str(row.id),
+            "proposals": [self._serialize_proposal(item) for item in rows],
+        }
+
+    async def list_proposals(
+        self, user: User, contract_id: str
+    ) -> dict[str, Any]:
+        row, side = await self._proposal_contract_for_member(user, contract_id)
+        rows = (
+            await self.db.execute(
+                select(ShareContractProposal)
+                .where(ShareContractProposal.contract_id == row.id)
+                .order_by(
+                    ShareContractProposal.created_at.asc(),
+                    ShareContractProposal.id.asc(),
+                )
+                .limit(200)
+            )
+        ).scalars().all()
+        return {
+            "contract_id": str(row.id),
+            "side": side,
+            "proposals": [self._serialize_proposal(item) for item in rows],
+        }
+
+    async def resolve_proposal(
+        self,
+        user: User,
+        contract_id: str,
+        proposal_id: str,
+        *,
+        decision: str,
+    ) -> dict[str, Any]:
+        row, side = await self._proposal_contract_for_member(
+            user, contract_id, require_manager=True
+        )
+        if side != "owner":
+            raise HTTPException(status_code=403, detail="仅提供方管理员可决议项目提案")
+        if decision not in ("accepted", "declined"):
+            raise HTTPException(status_code=422, detail="决议只允许 accepted / declined")
+        try:
+            pid = UUID(str(proposal_id))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail="项目提案不存在") from exc
+        proposal = await self.db.scalar(
+            select(ShareContractProposal).where(
+                ShareContractProposal.id == pid,
+                ShareContractProposal.contract_id == row.id,
+            )
+        )
+        if proposal is None:
+            raise HTTPException(status_code=404, detail="项目提案不存在")
+        if proposal.status != "open":
+            raise HTTPException(status_code=409, detail="该提案已处理")
+        workspace = await self._contract_workspace(row)
+        if workspace is None:
+            raise HTTPException(status_code=404, detail="共享项目不存在或已归档")
+        log_id = None
+        if decision == "accepted":
+            log_row, _state = await append_project_log(
+                self.db,
+                workspace_id=workspace.id,
+                user_id=user.id,
+                kind=proposal.kind,
+                status="applied",
+                summary=proposal.text[:4000],
+                payload={
+                    "text": proposal.text,
+                    "share_contract_id": str(row.id),
+                    "share_proposal_id": str(proposal.id),
+                },
+                source={
+                    "type": "share_contract",
+                    "contract_id": str(row.id),
+                    "proposal_id": str(proposal.id),
+                    "workspace_id": str(workspace.id),
+                },
+                actor="share_contract",
+                dedupe_key=f"share-proposal:{proposal.id}",
+                tenant_id=int(row.owner_tenant_id),
+                updated_by=user.id,
+            )
+            log_id = int(log_row.id)
+            await self.db.refresh(proposal)
+        proposal.status = decision
+        proposal.resolved_by = user.id
+        proposal.resolved_at = _now()
+        if log_id is not None:
+            proposal.applied_log_id = log_id
+        self._audit(
+            user.id,
+            int(row.owner_tenant_id),
+            action="project_proposal_resolve",
+            target=str(row.id),
+            detail={
+                "proposal_id": str(proposal.id),
+                "decision": decision,
+                "applied_log_id": log_id,
+            },
+        )
+        await self.db.commit()
+        await self.db.refresh(proposal)
+        return self._serialize_proposal(proposal)
+
+    @staticmethod
+    def _serialize_shared_task_input(row: PaTaskInput) -> dict[str, Any]:
+        return {
+            "id": str(row.id),
+            "task_id": str(row.task_id),
+            "kind": row.kind,
+            "text": row.text,
+            "status": row.status,
+            "source": "share_contract",
+            "created_at": _iso(row.created_at),
+        }
+
+    async def submit_agent_task_input(
+        self,
+        token: str | None,
+        contract_id: str,
+        *,
+        text: str,
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
+        ctx, row = await self.verify_capability(token, contract_id, permission="write")
+        if row.resource_type != "agent_task":
+            raise HTTPException(status_code=409, detail="该合同不是任务共享合同")
+        await self._require_contract_clearance(int(ctx.user_id), row)
+        task = await self._contract_task(row)
+        if task is None:
+            raise HTTPException(status_code=404, detail="共享任务不存在")
+        if task.stage in TERMINAL_STAGES:
+            raise HTTPException(status_code=409, detail="任务已结束，不能再追加输入")
+        clean_text = (text or "").strip()
+        if not clean_text or len(clean_text) > 4000:
+            raise HTTPException(status_code=422, detail="任务输入需要 1–4000 字符")
+        incoming_request_id: str | None = None
+        if request_id is not None:
+            raw_request = str(request_id).strip()
+            if not raw_request or len(raw_request) > 100:
+                raise HTTPException(status_code=422, detail="request_id 需要 1–100 字符")
+            incoming_request_id = f"share:{row.id}:{raw_request}"
+            existing = await self.db.scalar(
+                select(PaTaskInput).where(
+                    PaTaskInput.task_id == task.id,
+                    PaTaskInput.request_id == incoming_request_id,
+                )
+            )
+            if existing is not None:
+                return {
+                    **self._serialize_shared_task_input(existing),
+                    "idempotent": True,
+                }
+        input_row = PaTaskInput(
+            task_id=task.id,
+            request_id=incoming_request_id,
+            kind="message",
+            text=clean_text,
+            status="pending",
+            meta={
+                "queued": True,
+                "source": "share_contract",
+                "share_contract_id": str(row.id),
+                "author_tenant_id": int(ctx.tenant_id),
+                "author_user_id": int(ctx.user_id),
+            },
+        )
+        self.db.add(input_row)
+        await self.db.flush()
+        await append_task_event(
+            self.db,
+            task.id,
+            "task/input_queued",
+            {
+                "input_id": str(input_row.id),
+                "kind": input_row.kind,
+                "text_len": len(clean_text),
+                "source": "share_contract",
+                "share_contract_id": str(row.id),
+            },
+            commit=False,
+        )
+        self.db.add(
+            PaEffect(
+                user_id=task.user_id,
+                task_id=task.id,
+                kind="task_input",
+                dedupe_key=f"input:{input_row.id}",
+                payload={"input_id": str(input_row.id), "task_id": str(task.id)},
+                status="pending",
+                attempts=0,
+                max_attempts=3,
+                available_at=_now(),
+            )
+        )
+        self._audit(
+            ctx.user_id,
+            int(row.grantee_tenant_id),
+            action="agent_task_input_submit",
+            target=str(row.id),
+            detail={
+                "task_id": str(task.id),
+                "input_id": str(input_row.id),
+                "chars": len(clean_text),
+            },
+        )
+        await self.db.commit()
+        await self.db.refresh(input_row)
+        return {
+            **self._serialize_shared_task_input(input_row),
+            "idempotent": False,
+        }
+
     async def _require_manager(self, user: User, tenant_id: int) -> None:
         if user is None or user.is_active is False:
             raise HTTPException(status_code=403, detail="账号不可用")
@@ -913,10 +1239,9 @@ class ShareContractService:
                 raise HTTPException(
                     status_code=422, detail="项目共享仅支持 trusted_local_node 模式"
                 )
-            if scope_tuple != ("read",):
-                raise HTTPException(
-                    status_code=422, detail="项目共享仅支持 read 只读范围"
-                )
+            scope_tuple = tuple(
+                item for item in ("read", "write") if item in scope_tuple
+            )
             resource_key = str(workspace.id)
             resource_meta = {
                 "project_name": workspace.name,
@@ -931,10 +1256,9 @@ class ShareContractService:
                 raise HTTPException(
                     status_code=422, detail="任务共享仅支持 trusted_local_node 模式"
                 )
-            if scope_tuple != ("read",):
-                raise HTTPException(
-                    status_code=422, detail="任务共享仅支持 read 只读范围"
-                )
+            scope_tuple = tuple(
+                item for item in ("read", "write") if item in scope_tuple
+            )
             resource_key = str(task.id)
             resource_meta = {
                 "task_title": task.title,

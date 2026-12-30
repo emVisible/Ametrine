@@ -44,3 +44,17 @@ class ShareNoteCreateIn(BaseModel):
 
 class ShareNoteResolveIn(BaseModel):
     decision: Literal["accepted", "declined"]
+
+
+class ShareProposalCreateIn(BaseModel):
+    kind: Literal["decision", "constraint", "open_loop", "next_step", "note"]
+    text: str = Field(..., min_length=1, max_length=2000)
+
+
+class ShareProposalResolveIn(BaseModel):
+    decision: Literal["accepted", "declined"]
+
+
+class ShareTaskInputIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=4000)
+    request_id: Optional[str] = Field(None, min_length=1, max_length=100)

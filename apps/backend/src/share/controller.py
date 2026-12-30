@@ -22,6 +22,9 @@ from .dto import (
     ShareKeyRotateIn,
     ShareNoteCreateIn,
     ShareNoteResolveIn,
+    ShareProposalCreateIn,
+    ShareProposalResolveIn,
+    ShareTaskInputIn,
 )
 from .service import ShareContractService
 
@@ -105,6 +108,34 @@ async def share_contract_note_resolve(
 ):
     return await ShareContractService(db).resolve_note(
         current_user, contract_id, note_id, decision=body.decision
+    )
+
+
+@route_share.get(
+    "/contracts/{contract_id}/proposals",
+    summary="[Share] 列出共享合同项目提案（project 生效合同成员）",
+)
+async def share_contract_proposal_list(
+    contract_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).list_proposals(current_user, contract_id)
+
+
+@route_share.post(
+    "/contracts/{contract_id}/proposals/{proposal_id}/resolve",
+    summary="[Share] 决议项目提案（提供方管理员）",
+)
+async def share_contract_proposal_resolve(
+    contract_id: str,
+    proposal_id: str,
+    body: ShareProposalResolveIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).resolve_proposal(
+        current_user, contract_id, proposal_id, decision=body.decision
     )
 
 
@@ -253,6 +284,53 @@ async def share_access_agent_task(
 ):
     return await ShareContractService(db).access_agent_task(
         _bearer(request), contract_id
+    )
+
+
+@route_share.post(
+    "/access/contracts/{contract_id}/project/proposals",
+    summary="[Share] 用共享能力令牌提交项目提案（写 scope）",
+)
+async def share_access_project_proposal_create(
+    contract_id: str,
+    body: ShareProposalCreateIn,
+    request: Request,
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).submit_project_proposal(
+        _bearer(request), contract_id, kind=body.kind, text=body.text
+    )
+
+
+@route_share.get(
+    "/access/contracts/{contract_id}/project/proposals",
+    summary="[Share] 用共享能力令牌查看项目提案状态（只读）",
+)
+async def share_access_project_proposal_list(
+    contract_id: str,
+    request: Request,
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).list_project_proposals(
+        _bearer(request), contract_id
+    )
+
+
+@route_share.post(
+    "/access/contracts/{contract_id}/agent-task/inputs",
+    summary="[Share] 用共享能力令牌提交任务输入（写 scope）",
+)
+async def share_access_agent_task_input_create(
+    contract_id: str,
+    body: ShareTaskInputIn,
+    request: Request,
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).submit_agent_task_input(
+        _bearer(request),
+        contract_id,
+        text=body.text,
+        request_id=body.request_id,
     )
 
 

@@ -9,8 +9,11 @@ import {
   type ShareContractStatus,
   type ShareMode,
   type ShareAgentTaskAccess,
+  type ShareContractProposal,
   type ShareProjectAccess,
+  type ShareProposalKind,
   type ShareResourceType,
+  type ShareTaskInputResult,
 } from "../api/share";
 import { useCurrentUser } from "../hooks/useAuth";
 import { useDatabases } from "../hooks/queries";
@@ -29,6 +32,7 @@ import {
 } from "./ui";
 import { InfoIcon, KeyIcon, WarningIcon } from "./icons";
 import { ShareContractNotes } from "./ShareContractNotes";
+import { ShareContractProposals } from "./ShareContractProposals";
 
 const STATUS_KEY: Record<ShareContractStatus, MsgKey> = {
   pending: "share.statusPending",
@@ -101,6 +105,14 @@ export function ShareContractsPanel() {
   const [sharedTask, setSharedTask] = useState<ShareAgentTaskAccess | null>(
     null,
   );
+  const [proposalKind, setProposalKind] = useState<ShareProposalKind>("note");
+  const [proposalText, setProposalText] = useState("");
+  const [lastProposal, setLastProposal] =
+    useState<ShareContractProposal | null>(null);
+  const [taskInputText, setTaskInputText] = useState("");
+  const [taskInputRequestId, setTaskInputRequestId] = useState("");
+  const [lastTaskInput, setLastTaskInput] =
+    useState<ShareTaskInputResult | null>(null);
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["share", "contracts"] });
@@ -127,9 +139,7 @@ export function ShareContractsPanel() {
             ? "trusted_local_node"
             : mode,
         scopes:
-          resourceType === "artifact" ||
-          resourceType === "project" ||
-          resourceType === "agent_task"
+          resourceType === "artifact"
             ? ["read"]
             : scopeMode === "read_write"
               ? ["read", "write"]
@@ -252,12 +262,58 @@ export function ShareContractsPanel() {
       toast(t("share.agentTaskReadFailed", { msg: error.message }), "error"),
   });
 
+  const submitProjectProposal = useMutation({
+    mutationFn: (vars: {
+      id: string;
+      token: string;
+      kind: ShareProposalKind;
+      text: string;
+    }) =>
+      shareAPI.submitProjectProposal(vars.id, vars.token, {
+        kind: vars.kind,
+        text: vars.text,
+      }),
+    onSuccess: (data, vars) => {
+      setProposalText("");
+      setLastProposal(data);
+      queryClient.invalidateQueries({
+        queryKey: ["share", "proposals", vars.id],
+      });
+      toast(t("share.proposalSubmitted"), "success");
+    },
+    onError: (error: Error) =>
+      toast(t("share.proposalSubmitFailed", { msg: error.message }), "error"),
+  });
+
+  const submitTaskInput = useMutation({
+    mutationFn: (vars: {
+      id: string;
+      token: string;
+      text: string;
+      request_id?: string;
+    }) =>
+      shareAPI.submitTaskInput(vars.id, vars.token, {
+        text: vars.text,
+        ...(vars.request_id ? { request_id: vars.request_id } : {}),
+      }),
+    onSuccess: (data) => {
+      setTaskInputText("");
+      setTaskInputRequestId("");
+      setLastTaskInput(data);
+      toast(t("share.taskInputSubmitted"), "success");
+    },
+    onError: (error: Error) =>
+      toast(t("share.taskInputFailed", { msg: error.message }), "error"),
+  });
+
   const capability = useMutation({
     mutationFn: (id: string) => shareAPI.issueCapability(id),
     onSuccess: (data) => {
       setIssuedCapability(data);
       setSharedProject(null);
       setSharedTask(null);
+      setLastProposal(null);
+      setLastTaskInput(null);
       toast(
         t("share.capabilityIssued", {
           scopes: data.scopes.join(", "),
@@ -297,6 +353,11 @@ export function ShareContractsPanel() {
   };
   const owned = ownedQ.data ?? [];
   const received = receivedQ.data ?? [];
+  const issuedContract = issuedCapability
+    ? [...owned, ...received].find(
+        (contract) => contract.id === issuedCapability.contract_id,
+      )
+    : undefined;
 
   const renderContract = (contract: ShareContract, side: "owned" | "received") => {
     const isE2ee = contract.mode === "e2ee_space";
@@ -489,6 +550,15 @@ export function ShareContractsPanel() {
             }
           />
         )}
+        {isProject && contract.status === "active" && (
+          <ShareContractProposals
+            contract={contract}
+            canManage={canManage}
+            isOwnerSide={
+              activeTenant != null && contract.owner_tenant_id === activeTenant
+            }
+          />
+        )}
 
         {rotatingId === contract.id && isE2ee && (
           <div className="space-y-2 rounded-[--radius-md] border border-line bg-surface-sunken px-3 py-2.5">
@@ -598,13 +668,11 @@ export function ShareContractsPanel() {
                       ? "agent_task"
                       : "database";
               setResourceType(next);
-              if (
-                next === "artifact" ||
-                next === "project" ||
-                next === "agent_task"
-              ) {
+              if (next === "artifact") {
                 setMode("trusted_local_node");
                 setScopeMode("read");
+              } else if (next === "project" || next === "agent_task") {
+                setMode("trusted_local_node");
               }
             }}
             options={[
@@ -685,22 +753,11 @@ export function ShareContractsPanel() {
           />
           <Select
             label={t("share.scopesLabel")}
-            value={
-              resourceType === "artifact" ||
-              resourceType === "project" ||
-              resourceType === "agent_task"
-                ? "read"
-                : scopeMode
-            }
+            value={resourceType === "artifact" ? "read" : scopeMode}
             onChange={(value) =>
               setScopeMode(String(value) as "read" | "read_write")
             }
-            disabled={
-              mode === "e2ee_space" ||
-              resourceType === "artifact" ||
-              resourceType === "project" ||
-              resourceType === "agent_task"
-            }
+            disabled={mode === "e2ee_space" || resourceType === "artifact"}
             options={[
               { value: "read", label: t("share.scopeRead") },
               { value: "read_write", label: t("share.scopeReadWrite") },
@@ -919,6 +976,108 @@ export function ShareContractsPanel() {
               )}
             </div>
           )}
+          {issuedContract?.resource_type === "project" &&
+            issuedCapability.scopes.includes("share:write") && (
+              <div className="space-y-2 rounded-[--radius-md] border border-line bg-surface-sunken px-3 py-2.5">
+                <p className="text-[11px] font-medium text-ink">
+                  {t("share.submitProjectProposalTitle")}
+                </p>
+                <Select
+                  label={t("share.proposalKindLabel")}
+                  value={proposalKind}
+                  onChange={(value) =>
+                    setProposalKind(String(value) as ShareProposalKind)
+                  }
+                  options={[
+                    { value: "decision", label: t("share.proposalKindDecision") },
+                    { value: "constraint", label: t("share.proposalKindConstraint") },
+                    { value: "open_loop", label: t("share.proposalKindOpenLoop") },
+                    { value: "next_step", label: t("share.proposalKindNextStep") },
+                    { value: "note", label: t("share.proposalKindNote") },
+                  ]}
+                />
+                <TextArea
+                  label={t("share.proposalTextLabel")}
+                  placeholder={t("share.proposalTextPlaceholder")}
+                  value={proposalText}
+                  onChange={(e) => setProposalText(e.target.value)}
+                  rows={2}
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[10px] text-ink-subtle">
+                    {lastProposal
+                      ? t("share.proposalSubmittedDetail", {
+                          id: lastProposal.id.slice(0, 8),
+                        })
+                      : ""}
+                  </p>
+                  <button
+                    type="button"
+                    className="a-btn a-btn-primary !py-1 text-[11px]"
+                    disabled={submitProjectProposal.isPending || !proposalText.trim()}
+                    onClick={() =>
+                      submitProjectProposal.mutate({
+                        id: issuedCapability.contract_id,
+                        token: issuedCapability.token,
+                        kind: proposalKind,
+                        text: proposalText.trim(),
+                      })
+                    }
+                  >
+                    {submitProjectProposal.isPending
+                      ? t("share.submittingProposal")
+                      : t("share.submitProposal")}
+                  </button>
+                </div>
+              </div>
+            )}
+          {issuedContract?.resource_type === "agent_task" &&
+            issuedCapability.scopes.includes("share:write") && (
+              <div className="space-y-2 rounded-[--radius-md] border border-line bg-surface-sunken px-3 py-2.5">
+                <p className="text-[11px] font-medium text-ink">
+                  {t("share.taskInputTitle")}
+                </p>
+                <TextArea
+                  label={t("share.taskInputLabel")}
+                  placeholder={t("share.taskInputPlaceholder")}
+                  value={taskInputText}
+                  onChange={(e) => setTaskInputText(e.target.value)}
+                  rows={2}
+                />
+                <TextInput
+                  label={t("share.taskInputRequestIdLabel")}
+                  placeholder={t("share.taskInputRequestIdPlaceholder")}
+                  value={taskInputRequestId}
+                  onChange={(e) => setTaskInputRequestId(e.target.value)}
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[10px] text-ink-subtle">
+                    {lastTaskInput
+                      ? t("share.taskInputSubmittedDetail", {
+                          id: lastTaskInput.id.slice(0, 8),
+                        })
+                      : ""}
+                  </p>
+                  <button
+                    type="button"
+                    className="a-btn a-btn-primary !py-1 text-[11px]"
+                    disabled={submitTaskInput.isPending || !taskInputText.trim()}
+                    onClick={() =>
+                      submitTaskInput.mutate({
+                        id: issuedCapability.contract_id,
+                        token: issuedCapability.token,
+                        text: taskInputText.trim(),
+                        request_id: taskInputRequestId.trim() || undefined,
+                      })
+                    }
+                  >
+                    {submitTaskInput.isPending
+                      ? t("share.taskInputSubmitting")
+                      : t("share.taskInputSubmit")}
+                  </button>
+                </div>
+              </div>
+            )}
           {issuedCapability.degraded.length > 0 && (
             <p className="text-[11px] leading-relaxed text-warning">
               {t("share.degradedPrefix")}{" "}
