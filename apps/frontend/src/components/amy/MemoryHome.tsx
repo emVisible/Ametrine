@@ -205,6 +205,8 @@ export function MemoryRow({
   const isWithheld = item.status === "withheld";
   const isArchived = item.status === "archived";
   const isRetracted = item.status === "retracted";
+  const isUntrusted = Boolean(item.tainted) || item.trust_level === "untrusted";
+  const isCaution = !isUntrusted && item.trust_level === "caution";
   const busy = mutation.isPending;
   const deadline = isCandidate ? item.auto_accept_at : null;
   const actionClass =
@@ -221,6 +223,12 @@ export function MemoryRow({
       <div className="flex flex-wrap items-center gap-1.5">
         <MemoryTypeBadge type={item.memory_type} />
         <span className="text-[10px] text-ink-subtle">{spaceLabel}</span>
+        {isUntrusted && (
+          <StatusBadge tone="danger">{t("memoryHome.trustUntrusted")}</StatusBadge>
+        )}
+        {isCaution && (
+          <StatusBadge tone="warning">{t("memoryHome.trustCaution")}</StatusBadge>
+        )}
         {item.status !== "active" && (
           <StatusBadge tone={statusTone(item.status)} dot>
             {statusLabel(t, item.status)}

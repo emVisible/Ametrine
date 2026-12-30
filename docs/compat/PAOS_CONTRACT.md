@@ -33,8 +33,8 @@
 | **Agent**（代理） | 以自身 act 身份运行、携带委托链的执行者（含 Amy 对话与任务执行） | dsh 执行核 + `AgentRuntime`/`AgentPolicy` + runtime grant（act 链/scope/audience/acl_epoch） | 单一执行核；agent 独立身份卡/能力清单/撤销面留 Wave 3 |
 | **Role**（角色/模式） | 从 Instance/Charter 派生的表达或执行模式：Amy（交互/关系）、Companion（关系语境）、Build（高权限开发模式） | `PersonalCompanion`（relationship space）、`amy/soul`、Build 页面与 `BuildSession` | 角色不是新根；不得各自持有独立事实记忆 |
 | **Task**（任务/承诺） | 用户或代理承诺办成的事：目标、验收、状态、证据、注意力、执行绑定 | `PaTask`（派发/阶段/模板快照/报告/预检）+ `PaTaskEvent` + `PaTaskInput` + `PaAttention` + `PaNotification` | 同步对话与异步任务共用执行核；旧字段 `deliverable_preset/task_profile/build_session_id/project_ref` 仅兼容保留 |
-| **Memory**（记忆） | 个人长期事实与偏好的受门控沉淀；来源可核、可纠正、可撤回 | `PersonalMemoryItem`（space/status/decay/审核）+ `PersonalLedger` + `PersonalMemoryEmbedding`；记忆门/提案 | 已区分个人记忆与公共 KB；受众/污染/派生删除标签留 Wave 2 |
-| **Context**（上下文） | 一次执行/对话前按预算组装给模型的 section 集合；有来源与注入 trace | `ContextAssembler`、`ContextResolver`、`personal/context.py`、`pa/project_context.py` | 已有 section/预算/注入 trace；受众/taint/fail-closed 准入留 Wave 2 |
+| **Memory**（记忆） | 个人长期事实与偏好的受门控沉淀；来源可核、可纠正、可撤回 | `PersonalMemoryItem`（space/status/decay/审核/`trust_level`/`tainted`）+ `PersonalLedger` + `PersonalMemoryEmbedding`；记忆门/提案；`space` 为受众范围 | Wave 2B 已实现来源信任/污染与 fail-closed 准入（untrusted/tainted 不进入 digest/recall；导入待审；用户确认解除）；删除/撤回派生清理沿用 erase 链路并已有测试；跨实例共享仍在 Wave 3 |
+| **Context**（上下文） | 一次执行/对话前按预算组装给模型的 section 集合；有来源与注入 trace | `ContextAssembler`、`ContextResolver`、`personal/context.py`、`pa/project_context.py`、`retrieval.py` 准入 | 已有 section/预算/注入 trace；记忆注入前按 trust/taint fail-closed 过滤并在 references 带信任标签（Wave 2B）；更广上下文项 taint 传播留后续 |
 | **Capability**（能力/授权） | 对资源与动作的最小授权，可委托、短时、可撤销、服务端强制 | ACL/根策略、`CapabilityGrant`、设备身份、`ShareContractKey`、runtime grant；`AgentPolicy` 三档权限 | 已有强底座；每动作策略执行与跨实例委托链扩展留 Wave 3 |
 | **Contract**（合约） | 跨实例共享/协作的显式条款：对象、范围、受众、期限、撤回、审计 | `ShareContract`（database 共享、能力令牌/密钥包裹/轮换/撤销）+ ACL/租户边界 | 目前限于知识库/数据库共享；artifact/project/agent-task 合约与 A2A/MCP 留 Wave 3 |
 
@@ -53,7 +53,7 @@
 | Wave | 范围 | 不包含 |
 | --- | --- | --- |
 | **Wave 1（本 Blueprint）** | 冻结本契约；workspace/Space 可见性与默认选择单源；workspace 状态/管理/切换一致；API 错误契约结构化；任务提案/一键派发/模板语义对齐；删旧 TaskSpec 死代码；项目/任务入口收敛到 PA workspace + 任务抽屉 | 不改数据库 schema；不重命名 `BuildWorkspace`/`PaTask`；不实现记忆受众/污染治理；不实现 agent 身份委托；不实现跨实例协作 |
-| **Wave 2（另立 Shape/Forge）** | 个人实例显式化与整实例导出/导入清单；个人宪章（与公共基线分离）；记忆/上下文的来源/受众/污染标签与 fail-closed 准入；删除/撤回派生传播；PAOS 评测基线。2026-12-29 Wave 2A 已实现：个人宪章版本化 + Amy/Build 注入 + `ametrine.instance.v1` 清单；实例导入、受众/污染与评测仍待后续 | 不伪造新执行核；不把个人记忆并入 KB |
+| **Wave 2（另立 Shape/Forge）** | 个人实例显式化与整实例导出/导入清单；个人宪章（与公共基线分离）；记忆/上下文的来源/受众/污染标签与 fail-closed 准入；删除/撤回派生传播；PAOS 评测基线。2026-12-29 Wave 2A/2B 已实现：个人宪章版本化 + Amy/Build 注入 + `ametrine.instance.v1` 清单；记忆来源信任/污染标签与 fail-closed 准入（导入待审）；全量实例导入、更广上下文 taint 传播与评测仍待后续 | 不伪造新执行核；不把个人记忆并入 KB |
 | **Wave 3（另立 Shape/Forge）** | Agent 独立 act 身份与最小能力委托；`ShareContract` 扩展到 artifact/project/agent-task；A2A/MCP 网关与协作 Commons 治理；跨实例评测 | 不做 OS 内核/硬件/手机；不默认全量环境记录；不默认自主高风险动作 |
 
 ## 6. 不做清单（长期）

@@ -316,6 +316,8 @@ export interface MemoryCard {
   status: string;
   review_status: string;
   origin: string;
+  trust_level?: string;
+  tainted?: boolean;
   title: string;
   text: string;
   summary: string;

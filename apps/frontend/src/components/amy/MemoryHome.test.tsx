@@ -142,6 +142,14 @@ describe("MemoryHome", () => {
     expect(scheduled).not.toContain("需要你确认");
   });
 
+  it("labels inferred and untrusted memory sources honestly", () => {
+    const caution = renderRow(memory({ trust_level: "caution", tainted: false }));
+    expect(caution).toContain("推断来源");
+    expect(caution).not.toContain("不进入上下文");
+    const untrusted = renderRow(memory({ trust_level: "untrusted", tainted: true }));
+    expect(untrusted).toContain("外部/导入 · 不进入上下文");
+  });
+
   it("uses readable labels for conflict resolution", () => {
     const conflict: MemoryConflict = {
       id: "c1",

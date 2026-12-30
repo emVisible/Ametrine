@@ -93,6 +93,8 @@ async def _active_items(
         .where(
             PersonalMemoryItem.tenant_id == int(tenant_id),
             PersonalMemoryItem.status == "active",
+            PersonalMemoryItem.trust_level != "untrusted",
+            PersonalMemoryItem.tainted.is_(False),
             PersonalMemoryItem.space.in_(space_list),
             or_(
                 PersonalMemoryItem.valid_until.is_(None),
@@ -163,6 +165,8 @@ async def memory_digest(
                 "memory_id": item["id"],
                 "memory_type": item["memory_type"],
                 "space": item["space"],
+                "trust_level": item.get("trust_level") or "caution",
+                "tainted": bool(item.get("tainted")),
                 "date": _item_date(item),
                 "excerpt": snippet,
             }
@@ -404,6 +408,8 @@ async def recall_v2(
                 "memory_id": item["id"],
                 "memory_type": item["memory_type"],
                 "space": item["space"],
+                "trust_level": item.get("trust_level") or "caution",
+                "tainted": bool(item.get("tainted")),
                 "date": _item_date(item),
                 "excerpt": snippet,
             }
@@ -449,6 +455,8 @@ def public_items(pack: dict[str, Any], *, limit: int | None = None) -> list[dict
                 "reasons": [item.get("memory_type") or "fact"],
                 "date": _item_date(item),
                 "space": item.get("space") or DEFAULT_SPACE,
+                "trust_level": item.get("trust_level") or "caution",
+                "tainted": bool(item.get("tainted")),
                 "score": item.get("score"),
             }
         )

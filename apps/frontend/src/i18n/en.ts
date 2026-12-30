@@ -1996,6 +1996,8 @@ export const en: Messages = {
     filterTypeAll: "All types",
     spaceUserCore: "Personal core",
     spaceRelationship: "Relationship",
+    trustCaution: "Inferred source",
+    trustUntrusted: "External/imported · not injected",
     resetFilters: "Reset filters",
     noMatch: "No memories match these filters.",
     noMatchHint: "Try another keyword or clear the filters.",

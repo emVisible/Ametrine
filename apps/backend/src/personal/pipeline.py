@@ -21,6 +21,7 @@ from .companions import DEFAULT_COMPANION_ID
 from .typed import (
     DEFAULT_COMPANION_SPACE,
     DEFAULT_SPACE,
+    EXTERNAL_SOURCE_KINDS,
     MEMORY_TYPES,
     PROTECTED_ORIGINS,
     content_hash,
@@ -44,7 +45,6 @@ USER_SOURCE_KINDS = frozenset(
     {"conversation", "message", "user", "ledger", "attention", "task_report", "report", "task"}
 )
 CRITICAL_INFERRED_TYPES = frozenset({"relationship", "boundary", "promise", "decision"})
-EXTERNAL_SOURCE_KINDS = frozenset({"web", "url", "file", "tool", "connector", "external", "imported", "third_party"})
 
 _REMEMBER_RE = re.compile(
     r"^\s*(?:请|麻烦)?\s*(?:你|您)?\s*(?:帮我)?\s*(?:记住|记一下|记下|remember(?:\s+that)?)\s*[:：,，]?\s*(.+)$",

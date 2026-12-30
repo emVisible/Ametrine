@@ -1948,6 +1948,8 @@ export const zh = {
     filterTypeAll: "全部类型",
     spaceUserCore: "个人核心",
     spaceRelationship: "关系",
+    trustCaution: "推断来源",
+    trustUntrusted: "外部/导入 · 不进入上下文",
     resetFilters: "重置筛选",
     noMatch: "没有符合条件的记忆。",
     noMatchHint: "试试换个关键词，或清空筛选。",

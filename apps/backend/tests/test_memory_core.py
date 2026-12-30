@@ -643,9 +643,18 @@ def test_export_import_roundtrip_and_redaction():
             assert "我喜欢喝乌龙茶" in texts
             assert all("保密路" not in text for text in texts)
             assert all(it["origin"] == "imported" for it in listed["items"])
-            # imported active item is recallable; original tenant untouched.
+            assert all(it["trust_level"] == "untrusted" and it["tainted"] is True for it in listed["items"])
+            # Imported active memories are quarantined as pending candidates: not injected until confirmed.
+            imported_item = next(it for it in listed["items"] if it["text"] == "我喜欢喝乌龙茶")
+            assert imported_item["status"] == "candidate"
             pack = await retrieval.recall_for_user(db, user2, "乌龙茶", limit=4)
-            assert any("乌龙茶" in it["text"] for it in pack["items"])
+            assert not any("乌龙茶" in it["text"] for it in pack["items"])
+            accepted = await MemoryProjection(db).accept_candidate(
+                tenant2.id, imported_item["id"], actor="me"
+            )
+            assert accepted.trust_level == "trusted" and accepted.tainted is False
+            pack_after = await retrieval.recall_for_user(db, user2, "乌龙茶", limit=4)
+            assert any("乌龙茶" in it["text"] for it in pack_after["items"])
             original_texts = [x["text"] for x in (await projection.list_items(tenant1.id))["items"]]
             assert any("乌龙茶" in text for text in original_texts)
 

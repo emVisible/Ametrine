@@ -82,6 +82,10 @@ TYPE_IMPORTANCE = {
 }
 
 PROTECTED_ORIGINS = frozenset({"user_stated", "user_confirmed", "corrected"})
+TRUST_LEVELS = ("trusted", "caution", "untrusted")
+EXTERNAL_SOURCE_KINDS = frozenset(
+    {"web", "url", "file", "tool", "connector", "external", "imported", "third_party"}
+)
 
 _CREDENTIAL_PATTERNS = (
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
@@ -134,6 +138,29 @@ def normalize_origin(value: str | None) -> str:
     if origin not in ORIGINS:
         raise ValueError(f"不支持的记忆来源：{value or '(空)'}")
     return origin
+
+
+def classify_trust(
+    origin: str | None, evidence: Iterable[dict[str, Any]] | None = None
+) -> tuple[str, bool]:
+    """按来源与证据分类信任级别与污染标记；外部/导入内容 fail-closed。"""
+    origin_name = str(origin or "inferred").strip().lower()
+    entries = [entry for entry in (evidence or []) if isinstance(entry, dict)]
+    external = any(
+        str(entry.get("source_kind") or entry.get("kind") or "").strip().lower()
+        in EXTERNAL_SOURCE_KINDS
+        for entry in entries
+    )
+    if external or origin_name == "imported":
+        return "untrusted", True
+    if origin_name in PROTECTED_ORIGINS:
+        return "trusted", False
+    return "caution", False
+
+
+def is_admitted_trust(trust_level: str | None, tainted: bool | None) -> bool:
+    """注入准入：只有非 untrusted 且未污染的记忆可以进入个人上下文。"""
+    return trust_level != "untrusted" and not bool(tainted)
 
 
 def normalize_review_status(value: str | None) -> str:

@@ -31,6 +31,7 @@ from .typed import (
     SIGNALS,
     auto_accept_deadline,
     clamp,
+    classify_trust,
     content_hash,
     decay_class_for,
     ensure_aware,
@@ -81,6 +82,8 @@ def item_to_dict(row: PersonalMemoryItem, *, public_evidence: bool = False) -> d
         "status": row.status,
         "review_status": row.review_status,
         "origin": row.origin,
+        "trust_level": row.trust_level or "caution",
+        "tainted": bool(row.tainted),
         "title": row.title,
         "text": row.text,
         "summary": row.summary,
@@ -264,6 +267,7 @@ class MemoryProjection:
         evidence_list = normalize_evidence(evidence)
         if not evidence_list:
             raise HTTPException(status_code=422, detail="记忆必须带可核对的证据来源")
+        trust_level, tainted = classify_trust(origin_name, evidence_list)
         digest = content_hash(text=clean_text, memory_type=mtype, space=space_name, entity_key=entity_key)
         item_id = item_id_for(tenant_id=int(tenant_id), content_hash_value=digest)
         erased = await self.is_erased_content(
@@ -294,6 +298,11 @@ class MemoryProjection:
                             merged.append(entry)
                             known.add(key)
                     existing.evidence = merged[:12]
+                    merged_trust, merged_tainted = classify_trust(
+                        existing.origin, existing.evidence
+                    )
+                    existing.trust_level = merged_trust
+                    existing.tainted = merged_tainted
                     if status_name == "active" and existing.status == "candidate" and review_name == "confirmed":
                         existing.status = "active"
                         existing.review_status = "confirmed"
@@ -323,6 +332,8 @@ class MemoryProjection:
             status=status_name,
             review_status=review_name,
             origin=origin_name,
+            trust_level=trust_level,
+            tainted=tainted,
             title=(title or "")[:200],
             text=clean_text,
             summary=(summary or "")[:500],
@@ -475,11 +486,15 @@ class MemoryProjection:
         # User edits are protected from automatic rewriting.
         row.certified = True if row.certified else bool(certified)
         row.certified_at = row.certified_at or now_utc()
-        if row.origin in ("inferred", "imported") and op in ("edit", "update"):
-            row.origin = "user_confirmed"
-            row.review_status = "confirmed"
-            if row.status == "candidate":
-                row.status = "active"
+        if op in ("edit", "update"):
+            if row.origin in ("inferred", "imported"):
+                row.origin = "user_confirmed"
+                row.review_status = "confirmed"
+                if row.status == "candidate":
+                    row.status = "active"
+            if row.tainted or row.trust_level == "untrusted":
+                row.trust_level = "trusted"
+                row.tainted = False
         if changed:
             row.version = int(row.version or 1) + 1
             row.updated_at = now_utc()
@@ -518,6 +533,8 @@ class MemoryProjection:
             "status": "active",
             "review_status": "confirmed",
             "origin": "user_confirmed",
+            "trust_level": "trusted",
+            "tainted": False,
             "certified": True,
             "certified_at": now_utc(),
             "auto_accept_at": None,
@@ -699,6 +716,8 @@ class MemoryProjection:
             PersonalMemoryItem.auto_accept_at.is_not(None),
             PersonalMemoryItem.auto_accept_at <= now,
             PersonalMemoryItem.origin == "inferred",
+            PersonalMemoryItem.trust_level != "untrusted",
+            PersonalMemoryItem.tainted.is_(False),
         )
         if tenant_id is not None:
             stmt = stmt.where(PersonalMemoryItem.tenant_id == int(tenant_id))
@@ -1050,6 +1069,13 @@ class MemoryProjection:
                 status = str(raw.get("status") or "active")
                 if status not in ("active", "candidate", "withheld", "archived", "retracted"):
                     status = "active"
+                # 导入内容默认 untrusted+tainted：active 也降为待审候选，用户收录/编辑后才可进入上下文。
+                certified = bool(raw.get("certified"))
+                review_status = "confirmed" if status == "active" else "pending"
+                if status == "active":
+                    status = "candidate"
+                    review_status = "pending"
+                    certified = False
                 await self.create_item(
                     int(tenant_id),
                     actor=actor,
@@ -1062,11 +1088,11 @@ class MemoryProjection:
                     evidence=evidence,
                     origin="imported",
                     status=status if status != "withheld" else "withheld",
-                    review_status="confirmed" if status == "active" else "pending",
+                    review_status=review_status,
                     confidence=clamp(raw.get("confidence"), 0.7),
                     importance=raw.get("importance"),
                     pinned=bool(raw.get("pinned")),
-                    certified=bool(raw.get("certified")),
+                    certified=certified,
                     auto_accept_hours=None,
                     trace_op="import",
                     merge_duplicates=False,
@@ -1270,6 +1296,8 @@ class MemoryProjection:
             "status": "active",
             "review_status": "confirmed" if origin == "user_confirmed" else "pending",
             "origin": origin,
+            "trust_level": classify_trust(origin, [])[0],
+            "tainted": classify_trust(origin, [])[1],
             "title": "",
             "text": text,
             "summary": text[:160],
@@ -1319,6 +1347,15 @@ class MemoryProjection:
             if key in snap:
                 setattr(row, key, snap[key])
         row.evidence = snap.get("evidence") or []
+        if "trust_level" in snap and "tainted" in snap:
+            row.trust_level = snap.get("trust_level") or "caution"
+            row.tainted = bool(snap.get("tainted"))
+        else:
+            fallback_trust, fallback_tainted = classify_trust(
+                snap.get("origin"), row.evidence
+            )
+            row.trust_level = fallback_trust
+            row.tainted = fallback_tainted
         for key in (
             "valid_from", "valid_until", "observed_at", "recorded_at", "last_used_at",
             "certified_at", "due_at", "review_due_at", "auto_accept_at", "created_at", "updated_at",

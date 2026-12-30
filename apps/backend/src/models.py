@@ -713,6 +713,12 @@ class PersonalMemoryItem(Base):
     status = Column(String(24), nullable=False, default="candidate", index=True)
     review_status = Column(String(24), nullable=False, default="pending")
     origin = Column(String(24), nullable=False, default="inferred")
+    trust_level = Column(
+        String(16), nullable=False, default="caution", server_default="caution"
+    )
+    tainted = Column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     title = Column(String(200), nullable=False, default="")
     text = Column(Text, nullable=False)
     summary = Column(String(500), nullable=False, default="")
