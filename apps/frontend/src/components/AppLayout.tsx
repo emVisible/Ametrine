@@ -9,26 +9,23 @@ import { useTheme } from "../hooks/useTheme";
 import { useI18n } from "../i18n/context";
 import { useConfirm } from "../hooks/useConfirm";
 import { LangSwitcher } from "../i18n/I18nProvider";
-import type { MsgKey } from "../i18n";
 import { applyDocumentTitle, pageTitleForPath } from "../utils/pageTitles";
 import { pageLoaders, preloadRoute } from "../pageLoaders";
 import { WorkspaceProvider } from "../workspace/WorkspaceContext";
+import { APP_BAR } from "./layout";
 import { buildAPI, type BuildSession } from "../api/build";
 import { systemAPI } from "../api/system";
 import { isBuildMismatch } from "../utils/buildMismatch";
 import CommandPalette from "./CommandPalette";
 import { CompanionAvatar } from "./amy/CompanionAvatar";
+import { visibleSidebarGroups, type NavGroup } from "./sidebarNav";
 import {
   ArchiveIcon,
-  ChatIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CheckIcon,
   CloseIcon,
   EditIcon,
-  GaugeIcon,
-  LayersIcon,
-  LibraryIcon,
   LogoutIcon,
   MenuIcon,
   MoonIcon,
@@ -36,40 +33,12 @@ import {
   PlusIcon,
   SearchIcon,
   SettingsIcon,
-  ShieldIcon,
   SunIcon,
   UserIcon,
 } from "./icons";
 
 // 编译期由 vite 从 package.json 注入（见 vite.config.ts 的 define 与 src/version.d.ts）
 const APP_VERSION = import.meta.env.VITE_APP_VERSION;
-interface NavEntry {
-  to: string;
-  /** 存文案键而不是文案：切语言时不必重建这张表 */
-  labelKey: MsgKey;
-  Icon: typeof ChatIcon;
-  adminOnly?: boolean;
-  /** NavLink 默认对后代路径也判 active，叶子路由必须 end，否则 /admin 会在 /admin/xxx 上同时高亮 */
-  exact?: boolean;
-}
-
-const NAV: NavEntry[] = [
-  // 概览同时承载 /dashboard/workbench，不能 end，否则工作台子视图下侧栏高亮会消失。
-  { to: "/dashboard", labelKey: "page.dashboard", Icon: GaugeIcon },
-  { to: "/admin/vector", labelKey: "page.vector", Icon: LibraryIcon },
-  // 回答质量队列已并入知识库板块：/admin/vector/quality 是它的二级路由，
-  // 所以顶级菜单只保留「知识库」一项，NavLink 前缀匹配会让它在两条路由上保持高亮。
-  // 模型推理排在知识库之后：它决定「答得好不好」的上限，但不是每天都进的地方
-  {
-    to: "/admin/inference",
-    labelKey: "page.inference",
-    Icon: LayersIcon,
-    exact: true,
-    adminOnly: true,
-  },
-  { to: "/admin/access", labelKey: "page.access", Icon: ShieldIcon, exact: true, adminOnly: true },
-  { to: "/settings", labelKey: "page.settings", Icon: SettingsIcon, exact: true },
-];
 
 function ActiveBar({ show }: { show: boolean }) {
   if (!show) return null;
@@ -513,46 +482,23 @@ function AmySidebarZone({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
-function SidebarBody({
-  isAdmin,
-  isPersonal,
-  userName,
-  userEmail,
+function SidebarNavGroup({
+  group,
   onNavigate,
-  onOpenPalette,
+  className = "",
 }: {
-  isAdmin: boolean;
-  isPersonal: boolean;
-  userName: string;
-  userEmail: string;
+  group: NavGroup;
   onNavigate?: () => void;
-  onOpenPalette?: () => void;
+  className?: string;
 }) {
   const { t } = useI18n();
   return (
-    <>
-      <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line-subtle px-3.5">
-        <img src={brandIcon} alt="" className="h-5 w-5" />
-        <span className="flex-1 text-[--text-base] font-semibold tracking-[-0.015em] text-ink">
-          {t("app.name")}
-        </span>
-        {onOpenPalette && (
-          <button
-            type="button"
-            onClick={onOpenPalette}
-            aria-label={t("nav.searchJump")}
-            title={t("nav.searchJumpKeys")}
-            className="a-btn a-btn-ghost !px-1.5 !py-1"
-          >
-            <SearchIcon className="h-3.5 w-3.5" />
-            <kbd className="text-[10px] text-ink-subtle">K</kbd>
-          </button>
-        )}
-        <span className="text-[10px] text-ink-subtle tnum">v{APP_VERSION}</span>
-      </div>
-
-      <nav aria-label={t("nav.main")} className="shrink-0 space-y-px px-2 py-2">
-        {NAV.filter((e) => !e.adminOnly || isAdmin).map(({ to, labelKey, Icon, exact }) => (
+    <div className={`px-2 ${className}`}>
+      <p className="px-2 pb-1 text-[10px] font-medium tracking-wide text-ink-subtle">
+        {t(group.labelKey)}
+      </p>
+      <div className="space-y-px">
+        {group.items.map(({ to, labelKey, Icon, exact }) => (
           <NavLink
             key={to}
             to={to}
@@ -575,48 +521,122 @@ function SidebarBody({
             )}
           </NavLink>
         ))}
-      </nav>
+      </div>
+    </div>
+  );
+}
 
-      {isPersonal && (
-        <div className="px-2 pb-2">
-          <NavLink
-            to="/amy"
-            onClick={onNavigate}
-            className={({ isActive }) =>
-              `group flex items-center gap-2.5 rounded-[--radius-lg] border px-2.5 py-2.5 transition-ui ${
-                isActive
-                  ? "border-accent-border bg-accent-soft text-accent-ink shadow-card"
-                  : "border-line bg-surface text-ink hover:border-line-strong hover:bg-surface-hover"
-              }`
-            }
+function SidebarBody({
+  isAdmin,
+  isPersonal,
+  userName,
+  userEmail,
+  onNavigate,
+  onOpenPalette,
+}: {
+  isAdmin: boolean;
+  isPersonal: boolean;
+  userName: string;
+  userEmail: string;
+  onNavigate?: () => void;
+  onOpenPalette?: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <>
+      <div className={`flex ${APP_BAR} shrink-0 items-center gap-2 border-b border-line-subtle px-3.5`}>
+        <img src={brandIcon} alt="" className="h-5 w-5" />
+        <span className="flex-1 text-[--text-base] font-semibold tracking-[-0.015em] text-ink">
+          {t("app.name")}
+        </span>
+        {onOpenPalette && (
+          <button
+            type="button"
+            onClick={onOpenPalette}
+            aria-label={t("nav.searchJump")}
+            title={t("nav.searchJumpKeys")}
+            className="a-btn a-btn-ghost !px-1.5 !py-1"
           >
-            {({ isActive }) => (
-              <>
-                <CompanionAvatar
-                  companion={{ id: "amy", name: "Amy", color: "rose", is_default: true }}
-                  size="lg"
-                  ringClassName={isActive ? "ring-accent-border" : "ring-line-subtle"}
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[--text-sm] font-semibold leading-tight">
-                    {t("page.amy")}
-                  </span>
-                  <span
-                    className={`mt-0.5 block truncate text-[10px] ${
-                      isActive ? "text-accent-ink/80" : "text-ink-subtle"
-                    }`}
-                  >
-                    {t("nav.amyBlurb")}
-                  </span>
-                </span>
-                <ChevronRightIcon className="h-3.5 w-3.5 shrink-0 opacity-60" />
-              </>
-            )}
-          </NavLink>
-        </div>
-      )}
+            <SearchIcon className="h-3.5 w-3.5" />
+            <kbd className="text-[10px] text-ink-subtle">K</kbd>
+          </button>
+        )}
+        <span className="text-[10px] text-ink-subtle tnum">v{APP_VERSION}</span>
+      </div>
 
-      {isPersonal && <AmySidebarZone onNavigate={onNavigate} />}
+      <nav aria-label={t("nav.main")} className="flex min-h-0 flex-1 flex-col">
+        {visibleSidebarGroups(isAdmin).filter((group) => group.key === "workspace").map((group) => (
+          <SidebarNavGroup
+            key={group.key}
+            group={group}
+            onNavigate={onNavigate}
+            className="shrink-0 pb-1 pt-2"
+          />
+        ))}
+
+        {isPersonal && (
+          <div className="shrink-0 px-2 pb-2">
+            <NavLink
+              to="/amy"
+              onClick={onNavigate}
+              className={({ isActive }) =>
+                `group flex items-center gap-2.5 rounded-[--radius-lg] border px-2.5 py-2.5 transition-ui ${
+                  isActive
+                    ? "border-accent-border bg-accent-soft text-accent-ink shadow-card"
+                    : "border-line bg-surface text-ink hover:border-line-strong hover:bg-surface-hover"
+                }`
+              }
+            >
+              {({ isActive }) => (
+                <>
+                  <CompanionAvatar
+                    companion={{ id: "amy", name: "Amy", color: "rose", is_default: true }}
+                    size="lg"
+                    ringClassName={isActive ? "ring-accent-border" : "ring-line-subtle"}
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[--text-sm] font-semibold leading-tight">
+                      {t("page.amy")}
+                    </span>
+                    <span
+                      className={`mt-0.5 block truncate text-[10px] ${
+                        isActive ? "text-accent-ink/80" : "text-ink-subtle"
+                      }`}
+                    >
+                      {t("nav.amyBlurb")}
+                    </span>
+                  </span>
+                  <ChevronRightIcon className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                </>
+              )}
+            </NavLink>
+          </div>
+        )}
+
+        {isPersonal && <AmySidebarZone onNavigate={onNavigate} />}
+
+        {visibleSidebarGroups(isAdmin)
+          .filter((group) => group.key === "management")
+          .map((group) => (
+            <SidebarNavGroup
+              key={group.key}
+              group={group}
+              onNavigate={onNavigate}
+              className="shrink-0 border-t border-line-subtle pb-1 pt-2"
+            />
+          ))}
+
+        {visibleSidebarGroups(isAdmin)
+          .filter((group) => group.key === "system")
+          .map((group) => (
+            <SidebarNavGroup
+              key={group.key}
+              group={group}
+              onNavigate={onNavigate}
+              className="shrink-0 border-t border-line-subtle pb-1 pt-2"
+            />
+          ))}
+      </nav>
 
       <div className="flex shrink-0 items-center gap-1 border-t border-line-subtle p-2">
         <UserMenu name={userName} email={userEmail} />
@@ -770,6 +790,10 @@ export default function AppLayout() {
               userName={userName}
               userEmail={userEmail}
               onNavigate={() => setDrawerOpen(false)}
+              onOpenPalette={() => {
+                setDrawerOpen(false);
+                setPaletteOpen(true);
+              }}
             />
           </aside>
         </>
@@ -789,7 +813,7 @@ export default function AppLayout() {
             </span>
           </div>
         )}
-        <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-3 md:hidden">
+        <header className={`flex ${APP_BAR} shrink-0 items-center gap-2 border-b border-line bg-surface px-3 md:hidden`}>
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}

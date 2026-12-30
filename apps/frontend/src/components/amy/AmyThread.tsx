@@ -34,6 +34,7 @@ import { useCurrentUser } from "../../hooks/useAuth";
 import { documentAPI } from "../../api/rag";
 import { useI18n } from "../../i18n/context";
 import type { MsgKey } from "../../i18n";
+import { CHAT_COLUMN, PANE_SCROLL } from "../layout";
 import {
   PA_DISPATCH_MODES,
   buildComposerDispatchSpec,
@@ -1644,11 +1645,11 @@ export function AmyThread({ initialDraft = "" }: { initialDraft?: string }) {
 
   return (
     <section
-      className="flex h-[calc(100dvh-9rem)] min-h-[26rem] shrink-0 flex-col overflow-hidden rounded-[18px] border border-line-subtle bg-surface shadow-card lg:h-auto lg:min-h-0 lg:flex-1 lg:shrink"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[18px] border border-line-subtle bg-surface shadow-card"
       aria-label={t("amy.thread.title")}
     >
-      <header className="relative z-20 shrink-0 border-b border-line-subtle/80 px-4 py-3 md:px-6">
-        <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2">
+      <header className="relative z-20 shrink-0 border-b border-line-subtle/80 py-3">
+        <div className={`${CHAT_COLUMN} flex flex-wrap items-center gap-2`}>
           <div ref={historyRef} className="relative min-w-0 flex-1">
             <button
               type="button"
@@ -1787,8 +1788,8 @@ export function AmyThread({ initialDraft = "" }: { initialDraft?: string }) {
         </div>
       </header>
 
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 py-6 md:px-6">
+      <div ref={scrollRef} className={PANE_SCROLL}>
+        <div className={`${CHAT_COLUMN} flex min-h-full flex-col py-6`}>
           {messagesQuery.isLoading && messages.length === 0 ? (
             <p className="text-[11px] text-ink-subtle">{t("common.loading")}</p>
           ) : messagesQuery.isError && messages.length === 0 ? (
@@ -2053,12 +2054,12 @@ export function AmyThread({ initialDraft = "" }: { initialDraft?: string }) {
 
       <div className="shrink-0">
         {error && (
-          <div className="mx-auto w-full max-w-[60rem] px-4 pt-2 md:px-6">
+          <div className={`${CHAT_COLUMN} pt-2`}>
             <ErrorNotice message={error} onRetry={() => setError(null)} />
           </div>
         )}
         {scopeOpen && (
-          <div className="mx-auto w-full max-w-[60rem] px-4 pt-3 md:px-6">
+          <div className={`${CHAT_COLUMN} pt-3`}>
             <ScopePanel
               available={available}
               draft={effectiveScopeDraft}

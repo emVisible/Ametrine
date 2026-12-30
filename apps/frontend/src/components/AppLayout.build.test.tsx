@@ -4,6 +4,7 @@ import type { BuildSession } from "../api/build";
 import { I18nCtx } from "../i18n/context";
 import { translate } from "../i18n";
 import { BuildSessionRow } from "./AppLayout";
+import { visibleSidebarGroups } from "./sidebarNav";
 
 const session: BuildSession = {
   id: "11111111-1111-1111-1111-111111111111",
@@ -69,5 +70,32 @@ describe("BuildSessionRow", () => {
     expect(html).toContain("旧任务");
     expect(html).toContain('aria-label="取消归档"');
     expect(html).toContain('aria-label="置顶会话"');
+  });
+});
+
+describe("sidebar navigation groups", () => {
+  it("orders workspace -> management -> system and filters admin entries", () => {
+    const admin = visibleSidebarGroups(true).map((group) => ({
+      key: group.key,
+      items: group.items.map((item) => item.to),
+    }));
+    expect(admin.map((group) => group.key)).toEqual([
+      "workspace",
+      "management",
+      "system",
+    ]);
+    expect(admin[0]?.items).toEqual(["/dashboard"]);
+    expect(admin[1]?.items).toEqual([
+      "/admin/vector",
+      "/admin/inference",
+      "/admin/access",
+    ]);
+    expect(admin[2]?.items).toEqual(["/settings"]);
+
+    const member = visibleSidebarGroups(false).map((group) => ({
+      key: group.key,
+      items: group.items.map((item) => item.to),
+    }));
+    expect(member[1]?.items).toEqual(["/admin/vector"]);
   });
 });

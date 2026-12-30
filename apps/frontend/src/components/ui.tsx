@@ -33,18 +33,20 @@ import {
 
 /* ───────────────────────── 页面骨架 ───────────────────────── */
 
-/** 顶级菜单页面共用的内容容器：宽度与内边距只在这里定义。 */
-export const PAGE_CONTAINER =
-  "mx-auto w-full max-w-[68rem] px-4 py-6 md:px-8";
+// 页面布局族统一由 layout.ts 定义；这里保留兼容导出，既有页面无需改 import 路径。
+export { PAGE_CONTAINER } from "./layout";
 
 export function PageHeader({
   title,
   description,
+  meta,
   actions,
   breadcrumb,
 }: {
   title: string;
-  description?: string;
+  description?: ReactNode;
+  /** 标题下的附加信息（日期、范围徽章等），与描述共用同一行节奏 */
+  meta?: ReactNode;
   actions?: ReactNode;
   breadcrumb?: ReactNode;
 }) {
@@ -54,13 +56,27 @@ export function PageHeader({
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-[--text-2xl] font-semibold text-ink">{title}</h1>
-          {description && (
-            <p className="mt-1 text-[--text-sm] text-ink-muted">
-              {description}
-            </p>
+          {description &&
+            (typeof description === "string" ? (
+              <p className="mt-1 text-[--text-sm] text-ink-muted">
+                {description}
+              </p>
+            ) : (
+              <div className="mt-1 text-[--text-sm] text-ink-muted">
+                {description}
+              </div>
+            ))}
+          {meta && (
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[--text-sm] text-ink-muted">
+              {meta}
+            </div>
           )}
         </div>
-        {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+        {actions && (
+          <div className="flex max-w-full flex-wrap items-center gap-2">
+            {actions}
+          </div>
+        )}
       </div>
     </header>
   );

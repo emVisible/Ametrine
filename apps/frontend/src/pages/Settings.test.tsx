@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import SettingsPage from "./Settings";
+import { resolveSettingsTab } from "../utils/settings";
 import { I18nCtx } from "../i18n/context";
 import { translate } from "../i18n";
 import useAuthStore from "../stores/useAuthStore";
@@ -76,7 +77,10 @@ vi.mock("@tanstack/react-query", async (importOriginal) => {
   };
 });
 
-function renderSettings(preferences: Record<string, unknown> = {}) {
+function renderSettings(
+  preferences: Record<string, unknown> = {},
+  initialEntry = "/settings",
+) {
   fixture.preferences = preferences;
   useAuthStore.setState({
     user: fixture.currentUser,
@@ -85,7 +89,7 @@ function renderSettings(preferences: Record<string, unknown> = {}) {
   });
   const client = new QueryClient();
   return renderToStaticMarkup(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <QueryClientProvider client={client}>
         <I18nCtx.Provider
           value={{
@@ -123,6 +127,33 @@ describe("SettingsPage", () => {
     } finally {
       fixture.currentUser.permissions = [];
     }
+  });
+
+  it("restores the active tab from ?tab= and falls back on invalid or unauthorized tabs", () => {
+    expect(
+      resolveSettingsTab("share", { isAdmin: false, hasTenantGovernance: false }),
+    ).toBe("share");
+    expect(
+      resolveSettingsTab("kernel", { isAdmin: false, hasTenantGovernance: false }),
+    ).toBe("general");
+    expect(
+      resolveSettingsTab("kernel", { isAdmin: true, hasTenantGovernance: false }),
+    ).toBe("kernel");
+    expect(
+      resolveSettingsTab("access", { isAdmin: false, hasTenantGovernance: true }),
+    ).toBe("access");
+    expect(
+      resolveSettingsTab("bogus", { isAdmin: true, hasTenantGovernance: true }),
+    ).toBe("general");
+
+    const shareHtml = renderSettings({}, "/settings?tab=share");
+    const selected = shareHtml.match(
+      /<button[^>]*aria-selected="true"[^>]*>([^<]*)<\/button>/,
+    );
+    expect(selected?.[1]).toContain("跨租户共享");
+
+    const deniedHtml = renderSettings({}, "/settings?tab=kernel");
+    expect(deniedHtml).not.toContain("Agent 内核");
   });
 
   it("defaults every memory preference switch to on", () => {

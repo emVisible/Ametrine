@@ -6,6 +6,7 @@ import { apiClient } from "../api/client";
 import useAuthStore from "../stores/useAuthStore";
 import { intlLocale } from "../i18n";
 import { roleKeyOf } from "../utils/roles";
+import { pageFrame } from "../components/layout";
 import {
   InfoRow,
   Loading,
@@ -109,13 +110,13 @@ export default function ProfilePage() {
 
   if (isLoading)
     return (
-      <div className="mx-auto w-full max-w-[48rem] px-4 py-6 md:px-8">
+      <div className={pageFrame("narrow")}>
         <Loading label={t("profile.loading")} />
       </div>
     );
 
   return (
-    <div className="mx-auto w-full max-w-[48rem] px-4 py-6 md:px-8">
+    <div className={pageFrame("narrow")}>
       <PageHeader
         title={t("page.profile")}
         description={t("profile.pageDesc")}

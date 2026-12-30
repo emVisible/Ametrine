@@ -129,14 +129,14 @@ export function AmyWorkspace({
     activityToday.isLoading;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row lg:gap-5 lg:overflow-hidden">
-      <section className="min-w-0 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
+    <div className="flex min-h-0 flex-1 flex-col gap-4 xl:flex-row xl:gap-5 xl:overflow-hidden">
+      <section className="flex min-h-0 min-w-0 flex-1 flex-col xl:flex-1">
         <AmyThread initialDraft={initialDraft} />
       </section>
 
       <aside
         aria-label={t("amy.railAria")}
-        className="shrink-0 space-y-6 pb-1 lg:min-h-0 lg:w-[19rem] lg:overflow-y-auto lg:overscroll-contain lg:pr-1 xl:w-[21rem]"
+        className="max-h-[38dvh] shrink-0 space-y-6 overflow-y-auto overscroll-contain pb-1 xl:max-h-none xl:min-h-0 xl:w-[19rem] xl:pr-1 2xl:w-[21rem]"
       >
         {showAttention && (
           <section className="space-y-2">

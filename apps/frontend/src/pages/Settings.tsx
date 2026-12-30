@@ -1,6 +1,6 @@
 // src/pages/Settings.tsx
 import { useState } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiClient } from "../api/client";
 import useAuthStore from "../stores/useAuthStore";
@@ -31,7 +31,7 @@ import {
   CAP_SETTINGS_MANAGE,
 } from "../utils/capabilities";
 
-type Tab = "general" | "agent" | "quota" | "devices" | "offline" | "share" | "kernel" | "access";
+import { resolveSettingsTab, type Tab } from "../utils/settings";
 
 /** 存文案键而不是文案：切语言时不必重建这张表 */
 const TABS: { key: Tab; labelKey: MsgKey }[] = [
@@ -634,7 +634,7 @@ export default function SettingsPage() {
   const storedUser = useAuthStore((s) => s.user);
   const token = useAuthStore((s) => s.token);
   const { t } = useI18n();
-  const [activeTab, setActiveTab] = useState<Tab>("general");
+  const [searchParams, setSearchParams] = useSearchParams();
   const isAdmin = useIsAdmin();
   const { data: currentUser } = useCurrentUser();
   const hasTenantGovernance = Object.values(
@@ -645,6 +645,16 @@ export default function SettingsPage() {
       caps.includes(CAP_MEMBERS_MANAGE) ||
       caps.includes(CAP_BREAK_GLASS_APPROVE),
   );
+  const activeTab = resolveSettingsTab(searchParams.get("tab"), {
+    isAdmin,
+    hasTenantGovernance,
+  });
+  const setActiveTab = (next: Tab) => {
+    const nextParams = new URLSearchParams(searchParams);
+    if (next === "general") nextParams.delete("tab");
+    else nextParams.set("tab", next);
+    setSearchParams(nextParams, { replace: true });
+  };
   const tabs = [
     ...TABS,
     ...(isAdmin

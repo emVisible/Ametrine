@@ -9,6 +9,7 @@ import { WorkspaceSwitcher } from "../components/WorkspaceSwitcher";
 import { WorkspaceSettingsDialog } from "../components/workspace/WorkspaceSettingsDialog";
 import { ProjectStatePanel } from "../components/pa/ProjectStatePanel";
 import { useWorkspace } from "../workspace/useWorkspace";
+import { pageFrame } from "../components/layout";
 import { EmptyState, PageHeader, Tabs } from "../components/ui";
 import { SparkIcon } from "../components/icons";
 import { useCurrentUser } from "../hooks/useAuth";
@@ -82,7 +83,7 @@ export default function AmyPage() {
   const personal = user?.tenant_mode === "personal";
   if (!personal) {
     return (
-      <div className="mx-auto w-full max-w-[72rem] px-4 py-6 md:px-8">
+      <div className={pageFrame("standard")}>
         <PageHeader title={t("amy.title")} description={t("amy.desc")} />
         <EmptyState
           icon={SparkIcon}
@@ -110,7 +111,7 @@ export default function AmyPage() {
   }
 
   return (
-    <div className="mx-auto flex h-full min-h-0 w-full max-w-7xl flex-col px-4 pb-4 pt-4 md:px-6">
+    <div className={pageFrame("wide", { fill: true })}>
       <h1 className="sr-only">{t("amy.title")}</h1>
       <div className="flex shrink-0 flex-wrap items-center gap-2">
         <Tabs
@@ -137,7 +138,7 @@ export default function AmyPage() {
       </div>
       {/* 工作流保持挂载（隐藏时暂停轮询），切去记忆/时间线再回来不丢未确认草稿 */}
       <div
-        className={`flex min-h-0 flex-1 flex-col overflow-y-auto pt-4 lg:overflow-hidden ${
+        className={`flex min-h-0 flex-1 flex-col overflow-hidden pt-4 ${
           tab === "workflow" ? "" : "hidden"
         }`}
       >

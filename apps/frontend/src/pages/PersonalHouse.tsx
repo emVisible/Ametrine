@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { personalAPI } from "../api/personal";
+import { PAGE_STACK, pageFrame } from "../components/layout";
 import { useI18n } from "../i18n/context";
 import {
   Breadcrumbs,
@@ -39,7 +40,7 @@ export default function PersonalHousePage() {
   const totalEvents = events.data?.total ?? 0;
 
   return (
-    <div className="mx-auto flex w-full max-w-[64rem] flex-col gap-4 px-4 py-6 md:px-8">
+    <div className={`${pageFrame("reading")} ${PAGE_STACK}`}>
       <Breadcrumbs items={[{ label: t("page.amy"), to: "/amy?tab=lineage" },
                             { label: t("page.house") }]} />
       <PageHeader

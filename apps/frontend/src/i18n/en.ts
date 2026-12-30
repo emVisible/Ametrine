@@ -784,6 +784,9 @@ export const en: Messages = {
   nav: {
     amyBlurb: "Assistant · attention, tasks & memory",
     main: "Main navigation",
+    groupWorkspace: "Workspace",
+    groupManage: "Manage",
+    groupSystem: "System",
     sessionHistory: "Session history",
     newChat: "New chat",
     newBuild: "New session",

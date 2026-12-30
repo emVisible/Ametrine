@@ -19,6 +19,7 @@ import {
   type ChatMessage,
 } from "../components/chat";
 import { ErrorState, Loading, Modal, StatusBadge } from "../components/ui";
+import { WORKBENCH_TOP_BAR } from "../components/layout";
 import PluginStudio from "../components/build/PluginStudio";
 import { ArtifactFinderButton } from "../components/build/ArtifactFinderButton";
 import { WorkspaceFilesModal } from "../components/build/WorkspaceFilesModal";
@@ -1494,8 +1495,8 @@ export default function BuildPage() {
       : importCollections[0]?.collection_name) || "";
 
   return (
-    <div className="flex h-full flex-col bg-canvas">
-      <header className="flex shrink-0 items-center gap-2 border-b border-line-subtle bg-surface px-4 py-2">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-canvas">
+      <header className={`${WORKBENCH_TOP_BAR} min-w-0`}>
         <WorkspaceSwitcher
           onManage={(workspace) => setSettingsWorkspace(workspace)}
           onOpenProjectState={() => setPaPanelOpen(true)}
@@ -1505,7 +1506,7 @@ export default function BuildPage() {
           }}
         />
         {activeSession && (
-          <>
+          <div className="hidden min-w-0 flex-1 items-center gap-2 md:flex">
             <span aria-hidden className="h-4 w-px shrink-0 bg-line-subtle" />
             <StatusBadge tone={statusTone(activeSession.status)} dot>
               {t(statusLabelKey(activeSession.status))}
@@ -1516,14 +1517,14 @@ export default function BuildPage() {
             >
               {activeSession.title}
             </span>
-          </>
+          </div>
         )}
-        <div className={`${activeSession ? "" : "ms-auto "}flex shrink-0 items-center gap-1`}>
+        <div className="ms-auto flex shrink-0 items-center gap-1">
           {activeSession && (
             <div
               role="tablist"
               aria-label={t("build.viewMode")}
-              className="inline-flex h-7 shrink-0 items-center rounded-full border border-line-subtle bg-surface-sunken p-0.5 text-[11px]"
+              className="hidden h-7 shrink-0 items-center rounded-full border border-line-subtle bg-surface-sunken p-0.5 text-[11px] md:inline-flex"
             >
               {(["dialogue", "process"] as const).map((mode) => {
                 const active = viewMode === mode;
@@ -1549,7 +1550,7 @@ export default function BuildPage() {
           {activeWorkspace && (
             <button
               type="button"
-              className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-2.5 text-[11px] text-ink-muted transition-colors hover:border-line-strong hover:text-ink"
+              className="hidden h-7 shrink-0 items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-2.5 text-[11px] text-ink-muted transition-colors hover:border-line-strong hover:text-ink md:inline-flex"
               title={[
                 paCheckpoint
                   ? t("build.paSessionCheckpoint", { summary: paCheckpoint.summary })
@@ -1607,8 +1608,59 @@ export default function BuildPage() {
               {headerMenuOpen && (
                 <div
                   role="menu"
-                  className="absolute right-0 top-full z-40 mt-1.5 w-64 rounded-[--radius-xl] border border-line bg-surface p-1.5 shadow-pop"
+                  className="absolute right-0 top-full z-40 mt-1.5 w-64 max-w-[calc(100vw-2rem)] rounded-[--radius-xl] border border-line bg-surface p-1.5 shadow-pop"
                 >
+                  {activeSession && (
+                    <div className="border-b border-line-subtle px-2 py-1.5 md:hidden">
+                      <p className="truncate text-[11px] font-medium text-ink">
+                        {activeSession.title}
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-ink-subtle">
+                        {t(statusLabelKey(activeSession.status))}
+                      </p>
+                    </div>
+                  )}
+                  {(activeSession || activeWorkspace) && (
+                    <div className="md:hidden">
+                      {activeSession &&
+                        (["dialogue", "process"] as const).map((mode) => (
+                          <MenuRow
+                            key={mode}
+                            icon={TerminalIcon}
+                            label={
+                              mode === "dialogue"
+                                ? t("build.viewDialogue")
+                                : t("build.viewProcess")
+                            }
+                            detail={viewMode === mode ? "✓" : undefined}
+                            onClick={() => {
+                              setViewMode(mode);
+                              setHeaderMenuOpen(false);
+                            }}
+                          />
+                        ))}
+                      {activeWorkspace && (
+                        <MenuRow
+                          icon={SparkIcon}
+                          label={
+                            paRevision > 0
+                              ? t("build.paContextRevision", { rev: paRevision })
+                              : t("build.paContext")
+                          }
+                          detail={
+                            paPendingSync > 0
+                              ? t("build.paSyncPending", { n: paPendingSync })
+                              : undefined
+                          }
+                          onClick={() => {
+                            setHeaderMenuOpen(false);
+                            setPaPanelOpen(true);
+                          }}
+                        />
+                      )}
+                      <div className="my-1 h-px bg-line-subtle" />
+                    </div>
+                  )}
                   {activeWorkspace && (
                     <MenuRow
                       icon={ShieldIcon}

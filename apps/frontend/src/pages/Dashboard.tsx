@@ -26,7 +26,7 @@ import {
   StackedBar,
   type GraphNode,
 } from "../components/charts";
-import { EmptyState, PAGE_CONTAINER, Panel, StatusBadge } from "../components/ui";
+import { EmptyState, PAGE_CONTAINER, PageHeader, Panel, StatusBadge } from "../components/ui";
 import {
   ClockIcon,
   DatabaseIcon,
@@ -248,12 +248,10 @@ export default function Dashboard() {
       )}
       {isPersonal && <OverviewTabs active="overview" />}
 
-      <header className="mb-5 flex flex-wrap items-end justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="text-[--text-2xl] font-semibold text-ink">
-            {user?.name ? t("dash.welcome", { name: user.name }) : t("page.dashboard")}
-          </h1>
-          <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[--text-sm] text-ink-muted">
+      <PageHeader
+        title={user?.name ? t("dash.welcome", { name: user.name }) : t("page.dashboard")}
+        meta={
+          <>
             <span className="inline-flex items-center gap-1.5">
               <ClockIcon className="h-3.5 w-3.5" />
               {today}
@@ -263,13 +261,15 @@ export default function Dashboard() {
                 {ov.scope === "all" ? t("dash.scopeAll") : t("dash.scopeGranted")}
               </StatusBadge>
             )}
-          </p>
-        </div>
-        <Link to="/amy" className="a-btn a-btn-primary">
-          <SearchIcon className="h-4 w-4" />
-          {t("dash.startRetrieval")}
-        </Link>
-      </header>
+          </>
+        }
+        actions={
+          <Link to="/amy" className="a-btn a-btn-primary">
+            <SearchIcon className="h-4 w-4" />
+            {t("dash.startRetrieval")}
+          </Link>
+        }
+      />
 
       {error && (
         <div className="mb-4">

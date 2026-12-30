@@ -1,5 +1,6 @@
 // src/pages/Forbidden.tsx
 import { Link } from "react-router";
+import { pageFrame } from "../components/layout";
 import { EmptyState } from "../components/ui";
 import { ShieldIcon } from "../components/icons";
 import { useI18n } from "../i18n/context";
@@ -7,7 +8,7 @@ import { useI18n } from "../i18n/context";
 export default function ForbiddenPage() {
   const { t } = useI18n();
   return (
-    <div className="mx-auto w-full max-w-[42rem] px-4 py-10 md:px-8">
+    <div className={pageFrame("narrow")}>
       <div className="a-card">
         <EmptyState
           icon={ShieldIcon}

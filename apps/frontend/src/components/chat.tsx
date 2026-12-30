@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Markdown, { type MarkdownFileLinks } from "./Markdown";
 import { useI18n } from "../i18n/context";
+import { CHAT_COLUMN } from "./layout";
 import {
   CheckIcon,
   CopyIcon,
@@ -16,10 +17,6 @@ import {
   WarningIcon,
 } from "./icons";
 
-/** 消息列与输入区共用的内容宽度：两侧留白换成正文可用的横向空间 */
-const COLUMN = "mx-auto w-full max-w-[60rem] px-4 md:px-6";
-/** Build 工作台输入区：比正文列更宽，给底部工具栏留出舒展的一行 */
-const STUDIO_COLUMN = "mx-auto w-full max-w-[88rem] px-4 md:px-6";
 
 export interface ChatMessage {
   /** 稳定 key（构建页按事件 seq 生成）；缺省时退回索引。 */
@@ -86,7 +83,7 @@ export function MessageList({
       onScroll={onScroll}
       className="min-h-0 flex-1 overflow-y-auto"
     >
-      <div className={`${COLUMN} py-5`}>
+      <div className={`${CHAT_COLUMN} py-5`}>
         {hasMore && onLoadMore && (
           <div className="mb-4 flex justify-center">
             <button
@@ -246,7 +243,7 @@ export function Composer({
   /** 选择/拖入/粘贴文件时调用 */
   onAttachFiles?: (files: File[]) => void;
   attachBusy?: boolean;
-  /** 工作台模式：更宽的输入区与更舒展的工具栏，供 Build 页面使用 */
+  /** 工作台模式：更舒展的输入区密度（列宽仍与消息流共用 CHAT_COLUMN） */
   studio?: boolean;
 }) {
   const { t } = useI18n();
@@ -256,7 +253,6 @@ export function Composer({
   const compositionEndedAt = useRef(0);
   const [dragging, setDragging] = useState(false);
   const hint = t("chat.enterHint");
-  const column = studio ? STUDIO_COLUMN : COLUMN;
   const maxHeight = studio ? 240 : 200;
 
   useEffect(() => {
@@ -290,7 +286,7 @@ export function Composer({
         {busy ? t("chat.liveRegion") : ""}
       </span>
       <div
-        className={`${column} ${studio ? "pb-4 pt-2.5" : "pb-3 pt-2"}`}
+        className={`${CHAT_COLUMN} ${studio ? "pb-4 pt-2.5" : "pb-3 pt-2"}`}
         onDragOver={(event) => {
           if (!canAttach) return;
           event.preventDefault();
