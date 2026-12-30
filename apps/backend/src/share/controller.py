@@ -20,6 +20,8 @@ from .dto import (
     ShareContractCreateIn,
     ShareContractRevokeIn,
     ShareKeyRotateIn,
+    ShareNoteCreateIn,
+    ShareNoteResolveIn,
 )
 from .service import ShareContractService
 
@@ -60,6 +62,49 @@ async def share_contract_list(
 ):
     return await ShareContractService(db).list_contracts(
         current_user, direction=direction
+    )
+
+
+@route_share.get(
+    "/contracts/{contract_id}/notes",
+    summary="[Share] 列出共享合同协作批注（project/agent_task 生效合同）",
+)
+async def share_contract_note_list(
+    contract_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).list_notes(current_user, contract_id)
+
+
+@route_share.post(
+    "/contracts/{contract_id}/notes",
+    summary="[Share] 新增共享合同协作批注/建议",
+)
+async def share_contract_note_create(
+    contract_id: str,
+    body: ShareNoteCreateIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).create_note(
+        current_user, contract_id, kind=body.kind, body=body.body
+    )
+
+
+@route_share.post(
+    "/contracts/{contract_id}/notes/{note_id}/resolve",
+    summary="[Share] 决议接收方协作批注（提供方管理员）",
+)
+async def share_contract_note_resolve(
+    contract_id: str,
+    note_id: str,
+    body: ShareNoteResolveIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).resolve_note(
+        current_user, contract_id, note_id, decision=body.decision
     )
 
 

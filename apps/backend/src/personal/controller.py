@@ -662,7 +662,7 @@ async def personal_instance_bundle(
     return await export_instance_bundle(service, current_user, tenant_id)
 
 
-@route_personal.post("/instance/import", summary="[Personal] 预检/导入个人实例包（仅空实例）")
+@route_personal.post("/instance/import", summary="[Personal] 预检/导入个人实例包（空实例恢复或非空合并）")
 async def personal_instance_import(
     body: InstanceImportIn,
     current_user=Depends(get_current_user),
@@ -678,4 +678,5 @@ async def personal_instance_import(
         body.data,
         dry_run=body.dry_run,
         confirm=body.confirm,
+        mode=body.mode,
     )

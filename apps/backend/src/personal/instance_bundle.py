@@ -40,6 +40,7 @@ from .dto import PersonalSettingsIn
 from .instance import _public_preferences, build_instance_manifest
 from .projection import MemoryProjection
 from .service import PersonalService
+from .typed import normalize_space, normalize_type
 
 INSTANCE_BUNDLE_FORMAT = "ametrine.instance.bundle.v1"
 INSTANCE_BUNDLE_VERSION = 1
@@ -429,6 +430,250 @@ async def _cleanup_partial_import(
     await db.commit()
 
 
+def _memory_fingerprint(raw: dict[str, Any]) -> tuple[str, str, str]:
+    return (
+        normalize_type(raw.get("memory_type")),
+        normalize_space(raw.get("space") or "user_core"),
+        str(raw.get("text") or "").strip(),
+    )
+
+
+async def _existing_memory_fingerprints(
+    db: AsyncSession, tenant_id: int
+) -> set[tuple[str, str, str]]:
+    rows = (
+        await db.execute(
+            select(
+                PersonalMemoryItem.memory_type,
+                PersonalMemoryItem.space,
+                PersonalMemoryItem.text,
+            ).where(PersonalMemoryItem.tenant_id == int(tenant_id))
+        )
+    ).all()
+    return {
+        (
+            str(row[0] or ""),
+            str(row[1] or ""),
+            str(row[2] or "").strip(),
+        )
+        for row in rows
+    }
+
+
+def _filtered_memory_data(
+    memory: dict[str, Any], existing: set[tuple[str, str, str]]
+) -> tuple[dict[str, Any], int]:
+    kept: list[Any] = []
+    seen: set[tuple[str, str, str]] = set()
+    skipped = 0
+    for raw in memory.get("items") or []:
+        if not isinstance(raw, dict):
+            continue
+        fp = _memory_fingerprint(raw)
+        if fp in existing or fp in seen:
+            skipped += 1
+            continue
+        seen.add(fp)
+        kept.append(raw)
+    return {**memory, "items": kept}, skipped
+
+
+async def _merge_plan(
+    db: AsyncSession,
+    user: User,
+    tenant_id: int,
+    validated: dict[str, Any],
+) -> dict[str, Any]:
+    tid = int(tenant_id)
+    incoming_ledger = validated["ledger"]
+    ledger_count = int(
+        await db.scalar(
+            select(func.count())
+            .select_from(PersonalLedger)
+            .where(PersonalLedger.tenant_id == tid)
+        )
+        or 0
+    )
+    if not incoming_ledger:
+        ledger_plan = {"action": "skip", "rows": 0, "reason": "no_incoming_ledger"}
+    elif ledger_count:
+        ledger_plan = {
+            "action": "skip",
+            "rows": len(incoming_ledger),
+            "reason": "non_empty_ledger",
+        }
+    else:
+        ledger_plan = {"action": "import", "rows": len(incoming_ledger), "reason": ""}
+
+    existing_memory = await _existing_memory_fingerprints(db, tid)
+    kept_memory, duplicates = _filtered_memory_data(validated["memory"], existing_memory)
+    candidates = len(kept_memory.get("items") or [])
+    memory_plan = {
+        "action": "import" if candidates > 0 else "skip",
+        "candidates": candidates,
+        "duplicates": duplicates,
+        "existing": len(existing_memory),
+    }
+
+    charter_count = int(
+        await db.scalar(
+            select(func.count())
+            .select_from(PersonalCharterVersion)
+            .where(PersonalCharterVersion.tenant_id == tid)
+        )
+        or 0
+    )
+    incoming_versions = validated["charter_versions"]
+    if not incoming_versions:
+        charter_plan = {"action": "skip", "versions": 0, "reason": "no_incoming_charter"}
+    elif charter_count:
+        charter_plan = {
+            "action": "skip",
+            "versions": len(incoming_versions),
+            "reason": "charter_exists",
+        }
+    else:
+        charter_plan = {
+            "action": "import",
+            "versions": len(incoming_versions),
+            "reason": "",
+        }
+
+    existing_companions = set(
+        (
+            await db.execute(
+                select(PersonalCompanion.companion_id).where(
+                    PersonalCompanion.tenant_id == tid
+                )
+            )
+        ).scalars().all()
+    )
+    add_ids: list[str] = []
+    skip_ids: list[str] = []
+    for item in validated["companions"]:
+        cid = item["id"]
+        if cid == DEFAULT_COMPANION_ID or cid in existing_companions:
+            skip_ids.append(cid)
+        else:
+            add_ids.append(cid)
+    companions_plan = {
+        "action": "import" if add_ids else "skip",
+        "add": add_ids,
+        "skip": skip_ids,
+    }
+
+    target_preferences = _public_preferences(user.preferences or {})
+    if not isinstance(target_preferences, dict):
+        target_preferences = {}
+    incoming_preferences = {
+        key: value
+        for key, value in validated["preferences"].items()
+        if key != "personal"
+    }
+    fill_keys = [
+        key for key in incoming_preferences if key not in target_preferences
+    ]
+    skip_keys = [key for key in incoming_preferences if key in target_preferences]
+    preferences_plan = {
+        "action": "fill_missing" if fill_keys else "skip",
+        "fill": fill_keys,
+        "skip": skip_keys,
+    }
+    return {
+        "ledger": ledger_plan,
+        "memory": memory_plan,
+        "charter": charter_plan,
+        "companions": companions_plan,
+        "preferences": preferences_plan,
+        "settings": {"action": "skip", "reason": "preserve_local_settings"},
+    }
+
+
+async def _cleanup_partial_merge(
+    db: AsyncSession,
+    user_id: int,
+    tenant_id: int,
+    preferences_before: dict[str, Any],
+    amy_before: dict[str, Any] | None,
+    started_at: datetime,
+    ledger_max_seq: int,
+    memory_ids_before: set[Any],
+    charter_count_before: int,
+    companion_ids_before: set[str],
+) -> None:
+    await db.rollback()
+    tid = int(tenant_id)
+    if ledger_max_seq > 0:
+        await db.execute(
+            delete(PersonalLedger).where(
+                PersonalLedger.tenant_id == tid,
+                PersonalLedger.seq > ledger_max_seq,
+            )
+        )
+    else:
+        await db.execute(delete(PersonalLedger).where(PersonalLedger.tenant_id == tid))
+    current_memory_ids = set(
+        (
+            await db.execute(
+                select(PersonalMemoryItem.id).where(
+                    PersonalMemoryItem.tenant_id == tid
+                )
+            )
+        ).scalars().all()
+    )
+    new_memory_ids = list(current_memory_ids - memory_ids_before)
+    if new_memory_ids:
+        await db.execute(
+            delete(PersonalMemoryItem).where(PersonalMemoryItem.id.in_(new_memory_ids))
+        )
+    if charter_count_before == 0:
+        await db.execute(
+            delete(PersonalCharterVersion).where(
+                PersonalCharterVersion.tenant_id == tid
+            )
+        )
+    current_companion_ids = set(
+        (
+            await db.execute(
+                select(PersonalCompanion.companion_id).where(
+                    PersonalCompanion.tenant_id == tid
+                )
+            )
+        ).scalars().all()
+    )
+    new_companion_ids = list(current_companion_ids - companion_ids_before)
+    if amy_before is None:
+        await db.execute(
+            delete(PersonalCompanion).where(PersonalCompanion.tenant_id == tid)
+        )
+    else:
+        if new_companion_ids:
+            await db.execute(
+                delete(PersonalCompanion).where(
+                    PersonalCompanion.tenant_id == tid,
+                    PersonalCompanion.companion_id.in_(new_companion_ids),
+                )
+            )
+        row = await db.get(PersonalCompanion, (tid, DEFAULT_COMPANION_ID))
+        if row is not None:
+            row.name = amy_before["name"]
+            row.tagline = amy_before["tagline"]
+            row.color = amy_before["color"]
+            row.archived_at = amy_before["archived_at"]
+    await db.execute(
+        delete(PluginAudit).where(
+            PluginAudit.tenant_id == tid,
+            PluginAudit.user_id == user_id,
+            PluginAudit.created_at >= started_at,
+            PluginAudit.profile.in_(("personal-charter", "personal-instance")),
+        )
+    )
+    target = await db.get(User, int(user_id))
+    if target is not None:
+        target.preferences = copy.deepcopy(preferences_before)
+    await db.commit()
+
+
 async def import_instance_bundle(
     service: PersonalService,
     user: User,
@@ -437,11 +682,25 @@ async def import_instance_bundle(
     *,
     dry_run: bool = True,
     confirm: bool = False,
+    mode: str = "restore",
 ) -> dict[str, Any]:
     db = service.relation_db
+    clean_mode = (mode or "restore").strip()
+    if clean_mode not in ("restore", "merge"):
+        raise HTTPException(status_code=422, detail="导入模式只允许 restore / merge")
     report = await _validate_bundle(db, tenant_id, data)
     validated = report.pop("_validated")
-    result = {"dry_run": bool(dry_run), **report}
+    if clean_mode == "merge":
+        plan = (
+            await _merge_plan(db, user, tenant_id, validated)
+            if validated is not None
+            else None
+        )
+        report["applicable"] = bool(report["valid"])
+        report["merge_plan"] = plan
+    else:
+        plan = None
+    result = {"dry_run": bool(dry_run), "mode": clean_mode, **report}
     if dry_run:
         return result
     if not confirm:
@@ -449,10 +708,14 @@ async def import_instance_bundle(
     if not report["valid"]:
         detail = "；".join(report["errors"][:5]) or "实例包无效"
         raise HTTPException(status_code=422, detail=detail)
-    if report["conflicts"]:
+    if clean_mode == "restore" and report["conflicts"]:
         raise HTTPException(
             status_code=409,
             detail="目标个人实例不是空实例：" + ", ".join(report["conflicts"]),
+        )
+    if clean_mode == "merge":
+        return await _apply_merge_bundle(
+            service, user, tenant_id, validated, plan or {}, report, result
         )
 
     preferences_before = copy.deepcopy(dict(user.preferences or {}))
@@ -564,4 +827,169 @@ async def import_instance_bundle(
             raise
         raise HTTPException(
             status_code=500, detail="实例导入失败，已清理本次写入"
+        ) from exc
+
+
+async def _apply_merge_bundle(
+    service: PersonalService,
+    user: User,
+    tenant_id: int,
+    validated: dict[str, Any],
+    plan: dict[str, Any],
+    report: dict[str, Any],
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    db = service.relation_db
+    tid = int(tenant_id)
+    preferences_before = copy.deepcopy(dict(user.preferences or {}))
+    amy_row = await db.get(PersonalCompanion, (tid, DEFAULT_COMPANION_ID))
+    amy_before = (
+        {
+            "name": amy_row.name,
+            "tagline": amy_row.tagline,
+            "color": amy_row.color,
+            "archived_at": amy_row.archived_at,
+        }
+        if amy_row is not None
+        else None
+    )
+    ledger_max_seq = int(
+        await db.scalar(
+            select(func.max(PersonalLedger.seq)).where(PersonalLedger.tenant_id == tid)
+        )
+        or 0
+    )
+    memory_ids_before = set(
+        (
+            await db.execute(
+                select(PersonalMemoryItem.id).where(
+                    PersonalMemoryItem.tenant_id == tid
+                )
+            )
+        ).scalars().all()
+    )
+    charter_count_before = int(
+        await db.scalar(
+            select(func.count())
+            .select_from(PersonalCharterVersion)
+            .where(PersonalCharterVersion.tenant_id == tid)
+        )
+        or 0
+    )
+    companion_ids_before = set(
+        (
+            await db.execute(
+                select(PersonalCompanion.companion_id).where(
+                    PersonalCompanion.tenant_id == tid
+                )
+            )
+        ).scalars().all()
+    )
+    started_at = datetime.now(timezone.utc)
+    imported = {
+        "ledger": 0,
+        "memory": 0,
+        "charter_versions": 0,
+        "companions": 0,
+        "preferences": 0,
+    }
+    try:
+        if plan.get("ledger", {}).get("action") == "import":
+            ledger_result = await service.append_payloads(tid, validated["ledger"])
+            imported["ledger"] = int(ledger_result.get("imported") or 0)
+        existing_memory = await _existing_memory_fingerprints(db, tid)
+        memory_data, _skipped = _filtered_memory_data(
+            validated["memory"], existing_memory
+        )
+        if memory_data.get("items"):
+            memory_result = await MemoryProjection(db).import_data(
+                tid,
+                memory_data,
+                actor="instance-merge",
+                dry_run=False,
+            )
+            if int(memory_result.get("rejected") or 0) > 0:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"记忆合并被拒绝 {memory_result.get('rejected')} 条",
+                )
+            imported["memory"] = int(memory_result.get("imported") or 0)
+        if plan.get("charter", {}).get("action") == "import":
+            charter_service = PersonalCharterService(db)
+            revision = 0
+            for item in validated["charter_versions"]:
+                created = await charter_service.create_version(
+                    user,
+                    tid,
+                    content=item["content"],
+                    note=item["note"] or "从实例包合并",
+                    base_revision=revision,
+                )
+                revision = int(created["revision"])
+                imported["charter_versions"] += 1
+        await ensure_companions(db, tid)
+        skip_companions = set(plan.get("companions", {}).get("skip") or [])
+        for item in validated["companions"]:
+            if item["id"] in skip_companions:
+                continue
+            await create_companion(
+                db,
+                tid,
+                name=item["name"],
+                companion_id=item["id"],
+                tagline=item["tagline"],
+                color=item["color"],
+            )
+            if item["archived"]:
+                await update_companion(db, tid, item["id"], archived=True)
+            imported["companions"] += 1
+        fill_keys = list(plan.get("preferences", {}).get("fill") or [])
+        if fill_keys:
+            target = await db.get(User, int(user.id))
+            if target is not None:
+                merged_prefs = copy.deepcopy(preferences_before)
+                incoming_prefs = validated["preferences"]
+                for key in fill_keys:
+                    merged_prefs[key] = copy.deepcopy(incoming_prefs.get(key))
+                target.preferences = merged_prefs
+                imported["preferences"] = len(fill_keys)
+                await db.commit()
+        db.add(
+            PluginAudit(
+                tenant_id=tid,
+                user_id=user.id,
+                profile="personal-instance",
+                action="instance_merge",
+                target=f"tenant:{tid}",
+                status="ok",
+                detail={
+                    "counts": report["counts"],
+                    "merge_plan": plan,
+                    "imported": imported,
+                },
+            )
+        )
+        await db.commit()
+        return {
+            **result,
+            "merge_plan": plan,
+            "imported": imported,
+        }
+    except Exception as exc:  # noqa: BLE001
+        await _cleanup_partial_merge(
+            db,
+            int(user.id),
+            tid,
+            preferences_before,
+            amy_before,
+            started_at,
+            ledger_max_seq,
+            memory_ids_before,
+            charter_count_before,
+            companion_ids_before,
+        )
+        if isinstance(exc, HTTPException):
+            raise
+        raise HTTPException(
+            status_code=500, detail="实例合并失败，已清理本次写入"
         ) from exc

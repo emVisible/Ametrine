@@ -2235,6 +2235,42 @@ class ShareContractKey(Base):
                   server_default=text("'{}'::jsonb"))
 
 
+class ShareContractNote(Base):
+    """共享合同协作批注：project/agent_task 生效合同内两侧成员的受控批注与决议。"""
+
+    __tablename__ = "share_contract_note"
+    __table_args__ = (
+        Index("ix_share_contract_note_contract_status", "contract_id", "status"),
+        Index("ix_share_contract_note_contract_created", "contract_id", "created_at"),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    contract_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("share_contract.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    author_tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    author_user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
+    author_side = Column(String(8), nullable=False)
+    kind = Column(String(16), nullable=False, default="comment")
+    body = Column(Text, nullable=False, default="")
+    status = Column(String(16), nullable=False, default="open", server_default="open")
+    resolved_by = Column(
+        Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
 class MobileDevice(Base):
     """移动端配对设备：桌面一次性配对码换取的不透明令牌，只存 SHA-256 哈希。"""
 

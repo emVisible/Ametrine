@@ -28,6 +28,7 @@ import {
   TextInput,
 } from "./ui";
 import { InfoIcon, KeyIcon, WarningIcon } from "./icons";
+import { ShareContractNotes } from "./ShareContractNotes";
 
 const STATUS_KEY: Record<ShareContractStatus, MsgKey> = {
   pending: "share.statusPending",
@@ -478,6 +479,16 @@ export function ShareContractsPanel() {
             </button>
           )}
         </div>
+
+        {(isProject || isTask) && contract.status === "active" && (
+          <ShareContractNotes
+            contract={contract}
+            canManage={canManage}
+            isOwnerSide={
+              activeTenant != null && contract.owner_tenant_id === activeTenant
+            }
+          />
+        )}
 
         {rotatingId === contract.id && isE2ee && (
           <div className="space-y-2 rounded-[--radius-md] border border-line bg-surface-sunken px-3 py-2.5">

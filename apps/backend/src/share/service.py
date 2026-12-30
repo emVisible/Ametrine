@@ -35,6 +35,7 @@ from src.models import (
     PluginAudit,
     ShareContract,
     ShareContractKey,
+    ShareContractNote,
     Tenant,
     TenantMember,
     User,
@@ -490,6 +491,45 @@ class ShareContractService:
     def _clip(text: Any, limit: int) -> str:
         return str(text or "").strip()[:limit]
 
+    async def _collaboration_snapshot(self, contract_id: Any) -> dict[str, Any]:
+        open_count = int(
+            await self.db.scalar(
+                select(func.count())
+                .select_from(ShareContractNote)
+                .where(
+                    ShareContractNote.contract_id == contract_id,
+                    ShareContractNote.status == "open",
+                )
+            )
+            or 0
+        )
+        rows = (
+            await self.db.execute(
+                select(ShareContractNote)
+                .where(
+                    ShareContractNote.contract_id == contract_id,
+                    ShareContractNote.status == "open",
+                )
+                .order_by(
+                    ShareContractNote.created_at.desc(),
+                    ShareContractNote.id.desc(),
+                )
+                .limit(5)
+            )
+        ).scalars().all()
+        notes = [
+            {
+                "id": str(note.id),
+                "author_side": note.author_side,
+                "kind": note.kind,
+                "body": self._clip(note.body, 500),
+                "status": note.status,
+                "created_at": _iso(note.created_at),
+            }
+            for note in reversed(rows)
+        ]
+        return {"open_count": open_count, "open_notes": notes}
+
     @classmethod
     def _public_project_state(cls, state: dict[str, Any]) -> dict[str, Any]:
         """裁剪已确认项目状态：只透传已知键，限制条目与长度，不含候选/原始日志。"""
@@ -548,6 +588,145 @@ class ShareContractService:
                 changes.append(entry)
         out["recent_changes"] = changes
         return out
+
+    async def _note_contract_for_member(
+        self, user: User, contract_id: str, *, require_manager: bool = False
+    ) -> tuple[ShareContract, str]:
+        row = await self._load_contract(contract_id)
+        active = getattr(user, "tenant_id", None)
+        if active is None or int(active) not in (
+            int(row.owner_tenant_id),
+            int(row.grantee_tenant_id),
+        ):
+            raise HTTPException(status_code=404, detail="共享合同不存在")
+        side = (
+            "owner"
+            if int(active) == int(row.owner_tenant_id)
+            else "grantee"
+        )
+        if require_manager:
+            await self._require_manager(user, int(active))
+        else:
+            await self._require_member(user, int(active))
+        if row.resource_type not in ("project", "agent_task"):
+            raise HTTPException(status_code=409, detail="该合同不支持协作批注")
+        status = effective_status(row)
+        if status != "active":
+            raise HTTPException(
+                status_code=409,
+                detail=f"共享合同当前状态为 {status}，协作批注不可用",
+            )
+        return row, side
+
+    @staticmethod
+    def _serialize_note(row: ShareContractNote) -> dict[str, Any]:
+        return {
+            "id": str(row.id),
+            "contract_id": str(row.contract_id),
+            "author_side": row.author_side,
+            "kind": row.kind,
+            "body": row.body,
+            "status": row.status,
+            "created_at": _iso(row.created_at),
+            "resolved_at": _iso(row.resolved_at),
+        }
+
+    async def list_notes(self, user: User, contract_id: str) -> dict[str, Any]:
+        row, side = await self._note_contract_for_member(user, contract_id)
+        notes = (
+            await self.db.execute(
+                select(ShareContractNote)
+                .where(ShareContractNote.contract_id == row.id)
+                .order_by(
+                    ShareContractNote.created_at.asc(), ShareContractNote.id.asc()
+                )
+                .limit(200)
+            )
+        ).scalars().all()
+        return {
+            "contract_id": str(row.id),
+            "side": side,
+            "notes": [self._serialize_note(note) for note in notes],
+        }
+
+    async def create_note(
+        self, user: User, contract_id: str, *, kind: str = "comment", body: str
+    ) -> dict[str, Any]:
+        row, side = await self._note_contract_for_member(user, contract_id)
+        clean_kind = (kind or "comment").strip()
+        if clean_kind not in ("comment", "suggestion"):
+            raise HTTPException(status_code=422, detail="批注类型只允许 comment / suggestion")
+        text = (body or "").strip()
+        if not text:
+            raise HTTPException(status_code=422, detail="批注内容不能为空")
+        if len(text) > 2000:
+            raise HTTPException(status_code=422, detail="批注内容不能超过 2000 字")
+        note = ShareContractNote(
+            contract_id=row.id,
+            author_tenant_id=int(user.tenant_id),
+            author_user_id=user.id,
+            author_side=side,
+            kind=clean_kind,
+            body=text,
+            status="open",
+        )
+        self.db.add(note)
+        await self.db.flush()
+        self._audit(
+            user.id,
+            int(row.grantee_tenant_id) if side == "grantee" else int(row.owner_tenant_id),
+            action="collaboration_note_create",
+            target=str(row.id),
+            detail={"note_id": str(note.id), "kind": clean_kind, "side": side},
+        )
+        await self.db.commit()
+        await self.db.refresh(note)
+        return self._serialize_note(note)
+
+    async def resolve_note(
+        self,
+        user: User,
+        contract_id: str,
+        note_id: str,
+        *,
+        decision: str,
+    ) -> dict[str, Any]:
+        row, side = await self._note_contract_for_member(
+            user, contract_id, require_manager=True
+        )
+        if side != "owner":
+            raise HTTPException(status_code=403, detail="仅提供方管理员可决议协作批注")
+        if decision not in ("accepted", "declined"):
+            raise HTTPException(status_code=422, detail="决议只允许 accepted / declined")
+        try:
+            nid = UUID(str(note_id))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail="协作批注不存在") from exc
+        note = await self.db.scalar(
+            select(ShareContractNote).where(
+                ShareContractNote.id == nid,
+                ShareContractNote.contract_id == row.id,
+            )
+        )
+        if note is None:
+            raise HTTPException(status_code=404, detail="协作批注不存在")
+        if note.status != "open":
+            raise HTTPException(status_code=409, detail="该批注已处理")
+        if note.author_side != "grantee":
+            raise HTTPException(status_code=409, detail="仅接收方批注可被决议")
+        note.status = decision
+        note.resolved_by = user.id
+        note.resolved_at = _now()
+        self._audit(
+            user.id,
+            int(row.owner_tenant_id),
+            action="collaboration_note_resolve",
+            target=str(row.id),
+            detail={"note_id": str(note.id), "decision": decision},
+        )
+        await self.db.commit()
+        await self.db.refresh(note)
+        return self._serialize_note(note)
 
     async def _require_manager(self, user: User, tenant_id: int) -> None:
         if user is None or user.is_active is False:
@@ -1321,6 +1500,7 @@ class ShareContractService:
                 "truncated": bool(brief.get("truncated")),
             },
             "state": self._public_project_state(state),
+            "collaboration": await self._collaboration_snapshot(row.id),
             "mode": row.mode,
             "scopes": list(row.scopes or []),
             "key_version": int(row.key_version or 0),
@@ -1433,6 +1613,7 @@ class ShareContractService:
                 }
                 for att in attention_rows
             ],
+            "collaboration": await self._collaboration_snapshot(row.id),
             "mode": row.mode,
             "scopes": list(row.scopes or []),
             "key_version": int(row.key_version or 0),

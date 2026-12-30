@@ -139,6 +139,7 @@ class InstanceImportIn(BaseModel):
     data: dict
     dry_run: bool = True
     confirm: bool = False
+    mode: Literal["restore", "merge"] = "restore"
 
 
 class PersonalCharterIn(BaseModel):

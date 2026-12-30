@@ -35,3 +35,12 @@ class ShareCapabilityIn(BaseModel):
     ttl_seconds: int = Field(900, ge=1, le=3600)
     device_id: Optional[str] = Field(None, max_length=64)
     scopes: Optional[list[str]] = Field(None, min_length=1, max_length=2)
+
+
+class ShareNoteCreateIn(BaseModel):
+    kind: Literal["comment", "suggestion"] = "comment"
+    body: str = Field(..., min_length=1, max_length=2000)
+
+
+class ShareNoteResolveIn(BaseModel):
+    decision: Literal["accepted", "declined"]

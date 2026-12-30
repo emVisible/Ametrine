@@ -120,7 +120,7 @@ describe("personal instance bundle APIs", () => {
     );
     await personalAPI.exportInstanceBundle();
     await personalAPI.importInstanceBundle({ format: "ametrine.instance.bundle.v1" }, { dryRun: true, confirm: false });
-    await personalAPI.importInstanceBundle({ format: "ametrine.instance.bundle.v1" }, { dryRun: false, confirm: true });
+    await personalAPI.importInstanceBundle({ format: "ametrine.instance.bundle.v1" }, { dryRun: false, confirm: true, mode: "merge" });
     expect(calls[0]?.url).toContain("/personal/instance/bundle");
     expect(calls[0]?.init?.method).toBe("GET");
     expect(calls[1]?.url).toContain("/personal/instance/import");
@@ -129,11 +129,13 @@ describe("personal instance bundle APIs", () => {
       data: { format: "ametrine.instance.bundle.v1" },
       dry_run: true,
       confirm: false,
+      mode: "restore",
     });
     expect(JSON.parse(String(calls[2]?.init?.body))).toEqual({
       data: { format: "ametrine.instance.bundle.v1" },
       dry_run: false,
       confirm: true,
+      mode: "merge",
     });
   });
 });

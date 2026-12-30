@@ -7,7 +7,7 @@ import {
 import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n/context";
 
-/** 个人实例包：整包导出（JSON）与空实例恢复（默认预检，确认后应用）。 */
+/** 个人实例包：整包导出（JSON）、空实例恢复与非空实例合并（默认预检，确认后应用）。 */
 export function InstancePortabilityPanel() {
   const { t } = useI18n();
   const { toast } = useToast();
@@ -18,6 +18,7 @@ export function InstancePortabilityPanel() {
   const [parseError, setParseError] = useState<string | null>(null);
   const [preview, setPreview] = useState<InstanceBundleSummary | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const [mode, setMode] = useState<"restore" | "merge">("restore");
 
   const exportBundle = useMutation({
     mutationFn: personalAPI.exportInstanceBundle,
@@ -65,8 +66,12 @@ export function InstancePortabilityPanel() {
   };
 
   const previewImport = useMutation({
-    mutationFn: (data: Record<string, unknown>) =>
-      personalAPI.importInstanceBundle(data, { dryRun: true, confirm: false }),
+    mutationFn: (vars: { data: Record<string, unknown>; mode: "restore" | "merge" }) =>
+      personalAPI.importInstanceBundle(vars.data, {
+        dryRun: true,
+        confirm: false,
+        mode: vars.mode,
+      }),
     onSuccess: (summary) => {
       setPreview(summary);
       setImportError(null);
@@ -75,17 +80,38 @@ export function InstancePortabilityPanel() {
   });
 
   const applyImport = useMutation({
-    mutationFn: (data: Record<string, unknown>) =>
-      personalAPI.importInstanceBundle(data, { dryRun: false, confirm: true }),
-    onSuccess: (summary) => {
+    mutationFn: (vars: { data: Record<string, unknown>; mode: "restore" | "merge" }) =>
+      personalAPI.importInstanceBundle(vars.data, {
+        dryRun: false,
+        confirm: true,
+        mode: vars.mode,
+      }),
+    onSuccess: (summary, vars) => {
       setPreview(summary);
       setImportError(null);
       const importedCount = summary.imported?.memory ?? summary.counts.memory;
-      toast(t("personal.instanceImportSuccess", { memory: importedCount }), "success");
+      toast(
+        t(
+          vars.mode === "merge"
+            ? "personal.instanceMergeApplied"
+            : "personal.instanceImportSuccess",
+          { memory: importedCount },
+        ),
+        "success",
+      );
       queryClient.invalidateQueries({ queryKey: ["personal"] });
     },
     onError: (error: Error) => setImportError(error.message),
   });
+
+  const actionLabel = (action: string | undefined) => {
+    if (action === "import") return t("personal.instanceActionImport");
+    if (action === "skip") return t("personal.instanceActionSkip");
+    if (action === "fill_missing") return t("personal.instanceActionFill");
+    return action || t("personal.instanceActionNone");
+  };
+  const listLabel = (items: string[] | undefined) =>
+    items && items.length > 0 ? items.join(", ") : t("personal.instanceActionNone");
 
   const summary = preview;
   const canApply = Boolean(bundle && summary?.valid && summary?.applicable);
@@ -113,6 +139,38 @@ export function InstancePortabilityPanel() {
           {t("personal.instanceImportDesc")}
         </p>
         <div className="mt-2 flex flex-wrap items-center gap-2">
+          <span className="text-[11px] text-ink-muted">
+            {t("personal.instanceImportMode")}
+          </span>
+          {(["restore", "merge"] as const).map((value) => (
+            <button
+              key={value}
+              type="button"
+              className={
+                mode === value
+                  ? "a-btn a-btn-primary !py-1 text-[11px]"
+                  : "a-btn a-btn-outline !py-1 text-[11px]"
+              }
+              onClick={() => {
+                setMode(value);
+                setPreview(null);
+                setImportError(null);
+              }}
+            >
+              {t(
+                value === "merge"
+                  ? "personal.instanceModeMerge"
+                  : "personal.instanceModeRestore",
+              )}
+            </button>
+          ))}
+        </div>
+        {mode === "merge" && (
+          <p className="mt-1 text-[10px] leading-relaxed text-ink-subtle">
+            {t("personal.instanceModeMergeHint")}
+          </p>
+        )}
+        <div className="mt-2 flex flex-wrap items-center gap-2">
           <input
             ref={fileRef}
             type="file"
@@ -125,7 +183,7 @@ export function InstancePortabilityPanel() {
             type="button"
             className="a-btn a-btn-ghost !py-1 text-[11px]"
             disabled={!bundle || previewImport.isPending}
-            onClick={() => bundle && previewImport.mutate(bundle)}
+            onClick={() => bundle && previewImport.mutate({ data: bundle, mode })}
           >
             {previewImport.isPending
               ? t("personal.instanceImportChecking")
@@ -135,7 +193,7 @@ export function InstancePortabilityPanel() {
             type="button"
             className="a-btn a-btn-primary !py-1 text-[11px]"
             disabled={!canApply || applyImport.isPending}
-            onClick={() => bundle && applyImport.mutate(bundle)}
+            onClick={() => bundle && applyImport.mutate({ data: bundle, mode })}
           >
             {applyImport.isPending
               ? t("personal.instanceImporting")
@@ -183,6 +241,44 @@ export function InstancePortabilityPanel() {
                   errors: summary.errors.slice(0, 5).join("; "),
                 })}
               </p>
+            )}
+            {summary.merge_plan && (
+              <div className="mt-2 space-y-0.5 rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-2.5 py-2 text-[10px] leading-relaxed text-ink-muted">
+                <p className="font-medium text-ink-muted">
+                  {t("personal.instanceMergePlanTitle")}
+                </p>
+                <p>
+                  {t("personal.instanceMergeLedger", {
+                    action: actionLabel(summary.merge_plan.ledger.action),
+                    rows: summary.merge_plan.ledger.rows,
+                  })}
+                </p>
+                <p>
+                  {t("personal.instanceMergeMemory", {
+                    candidates: summary.merge_plan.memory.candidates,
+                    duplicates: summary.merge_plan.memory.duplicates,
+                  })}
+                </p>
+                <p>
+                  {t("personal.instanceMergeCharter", {
+                    action: actionLabel(summary.merge_plan.charter.action),
+                    versions: summary.merge_plan.charter.versions,
+                  })}
+                </p>
+                <p>
+                  {t("personal.instanceMergeCompanions", {
+                    add: listLabel(summary.merge_plan.companions.add),
+                    skip: listLabel(summary.merge_plan.companions.skip),
+                  })}
+                </p>
+                <p>
+                  {t("personal.instanceMergePreferences", {
+                    fill: listLabel(summary.merge_plan.preferences.fill),
+                    skip: listLabel(summary.merge_plan.preferences.skip),
+                  })}
+                </p>
+                <p>{t("personal.instanceMergeSettings")}</p>
+              </div>
             )}
           </div>
         )}

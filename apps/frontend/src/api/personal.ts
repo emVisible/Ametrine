@@ -277,8 +277,28 @@ export interface PersonalCharterInput {
   base_revision: number;
 }
 
+export interface BundleSectionAction {
+  action: string;
+  reason?: string;
+}
+
+export interface InstanceMergePlan {
+  ledger: BundleSectionAction & { rows: number };
+  memory: {
+    action: string;
+    candidates: number;
+    duplicates: number;
+    existing: number;
+  };
+  charter: BundleSectionAction & { versions: number };
+  companions: { action: string; add: string[]; skip: string[] };
+  preferences: { action: string; fill: string[]; skip: string[] };
+  settings: BundleSectionAction;
+}
+
 export interface InstanceBundleSummary {
   dry_run: boolean;
+  mode?: "restore" | "merge";
   valid: boolean;
   applicable: boolean;
   conflicts: string[];
@@ -289,11 +309,13 @@ export interface InstanceBundleSummary {
     charter_versions: number;
     companions: number;
   };
+  merge_plan?: InstanceMergePlan | null;
   imported?: {
     ledger: number;
     memory: number;
     charter_versions: number;
     companions: number;
+    preferences?: number;
   };
 }
 
@@ -478,11 +500,20 @@ export const personalAPI = {
     apiClient<Record<string, unknown>>("/personal/instance/bundle"),
   importInstanceBundle: (
     data: Record<string, unknown>,
-    options: { dryRun: boolean; confirm: boolean },
+    options: {
+      dryRun: boolean;
+      confirm: boolean;
+      mode?: "restore" | "merge";
+    },
   ) =>
     apiClient<InstanceBundleSummary>("/personal/instance/import", {
       method: "POST",
-      body: { data, dry_run: options.dryRun, confirm: options.confirm },
+      body: {
+        data,
+        dry_run: options.dryRun,
+        confirm: options.confirm,
+        mode: options.mode ?? "restore",
+      },
     }),
   exportLedger: async (): Promise<Blob> => {
     const token = useAuthStore.getState().token;

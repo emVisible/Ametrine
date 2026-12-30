@@ -31,6 +31,8 @@ describe("InstancePortabilityPanel", () => {
     expect(html).toContain("选择实例包 JSON");
     expect(html).toContain("预检实例包");
     expect(html).toContain("确认导入");
+    expect(html).toContain("恢复空实例");
+    expect(html).toContain("合并到现有实例");
     // Preview/confirm stay disabled until a valid bundle is checked.
     expect(html).toMatch(/<button[^>]*disabled[^>]*>预检实例包<\/button>/);
     expect(html).toMatch(/<button[^>]*disabled[^>]*>确认导入<\/button>/);

@@ -18,6 +18,7 @@ import { TenantRootPolicyPanel } from "../components/TenantRootPolicyPanel";
 import { TenantRolesPanel } from "../components/TenantRolesPanel";
 import { OfflinePanel } from "../components/OfflinePanel";
 import { ShareContractsPanel } from "../components/ShareContractsPanel";
+import { PaosEvalPanel } from "../components/PaosEvalPanel";
 import { KernelPanel } from "../components/KernelPanel";
 import { AgentPolicyPanel } from "../components/AgentPolicyPanel";
 import { useCurrentUser, useIsAdmin } from "../hooks/useAuth";
@@ -692,7 +693,10 @@ export default function SettingsPage() {
       ) : activeTab === "offline" ? (
         <OfflinePanel />
       ) : activeTab === "share" ? (
-        <ShareContractsPanel />
+        <div className="space-y-4">
+          <ShareContractsPanel />
+          <PaosEvalPanel />
+        </div>
       ) : activeTab === "kernel" ? (
         <KernelPanel />
       ) : (

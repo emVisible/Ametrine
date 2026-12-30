@@ -77,6 +77,7 @@ from src.personal.worker import memory_worker_loop
 from src.relation.documents.ingest_jobs import kb_ingest_worker_loop
 from src.jobs.registry import WorkerRegistry, set_worker_registry
 from src.pa.controller import route_pa
+from src.paos.controller import route_paos
 from src.pa.effects_worker import effect_worker_loop
 from src.pa.proactive import source_poll_loop
 from src.pa.project_sync import project_sync_loop
@@ -317,6 +318,7 @@ app.include_router(route_conversation, prefix=route_prefix)
 app.include_router(route_personal, prefix=route_prefix)
 app.include_router(route_memory, prefix=route_prefix)
 app.include_router(route_pa, prefix=route_prefix)
+app.include_router(route_paos, prefix=route_prefix)
 app.include_router(route_mobile, prefix=route_prefix)
 app.include_router(route_offline, prefix=route_prefix)
 app.include_router(route_share, prefix=route_prefix)

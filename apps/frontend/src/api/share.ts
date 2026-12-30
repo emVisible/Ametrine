@@ -93,6 +93,39 @@ export interface ShareArtifactAccess {
   content_endpoint: string;
 }
 
+export type ShareNoteKind = "comment" | "suggestion";
+export type ShareNoteStatus = "open" | "accepted" | "declined";
+export type ShareSide = "owner" | "grantee";
+
+export interface ShareContractNote {
+  id: string;
+  contract_id: string;
+  author_side: ShareSide;
+  kind: ShareNoteKind;
+  body: string;
+  status: ShareNoteStatus;
+  created_at?: string | null;
+  resolved_at?: string | null;
+}
+
+export interface ShareNotesResult {
+  contract_id: string;
+  side: ShareSide;
+  notes: ShareContractNote[];
+}
+
+export interface ShareCollaborationSnapshot {
+  open_count: number;
+  open_notes: Array<{
+    id: string;
+    author_side: ShareSide;
+    kind: ShareNoteKind;
+    body: string;
+    status: ShareNoteStatus;
+    created_at?: string | null;
+  }>;
+}
+
 export interface ShareProjectStateEntry {
   text: string;
   actor: string;
@@ -135,6 +168,7 @@ export interface ShareProjectAccess {
     truncated: boolean;
   };
   state: ShareProjectStateSnapshot;
+  collaboration?: ShareCollaborationSnapshot;
   mode: ShareMode;
   scopes: string[];
   key_version: number;
@@ -181,6 +215,7 @@ export interface ShareAgentTaskAccess {
   latest_report: ShareAgentTaskReport | null;
   evidence: ShareAgentTaskEvidence[];
   attention: ShareAgentTaskAttention[];
+  collaboration?: ShareCollaborationSnapshot;
   mode: ShareMode;
   scopes: string[];
   key_version: number;
@@ -290,6 +325,24 @@ export const shareAPI = {
     const body = (await res.json()) as { data?: ShareProjectAccess } & ShareProjectAccess;
     return body.data ?? body;
   },
+  listNotes: (id: string) =>
+    apiClient<ShareNotesResult>(
+      `/share/contracts/${encodeURIComponent(id)}/notes`,
+    ),
+  createNote: (id: string, body: { kind: ShareNoteKind; body: string }) =>
+    apiClient<ShareContractNote>(
+      `/share/contracts/${encodeURIComponent(id)}/notes`,
+      { method: "POST", body },
+    ),
+  resolveNote: (
+    id: string,
+    noteId: string,
+    decision: "accepted" | "declined",
+  ) =>
+    apiClient<ShareContractNote>(
+      `/share/contracts/${encodeURIComponent(id)}/notes/${encodeURIComponent(noteId)}/resolve`,
+      { method: "POST", body: { decision } },
+    ),
   agentTaskAccess: async (
     id: string,
     token: string,

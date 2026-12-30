@@ -269,3 +269,81 @@ describe("share agent task API", () => {
     );
   });
 });
+
+describe("share collaboration notes API", () => {
+  it("lists, creates and resolves contract notes", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ url: String(input), init });
+        const url = String(input);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            code: 0,
+            message: "ok",
+            data: url.includes("/notes")
+              ? url.includes("/resolve")
+                ? {
+                    id: "n1",
+                    contract_id: "c1",
+                    author_side: "grantee",
+                    kind: "suggestion",
+                    body: "补充验收",
+                    status: "accepted",
+                  }
+                : init?.method === "POST"
+                  ? {
+                      id: "n1",
+                      contract_id: "c1",
+                      author_side: "grantee",
+                      kind: "suggestion",
+                      body: "补充验收",
+                      status: "open",
+                    }
+                  : {
+                      contract_id: "c1",
+                      side: "owner",
+                      notes: [
+                        {
+                          id: "n1",
+                          contract_id: "c1",
+                          author_side: "grantee",
+                          kind: "suggestion",
+                          body: "补充验收",
+                          status: "open",
+                        },
+                      ],
+                    }
+              : { id: "c1" },
+          }),
+        };
+      }),
+    );
+    const listed = await shareAPI.listNotes("c1");
+    expect(calls[0]?.url).toContain("/share/contracts/c1/notes");
+    expect(listed.notes[0]?.body).toBe("补充验收");
+
+    const created = await shareAPI.createNote("c1", {
+      kind: "suggestion",
+      body: "补充验收",
+    });
+    expect(calls[1]?.url).toContain("/share/contracts/c1/notes");
+    expect(calls[1]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({
+      kind: "suggestion",
+      body: "补充验收",
+    });
+    expect(created.status).toBe("open");
+
+    const resolved = await shareAPI.resolveNote("c1", "n1", "accepted");
+    expect(calls[2]?.url).toContain("/share/contracts/c1/notes/n1/resolve");
+    expect(calls[2]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[2]?.init?.body))).toEqual({
+      decision: "accepted",
+    });
+    expect(resolved.status).toBe("accepted");
+  });
+});
