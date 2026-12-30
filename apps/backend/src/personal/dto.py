@@ -135,6 +135,12 @@ class PersonalSettingsOut(PersonalSettingsIn):
     pass
 
 
+class InstanceImportIn(BaseModel):
+    data: dict
+    dry_run: bool = True
+    confirm: bool = False
+
+
 class PersonalCharterIn(BaseModel):
     content: str = Field(..., max_length=6000)
     note: str = Field("", max_length=200)

@@ -277,6 +277,26 @@ export interface PersonalCharterInput {
   base_revision: number;
 }
 
+export interface InstanceBundleSummary {
+  dry_run: boolean;
+  valid: boolean;
+  applicable: boolean;
+  conflicts: string[];
+  errors: string[];
+  counts: {
+    ledger: number;
+    memory: number;
+    charter_versions: number;
+    companions: number;
+  };
+  imported?: {
+    ledger: number;
+    memory: number;
+    charter_versions: number;
+    companions: number;
+  };
+}
+
 export interface PersonalPassage {
   type: "passage";
   id: string;
@@ -454,6 +474,16 @@ export const personalAPI = {
     }),
   instanceManifest: () =>
     apiClient<Record<string, unknown>>("/personal/instance/manifest"),
+  exportInstanceBundle: () =>
+    apiClient<Record<string, unknown>>("/personal/instance/bundle"),
+  importInstanceBundle: (
+    data: Record<string, unknown>,
+    options: { dryRun: boolean; confirm: boolean },
+  ) =>
+    apiClient<InstanceBundleSummary>("/personal/instance/import", {
+      method: "POST",
+      body: { data, dry_run: options.dryRun, confirm: options.confirm },
+    }),
   exportLedger: async (): Promise<Blob> => {
     const token = useAuthStore.getState().token;
     const response = await fetch(`${API_BASE}/personal/ledger/export`, {

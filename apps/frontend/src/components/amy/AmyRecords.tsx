@@ -13,6 +13,7 @@ import { MemorySystemSection } from "./MemorySystemSection";
 import { ResponsePreferencesPanel } from "./ResponsePreferencesPanel";
 import { SoulPrinciplesPanel } from "./SoulPrinciplesPanel";
 import { PersonalCharterPanel } from "./PersonalCharterPanel";
+import { InstancePortabilityPanel } from "./InstancePortabilityPanel";
 import {
   EmptyState,
   ErrorState,
@@ -618,6 +619,10 @@ export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
                   ) : null}
                 </Panel>
               </div>
+
+              <Panel title={t("personal.instanceTitle")} description={t("personal.instanceDesc")}>
+                <InstancePortabilityPanel />
+              </Panel>
 
               <Panel title={t("personal.auditTitle")} description={t("personal.tracesDesc")}>
                 {audit.data && (

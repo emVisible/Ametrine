@@ -17,6 +17,7 @@
 | 活动审计 | `activity_event` | 活动流 | `src/activity` | 仅审计，不参与项目状态重建 |
 | 个人长期记忆 | Memory Core（`personal_*`）；`space` 即受众范围，`trust_level`/`tainted` 为来源信任与污染标签 | 注入摘要/引用（仅 `trust_level != untrusted` 且 `tainted=false`） | 显式命令/提案/worker 规则；导入默认 untrusted+tainted 待审 | 项目知识不自动进入；外部/导入内容 fail-closed 不注入，用户收录/编辑/纠正后才准入 |
 | 个人宪章 | `personal_charter_version`（按个人租户 append-only 不可变版本，单 active） | `/api/personal/charter` 当前内容+版本历史；`/api/personal/instance/manifest` 聚合导出 | `PersonalCharterService.create_version`（`base_revision` CAS，写 `PluginAudit`） | 次级于全局 SOUL 与安全/权限规则；按个人租户隔离；只经服务写入 |
+| 个人实例包 | 上述个人事实源（宪章/设置/陪伴/记忆投影/个人账本）的只读聚合 | `GET /api/personal/instance/bundle`（`ametrine.instance.bundle.v1`） | `POST /api/personal/instance/import` 仅空实例恢复（默认 dry-run，应用需 `confirm=true`） | 非空实例 409 不覆盖；恢复记忆降为 untrusted 待审候选；失败清理半成品并恢复 preferences/Amy 字段 |
 
 ## 2. 2026-12-28 PA 结构收敛
 
@@ -53,4 +54,5 @@
 - 隐藏 Amy 会话（`meta.surface="amy"`）默认不进入 Build 列表、项目主会话候选与项目列表 checkpoint；纯问答不生成项目 checkpoint。
 - 个人宪章只经 `src/personal/charter.py` 的 `PersonalCharterService` 追加版本；不得直接改写历史版本或绕过租户校验。注入顺序恒为 SOUL 公共基线 → 可选个人宪章（次级）→ 安全/上下文规则。
 - 实例清单（`ametrine.instance.v1`）只聚合权威源与既有导出入口，不复制第二份长期记忆/账本；导出内容不得包含密码、令牌等秘密字段。
+- 实例包（`ametrine.instance.bundle.v1`）导出事实源内容用于离线携带；导入只允许目标个人实例为空（无账本、无记忆、无宪章、无自定义陪伴；默认 Amy 允许存在）：先完整预检（ledger 哈希链/记忆 dry-run/宪章/陪伴/设置），再按 ledger → memory（追加恢复 trace，记忆为 untrusted 待审候选）→ charter → companions → settings/preferences 应用；任何失败按 tenant_id 清理本次写入、恢复原 preferences 与默认 Amy 字段，不留半成品。
 - 记忆来源信任：`trusted`（user_stated/user_confirmed/corrected）、`caution`（内部推断）、`untrusted + tainted`（外部来源 web/url/file/tool/connector/external/imported/third_party 或 origin=imported）。准入是数据层 fail-closed：`retrieval._active_items` 排除 untrusted/tainted；导入的 active 记忆降为待审 candidate；用户收录候选或编辑/纠正记忆会置为 `trusted + tainted=false`。`space` 是唯一受众字段（user_core / relationship / workspace / project），不新增平行 audience 字段。

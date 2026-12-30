@@ -103,3 +103,37 @@ describe("personal charter and instance manifest APIs", () => {
     expect(calls[2]?.init?.method).toBe("GET");
   });
 });
+
+describe("personal instance bundle APIs", () => {
+  it("exports bundle and calls import dry-run/confirm with exact payload", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ url: String(input), init });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ code: 0, message: "ok", data: { dry_run: true } }),
+        };
+      }),
+    );
+    await personalAPI.exportInstanceBundle();
+    await personalAPI.importInstanceBundle({ format: "ametrine.instance.bundle.v1" }, { dryRun: true, confirm: false });
+    await personalAPI.importInstanceBundle({ format: "ametrine.instance.bundle.v1" }, { dryRun: false, confirm: true });
+    expect(calls[0]?.url).toContain("/personal/instance/bundle");
+    expect(calls[0]?.init?.method).toBe("GET");
+    expect(calls[1]?.url).toContain("/personal/instance/import");
+    expect(calls[1]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({
+      data: { format: "ametrine.instance.bundle.v1" },
+      dry_run: true,
+      confirm: false,
+    });
+    expect(JSON.parse(String(calls[2]?.init?.body))).toEqual({
+      data: { format: "ametrine.instance.bundle.v1" },
+      dry_run: false,
+      confirm: true,
+    });
+  });
+});

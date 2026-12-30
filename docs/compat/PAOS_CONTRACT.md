@@ -27,7 +27,7 @@
 
 | 概念 | 语义（唯一权威定义） | 当前实现映射 | 边界/现状 |
 | --- | --- | --- | --- |
-| **Instance**（个人实例） | 以具体个人为边界的运行实例：持有身份、账本、记忆、能力、任务、设备投影 | `User`（`personal_tenant_id`）+ personal `Tenant`（`Tenant.mode='personal'`）+ `PersonalLedger`（append-only hash chain）+ `PersonalMemoryItem` + `CapabilityGrant` | 逻辑边界已存在，尚无独立 `Instance` 表和整实例导出/导入；Wave 2 显式化 |
+| **Instance**（个人实例） | 以具体个人为边界的运行实例：持有身份、账本、记忆、能力、任务、设备投影 | `User`（`personal_tenant_id`）+ personal `Tenant`（`Tenant.mode='personal'`）+ `PersonalLedger`（append-only hash chain）+ `PersonalMemoryItem` + `PersonalCharterVersion` + `CapabilityGrant` | Wave 2A/2C 已提供 `ametrine.instance.v1` 清单、`ametrine.instance.bundle.v1` 整实例包导出与空实例恢复（ledger→memory 待审→charter/companions/settings，失败清理半成品）；仍无独立 `Instance` 表/持续同步/非空合并，留后续 |
 | **Charter**（个人宪章） | 个人可编辑的目标/价值/边界/委托政策/主动性级别；与公共安全基线分离 | 公共基线：`amy/soul`（版本化 SOUL）；个人宪章：`personal_charter_version` + `PersonalCharterService`（按租户不可变版本、CAS、审计，注入 Amy/ContextAssembler/Build persona）；个人偏好：personal settings / 记忆门 | Wave 2A 已落地版本化文本宪章与实例清单；委托政策结构化表单/导入留后续 |
 | **Space**（空间/项目） | 长期上下文容器，可带可选文件根与执行权限；项目状态、任务、证据归属其下 | `BuildWorkspace`（root/ACL/root policy）+ `PaProjectLog`（append-only 项目黑板）+ `PaProjectState`（可重建投影）；PA 中称「项目」 | 当前 `BuildWorkspace` 必须有文件根，是特例化 Space；泛化留 Wave 1 之后，本文件只冻结「Space 是有可选文件根的上下文容器」 |
 | **Agent**（代理） | 以自身 act 身份运行、携带委托链的执行者（含 Amy 对话与任务执行） | dsh 执行核 + `AgentRuntime`/`AgentPolicy` + runtime grant（act 链/scope/audience/acl_epoch） | 单一执行核；agent 独立身份卡/能力清单/撤销面留 Wave 3 |
@@ -53,7 +53,7 @@
 | Wave | 范围 | 不包含 |
 | --- | --- | --- |
 | **Wave 1（本 Blueprint）** | 冻结本契约；workspace/Space 可见性与默认选择单源；workspace 状态/管理/切换一致；API 错误契约结构化；任务提案/一键派发/模板语义对齐；删旧 TaskSpec 死代码；项目/任务入口收敛到 PA workspace + 任务抽屉 | 不改数据库 schema；不重命名 `BuildWorkspace`/`PaTask`；不实现记忆受众/污染治理；不实现 agent 身份委托；不实现跨实例协作 |
-| **Wave 2（另立 Shape/Forge）** | 个人实例显式化与整实例导出/导入清单；个人宪章（与公共基线分离）；记忆/上下文的来源/受众/污染标签与 fail-closed 准入；删除/撤回派生传播；PAOS 评测基线。2026-12-29 Wave 2A/2B 已实现：个人宪章版本化 + Amy/Build 注入 + `ametrine.instance.v1` 清单；记忆来源信任/污染标签与 fail-closed 准入（导入待审）；全量实例导入、更广上下文 taint 传播与评测仍待后续 | 不伪造新执行核；不把个人记忆并入 KB |
+| **Wave 2（另立 Shape/Forge）** | 个人实例显式化与整实例导出/导入清单；个人宪章（与公共基线分离）；记忆/上下文的来源/受众/污染标签与 fail-closed 准入；删除/撤回派生传播；PAOS 评测基线。2026-12-29 Wave 2A/2B/2C 已实现：个人宪章版本化 + Amy/Build 注入 + `ametrine.instance.v1` 清单；记忆来源信任/污染标签与 fail-closed 准入（导入待审）；`ametrine.instance.bundle.v1` 实例包导出与空实例恢复（失败清理半成品）；非空合并/持续同步、更广上下文 taint 传播与评测仍待后续 | 不伪造新执行核；不把个人记忆并入 KB |
 | **Wave 3（另立 Shape/Forge）** | Agent 独立 act 身份与最小能力委托；`ShareContract` 扩展到 artifact/project/agent-task；A2A/MCP 网关与协作 Commons 治理；跨实例评测 | 不做 OS 内核/硬件/手机；不默认全量环境记录；不默认自主高风险动作 |
 
 ## 6. 不做清单（长期）

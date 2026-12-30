@@ -14,6 +14,7 @@ from src.user.auth.service import get_admin_user, get_current_user
 
 from .canonical import canonical
 from .dto import (
+    InstanceImportIn,
     PersonalActionIn,
     PersonalBulkIn,
     PersonalCharterIn,
@@ -647,4 +648,34 @@ async def personal_instance_manifest(
     tenant_id = await service.tenant_id(current_user)
     return await build_instance_manifest(
         service.relation_db, current_user, tenant_id, service
+    )
+
+
+@route_personal.get("/instance/bundle", summary="[Personal] 导出个人实例包（可携带）")
+async def personal_instance_bundle(
+    current_user=Depends(get_current_user),
+    service: PersonalService = Depends(get_personal_service),
+):
+    from .instance_bundle import export_instance_bundle  # noqa: PLC0415
+
+    tenant_id = await service.tenant_id(current_user)
+    return await export_instance_bundle(service, current_user, tenant_id)
+
+
+@route_personal.post("/instance/import", summary="[Personal] 预检/导入个人实例包（仅空实例）")
+async def personal_instance_import(
+    body: InstanceImportIn,
+    current_user=Depends(get_current_user),
+    service: PersonalService = Depends(get_personal_service),
+):
+    from .instance_bundle import import_instance_bundle  # noqa: PLC0415
+
+    tenant_id = await service.tenant_id(current_user)
+    return await import_instance_bundle(
+        service,
+        current_user,
+        tenant_id,
+        body.data,
+        dry_run=body.dry_run,
+        confirm=body.confirm,
     )
