@@ -98,3 +98,91 @@ describe("share artifact API", () => {
     );
   });
 });
+
+describe("share project API", () => {
+  it("creates project contracts and reads the shared project snapshot with capability token", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ url: String(input), init });
+        const url = String(input);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            code: 0,
+            message: "ok",
+            data: url.includes("/project")
+              ? {
+                  contract_id: "c2",
+                  resource_type: "project",
+                  project: {
+                    id: "w1",
+                    name: "Apollo 项目",
+                    slug: "apollo",
+                    revision: 7,
+                    updated_at: "2026-12-29T00:00:00+00:00",
+                  },
+                  brief: { text: "<project_state/>", revision: 7, sections: {}, truncated: false },
+                  state: {
+                    focus: "完成项目黑板共享",
+                    brief: "",
+                    decisions: [],
+                    constraints: [],
+                    open_loops: [],
+                    next_steps: [],
+                    notes: [],
+                    recent_changes: [],
+                  },
+                  mode: "trusted_local_node",
+                  scopes: ["read"],
+                  key_version: 1,
+                  capabilities: {},
+                  degraded: [],
+                  degraded_reasons: {},
+                  notice: "",
+                  recall_notice: "",
+                }
+              : { id: "c2", resource_type: "project" },
+          }),
+        };
+      }),
+    );
+    await shareAPI.create({
+      grantee_tenant_id: 3,
+      resource_type: "project",
+      resource_id: "w1",
+      mode: "trusted_local_node",
+      scopes: ["read"],
+    });
+    expect(calls[0]?.url).toContain("/share/contracts");
+    expect(JSON.parse(String(calls[0]?.init?.body))).toMatchObject({
+      resource_type: "project",
+      resource_id: "w1",
+      scopes: ["read"],
+    });
+
+    const snapshot = await shareAPI.projectAccess("c2", "cap_token");
+    expect(calls[1]?.url).toContain("/share/access/contracts/c2/project");
+    expect((calls[1]?.init?.headers as Record<string, string>).Authorization).toBe(
+      "Bearer cap_token",
+    );
+    expect(snapshot.project.name).toBe("Apollo 项目");
+    expect(snapshot.state.focus).toBe("完成项目黑板共享");
+  });
+
+  it("surfaces server error detail for denied project access", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: false,
+        status: 404,
+        text: async () => JSON.stringify({ message: "共享项目不存在或已归档", data: null }),
+      })),
+    );
+    await expect(shareAPI.projectAccess("c2", "cap_bad")).rejects.toThrow(
+      "共享项目不存在或已归档",
+    );
+  });
+});

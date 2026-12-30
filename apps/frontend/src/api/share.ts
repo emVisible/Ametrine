@@ -4,6 +4,7 @@ import { apiClient } from "./client";
 import { API_BASE } from "./base";
 
 export type ShareMode = "trusted_local_node" | "e2ee_space";
+export type ShareResourceType = "database" | "artifact" | "project";
 export type ShareContractStatus =
   | "pending"
   | "active"
@@ -92,9 +93,61 @@ export interface ShareArtifactAccess {
   content_endpoint: string;
 }
 
+export interface ShareProjectStateEntry {
+  text: string;
+  actor: string;
+  created_at: string;
+  log_id?: number;
+}
+
+export interface ShareProjectRecentChange {
+  summary: string;
+  changed_files: string[];
+  at: string;
+  log_id?: number;
+}
+
+export interface ShareProjectStateSnapshot {
+  focus: string;
+  brief: string;
+  decisions: ShareProjectStateEntry[];
+  constraints: ShareProjectStateEntry[];
+  open_loops: ShareProjectStateEntry[];
+  next_steps: ShareProjectStateEntry[];
+  notes: ShareProjectStateEntry[];
+  recent_changes: ShareProjectRecentChange[];
+}
+
+export interface ShareProjectAccess {
+  contract_id: string;
+  resource_type: "project";
+  project: {
+    id: string;
+    name: string;
+    slug: string;
+    revision: number;
+    updated_at?: string | null;
+  };
+  brief: {
+    text: string;
+    revision: number;
+    sections: Record<string, string[]>;
+    truncated: boolean;
+  };
+  state: ShareProjectStateSnapshot;
+  mode: ShareMode;
+  scopes: string[];
+  key_version: number;
+  capabilities: ShareCapabilities;
+  degraded: string[];
+  degraded_reasons: Record<string, string>;
+  notice: string;
+  recall_notice: string;
+}
+
 export interface ShareContractCreateBody {
   grantee_tenant_id: number;
-  resource_type?: "database" | "artifact";
+  resource_type?: ShareResourceType;
   resource_id: string;
   mode: ShareMode;
   scopes: string[];
@@ -180,6 +233,15 @@ export const shareAPI = {
     );
     if (!res.ok) throw new Error(await readShareError(res));
     const body = (await res.json()) as { data?: ShareArtifactAccess } & ShareArtifactAccess;
+    return body.data ?? body;
+  },
+  projectAccess: async (id: string, token: string): Promise<ShareProjectAccess> => {
+    const res = await fetch(
+      `${API_BASE}/share/access/contracts/${encodeURIComponent(id)}/project`,
+      { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+    );
+    if (!res.ok) throw new Error(await readShareError(res));
+    const body = (await res.json()) as { data?: ShareProjectAccess } & ShareProjectAccess;
     return body.data ?? body;
   },
   downloadArtifact: async (id: string, token: string): Promise<Blob> => {

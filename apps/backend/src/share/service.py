@@ -27,6 +27,7 @@ from src.models import (
     BuildWorkspace,
     Database,
     Device,
+    PaProjectState,
     PluginAudit,
     ShareContract,
     ShareContractKey,
@@ -34,13 +35,14 @@ from src.models import (
     TenantMember,
     User,
 )
+from src.pa.project_context import build_project_brief
 from src.build import files as build_files
 from src.rls import activate_rls_tenant, current_rls_context
 from src.share import keywrap
 
 SHARE_MODES = ("trusted_local_node", "e2ee_space")
 SHARE_SCOPES = ("read", "write")
-SHARE_RESOURCE_TYPES = ("database", "artifact")
+SHARE_RESOURCE_TYPES = ("database", "artifact", "project")
 SHARE_CAPABILITY_AUDIENCE = "share.contract"
 SHARE_CAPABILITY_PREFIX_SCOPES = {"read": "share:read", "write": "share:write"}
 DEFAULT_SHARE_CAPABILITY_TTL = 900
@@ -319,6 +321,10 @@ class ShareContractService:
             artifact = await self._contract_artifact(row)
             if artifact is None:
                 raise HTTPException(status_code=404, detail="共享资源不存在")
+        elif row.resource_type == "project":
+            workspace = await self._contract_workspace(row)
+            if workspace is None:
+                raise HTTPException(status_code=404, detail="共享资源不存在")
         else:
             database = await self._contract_database(row)
             if database is None:
@@ -401,6 +407,101 @@ class ShareContractService:
         except build_files.WorkspaceError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         return artifact, workspace, path
+
+    async def _contract_workspace(self, row: ShareContract) -> BuildWorkspace | None:
+        if row.resource_type != "project":
+            return None
+        try:
+            wid = UUID(str(row.resource_id))
+        except (TypeError, ValueError):
+            return None
+        workspace = await self._owner_workspace(wid, int(row.owner_tenant_id))
+        if workspace is None or workspace.archived_at is not None:
+            return None
+        if workspace.tenant_id is None or int(workspace.tenant_id) != int(
+            row.owner_tenant_id
+        ):
+            return None
+        return workspace
+
+    async def _validate_project_resource(
+        self, owner_tenant_id: int, resource_id: str
+    ) -> BuildWorkspace:
+        try:
+            wid = UUID(str(resource_id))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="项目资源 ID 不合法") from exc
+        workspace = await self._owner_workspace(wid, int(owner_tenant_id))
+        if workspace is None:
+            raise HTTPException(status_code=404, detail="共享资源不存在")
+        if workspace.tenant_id is None or int(workspace.tenant_id) != int(owner_tenant_id):
+            raise HTTPException(status_code=404, detail="共享资源不存在")
+        if workspace.archived_at is not None:
+            raise HTTPException(status_code=409, detail="项目已归档，不能发起共享")
+        return workspace
+
+    @staticmethod
+    def _clip(text: Any, limit: int) -> str:
+        return str(text or "").strip()[:limit]
+
+    @classmethod
+    def _public_project_state(cls, state: dict[str, Any]) -> dict[str, Any]:
+        """裁剪已确认项目状态：只透传已知键，限制条目与长度，不含候选/原始日志。"""
+        entries_limit = 8
+        out: dict[str, Any] = {
+            "focus": cls._clip(state.get("focus"), 400),
+            "brief": cls._clip(state.get("brief"), 600),
+        }
+        for bucket in (
+            "decisions",
+            "constraints",
+            "open_loops",
+            "next_steps",
+            "notes",
+        ):
+            items: list[dict[str, Any]] = []
+            raw_items = state.get(bucket)
+            if isinstance(raw_items, list):
+                for item in raw_items[-entries_limit:]:
+                    if not isinstance(item, dict):
+                        continue
+                    text = cls._clip(item.get("text"), 300)
+                    if not text:
+                        continue
+                    entry: dict[str, Any] = {
+                        "text": text,
+                        "actor": cls._clip(item.get("actor"), 40),
+                        "created_at": cls._clip(item.get("created_at"), 40),
+                    }
+                    if isinstance(item.get("log_id"), int):
+                        entry["log_id"] = item["log_id"]
+                    items.append(entry)
+            out[bucket] = items
+        changes: list[dict[str, Any]] = []
+        raw_changes = state.get("recent_changes")
+        if isinstance(raw_changes, list):
+            for item in raw_changes[-5:]:
+                if not isinstance(item, dict):
+                    continue
+                summary = cls._clip(item.get("summary"), 300)
+                if not summary:
+                    continue
+                files: list[str] = []
+                for raw in (item.get("changed_files") or [])[:5]:
+                    path = cls._clip(raw, 200)
+                    if not path or path.startswith(("/", "~", "\\")) or ".." in path:
+                        continue
+                    files.append(path)
+                entry = {
+                    "summary": summary,
+                    "changed_files": files,
+                    "at": cls._clip(item.get("at"), 40),
+                }
+                if isinstance(item.get("log_id"), int):
+                    entry["log_id"] = item["log_id"]
+                changes.append(entry)
+        out["recent_changes"] = changes
+        return out
 
     async def _require_manager(self, user: User, tenant_id: int) -> None:
         if user is None or user.is_active is False:
@@ -561,7 +662,7 @@ class ShareContractService:
             )
             resource_key = str(database.id)
             classification = database.classification
-        else:
+        elif resource_type == "artifact":
             artifact, workspace = await self._validate_artifact_resource(
                 int(owner_tid), resource_id
             )
@@ -577,6 +678,24 @@ class ShareContractService:
             resource_meta = {
                 "artifact_title": artifact.title or artifact.path,
                 "artifact_sha256": artifact.sha256,
+                "workspace_id": str(workspace.id),
+            }
+        elif resource_type == "project":
+            workspace = await self._validate_project_resource(
+                int(owner_tid), resource_id
+            )
+            if mode != "trusted_local_node":
+                raise HTTPException(
+                    status_code=422, detail="项目共享仅支持 trusted_local_node 模式"
+                )
+            if scope_tuple != ("read",):
+                raise HTTPException(
+                    status_code=422, detail="项目共享仅支持 read 只读范围"
+                )
+            resource_key = str(workspace.id)
+            resource_meta = {
+                "project_name": workspace.name,
+                "project_slug": workspace.slug or "",
                 "workspace_id": str(workspace.id),
             }
         if classification == "restricted":
@@ -1084,6 +1203,70 @@ class ShareContractService:
         )
         await self.db.commit()
         return path, artifact
+
+    async def access_project(
+        self, token: str | None, contract_id: str
+    ) -> dict[str, Any]:
+        ctx, row = await self.verify_capability(token, contract_id, permission="read")
+        if row.resource_type != "project":
+            raise HTTPException(status_code=409, detail="该合同不是项目共享合同")
+        await self._require_contract_clearance(int(ctx.user_id), row)
+        workspace = await self._contract_workspace(row)
+        if workspace is None:
+            raise HTTPException(status_code=404, detail="共享项目不存在或已归档")
+        previous = current_rls_context()
+        await activate_rls_tenant(self.db, int(row.owner_tenant_id), bypass=True)
+        try:
+            state_row = await self.db.get(PaProjectState, workspace.id)
+            state = dict(state_row.state or {}) if state_row is not None else {}
+            revision = int(state_row.revision or 0) if state_row is not None else 0
+            updated_at = _iso(state_row.updated_at) if state_row is not None else None
+            brief = await build_project_brief(
+                self.db, workspace.id, workspace=workspace
+            )
+        finally:
+            await activate_rls_tenant(self.db, previous[0], bypass=previous[1])
+        caps = mode_capabilities(row.mode)
+        self._audit(
+            ctx.user_id,
+            int(row.grantee_tenant_id),
+            action="project_read",
+            target=str(row.id),
+            detail={
+                "project_id": str(workspace.id),
+                "revision": revision,
+                "key_version": int(row.key_version or 0),
+                "brief_chars": len(str(brief.get("text") or "")),
+                "brief_truncated": bool(brief.get("truncated")),
+            },
+        )
+        await self.db.commit()
+        return {
+            "contract_id": str(row.id),
+            "resource_type": "project",
+            "project": {
+                "id": str(workspace.id),
+                "name": workspace.name,
+                "slug": workspace.slug or "",
+                "revision": revision,
+                "updated_at": updated_at,
+            },
+            "brief": {
+                "text": str(brief.get("text") or ""),
+                "revision": int(brief.get("revision") or 0),
+                "sections": dict(brief.get("sections") or {}),
+                "truncated": bool(brief.get("truncated")),
+            },
+            "state": self._public_project_state(state),
+            "mode": row.mode,
+            "scopes": list(row.scopes or []),
+            "key_version": int(row.key_version or 0),
+            "capabilities": caps,
+            "degraded": list(caps["degraded"]),
+            "degraded_reasons": dict(caps["degraded_reasons"]),
+            "notice": caps["notice"],
+            "recall_notice": caps["recall_notice"],
+        }
 
     async def access_key(self, token: str | None, contract_id: str) -> dict[str, Any]:
         ctx, row = await self.verify_capability(token, contract_id, permission="read")

@@ -93,7 +93,12 @@ async def build_project_brief(
         summary = str(item.get("summary") or "").strip()
         if not summary:
             continue
-        files = [str(p) for p in (item.get("changed_files") or [])[:5] if p]
+        files = []
+        for raw in (item.get("changed_files") or [])[:5]:
+            path = str(raw or "").strip()
+            if not path or path.startswith(("/", "~", "\\")) or ".." in path:
+                continue
+            files.append(path)
         tail = f"（改动：{'、'.join(files)}）" if files else ""
         change_lines.append(f"- 最近变化：{summary[:300]}{tail}")
     if change_lines:
