@@ -40,9 +40,8 @@ def _now() -> datetime:
 async def _dispatch_workspaces(
     db: AsyncSession, user: User
 ) -> list[BuildWorkspace]:
-    """用户可派发的项目：顺序与默认解析一致，排除内部 worktree 与 Amy 默认工作区。"""
-    rows = await list_projects(db, user)
-    return [row for row in rows if not bool((row.meta or {}).get("agent_default"))]
+    """用户可派发的项目：与 PA/Build/默认解析共用同一可见集合与顺序。"""
+    return await list_projects(db, user)
 
 
 async def memory_recall(

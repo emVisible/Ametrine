@@ -331,23 +331,15 @@ class PaProjectService:
                 continue
         if not parsed:
             return {"items": [], "total": 0}
-        all_ids = [ws_id for _, ws_id in parsed]
+        ids = [ws_id for _, ws_id in parsed]
         workspace_rows = {
             row.id: row
             for row in (
                 await self.db.execute(
-                    select(BuildWorkspace).where(BuildWorkspace.id.in_(all_ids))
+                    select(BuildWorkspace).where(BuildWorkspace.id.in_(ids))
                 )
             ).scalars().all()
         }
-        parsed = [
-            (ws, ws_id)
-            for ws, ws_id in parsed
-            if not bool(((workspace_rows.get(ws_id).meta or {}) if workspace_rows.get(ws_id) else {}).get("agent_default"))
-        ]
-        if not parsed:
-            return {"items": [], "total": 0}
-        ids = [ws_id for _, ws_id in parsed]
 
         state_rows = {
             row.workspace_id: row

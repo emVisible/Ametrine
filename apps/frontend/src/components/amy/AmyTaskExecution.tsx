@@ -9,6 +9,7 @@ import { AttentionCard } from "../pa/AttentionCard";
 import { TaskCard } from "../pa/TaskCard";
 import { ErrorNotice } from "../chat";
 import { ArtifactFinderButton } from "../build/ArtifactFinderButton";
+import { taskDrawerPhase } from "../../utils/amy";
 
 function useTaskControl(taskId: string) {
   const queryClient = useQueryClient();
@@ -179,6 +180,11 @@ export function TaskExecutionDrawer({
     refetchInterval: 3000,
   });
   const task = taskQuery.data;
+  const phase = taskDrawerPhase({
+    isLoading: taskQuery.isLoading,
+    isError: taskQuery.isError,
+    hasTask: Boolean(task),
+  });
   const sessionId = task?.build_session_id || null;
   const buildQuery = useQuery({
     queryKey: ["amy", "build-session", sessionId],
@@ -228,11 +234,11 @@ export function TaskExecutionDrawer({
           </button>
         </header>
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3">
-          {taskQuery.isLoading ? (
+          {phase === "loading" ? (
             <p className="text-[11px] text-ink-subtle">{t("amy.thread.executionLoading")}</p>
-          ) : taskQuery.isError ? (
+          ) : phase === "error" ? (
             <ErrorNotice message={(taskQuery.error as Error).message} />
-          ) : task ? (
+          ) : phase === "ready" && task ? (
             <>
               <TaskCard
                 task={task}

@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { activityAPI } from "../../api/activity";
 import { paAPI, type PaAttention, type PaAttentionRespond } from "../../api/pa";
@@ -8,7 +8,7 @@ import { ProactiveCandidateCard } from "../pa/ProactiveCandidateCard";
 import { useI18n } from "../../i18n/context";
 import { useToast } from "../../hooks/useToast";
 import { activityKindKey } from "../../utils/activity";
-import { splitAmyTasks } from "../../utils/amy";
+import { splitAmyTasks, withTaskDrawerParam } from "../../utils/amy";
 import { paStageKey, paStageTone } from "../../utils/pa";
 import { AmyThread } from "./AmyThread";
 
@@ -49,10 +49,20 @@ function RailError({
   );
 }
 
-export function AmyWorkspace({ active = true }: { active?: boolean }) {
+export function AmyWorkspace({
+  active = true,
+  initialDraft,
+}: {
+  active?: boolean;
+  initialDraft?: string;
+}) {
   const { t } = useI18n();
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const openTaskDrawer = (taskId: string) => {
+    setSearchParams(withTaskDrawerParam(searchParams, taskId), { replace: true });
+  };
 
   const tasks = useQuery({
     queryKey: ["pa", "tasks", 50],
@@ -121,7 +131,7 @@ export function AmyWorkspace({ active = true }: { active?: boolean }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row lg:gap-5 lg:overflow-hidden">
       <section className="min-w-0 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
-        <AmyThread />
+        <AmyThread initialDraft={initialDraft} />
       </section>
 
       <aside
@@ -161,12 +171,6 @@ export function AmyWorkspace({ active = true }: { active?: boolean }) {
             <div className="flex items-center gap-2">
               <h2 className="a-section-title">{t("amy.viewTasks")}</h2>
               <span className="text-[11px] font-medium text-ink-subtle tnum">{activeTasks.length}</span>
-              <Link
-                to="/dashboard/workbench"
-                className="ml-auto text-[10px] text-ink-subtle hover:text-accent-ink hover:underline"
-              >
-                {t("amy.workbenchLink")}
-              </Link>
             </div>
             {tasks.isError ? (
               <RailError
@@ -179,9 +183,10 @@ export function AmyWorkspace({ active = true }: { active?: boolean }) {
               <ul className="divide-y divide-line-subtle overflow-hidden rounded-[--radius-xl] border border-line-subtle bg-surface shadow-card">
                 {activeTasks.map((task) => (
                   <li key={task.id}>
-                    <Link
-                      to="/dashboard/workbench"
-                      className="flex items-start gap-2.5 px-3 py-2 text-left transition-colors hover:bg-surface-sunken"
+                    <button
+                      type="button"
+                      onClick={() => openTaskDrawer(task.id)}
+                      className="flex w-full items-start gap-2.5 px-3 py-2 text-left transition-colors hover:bg-surface-sunken"
                     >
                       <span
                         aria-hidden
@@ -196,7 +201,7 @@ export function AmyWorkspace({ active = true }: { active?: boolean }) {
                           {task.latest_report?.summary ? ` · ${task.latest_report.summary}` : ""}
                         </span>
                       </span>
-                    </Link>
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -208,10 +213,16 @@ export function AmyWorkspace({ active = true }: { active?: boolean }) {
                 </summary>
                 <ul className="mt-1.5 space-y-1">
                   {endedTasks.slice(0, 6).map((task) => (
-                    <li key={task.id} className="flex items-center gap-2 px-1">
-                      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${stageDotClass(task.stage)}`} />
-                      <span className="min-w-0 flex-1 truncate">{task.title}</span>
-                      <span className="text-[10px]">{t(paStageKey(task.stage))}</span>
+                    <li key={task.id}>
+                      <button
+                        type="button"
+                        onClick={() => openTaskDrawer(task.id)}
+                        className="flex w-full items-center gap-2 px-1 text-left hover:text-accent-ink"
+                      >
+                        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${stageDotClass(task.stage)}`} />
+                        <span className="min-w-0 flex-1 truncate">{task.title}</span>
+                        <span className="text-[10px]">{t(paStageKey(task.stage))}</span>
+                      </button>
                     </li>
                   ))}
                 </ul>

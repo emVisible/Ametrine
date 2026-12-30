@@ -1,6 +1,7 @@
 import type { MsgKey } from "../i18n";
 import type { BuildContextRef } from "../api/build";
-import type { MemoryRecallItem, PaTaskNetwork, PaTaskSpec } from "../api/pa";
+import type { PaTaskSpec } from "../api/pa";
+import { mergeContextRef } from "./buildContext";
 
 export const PA_STAGE_KEY: Record<string, MsgKey> = {
   queued: "amy.stageQueued",
@@ -66,24 +67,8 @@ export function paReportStateText(
   return key ? t(key) : state;
 }
 
-export const DEFAULT_TASK_ACCEPTANCE = [
-  "完成用户目标并回报结果",
-  "说明验证方式与产出",
-];
-
 export type PaDispatchMode = "auto" | "existing_session" | "new_session" | "new_worktree";
 
-export interface TaskCreateDraft {
-  goal: string;
-  title: string;
-  acceptanceText: string;
-  projectId: string;
-  preset: string;
-  approvalPolicy: "standard" | "strict";
-  contextRefs?: BuildContextRef[];
-  dispatchMode?: PaDispatchMode;
-  sessionId?: string | null;
-}
 
 export function projectSyncText(
   sync: { pending_jobs?: number; running_jobs?: number } | null | undefined,
@@ -123,86 +108,203 @@ export const PA_DISPATCH_MODES: {
   { id: "new_worktree", labelKey: "workbench.dispatchWorktree", hintKey: "workbench.dispatchWorktreeHint" },
 ];
 
-export function memoryRecallKey(item: MemoryRecallItem): string {
-  return item.memory_id || item.event_id;
+export interface WorkspaceChoice {
+  id: string;
+  name?: string;
+  archived?: boolean;
+  can_write?: boolean;
+  access?: string;
 }
 
-/** 勾选的召回记忆 → 上下文引用；Memory Core 用 memory_item，旧账本用 personal_quote。 */
-export function memoryRecallRefs(
-  items: MemoryRecallItem[],
-  excluded: Iterable<string> = [],
-): BuildContextRef[] {
-  const skipped = new Set(excluded);
-  return items
-    .filter((item) => !skipped.has(memoryRecallKey(item)))
-    .map((item) =>
-      item.memory_id
-        ? {
-            type: "memory_item",
-            memory_id: item.memory_id,
-            label: item.excerpt,
-          }
-        : {
-            type: "personal_quote",
-            event_id: item.event_id,
-            label: item.excerpt,
-          },
+export interface ComposerAttachmentRef {
+  name: string;
+  text: string;
+  mime_type?: string;
+  size?: number;
+}
+
+export type DispatchSpecErrorCode = "workspace_missing" | "workspace_archived" | "goal_required";
+
+export class DispatchSpecError extends Error {
+  readonly code: DispatchSpecErrorCode;
+
+  constructor(code: DispatchSpecErrorCode) {
+    super(code);
+    this.name = "DispatchSpecError";
+    this.code = code;
+  }
+}
+
+export function dispatchErrorMessage(error: unknown, t: (key: MsgKey) => string): string {
+  if (error instanceof DispatchSpecError) {
+    if (error.code === "workspace_missing") return t("quickDispatch.errorWorkspaceMissing");
+    if (error.code === "workspace_archived") return t("quickDispatch.errorWorkspaceArchived");
+    if (error.code === "goal_required") return t("workbench.goalRequired");
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Composer 一键派发：当前 workspace + 有效模板 + 高级设置 + 当前输入区的引用/附件。
+ * 只服务当前输入区，不用于历史提案或旧消息。
+ */
+export function buildComposerDispatchSpec(input: {
+  goal: string;
+  workspace: WorkspaceChoice | null;
+  templateId?: string | null;
+  contextRefs?: BuildContextRef[];
+  attachments?: ComposerAttachmentRef[];
+  approvalPolicy?: "standard" | "strict";
+  dispatchMode?: PaDispatchMode;
+  sessionId?: string | null;
+  title?: string | null;
+  acceptance?: string[];
+  origin?: Record<string, unknown>;
+}): PaTaskSpec {
+  const goal = input.goal.trim();
+  if (!goal) throw new DispatchSpecError("goal_required");
+  const workspace = input.workspace;
+  if (!workspace) throw new DispatchSpecError("workspace_missing");
+  if (workspace.archived) throw new DispatchSpecError("workspace_archived");
+  let mergedRefs: BuildContextRef[] = [];
+  for (const ref of input.contextRefs ?? []) {
+    mergedRefs = mergeContextRef(mergedRefs, ref);
+  }
+  for (const item of input.attachments ?? []) {
+    mergedRefs = mergeContextRef(
+      mergedRefs,
+      {
+        type: "attachment",
+        name: item.name,
+        label: item.name,
+        text: item.text,
+        mime_type: item.mime_type,
+        size: item.size,
+      } as BuildContextRef,
     );
-}
-
-/** 工作台新建任务表单 → POST /api/pa/tasks 的纯映射；不携带网络等危险自定义。 */
-export function buildTaskCreateSpec(draft: TaskCreateDraft): PaTaskSpec | null {
-  const goal = draft.goal.trim();
-  if (!goal) return null;
-  const acceptance = draft.acceptanceText
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
+  }
+  const templateId = input.templateId || null;
+  const dispatchMode = input.dispatchMode ?? "auto";
+  const origin = input.origin ?? {};
+  const source = typeof origin.source === "string" && origin.source ? origin.source : "amy";
   return {
     goal,
-    title: draft.title.trim() || null,
-    acceptance: acceptance.length ? acceptance : [...DEFAULT_TASK_ACCEPTANCE],
-    origin: { source: "workbench" },
-    project_ref: draft.projectId.trim()
-      ? { project_id: draft.projectId.trim() }
-      : {},
-    context_refs: draft.contextRefs ?? [],
+    ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+    acceptance: input.acceptance ?? [],
+    origin: { ...origin, source, workspace_id: workspace.id },
+    project_ref: { project_id: workspace.id, workspace_id: workspace.id },
+    context_refs: mergedRefs,
     capability_profile: "full",
     model_binding: "build",
     budget: {},
-    approval_policy: draft.approvalPolicy === "strict" ? "strict" : "standard",
-    deliverable_preset: (draft.preset || "standard").trim(),
-    dispatch_mode: draft.dispatchMode || "auto",
-    ...(draft.dispatchMode === "existing_session" && draft.sessionId
-      ? { session_id: draft.sessionId }
+    approval_policy: input.approvalPolicy === "strict" ? "strict" : "standard",
+    task_profile: templateId === "deep_research" ? "deep_research" : "standard",
+    dispatch_mode: dispatchMode,
+    ...(templateId ? { template_id: templateId } : {}),
+    ...(dispatchMode === "existing_session" && input.sessionId
+      ? { session_id: input.sessionId }
       : {}),
   };
 }
 
-/** 确认 TaskSpec 时写回的字段（纯函数，便于核对本地引用随任务提交）。 */
-export function confirmedTaskSpec(
-  spec: PaTaskSpec,
-  contextRefs: BuildContextRef[],
-  projectId: string,
-  preset: string,
-  network: PaTaskNetwork | null | undefined,
-  dispatch?: { mode?: PaDispatchMode; sessionId?: string | null },
-): PaTaskSpec {
-  const next: PaTaskSpec = {
-    ...spec,
-    context_refs: contextRefs,
-    project_ref: { ...spec.project_ref, project_id: projectId || undefined },
-    deliverable_preset: preset,
-    ...(dispatch?.mode ? { dispatch_mode: dispatch.mode } : {}),
-  };
-  if (dispatch?.mode === "existing_session" && dispatch.sessionId) {
-    next.session_id = dispatch.sessionId;
-  } else if (dispatch) {
-    delete next.session_id;
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+/** 提案引用的模板若已被删除，派发回退 standard，不向后端发送失效 id。 */
+export function effectiveProposalTemplateId(
+  spec: Record<string, unknown>,
+  templates?: Array<{ id: string }>,
+): string | null {
+  const raw = typeof spec.template_id === "string" && spec.template_id ? spec.template_id : null;
+  if (!raw) return null;
+  if (templates && templates.length > 0 && !templates.some((item) => item.id === raw)) {
+    return "standard";
   }
-  if (network) next.network = network;
-  else delete next.network;
-  return next;
+  return raw;
+}
+
+/**
+ * 历史任务提案派发：只使用提案自身的 workspace/project_ref/context_refs/模板/验收，
+ * 不合并当前 composer 的引用、附件或高级设置；目标 workspace 不可用或已归档时抛出明确错误。
+ */
+export function buildProposalDispatchSpec(input: {
+  spec: Record<string, unknown>;
+  project?: { id?: string; name?: string } | null;
+  workspaces: WorkspaceChoice[];
+  allWorkspaces?: WorkspaceChoice[];
+  templates?: Array<{ id: string }>;
+}): PaTaskSpec {
+  const spec = input.spec;
+  const goal = String(spec.goal ?? "").trim();
+  if (!goal) throw new DispatchSpecError("goal_required");
+  const projectRef = asRecord(spec.project_ref);
+  const workspaceId = String(
+    projectRef.workspace_id || projectRef.project_id || input.project?.id || "",
+  ).trim();
+  if (!workspaceId) throw new DispatchSpecError("workspace_missing");
+  const visible = input.workspaces.find(
+    (item) => item.id === workspaceId && !item.archived,
+  );
+  if (!visible) {
+    const known = input.allWorkspaces?.find((item) => item.id === workspaceId);
+    if (known?.archived) throw new DispatchSpecError("workspace_archived");
+    throw new DispatchSpecError("workspace_missing");
+  }
+  const templateId = effectiveProposalTemplateId(spec, input.templates);
+  const origin = asRecord(spec.origin);
+  const rawMode = spec.dispatch_mode;
+  const dispatchMode: PaDispatchMode =
+    rawMode === "existing_session" ||
+    rawMode === "new_session" ||
+    rawMode === "new_worktree" ||
+    rawMode === "auto"
+      ? rawMode
+      : "auto";
+  const acceptance = Array.isArray(spec.acceptance)
+    ? (spec.acceptance as unknown[]).filter((item): item is string => typeof item === "string")
+    : [];
+  const contextRefs = Array.isArray(spec.context_refs)
+    ? (spec.context_refs as BuildContextRef[])
+        .filter((item) => Boolean(item))
+        .map((item) => ({ ...item }))
+    : [];
+  const result: PaTaskSpec = {
+    goal,
+    title: typeof spec.title === "string" && spec.title.trim() ? spec.title.trim() : null,
+    acceptance,
+    origin: {
+      ...origin,
+      source: typeof origin.source === "string" && origin.source ? origin.source : "amy",
+      workspace_id: visible.id,
+    },
+    project_ref: { ...projectRef, project_id: visible.id, workspace_id: visible.id },
+    context_refs: contextRefs,
+    capability_profile: "full",
+    model_binding: "build",
+    budget: asRecord(spec.budget),
+    approval_policy: spec.approval_policy === "strict" ? "strict" : "standard",
+    task_profile:
+      templateId === "deep_research" || spec.task_profile === "deep_research"
+        ? "deep_research"
+        : "standard",
+    dispatch_mode: dispatchMode,
+    ...(templateId ? { template_id: templateId } : {}),
+    ...(dispatchMode === "existing_session" &&
+    typeof spec.session_id === "string" &&
+    spec.session_id
+      ? { session_id: spec.session_id }
+      : {}),
+  };
+  if (typeof spec.deliverable_preset === "string" && spec.deliverable_preset) {
+    result.deliverable_preset = spec.deliverable_preset;
+  }
+  if (spec.network && typeof spec.network === "object") {
+    result.network = spec.network as PaTaskSpec["network"];
+  }
+  return result;
 }
 
 export interface PaMemorySnapshotItem {

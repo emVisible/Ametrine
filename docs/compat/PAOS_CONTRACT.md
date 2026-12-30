@@ -1,0 +1,69 @@
+# PAOS 架构契约（ADR）
+
+- 日期：2026-12-29
+- 状态：冻结（Wave 1 / Step 0 基线 `fdc4f97`）
+- 关联：`docs/research/2026-12-30-paos-final-direction/REPORT.md`（定义与证据）、`docs/compat/ARCHITECTURE_LAYERS.md`（dsh 分层）、`docs/compat/PA_DATA_BOUNDARIES.md`（PA 事实源）
+- 定位：本文件是 Ametrine 对 **PAOS** 的唯一权威定义；其他文档、代码注释、UI 文案若提及 PAOS 概念，回引本文件，不另立定义。
+
+## 1. 定义
+
+**PAOS（Personal Agent Operating System，个人代理操作系统）= 以具体个人为边界、长期运行、可委托、可协作的代理系统契约层。**
+
+- 它像操作系统一样提供身份、记忆、上下文、权限、调度、持久化、失败恢复、接口与审计。
+- 它**不是** OS 内核或桌面 OS 的替代品：不接管硬件、驱动、系统调度；可运行在 macOS/Linux/Windows/移动 OS 之上。
+- **ADE / Build 是 PAOS 的高权限开发执行模式/控制台**，不是终局本身。
+- **Amy** 是个人实例的一个交互/关系角色；**Companion** 是派生角色；**Workspace** 是带可选文件根的空间（Space）实例；**PA** 是个人实例的产品面/控制面。
+
+## 2. 四条终局不变量
+
+1. **主权边界（Sovereignty）**：个人账本、记忆、授权属于个人实例，默认不外流；共享必须显式、受众限定、可撤回、可导出。
+2. **派生而非复制（Derivation）**：个人实例从共享基座（模型、技能、协议、公共知识、安全基线）派生；项目状态、记忆摘要、角色是权威事实的投影/派生，可重建，不得被别的实例覆盖；Agent/Companion 不分叉出独立的个人事实记忆。
+3. **委托而非假冒（Delegation）**：Agent 以自身身份行动，并携带「代表谁、被授予什么」的委托链；能力最小化、短时、可撤销、服务端强制执行；高风险动作人类在环。
+4. **合约协作（Contractual Collaboration）**：跨实例协作通过显式合约、共享对象、证据与审计完成，不靠合并记忆、共享明文身份或 prompt 约定；验证与争议解决属于协作的一部分。
+
+## 3. 最小概念集与现有实现映射
+
+概念分三层：**本体**（权威边界）、**派生**（可重建投影）、**模式/视图**（入口与角色，不是新根）。
+
+| 概念 | 语义（唯一权威定义） | 当前实现映射 | 边界/现状 |
+| --- | --- | --- | --- |
+| **Instance**（个人实例） | 以具体个人为边界的运行实例：持有身份、账本、记忆、能力、任务、设备投影 | `User`（`personal_tenant_id`）+ personal `Tenant`（`Tenant.mode='personal'`）+ `PersonalLedger`（append-only hash chain）+ `PersonalMemoryItem` + `CapabilityGrant` | 逻辑边界已存在，尚无独立 `Instance` 表和整实例导出/导入；Wave 2 显式化 |
+| **Charter**（个人宪章） | 个人可编辑的目标/价值/边界/委托政策/主动性级别；与公共安全基线分离 | 公共基线：`amy/soul`（版本化 SOUL）；个人偏好：personal settings / 记忆门 | 个人宪章未独立建模；Wave 2 分离 Common Constitution 与 Personal Charter |
+| **Space**（空间/项目） | 长期上下文容器，可带可选文件根与执行权限；项目状态、任务、证据归属其下 | `BuildWorkspace`（root/ACL/root policy）+ `PaProjectLog`（append-only 项目黑板）+ `PaProjectState`（可重建投影）；PA 中称「项目」 | 当前 `BuildWorkspace` 必须有文件根，是特例化 Space；泛化留 Wave 1 之后，本文件只冻结「Space 是有可选文件根的上下文容器」 |
+| **Agent**（代理） | 以自身 act 身份运行、携带委托链的执行者（含 Amy 对话与任务执行） | dsh 执行核 + `AgentRuntime`/`AgentPolicy` + runtime grant（act 链/scope/audience/acl_epoch） | 单一执行核；agent 独立身份卡/能力清单/撤销面留 Wave 3 |
+| **Role**（角色/模式） | 从 Instance/Charter 派生的表达或执行模式：Amy（交互/关系）、Companion（关系语境）、Build（高权限开发模式） | `PersonalCompanion`（relationship space）、`amy/soul`、Build 页面与 `BuildSession` | 角色不是新根；不得各自持有独立事实记忆 |
+| **Task**（任务/承诺） | 用户或代理承诺办成的事：目标、验收、状态、证据、注意力、执行绑定 | `PaTask`（派发/阶段/模板快照/报告/预检）+ `PaTaskEvent` + `PaTaskInput` + `PaAttention` + `PaNotification` | 同步对话与异步任务共用执行核；旧字段 `deliverable_preset/task_profile/build_session_id/project_ref` 仅兼容保留 |
+| **Memory**（记忆） | 个人长期事实与偏好的受门控沉淀；来源可核、可纠正、可撤回 | `PersonalMemoryItem`（space/status/decay/审核）+ `PersonalLedger` + `PersonalMemoryEmbedding`；记忆门/提案 | 已区分个人记忆与公共 KB；受众/污染/派生删除标签留 Wave 2 |
+| **Context**（上下文） | 一次执行/对话前按预算组装给模型的 section 集合；有来源与注入 trace | `ContextAssembler`、`ContextResolver`、`personal/context.py`、`pa/project_context.py` | 已有 section/预算/注入 trace；受众/taint/fail-closed 准入留 Wave 2 |
+| **Capability**（能力/授权） | 对资源与动作的最小授权，可委托、短时、可撤销、服务端强制 | ACL/根策略、`CapabilityGrant`、设备身份、`ShareContractKey`、runtime grant；`AgentPolicy` 三档权限 | 已有强底座；每动作策略执行与跨实例委托链扩展留 Wave 3 |
+| **Contract**（合约） | 跨实例共享/协作的显式条款：对象、范围、受众、期限、撤回、审计 | `ShareContract`（database 共享、能力令牌/密钥包裹/轮换/撤销）+ ACL/租户边界 | 目前限于知识库/数据库共享；artifact/project/agent-task 合约与 A2A/MCP 留 Wave 3 |
+
+**执行核**：dsh 是唯一 agent runtime，经 `src/build`/`src/agent` 接入层进入；不属于 PAOS 概念本身，可升级/替换，不另造第二执行核。**Commons**：共享基座（模型、技能、协议、公共知识、团队/租户空间、安全基线），个人实例由其派生，通过合约协作。
+
+## 4. 关系规则
+
+- 本体 → 派生 → 视图 单向：投影可重建，不得反向改写权威源；同一业务概念只有一个权威落点（见 `PA_DATA_BOUNDARIES.md`）。
+- 不新增平行根概念：新能力先映射到上表某个概念；确需新概念时先修订本文件并记录原因。
+- 个人记忆/账本与公共 KB 保持分域，不合并存储、不互相自动写入。
+- 所有跨实例共享必须经 `ShareContract`/ACL 显式合同并留审计；默认私有。
+- 用户界面入口属于模式/视图，可在不改变本体的情况下收敛或替换（见 Wave 1 交互收口）。
+
+## 5. Wave 边界（本阶段做什么 / 不做什么）
+
+| Wave | 范围 | 不包含 |
+| --- | --- | --- |
+| **Wave 1（本 Blueprint）** | 冻结本契约；workspace/Space 可见性与默认选择单源；workspace 状态/管理/切换一致；API 错误契约结构化；任务提案/一键派发/模板语义对齐；删旧 TaskSpec 死代码；项目/任务入口收敛到 PA workspace + 任务抽屉 | 不改数据库 schema；不重命名 `BuildWorkspace`/`PaTask`；不实现记忆受众/污染治理；不实现 agent 身份委托；不实现跨实例协作 |
+| **Wave 2（另立 Shape/Forge）** | 个人实例显式化与整实例导出/导入清单；个人宪章（与公共基线分离）；记忆/上下文的来源/受众/污染标签与 fail-closed 准入；删除/撤回派生传播；PAOS 评测基线 | 不伪造新执行核；不把个人记忆并入 KB |
+| **Wave 3（另立 Shape/Forge）** | Agent 独立 act 身份与最小能力委托；`ShareContract` 扩展到 artifact/project/agent-task；A2A/MCP 网关与协作 Commons 治理；跨实例评测 | 不做 OS 内核/硬件/手机；不默认全量环境记录；不默认自主高风险动作 |
+
+## 6. 不做清单（长期）
+
+- 不做 OS 内核/驱动/硬件/手机（与 Step AOS、deepin Agent OS 等不正面竞争；是可嵌入/可互操作的个人层）。
+- 不造第二套 agent runtime/框架、第二套身份系统、第二套记忆库、第二套权限模型、第二套队列事实源。
+- 不让 Companion/Agent 各自分叉个人事实记忆；不把个人记忆并入公共 KB。
+- 不做默认全量屏幕/音频记录；不做无人类确认的资金/权限/发布等高风险自主动作。
+- 不以记忆条数/上下文长度/自动化率替代真实任务成功、信任与主权评测。
+
+## 7. 变更规则
+
+本文件由 `docs/plans/` 下经确认的 Blueprint 变更；每次修订必须写明依据（研究/事故/裁决）并保留历史行。任何代码或文档与本文件冲突时，以本文件为准；发现冲突应先修正文档或代码使之一致，而不是另写一份定义。

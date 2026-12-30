@@ -1,11 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { PaAttention, PaTask, PaTaskSpec } from "../../api/pa";
+import type { PaAttention, PaTask } from "../../api/pa";
 import { I18nCtx } from "../../i18n/context";
 import { translate } from "../../i18n";
-import { TaskCreateForm } from "./TaskCreateDialog";
-import { TaskSpecCard } from "./TaskSpecCard";
-import { confirmedTaskSpec } from "../../utils/pa";
 import { PaHealthBanner } from "./PaHealthBanner";
 import { PaWorkbenchView } from "./PaWorkbenchView";
 import { ProactiveCandidateCard } from "./ProactiveCandidateCard";
@@ -26,19 +23,6 @@ function wrap(node: React.ReactNode) {
     </I18nCtx.Provider>,
   );
 }
-
-const spec: PaTaskSpec = {
-  title: "修复登录问题",
-  goal: "修复登录失败并补测试",
-  acceptance: ["测试通过", "报告完成"],
-  origin: {},
-  project_ref: { project_id: "p1", project_name: "Ametrine" },
-  context_refs: [{ type: "kb_document", document_id: "d1", label: "guide.md" }],
-  capability_profile: "full",
-  model_binding: "build",
-  budget: {},
-  approval_policy: "standard",
-};
 
 const task: PaTask = {
   id: "t1",
@@ -99,53 +83,6 @@ const approval: PaAttention = {
 };
 
 describe("PA cards", () => {
-  it("TaskSpecCard shows spec details and confirm controls", () => {
-    const html = wrap(
-      <TaskSpecCard
-        spec={spec}
-        projects={[
-          {
-            id: "p1",
-            name: "Ametrine",
-            root_path: "/tmp/ametrine",
-            capabilities: {
-              permission: "workspace-write",
-              network: { mode: "allowlist", hosts: ["docs.example.com"] },
-              extra_read_roots: [],
-              git: { enabled: false, provider: "github", scopes: [] },
-              write: true,
-            },
-          },
-        ]}
-        onConfirm={() => {}}
-        onCancel={() => {}}
-      />,
-    );
-    expect(html).toContain("确认 TaskSpec");
-    expect(html).toContain("修复登录问题");
-    expect(html).toContain("修复登录失败并补测试");
-    expect(html).toContain("测试通过");
-    expect(html).toContain("@guide.md");
-    expect(html).toContain("Ametrine");
-    expect(html).toContain("确认并派发");
-    expect(html).toContain("取消");
-  });
-
-  it("TaskSpecCard exposes deep research as a task template", () => {
-    const html = wrap(
-      <TaskSpecCard
-        spec={{ ...spec, task_profile: "deep_research" }}
-        projects={[]}
-        onConfirm={() => {}}
-        onCancel={() => {}}
-      />,
-    );
-    expect(html).toContain("任务模板");
-    expect(html).toContain("深度研究");
-    expect(html).toContain("标准任务");
-    expect(html).toContain("多来源检索");
-  });
-
   it("TaskCard shows stage, report, session link and allowed controls", () => {
     const html = wrap(<TaskCard task={task} onControl={() => {}} />);
     expect(html).toContain("修复登录问题");
@@ -486,157 +423,6 @@ describe("PA cards", () => {
     expect(html).not.toContain("待审阅 · 待审阅");
     expect(html).toContain("有结果");
     expect(html).not.toContain(">ready<");
-  });
-
-  it("TaskSpecCard exposes versioned delivery presets and keeps the default standard", () => {
-    const html = wrap(
-      <TaskSpecCard
-        spec={spec}
-        projects={[{ id: "p1", name: "Ametrine", root_path: "/tmp/ametrine" }]}
-        onConfirm={() => {}}
-        onCancel={() => {}}
-      />,
-    );
-    expect(html).toContain("交付契约");
-    expect(html).toContain('value="standard"');
-    expect(html).toContain("标准");
-    expect(html).toContain("代码改动");
-    expect(html).toContain("文档 / 报告");
-    expect(html).toContain("提交就绪报告即可");
-
-    const reportHtml = wrap(
-      <TaskSpecCard
-        spec={{ ...spec, deliverable_preset: "report" }}
-        projects={[{ id: "p1", name: "Ametrine", root_path: "/tmp/ametrine" }]}
-        onConfirm={() => {}}
-        onCancel={() => {}}
-      />,
-    );
-    expect(reportHtml).toContain("至少交付 1 个非空产物文件");
-    expect(reportHtml).toMatch(/<option value="report" selected="">/);
-  });
-
-  it("TaskSpecCard shows local read-only refs, the picker entry and carries refs on confirm", () => {
-    const localRef = {
-      type: "local_file",
-      root_id: "r1",
-      path: "notes/plan.md",
-      label: "本地文件 notes/notes/plan.md",
-    };
-    const html = wrap(
-      <TaskSpecCard
-        spec={{ ...spec, context_refs: [...spec.context_refs, localRef] }}
-        projects={[{ id: "p1", name: "Ametrine", root_path: "/tmp/ametrine" }]}
-        onConfirm={() => {}}
-        onCancel={() => {}}
-      />,
-    );
-    expect(html).toContain("@本地文件 notes/notes/plan.md");
-    expect(html).toContain("添加上下文引用");
-    expect(html).toContain("移除引用");
-
-    const confirmed = confirmedTaskSpec(
-      { ...spec, context_refs: [] },
-      [localRef],
-      "p1",
-      "report",
-      undefined,
-    );
-    expect(confirmed.context_refs).toEqual([localRef]);
-    expect(confirmed.deliverable_preset).toBe("report");
-    expect(confirmed.project_ref.project_id).toBe("p1");
-    expect("network" in confirmed).toBe(false);
-  });
-
-  it("TaskSpecCard shows memories to carry in and keeps removals out of the confirmed spec", () => {
-    const memoryRef = {
-      type: "personal_quote",
-      event_id: "ev-000007",
-      label: "回答先给结论再解释",
-    };
-    const memoryItemRef = {
-      type: "memory_item",
-      memory_id: "mem-000008",
-      label: "整理报告先列事实",
-    };
-    const html = wrap(
-      <TaskSpecCard
-        spec={{ ...spec, context_refs: [memoryRef, memoryItemRef, ...spec.context_refs] }}
-        projects={[{ id: "p1", name: "Ametrine", root_path: "/tmp/ametrine" }]}
-        onConfirm={() => {}}
-        onCancel={() => {}}
-      />,
-    );
-    expect(html).toContain("将带入的记忆");
-    expect(html).toContain("回答先给结论再解释");
-    expect(html).toContain("ev-000007");
-    expect(html).toContain("整理报告先列事实");
-    expect(html).toContain("mem-000008");
-    expect(html).toContain("只带入这里保留的个人记忆");
-    expect(html).not.toContain("@回答先给结论再解释");
-    expect(html).not.toContain("@整理报告先列事实");
-    expect(html).toContain("@guide.md");
-
-    const kept = confirmedTaskSpec(
-      { ...spec, context_refs: [memoryRef, memoryItemRef] },
-      [memoryRef, memoryItemRef],
-      "p1",
-      "standard",
-      undefined,
-    );
-    expect(kept.context_refs).toEqual([memoryRef, memoryItemRef]);
-    const removed = confirmedTaskSpec(
-      { ...spec, context_refs: [memoryRef, memoryItemRef] },
-      [],
-      "p1",
-      "standard",
-      undefined,
-    );
-    expect(removed.context_refs).toEqual([]);
-  });
-
-  it("TaskCreateForm previews recalled memories as checked items and states empty/loading/error honestly", () => {
-    const baseProps = {
-      projects: [{ id: "p1", name: "Ametrine" }],
-      initialGoal: "按我的偏好整理报告",
-      onClose: () => {},
-      onSubmit: () => {},
-    };
-    const withMemory = wrap(
-      <TaskCreateForm
-        {...baseProps}
-        memoryItems={[
-          { event_id: "ev-000007", excerpt: "回答先给结论再解释" },
-          { event_id: "msg-source-1", memory_id: "mem-000008", excerpt: "不要用 pnpm" },
-        ]}
-      />,
-    );
-    expect(withMemory).toContain("将带入的记忆");
-    expect(withMemory).toContain("回答先给结论再解释");
-    expect(withMemory).toContain("ev-000007");
-    expect(withMemory).toContain("不要用 pnpm");
-    expect(withMemory).toContain("mem-000008");
-    expect(withMemory).toContain("来自个人记忆");
-    expect(withMemory).toMatch(/type="checkbox"[^>]*checked/);
-
-    const empty = wrap(<TaskCreateForm {...baseProps} memoryItems={[]} />);
-    expect(empty).toContain("没有找到相关记忆");
-    expect(empty).not.toContain("来自个人记忆");
-
-    const loading = wrap(
-      <TaskCreateForm {...baseProps} memoryItems={[]} memoryLoading />,
-    );
-    expect(loading).toContain("正在查找相关记忆…");
-
-    const failed = wrap(
-      <TaskCreateForm
-        {...baseProps}
-        memoryItems={[]}
-        memoryError="boom"
-      />,
-    );
-    expect(failed).toContain("记忆召回失败（不影响派发）：boom");
-    expect(failed).toContain("派发任务");
   });
 
   it("TaskCard shows delivery contract and preflight findings with explicit waive control", () => {

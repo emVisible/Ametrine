@@ -1,9 +1,12 @@
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
+import type { BuildWorkspace } from "../api/build";
 import { personalAPI } from "../api/personal";
 import { AmyRecords } from "../components/amy/AmyRecords";
 import { AmyWorkspace } from "../components/amy/AmyWorkspace";
 import { WorkspaceSwitcher } from "../components/WorkspaceSwitcher";
+import { WorkspaceSettingsDialog } from "../components/workspace/WorkspaceSettingsDialog";
 import { ProjectStatePanel } from "../components/pa/ProjectStatePanel";
 import { useWorkspace } from "../workspace/useWorkspace";
 import { EmptyState, PageHeader, Tabs } from "../components/ui";
@@ -35,6 +38,26 @@ export default function AmyPage() {
   const { activeWorkspaceId } = useWorkspace();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
+  const [settingsWorkspace, setSettingsWorkspace] = useState<BuildWorkspace | null>(null);
+  const draftParam = params.get("draft") || "";
+  // draft 是一次性交接：生成新会话输入后从 URL 去掉，刷新/返回不再重复注入。
+  const [draftHandoff, setDraftHandoff] = useState<{ id: number; text: string } | null>(() =>
+    draftParam ? { id: 1, text: draftParam } : null,
+  );
+  const consumedDraftRef = useRef<string | null>(draftParam || null);
+  useEffect(() => {
+    if (!draftParam) {
+      consumedDraftRef.current = null;
+      return;
+    }
+    if (consumedDraftRef.current !== draftParam) {
+      consumedDraftRef.current = draftParam;
+      setDraftHandoff((prev) => ({ id: (prev?.id ?? 0) + 1, text: draftParam }));
+    }
+    const next = new URLSearchParams(params);
+    next.delete("draft");
+    setParams(next, { replace: true });
+  }, [draftParam, params, setParams]);
   const tab = parseAmyTab(params.get("tab"));
   const setTab = (next: AmyTab) => {
     const nextParams = new URLSearchParams(params);
@@ -103,6 +126,7 @@ export default function AmyPage() {
         />
         <WorkspaceSwitcher
           compact
+          onManage={(workspace) => setSettingsWorkspace(workspace)}
           onOpenProjectState={(workspace) => {
             const next = new URLSearchParams(params);
             next.set("panel", "project");
@@ -118,8 +142,9 @@ export default function AmyPage() {
         }`}
       >
         <AmyWorkspace
-          key={params.get("draft") || "workspace"}
+          key={draftHandoff ? `draft-${draftHandoff.id}` : "workspace"}
           active={tab === "workflow"}
+          initialDraft={draftHandoff?.text}
         />
       </div>
       {tab !== "workflow" ? (
@@ -142,6 +167,11 @@ export default function AmyPage() {
           }}
         />
       )}
+      <WorkspaceSettingsDialog
+        key={settingsWorkspace?.id ?? "none"}
+        workspace={settingsWorkspace}
+        onClose={() => setSettingsWorkspace(null)}
+      />
     </div>
   );
 }

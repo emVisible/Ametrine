@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  DEFAULT_TASK_ACCEPTANCE,
-  buildTaskCreateSpec,
   groupTasksByBoard,
-  memoryRecallKey,
-  memoryRecallRefs,
   memorySnapshotItems,
   paAttentionKindKey,
   paReportStateKey,
@@ -40,106 +36,6 @@ describe("PA presentation utils", () => {
     expect(paStageTone("review_ready")).toBe("success");
     expect(paAttentionKindKey("approval")).toBe("amy.kindApproval");
     expect(paAttentionKindKey("proactive_candidate")).toBe("amy.kindProactiveCandidate");
-  });
-
-  it("rejects an empty goal and maps workbench create form defaults safely", () => {
-    expect(
-      buildTaskCreateSpec({
-        goal: "   \n ",
-        title: "",
-        acceptanceText: "",
-        projectId: "",
-        preset: "standard",
-        approvalPolicy: "standard",
-      }),
-    ).toBeNull();
-
-    const defaults = buildTaskCreateSpec({
-      goal: "  只填目标  ",
-      title: "  ",
-      acceptanceText: " \n ",
-      projectId: "",
-      preset: "",
-      approvalPolicy: "standard",
-    });
-    expect(defaults).toMatchObject({
-      goal: "只填目标",
-      title: null,
-      acceptance: DEFAULT_TASK_ACCEPTANCE,
-      origin: { source: "workbench" },
-      project_ref: {},
-      context_refs: [],
-      capability_profile: "full",
-      model_binding: "build",
-      budget: {},
-      approval_policy: "standard",
-      deliverable_preset: "standard",
-    });
-    expect("network" in (defaults ?? {})).toBe(false);
-  });
-
-  it("maps title, acceptance lines, project, preset and strict approval", () => {
-    const spec = buildTaskCreateSpec({
-      goal: "调研 X\n输出对比报告",
-      title: " X 调研 ",
-      acceptanceText: "列出三个方案\n\n给出结论与出处",
-      projectId: "p1",
-      preset: "report",
-      approvalPolicy: "strict",
-    });
-    expect(spec).toMatchObject({
-      goal: "调研 X\n输出对比报告",
-      title: "X 调研",
-      acceptance: ["列出三个方案", "给出结论与出处"],
-      origin: { source: "workbench" },
-      project_ref: { project_id: "p1" },
-      approval_policy: "strict",
-      deliverable_preset: "report",
-    });
-  });
-
-  it("carries only selected recalled memories into the workbench spec", () => {
-    const items = [
-      { event_id: "ev-000007", excerpt: "回答先给结论再解释" },
-      { event_id: "ev-000008", excerpt: "不要用 pnpm" },
-    ];
-    expect(memoryRecallRefs(items)).toEqual([
-      { type: "personal_quote", event_id: "ev-000007", label: "回答先给结论再解释" },
-      { type: "personal_quote", event_id: "ev-000008", label: "不要用 pnpm" },
-    ]);
-    const selected = memoryRecallRefs(items, ["ev-000008"]);
-    expect(selected.map((ref) => ref.event_id)).toEqual(["ev-000007"]);
-    const spec = buildTaskCreateSpec({
-      goal: "按我的偏好整理报告",
-      title: "",
-      acceptanceText: "",
-      projectId: "p1",
-      preset: "report",
-      approvalPolicy: "standard",
-      contextRefs: selected,
-    });
-    expect(spec?.context_refs).toEqual(selected);
-    expect("network" in (spec ?? {})).toBe(false);
-  });
-
-  it("uses memory_item refs for Memory Core recall items and keeps legacy quotes", () => {
-    const items = [
-      {
-        event_id: "msg-source-1",
-        memory_id: "mem-abc123",
-        excerpt: "回答先给结论再解释",
-      },
-      { event_id: "ev-000008", excerpt: "不要用 pnpm" },
-    ];
-    expect(memoryRecallKey(items[0]!)).toBe("mem-abc123");
-    expect(memoryRecallKey(items[1]!)).toBe("ev-000008");
-    expect(memoryRecallRefs(items)).toEqual([
-      { type: "memory_item", memory_id: "mem-abc123", label: "回答先给结论再解释" },
-      { type: "personal_quote", event_id: "ev-000008", label: "不要用 pnpm" },
-    ]);
-    expect(memoryRecallRefs(items, ["mem-abc123"])).toEqual([
-      { type: "personal_quote", event_id: "ev-000008", label: "不要用 pnpm" },
-    ]);
   });
 
   it("reads memory snapshots first and falls back to personal_quote refs", () => {

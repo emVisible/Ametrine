@@ -176,13 +176,7 @@ export function ProjectStatePanelView({
             )}
           </div>
           <Link
-            to={`/dashboard/workbench?project_id=${encodeURIComponent(workspaceId)}`}
-            className="a-btn a-btn-outline shrink-0 !py-1 text-[11px]"
-          >
-            {t("pa.projectOpenWorkbench")}
-          </Link>
-          <Link
-            to={`/amy?project_id=${encodeURIComponent(workspaceId)}`}
+            to={`/amy?workspace=${encodeURIComponent(workspaceId)}`}
             className="a-btn a-btn-outline shrink-0 !py-1 text-[11px]"
           >
             <SparkIcon className="h-3 w-3" />

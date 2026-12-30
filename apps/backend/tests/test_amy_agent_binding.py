@@ -29,6 +29,9 @@ from src.models import (
     Role,
     User,
 )
+from src.build.projects import list_projects as list_visible_projects, resolve_default_project
+from src.build.service import BuildService
+from src.mobile import dispatch as mobile_dispatch
 from src.pa import project_sync
 from src.pa.project_service import PaProjectService
 
@@ -201,6 +204,82 @@ def test_workspace_resolution_project_name_ambiguity_and_default(monkeypatch, tm
             listed_ids = {item["id"] for item in listing["items"]}
             assert str(default_ws.id) in listed_ids
             assert str(ws1.id) in listed_ids
+
+    _with_db(monkeypatch, run)
+
+
+def test_legacy_agent_default_workspace_shares_visible_set_and_default(monkeypatch, tmp_path):
+    """旧 agent_default 元数据不再隐藏 workspace：PA/Build/Mobile/默认解析同一可见集合。"""
+    import datetime as _dt
+
+    async def run(factory):
+        seed = await _seed(factory, tmp_path, workspace_count=1)
+        async with factory() as db:
+            user = await db.get(User, seed.user.id)
+            ws0 = seed.workspaces[0]
+            legacy_root = tmp_path / "legacy"
+            legacy_root.mkdir()
+            legacy = BuildWorkspace(
+                user_id=user.id,
+                name="Legacy Default Space",
+                path=str(legacy_root),
+                root_path=str(legacy_root),
+                slug=f"legacy-{uuid.uuid4().hex[:5]}",
+                capabilities={},
+                meta={"managed": True, "agent_default": True},
+            )
+            archived_root = tmp_path / "archived"
+            archived_root.mkdir()
+            archived = BuildWorkspace(
+                user_id=user.id,
+                name="Archived Space",
+                path=str(archived_root),
+                root_path=str(archived_root),
+                slug=f"archived-{uuid.uuid4().hex[:5]}",
+                capabilities={},
+                meta={"managed": True},
+                archived_at=_dt.datetime.now(_dt.timezone.utc),
+            )
+            worktree_root = tmp_path / "worktree"
+            worktree_root.mkdir()
+            worktree = BuildWorkspace(
+                user_id=user.id,
+                name="Internal Worktree",
+                path=str(worktree_root),
+                root_path=str(worktree_root),
+                slug=f"worktree-{uuid.uuid4().hex[:5]}",
+                capabilities={},
+                kind="worktree",
+                meta={"worktree_of": str(ws0.id)},
+            )
+            db.add_all([legacy, archived, worktree])
+            await db.commit()
+            await db.refresh(legacy)
+
+            visible = await list_visible_projects(db, user)
+            assert [row.id for row in visible] == [legacy.id, ws0.id]
+            assert (await resolve_default_project(db, user)).id == legacy.id
+
+            build_ids = {item["id"] for item in await BuildService(db).list_workspaces(user)}
+            assert build_ids == {str(legacy.id), str(ws0.id)}
+
+            pa_listing = await PaProjectService(db).list_projects(user)
+            assert {item["id"] for item in pa_listing["items"]} == {str(legacy.id), str(ws0.id)}
+
+            options = await mobile_dispatch.get_dispatch_options(db, user)
+            assert {item["id"] for item in options["workspaces"]} == {str(legacy.id), str(ws0.id)}
+            assert options["default_workspace_id"] == str(legacy.id)
+
+            policy = AgentPolicy()
+            matched, reason = await amy_runtime.resolve_agent_workspace(
+                db, user, project_id=None,
+                message="继续 Legacy Default Space 的工作", policy=policy,
+            )
+            assert reason == "project_name" and matched.id == legacy.id
+            default_ws, reason = await amy_runtime.resolve_agent_workspace(
+                db, user, project_id=None, message="无关问题", policy=policy
+            )
+            assert reason == "default_project" and default_ws.id == legacy.id
 
     _with_db(monkeypatch, run)
 

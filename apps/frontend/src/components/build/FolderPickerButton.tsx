@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { buildAPI } from "../../api/build";
 import { useI18n } from "../../i18n/context";
+import { shouldFallbackToFolderBrowser } from "../../utils/folderPicker";
 import { ErrorNotice } from "../chat";
 import { Modal } from "../ui";
 import { ChevronRightIcon, FolderIcon } from "../icons";
@@ -124,15 +125,14 @@ export function FolderPickerButton({
         onPick(result.path);
       }
     } catch (err) {
-      const message = (err as Error).message || t("folderPicker.unavailable");
-      if (
-        message.includes("无法打开") ||
-        message.includes("目录浏览器") ||
-        message.includes("unavailable")
-      ) {
+      if (shouldFallbackToFolderBrowser(err)) {
         setBrowserOpen(true);
       } else {
-        setError(message);
+        setError(
+          err instanceof Error && err.message
+            ? err.message
+            : t("folderPicker.unavailable"),
+        );
       }
     } finally {
       setBusy(false);

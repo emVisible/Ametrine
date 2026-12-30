@@ -86,8 +86,8 @@ async def resolve_agent_workspace(
 ) -> tuple[BuildWorkspace, str]:
     """显式 workspace/project → 项目名唯一命中 → 用户可见默认项目。
 
-    不再悄悄创建隐藏的 agent_default 工作区：仓库里已有的旧隐藏工作区仍保留，
-    但新绑定只落在用户可见、可切换的项目上。
+    不再悄悄创建隐藏的 agent_default 工作区；旧 `meta.agent_default` 仅作兼容
+    元数据保留，不再影响可见性或默认解析（统一走 `build.projects`）。
     """
     permission = _required_permission(policy)
     explicit = str(workspace_id or project_id or "").strip()
@@ -109,8 +109,6 @@ async def resolve_agent_workspace(
         row = await db.get(BuildWorkspace, ws_id)
         if row is None or build_projects.is_archived_workspace(row):
             continue
-        if bool((row.meta or {}).get("agent_default")):
-            continue
         candidates.append((row, str(item.get("name") or ""), str(item.get("slug") or "")))
     matched = _match_project(candidates, message)
     if len(matched) > 1:
@@ -124,7 +122,7 @@ async def resolve_agent_workspace(
         )
         return workspace, "project_name"
 
-    # 用户可见默认项目（最近使用，未归档，不含内部 worktree / 隐藏旧工作区）
+    # 用户可见默认项目（最近使用，未归档，不含内部 worktree）
     default_ws = await build_projects.resolve_default_project(db, user)
     if default_ws is not None:
         return default_ws, "default_project"
@@ -135,8 +133,6 @@ async def resolve_agent_workspace(
         except (KeyError, ValueError):
             continue
         if row is None or build_projects.is_archived_workspace(row):
-            continue
-        if bool((row.meta or {}).get("agent_default")):
             continue
         return row, "default_project"
     workspace = await BuildService(db).ensure_workspace(user)

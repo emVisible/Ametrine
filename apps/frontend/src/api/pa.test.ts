@@ -41,24 +41,22 @@ function mockFetch(data: unknown): FetchCall[] {
 describe("pa API", () => {
   it("creates/lists/controls tasks with expected endpoints and payloads", async () => {
     const calls = mockFetch({ items: [], total: 0, has_more: false, limit: 50, offset: 0 });
-    await paAPI.proposeTask({ message: "修复登录" });
     await paAPI.createTask({ goal: "修复登录", title: "修复登录" });
     await paAPI.listTasks({ stage: "working", q: "登录", limit: 20 });
     await paAPI.controlTask("t1", { action: "stop" });
     await paAPI.timeline("t1", { after_seq: 5, limit: 50 });
-    expect(calls[0]?.url).toContain("/pa/amy/propose");
+    expect(calls[0]?.url).toContain("/pa/tasks");
     expect(calls[0]?.init?.method).toBe("POST");
-    expect(calls[1]?.url).toContain("/pa/tasks");
-    expect(JSON.parse(String(calls[1]?.init?.body))).toMatchObject({
+    expect(JSON.parse(String(calls[0]?.init?.body))).toMatchObject({
       goal: "修复登录",
       title: "修复登录",
     });
-    expect(calls[2]?.url).toContain("/pa/tasks?");
-    expect(calls[2]?.url).toContain("stage=working");
-    expect(calls[2]?.url).toContain("q=%E7%99%BB%E5%BD%95");
-    expect(calls[3]?.url).toContain("/pa/tasks/t1/control");
-    expect(JSON.parse(String(calls[3]?.init?.body))).toEqual({ action: "stop" });
-    expect(calls[4]?.url).toContain("/pa/tasks/t1/timeline?after_seq=5&limit=50");
+    expect(calls[1]?.url).toContain("/pa/tasks?");
+    expect(calls[1]?.url).toContain("stage=working");
+    expect(calls[1]?.url).toContain("q=%E7%99%BB%E5%BD%95");
+    expect(calls[2]?.url).toContain("/pa/tasks/t1/control");
+    expect(JSON.parse(String(calls[2]?.init?.body))).toEqual({ action: "stop" });
+    expect(calls[3]?.url).toContain("/pa/tasks/t1/timeline?after_seq=5&limit=50");
   });
 
   it("lists/answers attention and notifications", async () => {

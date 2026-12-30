@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { isLegacyAmyWorkbenchTab, parseAmyTab, splitAmyTasks } from "./amy";
+import {
+  isLegacyAmyWorkbenchTab,
+  parseAmyTab,
+  splitAmyTasks,
+  taskDrawerParam,
+  withTaskDrawerParam,
+} from "./amy";
 
 describe("Amy layout utils", () => {
   it("splits finished tasks from active ones", () => {
@@ -29,4 +35,18 @@ describe("Amy layout utils", () => {
     expect(isLegacyAmyWorkbenchTab(null)).toBe(false);
   });
 
+  it("drives the task execution drawer from the ?task= URL param", () => {
+    expect(taskDrawerParam(new URLSearchParams("task=t-1"))).toBe("t-1");
+    expect(taskDrawerParam(new URLSearchParams("task=%20%20"))).toBeNull();
+    expect(taskDrawerParam(new URLSearchParams(""))).toBeNull();
+    const opened = withTaskDrawerParam(
+      new URLSearchParams("workspace=w1&thread=new"),
+      "t-1",
+    );
+    expect(opened.get("task")).toBe("t-1");
+    expect(opened.get("workspace")).toBe("w1");
+    const closed = withTaskDrawerParam(opened, null);
+    expect(closed.has("task")).toBe(false);
+    expect(closed.get("thread")).toBe("new");
+  });
 });

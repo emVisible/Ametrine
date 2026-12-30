@@ -8,6 +8,8 @@ import { translate } from "../i18n";
 import { WorkspaceContext, type WorkspaceContextValue } from "../workspace/useWorkspace";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { FolderPickerButton, FolderBrowserBody } from "./build/FolderPickerButton";
+import { shouldFallbackToFolderBrowser } from "../utils/folderPicker";
+import { ApiError } from "../api/client";
 import { basenameOfPath, filterWorkspaces } from "../utils/workspace";
 
 function wrap(node: React.ReactNode, client: QueryClient) {
@@ -125,6 +127,42 @@ describe("WorkspaceSwitcher", () => {
     expect(html).toContain('placeholder="留空则使用文件夹名"');
   });
 
+  it("only renders manage as an in-place action when onManage is provided", () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const own = workspace({});
+    const withoutHandler = wrap(
+      <WorkspaceContext.Provider
+        value={ctx({
+          workspaces: [own],
+          allWorkspaces: [own],
+          activeWorkspace: own,
+          activeWorkspaceId: "w1",
+        })}
+      >
+        <WorkspaceSwitcher onOpenProjectState={() => {}} />
+      </WorkspaceContext.Provider>,
+      client,
+    );
+    expect(withoutHandler).not.toContain("管理当前工作区");
+    expect(withoutHandler).not.toContain("/build?workspace=");
+
+    const withHandler = wrap(
+      <WorkspaceContext.Provider
+        value={ctx({
+          workspaces: [own],
+          allWorkspaces: [own],
+          activeWorkspace: own,
+          activeWorkspaceId: "w1",
+        })}
+      >
+        <WorkspaceSwitcher onManage={() => {}} />
+      </WorkspaceContext.Provider>,
+      client,
+    );
+    expect(withHandler).toContain("管理当前工作区");
+    expect(withHandler).not.toContain("/build?workspace=");
+  });
+
   it("shows empty state and always offers folder picker", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const html = wrap(
@@ -162,6 +200,13 @@ describe("FolderPicker fallback", () => {
     expect(html).toContain("进入第一个允许根");
     expect(html).toContain("选择当前文件夹");
     expect(html).not.toContain("<input");
+  });
+
+  it("falls back to directory browser only on HTTP 501", () => {
+    expect(shouldFallbackToFolderBrowser(new ApiError(501, "unavailable"))).toBe(true);
+    expect(shouldFallbackToFolderBrowser(new ApiError(422, "无法打开目录浏览器"))).toBe(false);
+    expect(shouldFallbackToFolderBrowser(new ApiError(500, "unavailable"))).toBe(false);
+    expect(shouldFallbackToFolderBrowser(new Error("无法打开"))).toBe(false);
   });
 
   it("offers both native picker and directory browser entry", () => {

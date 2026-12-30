@@ -22,13 +22,12 @@ import { ErrorState, Loading, Modal, StatusBadge } from "../components/ui";
 import PluginStudio from "../components/build/PluginStudio";
 import { ArtifactFinderButton } from "../components/build/ArtifactFinderButton";
 import { WorkspaceFilesModal } from "../components/build/WorkspaceFilesModal";
+import { WorkspaceSettingsDialog } from "../components/workspace/WorkspaceSettingsDialog";
 import { ProjectStatePanel } from "../components/pa/ProjectStatePanel";
 import { paAPI } from "../api/pa";
 import { WorkspaceSwitcher } from "../components/WorkspaceSwitcher";
 import { useWorkspace } from "../workspace/useWorkspace";
-import { BuildPermissionEditor } from "../components/build/BuildPermissionEditor";
 import { BuildPermissionsModal, type PermissionScope } from "../components/build/BuildPermissionsModal";
-import { AclButton } from "../components/AclDialog";
 import { ArtifactTrash, ArtifactVersions } from "../components/build/ArtifactVersions";
 import { LocalRefsPicker } from "../components/build/LocalRefsPicker";
 import { ApprovalDetails } from "../components/build/ApprovalDetails";
@@ -70,11 +69,9 @@ import { useConfirm } from "../hooks/useConfirm";
 import { useI18n } from "../i18n/context";
 import type { MsgKey } from "../i18n";
 import {
-  buildCapabilityPayload,
   capabilityFormFrom,
   effectiveCapabilities,
   presetFromForm,
-  type CapabilityForm,
 } from "../utils/buildProjects";
 import {
   buildEffortOptions,
@@ -573,10 +570,7 @@ export default function BuildPage() {
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const headerMenuRef = useRef<HTMLDivElement>(null);
   const toolsMenuRef = useRef<HTMLDivElement>(null);
-  const [editProjectName, setEditProjectName] = useState("");
-  const [settingsProject, setSettingsProject] = useState<BuildWorkspace | null>(null);
-  const [deleteProjectFiles, setDeleteProjectFiles] = useState(false);
-  const [capForm, setCapForm] = useState<CapabilityForm>(() => capabilityFormFrom(undefined));
+  const [settingsWorkspace, setSettingsWorkspace] = useState<BuildWorkspace | null>(null);
   const [permissionsModal, setPermissionsModal] = useState<{
     workspace: BuildWorkspace;
     session: BuildSession | null;
@@ -853,57 +847,6 @@ export default function BuildPage() {
       setActiveWorkspaceId(sessionWorkspace);
     }
   }, [detail.data?.session.workspace_id, sharedWorkspaceId, setActiveWorkspaceId]);
-  const renameProject = useMutation({
-    mutationFn: ({ id, name }: { id: string; name: string }) =>
-      buildAPI.patchWorkspace(id, { name: name.trim() }),
-    onSuccess: (workspace) => {
-      queryClient.invalidateQueries({ queryKey: ["build", "workspaces"] });
-      queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
-      setSettingsProject(workspace);
-      setEditProjectName(workspace.name);
-    },
-  });
-  const saveProjectCaps = useMutation({
-    mutationFn: ({
-      id,
-      capabilities,
-    }: {
-      id: string;
-      capabilities: ReturnType<typeof buildCapabilityPayload>;
-    }) =>
-      buildAPI.patchWorkspace(id, { capabilities, confirm: true }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["build", "workspaces"] });
-      queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
-      queryClient.invalidateQueries({ queryKey: ["build", "session", sessionId] });
-      queryClient.invalidateQueries({ queryKey: ["build", "status"] });
-      setSettingsProject(null);
-    },
-  });
-  const setProjectArchived = useMutation({
-    mutationFn: ({ id, archived }: { id: string; archived: boolean }) =>
-      buildAPI.patchWorkspace(id, { archived, confirm: true }),
-    onSuccess: (workspace) => {
-      queryClient.invalidateQueries({ queryKey: ["build", "workspaces"] });
-      queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
-      queryClient.invalidateQueries({ queryKey: ["build", "status"] });
-      setSettingsProject(workspace);
-      if (workspace.archived && detail.data?.session.workspace_id === workspace.id) {
-        navigate("/build");
-      }
-    },
-  });
-  const deleteProject = useMutation({
-    mutationFn: ({ id, deleteFiles }: { id: string; deleteFiles: boolean }) =>
-      buildAPI.deleteWorkspace(id, deleteFiles),
-    onSuccess: (_result, variables) => {
-      queryClient.invalidateQueries({ queryKey: ["build", "workspaces"] });
-      queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
-      queryClient.invalidateQueries({ queryKey: ["build", "status"] });
-      setSettingsProject(null);
-      if (activeWorkspace?.id === variables.id) navigate("/build");
-    },
-  });
   const saveSessionModel = useMutation({
     mutationFn: ({
       id,
@@ -1082,62 +1025,6 @@ export default function BuildPage() {
   };
   const createInWorkspace = (kind: "build" | "creator", workspaceId?: string) =>
     create.mutate({ kind, workspace_id: workspaceId ?? activeWorkspace?.id });
-  const openProjectSettings = (project: BuildWorkspace) => {
-    setSettingsProject(project);
-    setEditProjectName(project.name);
-    setDeleteProjectFiles(false);
-    renameProject.reset();
-    setCapForm(capabilityFormFrom(project.capabilities));
-  };
-  const submitProjectArchive = async () => {
-    if (!settingsProject) return;
-    const nextArchived = !settingsProject.archived;
-    const ok = await confirm({
-      title: t(
-        nextArchived ? "build.projectArchiveTitle" : "build.projectRestoreTitle",
-        { name: settingsProject.name },
-      ),
-      message: t(
-        nextArchived ? "build.projectArchiveHint" : "build.projectRestoreHint",
-      ),
-      confirmLabel: t(nextArchived ? "build.projectArchive" : "build.projectRestore"),
-      tone: nextArchived ? "danger" : "accent",
-    });
-    if (ok) {
-      setProjectArchived.mutate({ id: settingsProject.id, archived: nextArchived });
-    }
-  };
-  const submitProjectDelete = async () => {
-    if (!settingsProject) return;
-    const ok = await confirm({
-      title: t("build.projectDeleteTitle", { name: settingsProject.name }),
-      message: t("build.projectDeleteMessage"),
-      confirmLabel: t("build.projectDelete"),
-      tone: "danger",
-    });
-    if (ok) {
-      deleteProject.mutate({
-        id: settingsProject.id,
-        deleteFiles: deleteProjectFiles,
-      });
-    }
-  };
-  const submitProjectCaps = async () => {
-    if (!settingsProject) return;
-    const payload = buildCapabilityPayload(capForm);
-    const ok = await confirm({
-      title: t("build.capsConfirmTitle"),
-      message: t("build.capsConfirmMessage", {
-        summary: t(PERMISSION_PRESET_LABEL_KEY[presetFromForm(capForm)]),
-      }),
-      confirmLabel: t("build.capsSave"),
-      tone: "accent",
-    });
-    if (ok) {
-      saveProjectCaps.mutate({ id: settingsProject.id, capabilities: payload });
-    }
-  };
-
   const interactions = useMemo(() => detail.data?.interactions ?? [], [detail.data]);
   const pending = useMemo(
     () => interactions.filter((item) => item.status === "pending"),
@@ -1610,7 +1497,7 @@ export default function BuildPage() {
     <div className="flex h-full flex-col bg-canvas">
       <header className="flex shrink-0 items-center gap-2 border-b border-line-subtle bg-surface px-4 py-2">
         <WorkspaceSwitcher
-          onManage={(workspace) => openProjectSettings(workspace)}
+          onManage={(workspace) => setSettingsWorkspace(workspace)}
           onOpenProjectState={() => setPaPanelOpen(true)}
           onSelected={(workspace) => {
             setPaPanelOpen(false);
@@ -1722,12 +1609,6 @@ export default function BuildPage() {
                   role="menu"
                   className="absolute right-0 top-full z-40 mt-1.5 w-64 rounded-[--radius-xl] border border-line bg-surface p-1.5 shadow-pop"
                 >
-                  <MenuRow
-                    icon={LayersIcon}
-                    label={t("build.workbenchLink")}
-                    to="/dashboard/workbench"
-                    onClick={() => setHeaderMenuOpen(false)}
-                  />
                   {activeWorkspace && (
                     <MenuRow
                       icon={ShieldIcon}
@@ -2319,149 +2200,19 @@ export default function BuildPage() {
         </div>
       </Modal>
 
-      <Modal
-        open={settingsProject !== null}
-        onClose={() => setSettingsProject(null)}
-        title={t("build.capsProjectSettings")}
-        description={
-          settingsProject ? `${settingsProject.name} · ${settingsProject.root_path}` : ""
-        }
-        width="max-w-lg"
-        footer={
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              className="a-btn a-btn-outline"
-              onClick={() => setSettingsProject(null)}
-            >
-              {t("build.projectCancel")}
-            </button>
-            <button
-              type="button"
-              className="a-btn a-btn-primary"
-              disabled={saveProjectCaps.isPending || Boolean(settingsProject?.archived)}
-              onClick={() => void submitProjectCaps()}
-            >
-              {saveProjectCaps.isPending ? t("build.capsSaving") : t("build.capsSave")}
-            </button>
-          </div>
-        }
-      >
-        <div className="flex flex-col gap-3">
-          {settingsProject && (
-            <div className="rounded-[--radius-md] border border-line-subtle p-3">
-              <p className="text-[--text-sm] font-medium text-ink">
-                {t("build.projectLifecycleTitle")}
-              </p>
-              <p className="mt-0.5 text-[11px] leading-relaxed text-ink-subtle">
-                {settingsProject.archived
-                  ? t("build.projectRestoreHint")
-                  : t("build.projectArchiveHint")}
-              </p>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  className="a-btn a-btn-outline !py-1 text-[11px]"
-                  disabled={setProjectArchived.isPending}
-                  onClick={() => void submitProjectArchive()}
-                >
-                  {setProjectArchived.isPending
-                    ? t("build.capsSaving")
-                    : settingsProject.archived
-                      ? t("build.projectRestore")
-                      : t("build.projectArchive")}
-                </button>
-                {settingsProject.can_delete !== false && (
-                  <>
-                    <label className="flex items-center gap-1.5 text-[11px] text-ink-muted">
-                      <input
-                        type="checkbox"
-                        checked={deleteProjectFiles}
-                        onChange={(event) => setDeleteProjectFiles(event.target.checked)}
-                      />
-                      {t("build.projectDeleteFiles")}
-                    </label>
-                    <button
-                      type="button"
-                      className="a-btn a-btn-ghost !py-1 text-[11px] text-danger"
-                      disabled={deleteProject.isPending}
-                      onClick={() => void submitProjectDelete()}
-                    >
-                      {deleteProject.isPending
-                        ? t("build.capsSaving")
-                        : t("build.projectDelete")}
-                    </button>
-                  </>
-                )}
-              </div>
-              {setProjectArchived.isError && (
-                <ErrorNotice message={(setProjectArchived.error as Error).message} />
-              )}
-              {deleteProject.isError && (
-                <ErrorNotice message={(deleteProject.error as Error).message} />
-              )}
-            </div>
-          )}
-          {settingsProject &&
-            settingsProject.tenant_id != null &&
-            settingsProject.can_manage !== false && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[--radius-md] border border-line-subtle p-3">
-                <div className="min-w-0">
-                  <p className="text-[--text-sm] font-medium text-ink">
-                    {t("build.projectAccessTitle")}
-                  </p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-ink-subtle">
-                    {t("build.projectAccessHint")}
-                  </p>
-                </div>
-                <AclButton
-                  resourceType="workspace"
-                  resourceId={settingsProject.id}
-                  title={settingsProject.name}
-                  className="a-btn a-btn-outline !py-1 text-[11px]"
-                />
-              </div>
-            )}
-          <div className="flex items-end gap-2">
-            <label className="block flex-1 text-[11px] text-ink-subtle">
-              {t("build.projectName")}
-              <input
-                className="a-input mt-1"
-                aria-label={t("build.projectName")}
-                value={editProjectName}
-                maxLength={120}
-                onChange={(event) => setEditProjectName(event.target.value)}
-              />
-            </label>
-            <button
-              type="button"
-              className="a-btn a-btn-outline !py-1 text-[11px]"
-              disabled={
-                renameProject.isPending ||
-                !editProjectName.trim() ||
-                editProjectName.trim() === settingsProject?.name
-              }
-              onClick={() => {
-                if (!settingsProject) return;
-                renameProject.mutate({
-                  id: settingsProject.id,
-                  name: editProjectName,
-                });
-              }}
-            >
-              {renameProject.isPending ? t("build.capsSaving") : t("build.projectRename")}
-            </button>
-          </div>
-          {renameProject.isError && (
-            <ErrorNotice message={(renameProject.error as Error).message} />
-          )}
-          <BuildPermissionEditor value={capForm} onChange={setCapForm} />
-          <p className="text-[11px] text-ink-subtle">{t("build.capsDesc")}</p>
-          {saveProjectCaps.isError && (
-            <ErrorNotice message={(saveProjectCaps.error as Error).message} />
-          )}
-        </div>
-      </Modal>
+      <WorkspaceSettingsDialog
+        key={settingsWorkspace?.id ?? "none"}
+        workspace={settingsWorkspace}
+        onClose={() => setSettingsWorkspace(null)}
+        onArchived={(workspace) => {
+          if (workspace.archived && detail.data?.session.workspace_id === workspace.id) {
+            navigate("/build");
+          }
+        }}
+        onDeleted={(workspace) => {
+          if (activeWorkspace?.id === workspace.id) navigate("/build");
+        }}
+      />
 
       {permissionsModal && (
         <BuildPermissionsModal

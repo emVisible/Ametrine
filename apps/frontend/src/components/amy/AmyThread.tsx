@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router";
-import { buildAPI, type BuildContextRef } from "../../api/build";
+import { buildAPI, type BuildContextRef, type BuildWorkspace } from "../../api/build";
 import { conversationAPI, type StoredMessage } from "../../api/converstion";
 import { personalAPI } from "../../api/personal";
 import {
@@ -29,12 +29,20 @@ import {
   applyAssistantStreamEvent,
   setInteractionStatus,
 } from "./agentTurn";
-import { paAPI, type PaTaskSpec } from "../../api/pa";
+import { paAPI, type PaTaskSpec, type PaTaskTemplate } from "../../api/pa";
 import { useCurrentUser } from "../../hooks/useAuth";
 import { documentAPI } from "../../api/rag";
 import { useI18n } from "../../i18n/context";
 import type { MsgKey } from "../../i18n";
-import { PA_DISPATCH_MODES, type PaDispatchMode } from "../../utils/pa";
+import {
+  PA_DISPATCH_MODES,
+  buildComposerDispatchSpec,
+  buildProposalDispatchSpec,
+  dispatchErrorMessage,
+  effectiveProposalTemplateId,
+  type PaDispatchMode,
+} from "../../utils/pa";
+import { effectiveTemplateId, templateDisplayName } from "../../utils/templates";
 import Markdown from "../Markdown";
 import { Composer, ErrorNotice } from "../chat";
 import { AttachmentChips } from "../attachments";
@@ -44,6 +52,7 @@ import { TaskTemplateDialog } from "../pa/TaskTemplateDialog";
 import { InlineTaskCard, TaskExecutionDrawer } from "./AmyTaskExecution";
 import { useChatAttachments, attachmentPayload } from "../../hooks/useChatAttachments";
 import { useWorkspace } from "../../workspace/useWorkspace";
+import { taskDrawerParam, withTaskDrawerParam } from "../../utils/amy";
 import { mergeContextRef, pruneRootContextRefs } from "../../utils/buildContext";
 import { Modal } from "../ui";
 import type { MsgKey as ThreadMsgKey } from "../../i18n";
@@ -239,12 +248,6 @@ export function ProjectContextBlock({
                   {t("amy.projectContextOpenBuild")}
                 </Link>
               )}
-              <Link
-                to="/dashboard/workbench"
-                className="text-[10px] text-accent-ink hover:underline"
-              >
-                {t("amy.projectContextOpenWorkbench")}
-              </Link>
             </span>
           </li>
           );
@@ -627,6 +630,9 @@ function TaskProposalCard({
   linkedTaskId,
   conversationId,
   turnId,
+  workspaces,
+  allWorkspaces,
+  templates,
   onDispatched,
   onOpenExecution,
   onDispatch,
@@ -635,9 +641,12 @@ function TaskProposalCard({
   linkedTaskId?: string;
   conversationId?: string;
   turnId?: string;
+  workspaces: BuildWorkspace[];
+  allWorkspaces: BuildWorkspace[];
+  templates: PaTaskTemplate[];
   onDispatched: () => void;
   onOpenExecution: (taskId: string) => void;
-  onDispatch: (spec: Record<string, unknown>) => Promise<string>;
+  onDispatch: (spec: PaTaskSpec) => Promise<string>;
 }) {
   const { t } = useI18n();
   const [state, setState] = useState<"pending" | "cancelled" | "dispatched">(
@@ -660,11 +669,38 @@ function TaskProposalCard({
     return <p className="mt-2 text-[11px] text-ink-subtle">{t("amy.cancel")}</p>;
   }
   const spec = proposal.spec as unknown as PaTaskSpec;
+  // 展示与派发读取同一份提案字段：提案自身 workspace + 模板，不混入当前 composer 状态。
+  const templateId = effectiveProposalTemplateId(proposal.spec, templates);
+  const templateLabel = templateId
+    ? templateDisplayName(
+        templates.find((item) => item.id === templateId) ?? { id: templateId, name: templateId },
+        t,
+      )
+    : "";
+  const proposalRef =
+    proposal.spec.project_ref && typeof proposal.spec.project_ref === "object"
+      ? (proposal.spec.project_ref as Record<string, unknown>)
+      : {};
+  const projectRefId = String(
+    proposalRef.workspace_id || proposalRef.project_id || proposal.project?.id || "",
+  );
+  const workspaceLabel =
+    workspaces.find((item) => item.id === projectRefId)?.name ||
+    allWorkspaces.find((item) => item.id === projectRefId)?.name ||
+    proposal.project?.name ||
+    "";
   const dispatch = async () => {
     setBusy(true);
     setError(null);
     try {
-      const id = await onDispatch(proposal.spec);
+      const built = buildProposalDispatchSpec({
+        spec: proposal.spec,
+        project: proposal.project,
+        workspaces,
+        allWorkspaces,
+        templates,
+      });
+      const id = await onDispatch(built);
       setTaskId(id);
       recordAmyMetric("task_confirmed", {
         conversation_id: conversationId,
@@ -674,7 +710,7 @@ function TaskProposalCard({
       setState("dispatched");
       onDispatched();
     } catch (err) {
-      setError((err as Error).message);
+      setError(dispatchErrorMessage(err, t));
     } finally {
       setBusy(false);
     }
@@ -689,9 +725,14 @@ function TaskProposalCard({
         <h3 className="min-w-0 flex-1 truncate text-[12px] font-semibold text-ink">
           {spec.title || t("quickDispatch.proposalTitle")}
         </h3>
-        {proposal.project?.name && (
+        {templateLabel && (
           <span className="shrink-0 rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-[10px] text-ink-subtle">
-            {proposal.project.name}
+            {templateLabel}
+          </span>
+        )}
+        {workspaceLabel && (
+          <span className="shrink-0 rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-[10px] text-ink-subtle">
+            {workspaceLabel}
           </span>
         )}
       </header>
@@ -879,7 +920,7 @@ function ScopePanel({
   );
 }
 
-export function AmyThread() {
+export function AmyThread({ initialDraft = "" }: { initialDraft?: string }) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const { data: currentUser } = useCurrentUser();
@@ -889,11 +930,21 @@ export function AmyThread() {
     activeWorkspaceId: effectiveWorkspaceId,
     setActiveWorkspaceId,
     workspaces: workspaceOptions,
+    allWorkspaces,
     requestOpenSwitcher,
   } = useWorkspace();
   const projectParam = effectiveWorkspaceId || undefined;
   const rawThreadParam = searchParams.get("thread");
-  const draftParam = searchParams.get("draft") || "";
+  const executionTaskId = taskDrawerParam(searchParams);
+  const openExecutionTask = useCallback(
+    (taskId: string) => {
+      setSearchParams(withTaskDrawerParam(searchParams, taskId), { replace: true });
+    },
+    [searchParams, setSearchParams],
+  );
+  const closeExecutionTask = useCallback(() => {
+    setSearchParams(withTaskDrawerParam(searchParams, null), { replace: true });
+  }, [searchParams, setSearchParams]);
   const workspaceReadOnly = Boolean(
     activeWorkspace &&
       (activeWorkspace.can_write === false || activeWorkspace.access === "read"),
@@ -922,12 +973,22 @@ export function AmyThread() {
       ),
     [amyThreads, effectiveWorkspaceId],
   );
+  // 线程列表加载完成前不能断言“不属于当前 workspace”，否则深链会被误判成新会话。
   const threadFromOtherWorkspace = Boolean(
-    rawThreadParam &&
+    threadsQuery.isSuccess &&
+      rawThreadParam &&
       rawThreadParam !== "new" &&
       !workspaceThreads.some((item) => item.id === rawThreadParam),
   );
   const threadParam = threadFromOtherWorkspace ? "new" : rawThreadParam;
+  useEffect(() => {
+    if (!threadFromOtherWorkspace || !rawThreadParam) return;
+    const next = new URLSearchParams(searchParams);
+    next.set("thread", "new");
+    next.delete("draft");
+    next.delete("task");
+    setSearchParams(next, { replace: true });
+  }, [threadFromOtherWorkspace, rawThreadParam, searchParams, setSearchParams]);
   const scopeQuery = useQuery({
     queryKey: ["amy", "scope"],
     queryFn: getAmyScope,
@@ -959,11 +1020,10 @@ export function AmyThread() {
   const conversationId =
     activeThreadId ?? (threadParam === "new" ? null : localConversationId);
   const conversationIdRef = useRef<string | null>(activeThreadId);
-  const [input, setInput] = useState(() => draftParam);
+  const [input, setInput] = useState(() => initialDraft);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeCitation, setActiveCitation] = useState<AmyCitation | null>(null);
-  const [executionTaskId, setExecutionTaskId] = useState<string | null>(null);
   const [lastScope, setLastScope] = useState<AmyScope | null>(null);
   const {
     attachments,
@@ -993,7 +1053,8 @@ export function AmyThread() {
   const templates = templatesQuery.data?.items ?? [];
   const builtinTemplates = templates.filter((item) => item.builtin);
   const customTemplates = templates.filter((item) => !item.builtin);
-  const selectedTemplate = templates.find((item) => item.id === templateId);
+  const selectedTemplateId = effectiveTemplateId(templateId, templates);
+  const selectedTemplate = templates.find((item) => item.id === selectedTemplateId) ?? null;
   const sessionsQuery = useQuery({
     queryKey: ["build", "sessions", "workspace", effectiveWorkspaceId],
     queryFn: () =>
@@ -1425,86 +1486,25 @@ export function AmyThread() {
     setScopeDraft(scopeChoice);
     setScopeOpen((value) => !value);
   };
-  const buildQuickSpec = (base?: Record<string, unknown>) => {
-    const goal = String(base?.goal ?? input).trim();
-    const baseOrigin =
-      base && typeof base.origin === "object" && base.origin
-        ? (base.origin as Record<string, unknown>)
-        : {};
-    let mergedRefs: BuildContextRef[] = [];
-    for (const ref of [
-      ...contextRefs,
-      ...attachments.map(
-        (item) =>
-          ({
-            type: "attachment",
-            name: item.name,
-            label: item.name,
-            text: item.text,
-            mime_type: item.mime_type,
-            size: item.size,
-          }) as BuildContextRef,
-      ),
-    ]) {
-      mergedRefs = mergeContextRef(mergedRefs, ref);
-    }
-    for (const ref of Array.isArray(base?.context_refs)
-      ? (base?.context_refs as BuildContextRef[])
-      : []) {
-      mergedRefs = mergeContextRef(mergedRefs, ref);
-    }
-    const spec: Partial<PaTaskSpec> & { goal: string } = {
-      goal,
-      ...(typeof base?.title === "string" && base.title.trim()
-        ? { title: base.title.trim() }
-        : {}),
-      acceptance: Array.isArray(base?.acceptance)
-        ? (base?.acceptance as string[])
-        : [],
-      origin: {
-        ...baseOrigin,
-        source: baseOrigin.source || "amy",
-        workspace_id: effectiveWorkspaceId,
-      },
-      project_ref: {
-        project_id: effectiveWorkspaceId,
-        workspace_id: effectiveWorkspaceId,
-      },
-      context_refs: mergedRefs,
-      capability_profile: "full",
-      model_binding: "build",
-      budget: {},
-      approval_policy: quickPolicy,
-      template_id: templateId || undefined,
-      task_profile: templateId === "deep_research" ? "deep_research" : "standard",
-      dispatch_mode: quickDispatchMode,
-      ...(quickDispatchMode === "existing_session" && quickSessionId
-        ? { session_id: quickSessionId }
-        : {}),
-    };
-    return spec;
-  };
-
-  const createTaskNow = async (base?: Record<string, unknown>) => {
-    if (!effectiveWorkspaceId) throw new Error(t("workspace.none"));
-    if (workspaceReadOnly) throw new Error(t("workspace.readOnlyHint"));
-    if (String(base?.goal ?? input).trim().length === 0) {
-      throw new Error(t("workbench.goalRequired"));
-    }
-    if (quickDispatchMode === "existing_session" && !quickSessionId) {
-      throw new Error(t("quickDispatch.needSession"));
-    }
-    const spec = buildQuickSpec(base);
+  const createDispatchTask = async (spec: PaTaskSpec) => {
     const task = await paAPI.createTask(spec);
     queryClient.invalidateQueries({ queryKey: ["pa", "tasks"] });
-    if (effectiveWorkspaceId) {
-      queryClient.invalidateQueries({ queryKey: ["pa", "project", effectiveWorkspaceId] });
+    const specWorkspaceId =
+      typeof spec.project_ref?.workspace_id === "string"
+        ? spec.project_ref.workspace_id
+        : effectiveWorkspaceId;
+    if (specWorkspaceId) {
+      queryClient.invalidateQueries({ queryKey: ["pa", "project", specWorkspaceId] });
     }
     return task;
   };
 
-  const appendTaskCard = (taskId: string, base?: Record<string, unknown>) => {
-    const spec = buildQuickSpec(base);
+  const appendTaskCard = (taskId: string, spec: PaTaskSpec) => {
+    const specWorkspaceId =
+      typeof spec.project_ref?.workspace_id === "string"
+        ? spec.project_ref.workspace_id
+        : effectiveWorkspaceId;
+    const targetWorkspace = workspaceOptions.find((item) => item.id === specWorkspaceId);
     mutateMessages((prev) => [
       ...prev,
       {
@@ -1518,14 +1518,38 @@ export function AmyThread() {
           task_proposal: {
             spec: spec as unknown as Record<string, unknown>,
             project: {
-              id: effectiveWorkspaceId || "",
-              name: activeWorkspace?.name || "",
-              root_path: activeWorkspace?.root_path || "",
+              id: specWorkspaceId || "",
+              name: targetWorkspace?.name || activeWorkspace?.name || "",
+              root_path: targetWorkspace?.root_path || activeWorkspace?.root_path || "",
             },
           },
         },
       },
     ]);
+  };
+
+  const composerDispatchSpec = (options: {
+    goal: string;
+    includeComposerContext: boolean;
+    origin?: Record<string, unknown>;
+  }) => {
+    if (!activeWorkspace || !effectiveWorkspaceId) throw new Error(t("workspace.none"));
+    if (workspaceReadOnly) throw new Error(t("workspace.readOnlyHint"));
+    if (options.goal.trim().length === 0) throw new Error(t("workbench.goalRequired"));
+    if (quickDispatchMode === "existing_session" && !quickSessionId) {
+      throw new Error(t("quickDispatch.needSession"));
+    }
+    return buildComposerDispatchSpec({
+      goal: options.goal,
+      workspace: activeWorkspace,
+      templateId: selectedTemplateId || undefined,
+      contextRefs: options.includeComposerContext ? contextRefs : [],
+      attachments: options.includeComposerContext ? attachments : [],
+      approvalPolicy: quickPolicy,
+      dispatchMode: quickDispatchMode,
+      sessionId: quickSessionId || null,
+      origin: options.origin,
+    });
   };
 
   const quickDispatch = async () => {
@@ -1534,13 +1558,14 @@ export function AmyThread() {
     setDispatchBusy(true);
     setError(null);
     try {
-      const task = await createTaskNow();
-      appendTaskCard(task.id);
+      const spec = composerDispatchSpec({ goal: text, includeComposerContext: true });
+      const task = await createDispatchTask(spec);
+      appendTaskCard(task.id, spec);
       setInput("");
       clearAttachments();
       setContextRefs([]);
     } catch (err) {
-      setError((err as Error).message || t("amy.thread.dispatchFailed"));
+      setError(dispatchErrorMessage(err, t) || t("amy.thread.dispatchFailed"));
     } finally {
       setDispatchBusy(false);
     }
@@ -1552,11 +1577,16 @@ export function AmyThread() {
     setTaskProposeBusy(true);
     setError(null);
     try {
-      const base = { goal: text, origin: { source: "amy" } };
-      const task = await createTaskNow(base);
-      appendTaskCard(task.id, base);
+      // 旧消息派发只带消息正文与当前高级设置，不带当前输入区里的引用/附件。
+      const spec = composerDispatchSpec({
+        goal: text,
+        includeComposerContext: false,
+        origin: { source: "amy" },
+      });
+      const task = await createDispatchTask(spec);
+      appendTaskCard(task.id, spec);
     } catch (err) {
-      setError((err as Error).message || t("amy.thread.dispatchFailed"));
+      setError(dispatchErrorMessage(err, t) || t("amy.thread.dispatchFailed"));
     } finally {
       setTaskProposeBusy(false);
     }
@@ -1568,6 +1598,7 @@ export function AmyThread() {
     next.set("thread", "new");
     next.set("companion", targetCompanion);
     next.delete("tab");
+    next.delete("task");
     setSearchParams(next, { replace: true });
     setNewCompanionId(targetCompanion);
     setLocalConversationId(null);
@@ -1654,15 +1685,10 @@ export function AmyThread() {
                           <button
                             type="button"
                             onClick={() => {
-                              if (
-                                thread.workspace_id &&
-                                thread.workspace_id !== effectiveWorkspaceId
-                              ) {
-                                setActiveWorkspaceId(thread.workspace_id);
-                              }
                               const next = new URLSearchParams(searchParams);
                               next.set("thread", thread.id);
                               next.delete("tab");
+                              next.delete("task");
                               setSearchParams(next, { replace: true });
                               setHistoryOpen(false);
                             }}
@@ -1953,6 +1979,9 @@ export function AmyThread() {
                           linkedTaskId={turn.task_id}
                           conversationId={conversationId ?? undefined}
                           turnId={turn.turn_id}
+                          workspaces={workspaceOptions}
+                          allWorkspaces={allWorkspaces}
+                          templates={templates}
                           onDispatched={() => {
                             queryClient.invalidateQueries({ queryKey: ["pa", "tasks"] });
                             if (conversationId) {
@@ -1961,9 +1990,9 @@ export function AmyThread() {
                               });
                             }
                           }}
-                          onOpenExecution={setExecutionTaskId}
-                          onDispatch={(baseSpec) =>
-                            createTaskNow(baseSpec).then((task) => task.id)
+                          onOpenExecution={openExecutionTask}
+                          onDispatch={(spec) =>
+                            createDispatchTask(spec).then((task) => task.id)
                           }
                         />
                       )}
@@ -2232,7 +2261,7 @@ export function AmyThread() {
                 >
                   <span className="max-w-[10rem] truncate">
                     {t("quickDispatch.more")}
-                    {selectedTemplate ? ` · ${selectedTemplate.name}` : ""}
+                    {selectedTemplate ? ` · ${templateDisplayName(selectedTemplate, t)}` : ""}
                   </span>
                   <ChevronDownIcon className="h-3 w-3 text-ink-subtle" />
                 </button>
@@ -2266,14 +2295,14 @@ export function AmyThread() {
                       {t("quickDispatch.template")}
                       <select
                         className="a-input mt-1 !py-1 text-[11px]"
-                        value={templateId}
+                        value={selectedTemplateId}
                         onChange={(event) => setTemplateId(event.target.value)}
                       >
                         {builtinTemplates.length > 0 && (
                           <optgroup label={t("templates.builtin")}>
                             {builtinTemplates.map((item) => (
                               <option key={item.id} value={item.id}>
-                                {item.name}
+                                {templateDisplayName(item, t)}
                               </option>
                             ))}
                           </optgroup>
@@ -2282,7 +2311,7 @@ export function AmyThread() {
                           <optgroup label={t("templates.customGroup")}>
                             {customTemplates.map((item) => (
                               <option key={item.id} value={item.id}>
-                                {item.name}
+                                {templateDisplayName(item, t)}
                               </option>
                             ))}
                           </optgroup>
@@ -2445,7 +2474,7 @@ export function AmyThread() {
         <TaskExecutionDrawer
           taskId={executionTaskId}
           sources={available}
-          onClose={() => setExecutionTaskId(null)}
+          onClose={closeExecutionTask}
         />
       )}
     </section>

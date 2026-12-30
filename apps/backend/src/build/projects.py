@@ -1,8 +1,9 @@
 """用户可见项目（BuildWorkspace）的单一解析入口。
 
 每任务临时 worktree 与用户可见项目共用 `build_workspace` 表，但带有
-`meta["worktree_of"]`。凡是列表/默认项目/PA/Mobile 解析都必须经过这里，
-避免某个调用方漏掉过滤把内部执行目录当作用户项目。
+`meta["worktree_of"]`。凡是列表/默认项目/PA/Build/Mobile/Amy 解析都必须经过
+这里：可见集合=未归档且非内部 worktree 的用户项目；`meta.agent_default`
+等历史标记只作兼容元数据，不参与过滤或排序。
 """
 
 from __future__ import annotations

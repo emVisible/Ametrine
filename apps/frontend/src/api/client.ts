@@ -25,21 +25,53 @@ export class UnauthorizedError extends Error {
   }
 }
 
-async function readErrorMessage(response: Response): Promise<string> {
-  // 只读一次 body：先按文本取，再尝试解析出后端两种错误形状
-  // （自建端点的 {code,message,data} 与 FastAPI 校验器的 {detail}）
+/**
+ * 非 2xx 响应的统一错误类型：HTTP status 是机器契约，message 只负责展示。
+ * 调用方按 status/可选 code 分支，不再对错误文案做 includes 猜测。
+ */
+export class ApiError extends Error {
+  readonly status: number
+  readonly code?: string
+  readonly detail?: unknown
+
+  constructor(status: number, message: string, options: { code?: string; detail?: unknown } = {}) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    if (options.code) this.code = options.code
+    this.detail = options.detail
+  }
+}
+
+interface ParsedError {
+  message: string
+  code?: string
+  detail?: unknown
+}
+
+async function readError(response: Response): Promise<ParsedError> {
+  // 只读一次 body：先按文本取，再尝试解析出后端几种错误形状
+  // （自建端点的 {code,message,data}、FastAPI 的 {detail} 与可选字符串 code）
   const raw = await response.text().catch(() => '')
   let message = raw
+  let code: string | undefined
+  let detail: unknown
   if (raw) {
     try {
-      const parsed = JSON.parse(raw) as { message?: unknown; detail?: unknown }
+      const parsed = JSON.parse(raw) as { message?: unknown; detail?: unknown; code?: unknown }
       const text = [parsed.message, parsed.detail].find((v) => typeof v === 'string')
       if (text) message = text
+      if (typeof parsed.code === 'string' && parsed.code) code = parsed.code
+      if (parsed.detail !== undefined) detail = parsed.detail
     } catch {
       /* 不是 JSON，原样透出 */
     }
   }
-  return message || t('errors.fallback', { status: response.status })
+  return {
+    message: message || t('errors.fallback', { status: response.status }),
+    code,
+    detail,
+  }
 }
 
 export async function apiClient<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
@@ -64,7 +96,8 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
 
   if (response.status === 401) {
     if (options.preserveSession) {
-      throw new Error(await readErrorMessage(response))
+      const parsed = await readError(response)
+      throw new ApiError(401, parsed.message, parsed)
     }
     // token 过期：清掉登录态即可，ProtectedRoute 订阅同一 store 会完成跳转，
     // 不需要 window.location 整页刷新（那会丢掉 SPA 已加载的状态）
@@ -73,7 +106,8 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
   }
 
   if (!response.ok) {
-    throw new Error(await readErrorMessage(response))
+    const parsed = await readError(response)
+    throw new ApiError(response.status, parsed.message, parsed)
   }
 
   const result: ApiResponse<T> = await response.json()
@@ -91,7 +125,8 @@ export async function apiClientBlob(endpoint: string): Promise<Blob> {
     throw new UnauthorizedError()
   }
   if (!response.ok) {
-    throw new Error(await readErrorMessage(response))
+    const parsed = await readError(response)
+    throw new ApiError(response.status, parsed.message, parsed)
   }
   return response.blob()
 }

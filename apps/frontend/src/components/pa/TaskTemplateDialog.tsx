@@ -7,6 +7,7 @@ import { useConfirm } from "../../hooks/useConfirm";
 import { ErrorNotice } from "../chat";
 import { Modal, Select, TextArea, TextInput } from "../ui";
 import { PA_DELIVERY_PRESETS, PA_DISPATCH_MODES, type PaDispatchMode } from "../../utils/pa";
+import { templateDisplayName } from "../../utils/templates";
 
 interface TemplateDraft {
   id: string | null;
@@ -146,7 +147,7 @@ export function TaskTemplateDialog({
               <li key={template.id} className="flex items-start gap-2 px-2.5 py-2">
                 <div className="min-w-0 flex-1">
                   <p className="flex flex-wrap items-center gap-1.5 text-[12px] font-medium text-ink">
-                    <span className="truncate">{template.name}</span>
+                    <span className="truncate">{templateDisplayName(template, t)}</span>
                     {template.builtin && (
                       <span className="rounded-full border border-line-subtle bg-surface-sunken px-1.5 text-[9px] text-ink-subtle">
                         {t("templates.builtin")}

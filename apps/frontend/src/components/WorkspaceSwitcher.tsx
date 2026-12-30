@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Link } from "react-router";
 import { buildAPI, type BuildWorkspace } from "../api/build";
 import { useWorkspace } from "../workspace/useWorkspace";
 import { accessLabelKey, basenameOfPath, filterWorkspaces } from "../utils/workspace";
@@ -258,16 +257,6 @@ export function WorkspaceSwitcher({
                   <SettingsIcon className="h-3.5 w-3.5" />
                   {t("workspace.manage")}
                 </button>
-              )}
-              {!onManage && (activeWorkspace.can_manage !== false) && (
-                <Link
-                  to={`/build?workspace=${encodeURIComponent(activeWorkspace.id)}`}
-                  className="a-btn a-btn-outline !py-1 text-[11px]"
-                  onClick={() => setOpen(false)}
-                >
-                  <SettingsIcon className="h-3.5 w-3.5" />
-                  {t("workspace.manage")}
-                </Link>
               )}
             </div>
           )}

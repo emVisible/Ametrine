@@ -41,3 +41,33 @@ export function splitAmyTasks<T extends Pick<PaTask, "stage">>(
   };
 }
 
+
+/** PA 任务执行抽屉 URL 参数：?task=<id>，空值视为关闭。 */
+export function taskDrawerParam(searchParams: URLSearchParams): string | null {
+  const value = searchParams.get("task")?.trim() || "";
+  return value || null;
+}
+
+export function withTaskDrawerParam(
+  searchParams: URLSearchParams,
+  taskId: string | null,
+): URLSearchParams {
+  const next = new URLSearchParams(searchParams);
+  const trimmed = taskId?.trim() || "";
+  if (trimmed) next.set("task", trimmed);
+  else next.delete("task");
+  return next;
+}
+
+export type TaskDrawerPhase = "loading" | "error" | "ready" | "empty";
+
+/** PA 任务抽屉内容阶段：加载中 / 任务不存在或读取失败 / 任务就绪 / 空响应。 */
+export function taskDrawerPhase(input: {
+  isLoading: boolean;
+  isError: boolean;
+  hasTask: boolean;
+}): TaskDrawerPhase {
+  if (input.isLoading) return "loading";
+  if (input.isError) return "error";
+  return input.hasTask ? "ready" : "empty";
+}

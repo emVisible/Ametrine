@@ -1,9 +1,14 @@
 // PA 与 Build 共享的 workspace 上下文：URL `?workspace=` > localStorage > 首个可用工作区。
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router";
 import { buildAPI } from "../api/build";
 import { WorkspaceContext, type WorkspaceContextValue } from "./useWorkspace";
+import {
+  buildCanonicalWorkspaceSearchParams,
+  buildWorkspaceSwitchSearchParams,
+  resolveActiveWorkspaceId,
+} from "./workspaceState";
 
 export const WORKSPACE_STORAGE_KEY = "ametrine.build.selectedProjectId";
 export const WORKSPACE_QUERY_KEY = "workspace";
@@ -30,7 +35,6 @@ function storageSet(id: string | null) {
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [selectedId, setSelectedId] = useState<string | null>(() => storageGet());
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [manageRequest, setManageRequest] = useState(0);
   const [projectStateRequest, setProjectStateRequest] = useState(0);
@@ -52,18 +56,30 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   );
   const urlWorkspace =
     searchParams.get(WORKSPACE_QUERY_KEY) || searchParams.get("project_id");
-  const candidate = urlWorkspace || selectedId;
+  const activeWorkspaceId = resolveActiveWorkspaceId({
+    urlWorkspace,
+    storedId: storageGet(),
+    workspaces,
+  });
   const activeWorkspace =
-    workspaces.find((item) => item.id === candidate) ?? workspaces[0] ?? null;
+    workspaces.find((item) => item.id === activeWorkspaceId) ?? null;
+
+  // URL 变化（例如从链接进入带 ?workspace= 的页面）同步到最近选择；
+  // 无效/归档 id 回退到可用 workspace 并规范 URL（旧 project_id 迁为 workspace）。
+  // 只写外部存储与 URL，不额外维护 state 副本。
+  useEffect(() => {
+    if (!query.isSuccess) return;
+    storageSet(activeWorkspaceId);
+    const canonical = buildCanonicalWorkspaceSearchParams(searchParams, activeWorkspaceId);
+    if (canonical) setSearchParams(canonical, { replace: true });
+  }, [query.isSuccess, activeWorkspaceId, searchParams, setSearchParams]);
 
   const setActiveWorkspaceId = useCallback(
     (id: string | null) => {
-      setSelectedId(id);
       storageSet(id);
-      const next = new URLSearchParams(searchParams);
-      if (id) next.set(WORKSPACE_QUERY_KEY, id);
-      else next.delete(WORKSPACE_QUERY_KEY);
-      setSearchParams(next, { replace: true });
+      setSearchParams(buildWorkspaceSwitchSearchParams(searchParams, id), {
+        replace: true,
+      });
     },
     [searchParams, setSearchParams],
   );

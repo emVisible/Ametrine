@@ -1,5 +1,5 @@
 import { apiClient } from "./client";
-import type { BuildCapabilities, BuildContextRef } from "./build";
+import type { BuildContextRef } from "./build";
 import type { PersonalLedgerRow } from "./personal";
 
 export type PaNetworkMode = "off" | "allowlist" | "full";
@@ -300,23 +300,6 @@ export interface PaTaskEvidence {
   created_at: string;
 }
 
-export interface MemoryRecallItem {
-  event_id: string;
-  memory_id?: string;
-  excerpt: string;
-  kind?: string;
-  phase?: string;
-  reasons?: string[];
-  date?: string;
-  space?: string;
-  score?: number;
-}
-
-export interface MemoryRecallResult {
-  items: MemoryRecallItem[];
-  count: number;
-}
-
 export interface PaTaskList {
   items: PaTask[];
   total: number;
@@ -353,16 +336,6 @@ export interface PaNotification {
 export interface PaNotificationList {
   items: PaNotification[];
   total: number;
-}
-
-export interface PaProposeResult {
-  spec: PaTaskSpec;
-  project: {
-    id: string;
-    name: string;
-    root_path: string;
-    capabilities?: BuildCapabilities;
-  };
 }
 
 export interface PaAttentionRespond {
@@ -493,10 +466,6 @@ export const paAPI = {
     return apiClient<PaTaskList>(`/pa/tasks${suffix}`);
   },
   getTask: (id: string) => apiClient<PaTask>(`/pa/tasks/${id}`),
-  recallMemory: (q: string, limit = 5) => {
-    const search = new URLSearchParams({ q, limit: String(limit) });
-    return apiClient<MemoryRecallResult>(`/pa/memory/recall?${search.toString()}`);
-  },
   createTask: (spec: Partial<PaTaskSpec> & { goal: string }) =>
     apiClient<PaTask>("/pa/tasks", { method: "POST", body: spec }),
   controlTask: (
@@ -578,14 +547,6 @@ export const paAPI = {
     const suffix = search.toString() ? `?${search.toString()}` : "";
     return apiClient<PaTaskTimeline>(`/pa/tasks/${id}/timeline${suffix}`);
   },
-  proposeTask: (body: {
-    message: string;
-    project_id?: string;
-    title?: string;
-    task_profile?: "standard" | "deep_research";
-    template_id?: string;
-  }) =>
-    apiClient<PaProposeResult>("/pa/amy/propose", { method: "POST", body }),
   writeMemory: (body: { text: string; why?: string; confirm: boolean }) =>
     apiClient<{ ok: boolean; event: PersonalLedgerRow }>("/pa/amy/memory", {
       method: "POST",
