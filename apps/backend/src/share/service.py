@@ -27,7 +27,11 @@ from src.models import (
     BuildWorkspace,
     Database,
     Device,
+    PaAttention,
+    PaEvidence,
     PaProjectState,
+    PaTask,
+    PaTaskReport,
     PluginAudit,
     ShareContract,
     ShareContractKey,
@@ -42,7 +46,7 @@ from src.share import keywrap
 
 SHARE_MODES = ("trusted_local_node", "e2ee_space")
 SHARE_SCOPES = ("read", "write")
-SHARE_RESOURCE_TYPES = ("database", "artifact", "project")
+SHARE_RESOURCE_TYPES = ("database", "artifact", "project", "agent_task")
 SHARE_CAPABILITY_AUDIENCE = "share.contract"
 SHARE_CAPABILITY_PREFIX_SCOPES = {"read": "share:read", "write": "share:write"}
 DEFAULT_SHARE_CAPABILITY_TTL = 900
@@ -325,6 +329,10 @@ class ShareContractService:
             workspace = await self._contract_workspace(row)
             if workspace is None:
                 raise HTTPException(status_code=404, detail="共享资源不存在")
+        elif row.resource_type == "agent_task":
+            task = await self._contract_task(row)
+            if task is None:
+                raise HTTPException(status_code=404, detail="共享资源不存在")
         else:
             database = await self._contract_database(row)
             if database is None:
@@ -439,6 +447,44 @@ class ShareContractService:
         if workspace.archived_at is not None:
             raise HTTPException(status_code=409, detail="项目已归档，不能发起共享")
         return workspace
+
+    async def _contract_task(self, row: ShareContract) -> PaTask | None:
+        if row.resource_type != "agent_task":
+            return None
+        try:
+            tid = UUID(str(row.resource_id))
+        except (TypeError, ValueError):
+            return None
+        previous = current_rls_context()
+        await activate_rls_tenant(self.db, int(row.owner_tenant_id), bypass=True)
+        try:
+            task = await self.db.get(PaTask, tid)
+        finally:
+            await activate_rls_tenant(self.db, previous[0], bypass=previous[1])
+        if task is None:
+            return None
+        if task.tenant_id is None or int(task.tenant_id) != int(row.owner_tenant_id):
+            return None
+        return task
+
+    async def _validate_agent_task_resource(
+        self, owner_tenant_id: int, resource_id: str
+    ) -> PaTask:
+        try:
+            tid = UUID(str(resource_id))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="任务资源 ID 不合法") from exc
+        previous = current_rls_context()
+        await activate_rls_tenant(self.db, int(owner_tenant_id), bypass=True)
+        try:
+            task = await self.db.get(PaTask, tid)
+        finally:
+            await activate_rls_tenant(self.db, previous[0], bypass=previous[1])
+        if task is None:
+            raise HTTPException(status_code=404, detail="共享资源不存在")
+        if task.tenant_id is None or int(task.tenant_id) != int(owner_tenant_id):
+            raise HTTPException(status_code=404, detail="共享资源不存在")
+        return task
 
     @staticmethod
     def _clip(text: Any, limit: int) -> str:
@@ -697,6 +743,23 @@ class ShareContractService:
                 "project_name": workspace.name,
                 "project_slug": workspace.slug or "",
                 "workspace_id": str(workspace.id),
+            }
+        elif resource_type == "agent_task":
+            task = await self._validate_agent_task_resource(
+                int(owner_tid), resource_id
+            )
+            if mode != "trusted_local_node":
+                raise HTTPException(
+                    status_code=422, detail="任务共享仅支持 trusted_local_node 模式"
+                )
+            if scope_tuple != ("read",):
+                raise HTTPException(
+                    status_code=422, detail="任务共享仅支持 read 只读范围"
+                )
+            resource_key = str(task.id)
+            resource_meta = {
+                "task_title": task.title,
+                "task_stage": task.stage,
             }
         if classification == "restricted":
             raise HTTPException(
@@ -1258,6 +1321,118 @@ class ShareContractService:
                 "truncated": bool(brief.get("truncated")),
             },
             "state": self._public_project_state(state),
+            "mode": row.mode,
+            "scopes": list(row.scopes or []),
+            "key_version": int(row.key_version or 0),
+            "capabilities": caps,
+            "degraded": list(caps["degraded"]),
+            "degraded_reasons": dict(caps["degraded_reasons"]),
+            "notice": caps["notice"],
+            "recall_notice": caps["recall_notice"],
+        }
+
+    async def access_agent_task(
+        self, token: str | None, contract_id: str
+    ) -> dict[str, Any]:
+        ctx, row = await self.verify_capability(token, contract_id, permission="read")
+        if row.resource_type != "agent_task":
+            raise HTTPException(status_code=409, detail="该合同不是任务共享合同")
+        await self._require_contract_clearance(int(ctx.user_id), row)
+        task = await self._contract_task(row)
+        if task is None:
+            raise HTTPException(status_code=404, detail="共享任务不存在")
+        previous = current_rls_context()
+        await activate_rls_tenant(self.db, int(row.owner_tenant_id), bypass=True)
+        try:
+            latest = (
+                await self.db.execute(
+                    select(PaTaskReport)
+                    .where(
+                        PaTaskReport.task_id == task.id,
+                        PaTaskReport.source != "adapter",
+                    )
+                    .order_by(PaTaskReport.created_at.desc(), PaTaskReport.id.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            evidence_rows = (
+                await self.db.execute(
+                    select(PaEvidence)
+                    .where(PaEvidence.task_id == task.id)
+                    .order_by(PaEvidence.created_at.desc())
+                    .limit(5)
+                )
+            ).scalars().all()
+            attention_rows = (
+                await self.db.execute(
+                    select(PaAttention)
+                    .where(
+                        PaAttention.task_id == task.id,
+                        PaAttention.status == "pending",
+                    )
+                    .order_by(PaAttention.created_at.asc())
+                    .limit(5)
+                )
+            ).scalars().all()
+        finally:
+            await activate_rls_tenant(self.db, previous[0], bypass=previous[1])
+        caps = mode_capabilities(row.mode)
+        self._audit(
+            ctx.user_id,
+            int(row.grantee_tenant_id),
+            action="agent_task_read",
+            target=str(row.id),
+            detail={
+                "task_id": str(task.id),
+                "stage": task.stage,
+                "key_version": int(row.key_version or 0),
+            },
+        )
+        await self.db.commit()
+        return {
+            "contract_id": str(row.id),
+            "resource_type": "agent_task",
+            "task": {
+                "id": str(task.id),
+                "title": task.title,
+                "stage": task.stage,
+                "created_at": _iso(task.created_at),
+                "updated_at": _iso(task.updated_at),
+                "ended_at": _iso(task.ended_at),
+            },
+            "latest_report": (
+                None
+                if latest is None
+                else {
+                    "state": latest.state,
+                    "summary": self._clip(latest.summary, 1000),
+                    "next_action": (
+                        self._clip(latest.next_action, 300)
+                        if latest.next_action
+                        else None
+                    ),
+                    "source": latest.source,
+                    "created_at": _iso(latest.created_at),
+                }
+            ),
+            "evidence": [
+                {
+                    "kind": ev.kind,
+                    "summary": self._clip(ev.summary, 300),
+                    "hash": ev.hash,
+                    "created_at": _iso(ev.created_at),
+                }
+                for ev in evidence_rows
+            ],
+            "attention": [
+                {
+                    "kind": att.kind,
+                    "human_action": self._clip(att.human_action, 300),
+                    "status": att.status,
+                    "created_at": _iso(att.created_at),
+                }
+                for att in attention_rows
+            ],
             "mode": row.mode,
             "scopes": list(row.scopes or []),
             "key_version": int(row.key_version or 0),

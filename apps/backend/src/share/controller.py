@@ -198,6 +198,20 @@ async def share_access_project(
 
 
 @route_share.get(
+    "/access/contracts/{contract_id}/agent-task",
+    summary="[Share] 用共享能力令牌读取代理任务只读摘要",
+)
+async def share_access_agent_task(
+    contract_id: str,
+    request: Request,
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).access_agent_task(
+        _bearer(request), contract_id
+    )
+
+
+@route_share.get(
     "/access/contracts/{contract_id}/artifact/content",
     summary="[Share] 用共享能力令牌下载产物内容（只读）",
 )

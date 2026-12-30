@@ -4,7 +4,7 @@ import { apiClient } from "./client";
 import { API_BASE } from "./base";
 
 export type ShareMode = "trusted_local_node" | "e2ee_space";
-export type ShareResourceType = "database" | "artifact" | "project";
+export type ShareResourceType = "database" | "artifact" | "project" | "agent_task";
 export type ShareContractStatus =
   | "pending"
   | "active"
@@ -145,6 +145,52 @@ export interface ShareProjectAccess {
   recall_notice: string;
 }
 
+export interface ShareAgentTaskReport {
+  state: string;
+  summary: string;
+  next_action?: string | null;
+  source: string;
+  created_at?: string | null;
+}
+
+export interface ShareAgentTaskEvidence {
+  kind: string;
+  summary: string;
+  hash: string | null;
+  created_at?: string | null;
+}
+
+export interface ShareAgentTaskAttention {
+  kind: string;
+  human_action: string;
+  status: string;
+  created_at?: string | null;
+}
+
+export interface ShareAgentTaskAccess {
+  contract_id: string;
+  resource_type: "agent_task";
+  task: {
+    id: string;
+    title: string;
+    stage: string;
+    created_at?: string | null;
+    updated_at?: string | null;
+    ended_at?: string | null;
+  };
+  latest_report: ShareAgentTaskReport | null;
+  evidence: ShareAgentTaskEvidence[];
+  attention: ShareAgentTaskAttention[];
+  mode: ShareMode;
+  scopes: string[];
+  key_version: number;
+  capabilities: ShareCapabilities;
+  degraded: string[];
+  degraded_reasons: Record<string, string>;
+  notice: string;
+  recall_notice: string;
+}
+
 export interface ShareContractCreateBody {
   grantee_tenant_id: number;
   resource_type?: ShareResourceType;
@@ -242,6 +288,18 @@ export const shareAPI = {
     );
     if (!res.ok) throw new Error(await readShareError(res));
     const body = (await res.json()) as { data?: ShareProjectAccess } & ShareProjectAccess;
+    return body.data ?? body;
+  },
+  agentTaskAccess: async (
+    id: string,
+    token: string,
+  ): Promise<ShareAgentTaskAccess> => {
+    const res = await fetch(
+      `${API_BASE}/share/access/contracts/${encodeURIComponent(id)}/agent-task`,
+      { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+    );
+    if (!res.ok) throw new Error(await readShareError(res));
+    const body = (await res.json()) as { data?: ShareAgentTaskAccess } & ShareAgentTaskAccess;
     return body.data ?? body;
   },
   downloadArtifact: async (id: string, token: string): Promise<Blob> => {

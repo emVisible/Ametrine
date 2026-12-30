@@ -8,6 +8,7 @@ import {
   type ShareContract,
   type ShareContractStatus,
   type ShareMode,
+  type ShareAgentTaskAccess,
   type ShareProjectAccess,
   type ShareResourceType,
 } from "../api/share";
@@ -82,6 +83,7 @@ export function ShareContractsPanel() {
   const [resourceId, setResourceId] = useState("");
   const [artifactId, setArtifactId] = useState("");
   const [projectId, setProjectId] = useState("");
+  const [taskId, setTaskId] = useState("");
   const [granteeTenant, setGranteeTenant] = useState("");
   const [mode, setMode] = useState<ShareMode>("trusted_local_node");
   const [scopeMode, setScopeMode] = useState<"read" | "read_write">("read");
@@ -93,6 +95,9 @@ export function ShareContractsPanel() {
   const [issuedCapability, setIssuedCapability] =
     useState<ShareCapabilityResult | null>(null);
   const [sharedProject, setSharedProject] = useState<ShareProjectAccess | null>(
+    null,
+  );
+  const [sharedTask, setSharedTask] = useState<ShareAgentTaskAccess | null>(
     null,
   );
 
@@ -111,13 +116,19 @@ export function ShareContractsPanel() {
             ? artifactId.trim()
             : resourceType === "project"
               ? projectId.trim()
-              : resourceId,
+              : resourceType === "agent_task"
+                ? taskId.trim()
+                : resourceId,
         mode:
-          resourceType === "artifact" || resourceType === "project"
+          resourceType === "artifact" ||
+          resourceType === "project" ||
+          resourceType === "agent_task"
             ? "trusted_local_node"
             : mode,
         scopes:
-          resourceType === "artifact" || resourceType === "project"
+          resourceType === "artifact" ||
+          resourceType === "project" ||
+          resourceType === "agent_task"
             ? ["read"]
             : scopeMode === "read_write"
               ? ["read", "write"]
@@ -133,6 +144,7 @@ export function ShareContractsPanel() {
       setResourceId("");
       setArtifactId("");
       setProjectId("");
+      setTaskId("");
       invalidate();
       toast(t("share.created"), "success");
     },
@@ -231,11 +243,20 @@ export function ShareContractsPanel() {
       toast(t("share.projectReadFailed", { msg: error.message }), "error"),
   });
 
+  const readAgentTask = useMutation({
+    mutationFn: (vars: { id: string; token: string }) =>
+      shareAPI.agentTaskAccess(vars.id, vars.token),
+    onSuccess: (data) => setSharedTask(data),
+    onError: (error: Error) =>
+      toast(t("share.agentTaskReadFailed", { msg: error.message }), "error"),
+  });
+
   const capability = useMutation({
     mutationFn: (id: string) => shareAPI.issueCapability(id),
     onSuccess: (data) => {
       setIssuedCapability(data);
       setSharedProject(null);
+      setSharedTask(null);
       toast(
         t("share.capabilityIssued", {
           scopes: data.scopes.join(", "),
@@ -280,6 +301,7 @@ export function ShareContractsPanel() {
     const isE2ee = contract.mode === "e2ee_space";
     const isArtifact = contract.resource_type === "artifact";
     const isProject = contract.resource_type === "project";
+    const isTask = contract.resource_type === "agent_task";
     const artifactTitle =
       typeof contract.meta?.artifact_title === "string" && contract.meta.artifact_title
         ? contract.meta.artifact_title
@@ -288,11 +310,21 @@ export function ShareContractsPanel() {
       typeof contract.meta?.project_name === "string" && contract.meta.project_name
         ? contract.meta.project_name
         : `#${contract.resource_id.slice(0, 8)}`;
+    const taskTitle =
+      typeof contract.meta?.task_title === "string" && contract.meta.task_title
+        ? contract.meta.task_title
+        : `#${contract.resource_id.slice(0, 8)}`;
+    const taskStage =
+      typeof contract.meta?.task_stage === "string" && contract.meta.task_stage
+        ? contract.meta.task_stage
+        : "—";
     const resourceName = isArtifact
       ? artifactTitle
       : isProject
         ? projectName
-        : dbName(contract.resource_id);
+        : isTask
+          ? `${taskTitle} · ${taskStage}`
+          : dbName(contract.resource_id);
     const otherTenant = side === "owned"
       ? contract.grantee_tenant_id
       : contract.owner_tenant_id;
@@ -315,9 +347,13 @@ export function ShareContractsPanel() {
                   ? side === "owned"
                     ? "share.ownedProjectMeta"
                     : "share.receivedProjectMeta"
-                  : side === "owned"
-                    ? "share.ownedMeta"
-                    : "share.receivedMeta",
+                  : isTask
+                    ? side === "owned"
+                      ? "share.ownedTaskMeta"
+                      : "share.receivedTaskMeta"
+                    : side === "owned"
+                      ? "share.ownedMeta"
+                      : "share.receivedMeta",
               {
                 resource: resourceName,
                 tenant: otherTenant,
@@ -543,9 +579,19 @@ export function ShareContractsPanel() {
             onChange={(value) => {
               const raw = String(value);
               const next: ShareResourceType =
-                raw === "artifact" ? "artifact" : raw === "project" ? "project" : "database";
+                raw === "artifact"
+                  ? "artifact"
+                  : raw === "project"
+                    ? "project"
+                    : raw === "agent_task"
+                      ? "agent_task"
+                      : "database";
               setResourceType(next);
-              if (next === "artifact" || next === "project") {
+              if (
+                next === "artifact" ||
+                next === "project" ||
+                next === "agent_task"
+              ) {
                 setMode("trusted_local_node");
                 setScopeMode("read");
               }
@@ -554,6 +600,7 @@ export function ShareContractsPanel() {
               { value: "database", label: t("share.resourceTypeDatabase") },
               { value: "artifact", label: t("share.resourceTypeArtifact") },
               { value: "project", label: t("share.resourceTypeProject") },
+              { value: "agent_task", label: t("share.resourceTypeAgentTask") },
             ]}
           />
           {resourceType === "artifact" ? (
@@ -569,6 +616,13 @@ export function ShareContractsPanel() {
               placeholder={t("share.projectPlaceholder")}
               value={projectId}
               onChange={(e) => setProjectId(e.target.value)}
+            />
+          ) : resourceType === "agent_task" ? (
+            <TextInput
+              label={t("share.taskLabel")}
+              placeholder={t("share.taskPlaceholder")}
+              value={taskId}
+              onChange={(e) => setTaskId(e.target.value)}
             />
           ) : (
             <Select
@@ -597,7 +651,9 @@ export function ShareContractsPanel() {
           <Select
             label={t("share.modeLabel")}
             value={
-              resourceType === "artifact" || resourceType === "project"
+              resourceType === "artifact" ||
+              resourceType === "project" ||
+              resourceType === "agent_task"
                 ? "trusted_local_node"
                 : mode
             }
@@ -606,7 +662,11 @@ export function ShareContractsPanel() {
               setMode(next);
               if (next === "e2ee_space") setScopeMode("read");
             }}
-            disabled={resourceType === "artifact" || resourceType === "project"}
+            disabled={
+              resourceType === "artifact" ||
+              resourceType === "project" ||
+              resourceType === "agent_task"
+            }
             options={[
               { value: "trusted_local_node", label: t("share.modeTrusted") },
               { value: "e2ee_space", label: t("share.modeE2ee") },
@@ -615,7 +675,9 @@ export function ShareContractsPanel() {
           <Select
             label={t("share.scopesLabel")}
             value={
-              resourceType === "artifact" || resourceType === "project"
+              resourceType === "artifact" ||
+              resourceType === "project" ||
+              resourceType === "agent_task"
                 ? "read"
                 : scopeMode
             }
@@ -625,7 +687,8 @@ export function ShareContractsPanel() {
             disabled={
               mode === "e2ee_space" ||
               resourceType === "artifact" ||
-              resourceType === "project"
+              resourceType === "project" ||
+              resourceType === "agent_task"
             }
             options={[
               { value: "read", label: t("share.scopeRead") },
@@ -638,6 +701,9 @@ export function ShareContractsPanel() {
         )}
         {resourceType === "project" && (
           <p className="text-[11px] text-ink-subtle">{t("share.projectModeHint")}</p>
+        )}
+        {resourceType === "agent_task" && (
+          <p className="text-[11px] text-ink-subtle">{t("share.taskModeHint")}</p>
         )}
         {resourceType === "database" && mode === "e2ee_space" && (
           <TextArea
@@ -666,7 +732,9 @@ export function ShareContractsPanel() {
                 ? !artifactId.trim()
                 : resourceType === "project"
                   ? !projectId.trim()
-                  : !resourceId) ||
+                  : resourceType === "agent_task"
+                    ? !taskId.trim()
+                    : !resourceId) ||
               !granteeTenant ||
               (resourceType === "database" &&
                 mode === "e2ee_space" &&
@@ -743,6 +811,63 @@ export function ShareContractsPanel() {
                   ? t("share.readingProject")
                   : t("share.readProject")}
               </button>
+            </div>
+          )}
+          {[...(ownedQ.data ?? []), ...(receivedQ.data ?? [])].find(
+            (contract) => contract.id === issuedCapability.contract_id,
+          )?.resource_type === "agent_task" && (
+            <div>
+              <button
+                type="button"
+                className="a-btn a-btn-primary !py-1 text-[11px]"
+                disabled={readAgentTask.isPending}
+                onClick={() =>
+                  readAgentTask.mutate({
+                    id: issuedCapability.contract_id,
+                    token: issuedCapability.token,
+                  })
+                }
+              >
+                {readAgentTask.isPending
+                  ? t("share.readingAgentTask")
+                  : t("share.readAgentTask")}
+              </button>
+            </div>
+          )}
+          {sharedTask && (
+            <div className="space-y-2 rounded-[--radius-md] border border-line bg-surface-sunken px-3 py-2.5">
+              <p className="text-[11px] font-medium text-ink">
+                {t("share.sharedTaskMeta", {
+                  title: sharedTask.task.title,
+                  stage: sharedTask.task.stage,
+                })}
+              </p>
+              {sharedTask.latest_report ? (
+                <TextArea
+                  readOnly
+                  rows={4}
+                  aria-label={t("share.sharedTaskReportLabel")}
+                  value={sharedTask.latest_report.summary}
+                  className="font-mono !text-[10px]"
+                />
+              ) : (
+                <p className="text-[11px] text-ink-subtle">
+                  {t("share.sharedTaskNoReport")}
+                </p>
+              )}
+              {sharedTask.latest_report?.next_action && (
+                <p className="text-[11px] leading-relaxed text-ink-muted">
+                  {t("share.sharedTaskNextAction", {
+                    action: sharedTask.latest_report.next_action,
+                  })}
+                </p>
+              )}
+              <p className="text-[11px] text-ink-subtle">
+                {t("share.sharedTaskCounts", {
+                  evidence: sharedTask.evidence.length,
+                  attention: sharedTask.attention.length,
+                })}
+              </p>
             </div>
           )}
           {sharedProject && (
