@@ -112,6 +112,44 @@ describe("pa API", () => {
     });
   });
 
+  it("calls project understanding endpoints", async () => {
+    const calls = mockFetch({ items: [], total: 0, workspace_id: "p1" });
+    await paAPI.projectUnderstandings("p1", {
+      kind: "gotcha",
+      include_stale: true,
+      include_candidates: true,
+      q: "测试",
+    });
+    await paAPI.addProjectUnderstanding("p1", {
+      kind: "architecture",
+      text: "核心模块位于 src/core.py",
+      scope: { type: "path", value: "src/core.py" },
+      evidence: [{ type: "file", path: "src/core.py" }],
+    });
+    await paAPI.confirmProjectUnderstanding("p1", "c1");
+    await paAPI.rejectProjectUnderstanding("p1", "c2", "证据不足");
+    await paAPI.verifyProjectUnderstanding("p1", "c1");
+    await paAPI.supersedeProjectUnderstanding("p1", "c1", { text: "更新后的理解" });
+    await paAPI.retractProjectUnderstanding("p1", "c1", "过期");
+    await paAPI.distillProjectUnderstanding("p1");
+    expect(calls[0]?.url).toContain(
+      "/pa/projects/p1/understandings?kind=gotcha&include_stale=true&include_candidates=true&q=",
+    );
+    expect(calls[1]?.url).toContain("/pa/projects/p1/understandings");
+    expect(calls[1]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[1]?.init?.body))).toMatchObject({
+      kind: "architecture",
+      evidence: [{ type: "file", path: "src/core.py" }],
+    });
+    expect(calls[2]?.url).toContain("/understandings/c1/confirm");
+    expect(calls[3]?.url).toContain("/understandings/c2/reject");
+    expect(JSON.parse(String(calls[3]?.init?.body))).toEqual({ reason: "证据不足" });
+    expect(calls[4]?.url).toContain("/understandings/c1/verify");
+    expect(calls[5]?.url).toContain("/understandings/c1/supersede");
+    expect(calls[6]?.url).toContain("/understandings/c1/retract");
+    expect(calls[7]?.url).toContain("/understandings/distill");
+  });
+
   it("lists proactive sources/triggers/policy", async () => {
     const calls = mockFetch({ items: [], total: 0 });
     await paAPI.listSources();

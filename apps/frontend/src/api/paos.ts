@@ -11,6 +11,7 @@ export interface PaosEvalCheck {
     | "memory_trust_gate"
     | "share_contract_policy"
     | "agent_delegation_scope"
+    | "understanding_hygiene"
     | string;
   status: PaosEvalStatus;
   detail: Record<string, unknown>;
@@ -50,6 +51,18 @@ export interface PaosEvalBaseline {
       done: number;
       terminal: number;
       by_stage: Record<string, number>;
+    };
+    understanding: {
+      total: number;
+      active: number;
+      fresh: number;
+      stale: number;
+      candidate: number;
+      superseded: number;
+      retracted: number;
+      active_no_evidence: number;
+      workspaces: number;
+      stale_rate: number;
     };
   };
 }

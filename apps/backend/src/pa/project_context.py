@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from typing import Any, Optional
 from uuid import UUID
@@ -13,6 +14,18 @@ from src.models import BuildSession, BuildWorkspace, PaProjectState
 from . import project_state
 
 DEFAULT_BRIEF_CHARS = 3000
+UNDERSTANDING_BRIEF_LIMIT = 6
+UNDERSTANDING_BRIEF_CHARS = 220
+UNDERSTANDING_LABELS = {
+    "architecture": "已知架构",
+    "invariant": "不变量",
+    "command": "常用命令",
+    "domain_rule": "领域规则",
+    "gotcha": "已知陷阱",
+    "failed_attempt": "失败尝试",
+    "root_cause": "根因",
+    "pattern": "模式",
+}
 
 
 def brief_chars_limit() -> int:
@@ -64,10 +77,8 @@ async def build_project_brief(
     if workspace is None and not brief_enabled():
         return {"text": "", "revision": 0, "sections": {}, "truncated": False}
     row = await db.get(PaProjectState, workspace_id)
-    if row is None:
-        return {"text": "", "revision": 0, "sections": {}, "truncated": False}
-    state = dict(row.state or {})
-    revision = int(row.revision or 0)
+    state = dict(row.state or {}) if row is not None else {}
+    revision = int(row.revision or 0) if row is not None else 0
     sections: dict[str, list[str]] = {}
     focus = str(state.get("focus") or "").strip()
     brief_text = str(state.get("brief") or "").strip()
@@ -103,6 +114,27 @@ async def build_project_brief(
         change_lines.append(f"- 最近变化：{summary[:300]}{tail}")
     if change_lines:
         sections["recent_changes"] = change_lines
+    if workspace is not None:
+        try:
+            from .understanding_service import load_active_fresh_claims  # noqa: PLC0415
+
+            fresh_claims = await load_active_fresh_claims(
+                db, workspace, limit=UNDERSTANDING_BRIEF_LIMIT
+            )
+            lines: list[str] = []
+            for claim, _info in fresh_claims:
+                scope = claim.scope or {}
+                scope_value = str(scope.get("value") or "").strip()
+                label = UNDERSTANDING_LABELS.get(claim.kind, "项目理解")
+                text = str(claim.text or "").strip()[:UNDERSTANDING_BRIEF_CHARS]
+                if not text:
+                    continue
+                where = f"（{scope_value[:80]}）" if scope_value and scope_value != "repo" else ""
+                lines.append(f"- {label}{where}：{text}")
+            if lines:
+                sections["understandings"] = lines
+        except Exception:  # noqa: BLE001 理解读取失败不阻塞既有 brief
+            pass
 
     if not any(sections.values()) and not memory_text.strip():
         return {"text": "", "revision": revision, "sections": sections, "truncated": False}
@@ -125,6 +157,7 @@ async def build_project_brief(
         "next_steps",
         "notes",
         "recent_changes",
+        "understandings",
     ):
         for line in sections.get(bucket, []):
             extra = len(line) + 1
@@ -199,8 +232,13 @@ async def brief_for_session(db: AsyncSession, session: BuildSession) -> str:
     if not text:
         return ""
     meta = dict(session.meta or {})
-    if meta.get("pa_state_revision_injected") == revision:
+    brief_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    if (
+        meta.get("pa_state_revision_injected") == revision
+        and meta.get("pa_brief_hash_injected") == brief_hash
+    ):
         return ""
     meta["pa_state_revision_injected"] = revision
+    meta["pa_brief_hash_injected"] = brief_hash
     session.meta = meta
     return text

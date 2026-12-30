@@ -522,6 +522,12 @@ async def process_job(
         return await project_llm.process_llm_job(
             db, job, llm_call=llm_call, now=now
         )
+    if job.kind == "understanding_distill":
+        from . import understanding_distill  # noqa: PLC0415
+
+        return await understanding_distill.process_distill_job(
+            db, job, llm_call=llm_call, now=now
+        )
     if job.kind == "review":
         return await _process_review_job(db, job)
     if job.kind != "checkpoint":
@@ -625,6 +631,12 @@ async def process_job(
             await project_llm.maybe_enqueue_summary(db, session)
         except Exception as exc:  # noqa: BLE001 摘要调度失败不影响确定性 checkpoint
             config_logger.warning("pa llm summary scheduling skipped: %s", exc)
+        try:
+            from . import understanding_distill  # noqa: PLC0415
+
+            await understanding_distill.maybe_enqueue_distill(db, session)
+        except Exception as exc:  # noqa: BLE001 理解蒸馏调度失败不影响确定性 checkpoint
+            config_logger.warning("pa understanding distill scheduling skipped: %s", exc)
         try:
             await maybe_enqueue_periodic_review(db, session)
         except Exception as exc:  # noqa: BLE001

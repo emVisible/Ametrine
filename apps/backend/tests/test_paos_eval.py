@@ -127,7 +127,7 @@ async def test_paos_eval_baseline_scorecard_and_checks(paos_api, monkeypatch):
     assert base["tenant_id"] == tid
     assert base["personal_tenant_id"] == tid
     assert base["status"] == "warn"
-    assert base["score"] == {"pass": 4, "warn": 1, "fail": 0, "total": 5}
+    assert base["score"] == {"pass": 5, "warn": 1, "fail": 0, "total": 6}
     checks = _check_map(base)
     assert list(checks) == [
         "charter_configured",
@@ -135,12 +135,14 @@ async def test_paos_eval_baseline_scorecard_and_checks(paos_api, monkeypatch):
         "memory_trust_gate",
         "share_contract_policy",
         "agent_delegation_scope",
+        "understanding_hygiene",
     ]
     assert checks["charter_configured"]["status"] == "warn"
     assert checks["ledger_integrity"]["status"] == "pass"
     assert checks["memory_trust_gate"]["status"] == "pass"
     assert checks["share_contract_policy"]["status"] == "pass"
     assert checks["agent_delegation_scope"]["status"] == "pass"
+    assert checks["understanding_hygiene"]["status"] == "pass"
     metrics = base["metrics"]
     assert metrics["ledger"] == {"rows": 0, "verdict": "ledger_ok", "errors": 0}
     assert metrics["memory"]["total"] == 0
@@ -148,6 +150,9 @@ async def test_paos_eval_baseline_scorecard_and_checks(paos_api, monkeypatch):
     assert metrics["contracts"]["owned"]["total"] == 0
     assert metrics["agent_delegations"]["active"] == 0
     assert metrics["tasks"]["total"] == 0
+    assert metrics["understanding"]["total"] == 0
+    assert metrics["understanding"]["active"] == 0
+    assert metrics["understanding"]["stale_rate"] == 0.0
 
     # charter configured -> pass
     charter_resp = await client.put(
@@ -160,7 +165,7 @@ async def test_paos_eval_baseline_scorecard_and_checks(paos_api, monkeypatch):
         "data"
     ]
     assert after_charter["status"] == "pass"
-    assert after_charter["score"] == {"pass": 5, "warn": 0, "fail": 0, "total": 5}
+    assert after_charter["score"] == {"pass": 6, "warn": 0, "fail": 0, "total": 6}
     assert _check_map(after_charter)["charter_configured"]["status"] == "pass"
     assert after_charter["metrics"]["charter"]["revision"] == 1
 
@@ -364,7 +369,7 @@ async def test_paos_eval_baseline_scorecard_and_checks(paos_api, monkeypatch):
         "terminal": 1,
         "by_stage": {"done": 1, "running": 1},
     }
-    assert task_data["score"] == {"pass": 2, "warn": 1, "fail": 2, "total": 5}
+    assert task_data["score"] == {"pass": 3, "warn": 1, "fail": 2, "total": 6}
 
     # broken ledger -> fail + read-only assertion
     async def broken_verify(self, tenant_id, *args, **kwargs):

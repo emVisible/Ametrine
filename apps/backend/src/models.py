@@ -1686,6 +1686,63 @@ class PaProjectLog(Base):
     )
 
 
+class PaProjectUnderstanding(Base):
+    """项目理解簇派生投影：由 PaProjectLog 的 understanding 事件归约重建，可由日志完整还原。"""
+
+    __tablename__ = "pa_project_understanding"
+    __table_args__ = (
+        Index(
+            "ix_pa_project_understanding_workspace_status",
+            "workspace_id",
+            "status",
+        ),
+        Index(
+            "ix_pa_project_understanding_workspace_kind",
+            "workspace_id",
+            "kind",
+        ),
+        Index(
+            "ix_pa_project_understanding_workspace_stale",
+            "workspace_id",
+            "stale_at",
+        ),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("build_workspace.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    source_log_id = Column(
+        BigInteger,
+        ForeignKey("pa_project_log.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    kind = Column(String(24), nullable=False)
+    text = Column(Text, nullable=False, default="")
+    scope = Column(JSONB, nullable=False, default=dict, server_default=sa_text("'{}'::jsonb"))
+    evidence = Column(JSONB, nullable=False, default=list, server_default=sa_text("'[]'::jsonb"))
+    depends_on = Column(JSONB, nullable=False, default=list, server_default=sa_text("'[]'::jsonb"))
+    status = Column(String(16), nullable=False, default="candidate", server_default="candidate")
+    verification = Column(String(16), nullable=False, default="inferred", server_default="inferred")
+    origin = Column(String(16), nullable=False, default="manual", server_default="manual")
+    model_meta = Column(JSONB, nullable=True)
+    created_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    confirmed_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    superseded_by = Column(UUID(as_uuid=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    confirmed_at = Column(DateTime(timezone=True), nullable=True)
+    last_verified_at = Column(DateTime(timezone=True), nullable=True)
+    valid_from = Column(DateTime(timezone=True), nullable=True)
+    invalid_at = Column(DateTime(timezone=True), nullable=True)
+    stale_at = Column(DateTime(timezone=True), nullable=True)
+    stale_reason = Column(Text, nullable=True)
+
+
 class PaProjectJob(Base):
     """PA 项目同步/摘要/回顾的持久任务队列。"""
 

@@ -1797,6 +1797,21 @@ class ShareContractService:
             )
         finally:
             await activate_rls_tenant(self.db, previous[0], bypass=previous[1])
+        from src.pa.understanding_service import load_active_fresh_claims  # noqa: PLC0415
+
+        understanding_items = await load_active_fresh_claims(
+            self.db, workspace, limit=5
+        )
+        understanding_payload = [
+            {
+                "id": str(claim.id),
+                "kind": claim.kind,
+                "text": claim.text,
+                "scope": dict(claim.scope or {}),
+                "verification": claim.verification,
+            }
+            for claim, _info in understanding_items
+        ]
         caps = mode_capabilities(row.mode)
         self._audit(
             ctx.user_id,
@@ -1809,6 +1824,7 @@ class ShareContractService:
                 "key_version": int(row.key_version or 0),
                 "brief_chars": len(str(brief.get("text") or "")),
                 "brief_truncated": bool(brief.get("truncated")),
+                "understanding_count": len(understanding_payload),
             },
         )
         await self.db.commit()
@@ -1829,6 +1845,7 @@ class ShareContractService:
                 "truncated": bool(brief.get("truncated")),
             },
             "state": self._public_project_state(state),
+            "understanding": understanding_payload,
             "collaboration": await self._collaboration_snapshot(row.id),
             "mode": row.mode,
             "scopes": list(row.scopes or []),

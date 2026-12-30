@@ -942,6 +942,14 @@ class PaProjectService:
             tenant_id=workspace.tenant_id,
             updated_by=user.id,
         )
+        from . import understanding  # noqa: PLC0415
+
+        u_rows = await understanding.rebuild_project_understanding(
+            self.db, workspace.id, commit=True
+        )
+        await understanding.refresh_stale_rows(
+            self.db, workspace, u_rows, commit=True
+        )
         return project_state.serialize_state(row, workspace.id)
 
     async def review(

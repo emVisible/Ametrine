@@ -12,6 +12,7 @@ const CHECK_KEY: Record<string, MsgKey> = {
   memory_trust_gate: "paos.evalCheckMemory",
   share_contract_policy: "paos.evalCheckContracts",
   agent_delegation_scope: "paos.evalCheckDelegations",
+  understanding_hygiene: "paos.evalCheckUnderstanding",
 };
 
 function statusTone(status: string) {
@@ -110,6 +111,11 @@ export function PaosEvalPanel() {
             {t("paos.evalMetricTasks", {
               total: data.metrics.tasks.total,
               done: data.metrics.tasks.done,
+            })}{" "}
+            ·{" "}
+            {t("paos.evalMetricUnderstanding", {
+              active: data.metrics.understanding?.active ?? 0,
+              stale: data.metrics.understanding?.stale ?? 0,
             })}
           </p>
         </>

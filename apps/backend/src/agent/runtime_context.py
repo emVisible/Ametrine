@@ -80,6 +80,16 @@ async def build_runtime_context(
                     "name": workspace.name,
                     "revision": int(brief.get("revision") or 0),
                 }
+                from src.pa import understanding as pa_understanding  # noqa: PLC0415
+                from src.pa.understanding_service import load_active_fresh_claims  # noqa: PLC0415
+
+                understanding_items = await load_active_fresh_claims(
+                    db, workspace, limit=8
+                )
+                out["project_understanding"] = [
+                    pa_understanding.serialize_claim(row, freshness=info)
+                    for row, info in understanding_items
+                ]
         except Exception as exc:  # noqa: BLE001 项目上下文失败不拖垮通用 context
             from src.middleware.logger import config_logger  # noqa: PLC0415
 

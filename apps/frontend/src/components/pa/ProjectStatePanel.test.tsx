@@ -378,6 +378,66 @@ describe("Project state panel brief/sync UI", () => {
 });
 
 
+describe("Project understanding section", () => {
+  it("renders active/candidate claims, stale badge and distill action", () => {
+    const html = wrap(
+      <ProjectStatePanelView
+        workspaceId="p1"
+        detail={detail}
+        understandings={[
+          {
+            id: "c1",
+            workspace_id: "p1",
+            kind: "architecture",
+            text: "核心版本常量位于 src/core.py",
+            scope: { type: "path", value: "src/core.py" },
+            evidence: [{ type: "file", path: "src/core.py" }],
+            depends_on: [{ path: "src/core.py", sha256: "abc" }],
+            status: "active",
+            verification: "evidenced",
+            stale: false,
+            origin: "manual",
+            created_at: "2026-12-30T00:00:00Z",
+            updated_at: "2026-12-30T00:00:00Z",
+          },
+          {
+            id: "c2",
+            workspace_id: "p1",
+            kind: "gotcha",
+            text: "旧理解：已被变更的文件引用",
+            scope: { type: "repo", value: "repo" },
+            evidence: [{ type: "file", path: "src/core.py" }],
+            depends_on: [{ path: "src/core.py", sha256: "abc" }],
+            status: "active",
+            verification: "inferred",
+            stale: true,
+            stale_reason: "file_changed:src/core.py",
+            origin: "llm",
+            created_at: "2026-12-30T00:00:00Z",
+            updated_at: "2026-12-30T00:00:00Z",
+          },
+        ]}
+        onClose={noop}
+        onAddEntry={noop}
+        onConfirm={noop}
+        onReject={noop}
+        onSync={noop}
+        onSetPrimary={noop}
+        onAddUnderstanding={noop}
+        onConfirmUnderstanding={noop}
+        onVerifyUnderstanding={noop}
+        onDistillUnderstanding={noop}
+      />,
+    );
+    expect(html).toContain("项目理解");
+    expect(html).toContain("核心版本常量位于 src/core.py");
+    expect(html).toContain("旧理解：已被变更的文件引用");
+    expect(html).toContain("已过期");
+    expect(html).toContain("蒸馏候选");
+    expect(html).toContain("file_changed:src/core.py");
+  });
+});
+
 describe("Amy project quick actions", () => {
   it("renders message and new work item actions in project context", () => {
     const html = wrap(

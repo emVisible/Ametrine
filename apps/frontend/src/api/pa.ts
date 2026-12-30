@@ -82,6 +82,66 @@ export interface PaProjectState {
   last_review?: { log_id: number; summary: string; created_at?: string } | null;
 }
 
+export type PaUnderstandingKind =
+  | "architecture"
+  | "invariant"
+  | "command"
+  | "domain_rule"
+  | "gotcha"
+  | "failed_attempt"
+  | "root_cause"
+  | "pattern";
+
+export type PaUnderstandingScopeType = "repo" | "path" | "symbol" | "topic";
+
+export interface PaUnderstandingScope {
+  type: PaUnderstandingScopeType;
+  value: string;
+}
+
+export interface PaUnderstandingEvidence {
+  type: string;
+  path?: string;
+  sha256?: string;
+  log_id?: number;
+  ref?: string;
+  result?: string;
+  note?: string;
+}
+
+export interface PaUnderstandingClaim {
+  id: string;
+  workspace_id: string;
+  kind: PaUnderstandingKind;
+  text: string;
+  scope: PaUnderstandingScope;
+  evidence: PaUnderstandingEvidence[];
+  depends_on: { path: string; sha256: string }[];
+  status: "candidate" | "active" | "superseded" | "retracted" | string;
+  verification: "inferred" | "evidenced" | "verified" | string;
+  origin: string;
+  model_meta?: Record<string, unknown> | null;
+  superseded_by?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  confirmed_at?: string | null;
+  last_verified_at?: string | null;
+  valid_from?: string | null;
+  invalid_at?: string | null;
+  stale_at?: string | null;
+  stale_reason?: string | null;
+  stale: boolean;
+  freshness?: string;
+}
+
+export interface PaUnderstandingCreateBody {
+  kind: PaUnderstandingKind;
+  text: string;
+  scope: PaUnderstandingScope;
+  evidence: PaUnderstandingEvidence[];
+  verification?: "evidenced" | "verified";
+}
+
 export interface PaProjectLog {
   id: number;
   workspace_id: string;
@@ -593,6 +653,75 @@ export const paAPI = {
   rebuildProject: (workspaceId: string) =>
     apiClient<{ workspace_id: string; revision: number; state: PaProjectState }>(
       `/pa/projects/${encodeURIComponent(workspaceId)}/rebuild`,
+      { method: "POST" },
+    ),
+  projectUnderstandings: (
+    workspaceId: string,
+    params: {
+      scope_type?: string;
+      scope_value?: string;
+      kind?: string;
+      q?: string;
+      include_stale?: boolean;
+      include_candidates?: boolean;
+      limit?: number;
+    } = {},
+  ) => {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== "") search.set(key, String(value));
+    }
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return apiClient<{ workspace_id: string; items: PaUnderstandingClaim[]; total: number }>(
+      `/pa/projects/${encodeURIComponent(workspaceId)}/understandings${suffix}`,
+    );
+  },
+  addProjectUnderstanding: (
+    workspaceId: string,
+    body: PaUnderstandingCreateBody,
+  ) =>
+    apiClient<PaUnderstandingClaim>(
+      `/pa/projects/${encodeURIComponent(workspaceId)}/understandings`,
+      { method: "POST", body },
+    ),
+  confirmProjectUnderstanding: (workspaceId: string, claimId: string) =>
+    apiClient<PaUnderstandingClaim>(
+      `/pa/projects/${encodeURIComponent(workspaceId)}/understandings/${encodeURIComponent(claimId)}/confirm`,
+      { method: "POST" },
+    ),
+  rejectProjectUnderstanding: (workspaceId: string, claimId: string, reason = "") =>
+    apiClient<PaUnderstandingClaim>(
+      `/pa/projects/${encodeURIComponent(workspaceId)}/understandings/${encodeURIComponent(claimId)}/reject`,
+      { method: "POST", body: { reason } },
+    ),
+  retractProjectUnderstanding: (workspaceId: string, claimId: string, reason = "") =>
+    apiClient<PaUnderstandingClaim>(
+      `/pa/projects/${encodeURIComponent(workspaceId)}/understandings/${encodeURIComponent(claimId)}/retract`,
+      { method: "POST", body: { reason } },
+    ),
+  verifyProjectUnderstanding: (workspaceId: string, claimId: string) =>
+    apiClient<PaUnderstandingClaim>(
+      `/pa/projects/${encodeURIComponent(workspaceId)}/understandings/${encodeURIComponent(claimId)}/verify`,
+      { method: "POST" },
+    ),
+  supersedeProjectUnderstanding: (
+    workspaceId: string,
+    claimId: string,
+    body: {
+      text?: string;
+      kind?: PaUnderstandingKind;
+      scope?: PaUnderstandingScope;
+      evidence?: PaUnderstandingEvidence[];
+      verification?: "evidenced" | "verified";
+    },
+  ) =>
+    apiClient<PaUnderstandingClaim>(
+      `/pa/projects/${encodeURIComponent(workspaceId)}/understandings/${encodeURIComponent(claimId)}/supersede`,
+      { method: "POST", body },
+    ),
+  distillProjectUnderstanding: (workspaceId: string) =>
+    apiClient<{ job_id: string; kind: string; status: string }>(
+      `/pa/projects/${encodeURIComponent(workspaceId)}/understandings/distill`,
       { method: "POST" },
     ),
   syncProject: (workspaceId: string) =>

@@ -236,3 +236,43 @@ class AmyMemoryIn(BaseModel):
 
 class ProjectPrimarySessionIn(BaseModel):
     session_id: str = Field(..., min_length=1, max_length=64)
+
+
+class UnderstandingCreateIn(BaseModel):
+    kind: Literal[
+        "architecture",
+        "invariant",
+        "command",
+        "domain_rule",
+        "gotcha",
+        "failed_attempt",
+        "root_cause",
+        "pattern",
+    ]
+    text: str = Field(..., min_length=1, max_length=600)
+    scope: dict[str, Any] = Field(default_factory=dict)
+    evidence: list[dict[str, Any]] = Field(..., min_length=1, max_length=8)
+    verification: Optional[Literal["evidenced", "verified"]] = "evidenced"
+
+
+class UnderstandingSupersedeIn(BaseModel):
+    text: Optional[str] = Field(None, min_length=1, max_length=600)
+    kind: Optional[
+        Literal[
+            "architecture",
+            "invariant",
+            "command",
+            "domain_rule",
+            "gotcha",
+            "failed_attempt",
+            "root_cause",
+            "pattern",
+        ]
+    ] = None
+    scope: Optional[dict[str, Any]] = None
+    evidence: Optional[list[dict[str, Any]]] = Field(None, min_length=1, max_length=8)
+    verification: Optional[Literal["evidenced", "verified"]] = None
+
+
+class UnderstandingReasonIn(BaseModel):
+    reason: Optional[str] = Field(None, max_length=200)

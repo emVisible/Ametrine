@@ -7,12 +7,44 @@ import {
   type PaProjectDetail,
   type PaProjectLog,
   type PaProjectStateEntry,
+  type PaUnderstandingClaim,
+  type PaUnderstandingCreateBody,
+  type PaUnderstandingKind,
+  type PaUnderstandingScopeType,
 } from "../../api/pa";
 import { useI18n } from "../../i18n/context";
 import type { MsgKey } from "../../i18n";
 import { ErrorNotice } from "../chat";
 import { CloseIcon, RefreshIcon, SparkIcon } from "../icons";
 import { buildProjectEntryPayload, type ProjectEntryKind } from "../../utils/pa";
+
+const UNDERSTANDING_KINDS: { kind: PaUnderstandingKind; key: MsgKey }[] = [
+  { kind: "architecture", key: "pa.understandingKindArchitecture" },
+  { kind: "invariant", key: "pa.understandingKindInvariant" },
+  { kind: "command", key: "pa.understandingKindCommand" },
+  { kind: "domain_rule", key: "pa.understandingKindDomainRule" },
+  { kind: "gotcha", key: "pa.understandingKindGotcha" },
+  { kind: "failed_attempt", key: "pa.understandingKindFailedAttempt" },
+  { kind: "root_cause", key: "pa.understandingKindRootCause" },
+  { kind: "pattern", key: "pa.understandingKindPattern" },
+];
+
+const UNDERSTANDING_KIND_KEY: Record<PaUnderstandingKind, MsgKey> = Object.fromEntries(
+  UNDERSTANDING_KINDS.map((item) => [item.kind, item.key]),
+) as Record<PaUnderstandingKind, MsgKey>;
+
+const UNDERSTANDING_SCOPES: { type: PaUnderstandingScopeType; key: MsgKey }[] = [
+  { type: "repo", key: "pa.understandingScopeRepo" },
+  { type: "path", key: "pa.understandingScopePath" },
+  { type: "symbol", key: "pa.understandingScopeSymbol" },
+  { type: "topic", key: "pa.understandingScopeTopic" },
+];
+
+const VERIFICATION_KEY: Record<string, MsgKey> = {
+  inferred: "pa.understandingVerificationInferred",
+  evidenced: "pa.understandingVerificationEvidenced",
+  verified: "pa.understandingVerificationVerified",
+};
 
 const ENTRY_KINDS: { kind: ProjectEntryKind; key: MsgKey }[] = [
   { kind: "note", key: "pa.projectKindNote" },
@@ -96,6 +128,17 @@ export interface ProjectStatePanelViewProps {
   onNewTask?: (text: string) => void;
   briefPreview?: PaBriefPreview | null;
   onToggleBrief?: (enabled: boolean) => Promise<void> | void;
+  understandings?: PaUnderstandingClaim[];
+  onAddUnderstanding?: (body: PaUnderstandingCreateBody) => Promise<void> | void;
+  onConfirmUnderstanding?: (id: string) => Promise<void> | void;
+  onRejectUnderstanding?: (id: string) => Promise<void> | void;
+  onRetractUnderstanding?: (id: string) => Promise<void> | void;
+  onVerifyUnderstanding?: (id: string) => Promise<void> | void;
+  onSupersedeUnderstanding?: (
+    id: string,
+    body: { text?: string },
+  ) => Promise<void> | void;
+  onDistillUnderstanding?: () => Promise<void> | void;
 }
 
 export function ProjectStatePanelView({
@@ -118,11 +161,28 @@ export function ProjectStatePanelView({
   onNewTask,
   briefPreview,
   onToggleBrief,
+  understandings = [],
+  onAddUnderstanding,
+  onConfirmUnderstanding,
+  onRejectUnderstanding,
+  onRetractUnderstanding,
+  onVerifyUnderstanding,
+  onSupersedeUnderstanding,
+  onDistillUnderstanding,
 }: ProjectStatePanelViewProps) {
   const { t } = useI18n();
   const [kind, setKind] = useState<ProjectEntryKind>("note");
   const [text, setText] = useState("");
   const [submittingEntry, setSubmittingEntry] = useState(false);
+  const [uKind, setUKind] = useState<PaUnderstandingKind>("architecture");
+  const [uScopeType, setUScopeType] =
+    useState<PaUnderstandingScopeType>("repo");
+  const [uScopeValue, setUScopeValue] = useState("");
+  const [uText, setUText] = useState("");
+  const [uEvidence, setUEvidence] = useState("");
+  const [submittingUnderstanding, setSubmittingUnderstanding] = useState(false);
+  const [supersedingId, setSupersedingId] = useState<string | null>(null);
+  const [supersedeText, setSupersedeText] = useState("");
   const state = detail?.state?.state;
   const candidates = detail?.candidates ?? [];
   const primarySessionId =
@@ -139,6 +199,33 @@ export function ProjectStatePanelView({
       setText("");
     } finally {
       setSubmittingEntry(false);
+    }
+  };
+  const canSubmitUnderstanding =
+    Boolean(onAddUnderstanding) &&
+    !busy &&
+    !submittingUnderstanding &&
+    Boolean(uText.trim()) &&
+    Boolean(uEvidence.trim()) &&
+    (uScopeType === "repo" || Boolean(uScopeValue.trim()));
+  const submitUnderstanding = async () => {
+    if (!onAddUnderstanding || !canSubmitUnderstanding) return;
+    setSubmittingUnderstanding(true);
+    try {
+      await onAddUnderstanding({
+        kind: uKind,
+        text: uText.trim(),
+        scope: {
+          type: uScopeType,
+          value: uScopeType === "repo" ? "repo" : uScopeValue.trim(),
+        },
+        evidence: [{ type: "file", path: uEvidence.trim() }],
+      });
+      setUText("");
+      setUEvidence("");
+      if (uScopeType !== "repo") setUScopeValue("");
+    } finally {
+      setSubmittingUnderstanding(false);
     }
   };
   return (
@@ -299,6 +386,284 @@ export function ProjectStatePanelView({
                   </button>
                 )}
               </div>
+              {(onAddUnderstanding || understandings.length > 0) && (
+                <section
+                  className="space-y-2.5 rounded-[--radius-lg] border border-line-subtle bg-surface p-3"
+                  data-testid="project-understanding-section"
+                >
+                  <div className="flex flex-wrap items-start gap-2">
+                    <div className="min-w-0 flex-1">
+                      <h3 className="text-[12px] font-semibold text-ink">
+                        {t("pa.understandingTitle")}
+                      </h3>
+                      <p className="mt-0.5 text-[10px] leading-relaxed text-ink-subtle">
+                        {t("pa.understandingHint")}
+                      </p>
+                    </div>
+                    {onDistillUnderstanding && (
+                      <button
+                        type="button"
+                        className="a-btn a-btn-outline !py-0.5 text-[10px]"
+                        disabled={busy}
+                        onClick={() => void onDistillUnderstanding()}
+                      >
+                        {t("pa.understandingDistill")}
+                      </button>
+                    )}
+                  </div>
+                  {understandings.length === 0 ? (
+                    <p className="text-[11px] text-ink-subtle">
+                      {t("pa.understandingEmpty")}
+                    </p>
+                  ) : (
+                    <ul className="space-y-1.5">
+                      {understandings.map((item) => (
+                        <li
+                          key={item.id}
+                          className="rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-2.5 py-2"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-ink-subtle">
+                            <span className="font-medium text-ink-muted">
+                              {t(UNDERSTANDING_KIND_KEY[item.kind] ?? "pa.understandingKindArchitecture")}
+                            </span>
+                            <span>
+                              {item.scope?.type}:{item.scope?.value}
+                            </span>
+                            <span className="rounded-full border border-line-subtle px-1.5 py-0.5">
+                              {item.status === "candidate"
+                                ? t("pa.understandingStatusCandidate")
+                                : t("pa.understandingStatusActive")}
+                            </span>
+                            <span>
+                              {t(
+                                VERIFICATION_KEY[item.verification] ??
+                                  "pa.understandingVerificationInferred",
+                              )}
+                            </span>
+                            {item.stale && (
+                              <span className="rounded-full bg-warning-soft px-1.5 py-0.5 font-medium text-warning">
+                                {t("pa.understandingStale")}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-[11px] leading-relaxed text-ink">
+                            {item.text}
+                          </p>
+                          {item.evidence.length > 0 && (
+                            <p className="mt-1 break-words text-[10px] text-ink-subtle">
+                              {t("pa.understandingEvidence", {
+                                evidence: item.evidence
+                                  .map((ev) =>
+                                    ev.path ||
+                                    ev.ref ||
+                                    (ev.log_id != null ? `#${ev.log_id}` : ev.type),
+                                  )
+                                  .join("、"),
+                              })}
+                            </p>
+                          )}
+                          {item.stale && item.stale_reason && (
+                            <p className="mt-0.5 text-[10px] text-warning">
+                              {t("pa.understandingStaleReason", {
+                                reason: item.stale_reason,
+                              })}
+                            </p>
+                          )}
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            {item.status === "candidate" &&
+                              onConfirmUnderstanding && (
+                                <button
+                                  type="button"
+                                  className="a-btn a-btn-primary !py-0.5 text-[10px]"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void onConfirmUnderstanding(item.id)
+                                  }
+                                >
+                                  {t("pa.projectConfirm")}
+                                </button>
+                              )}
+                            {item.status === "candidate" &&
+                              onRejectUnderstanding && (
+                                <button
+                                  type="button"
+                                  className="a-btn a-btn-ghost !py-0.5 text-[10px]"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void onRejectUnderstanding(item.id)
+                                  }
+                                >
+                                  {t("pa.projectReject")}
+                                </button>
+                              )}
+                            {item.status === "active" &&
+                              onVerifyUnderstanding && (
+                                <button
+                                  type="button"
+                                  className="a-btn a-btn-outline !py-0.5 text-[10px]"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void onVerifyUnderstanding(item.id)
+                                  }
+                                >
+                                  {t("pa.understandingVerify")}
+                                </button>
+                              )}
+                            {item.status === "active" &&
+                              onSupersedeUnderstanding && (
+                                <button
+                                  type="button"
+                                  className="a-btn a-btn-outline !py-0.5 text-[10px]"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setSupersedingId(
+                                      supersedingId === item.id ? null : item.id,
+                                    );
+                                    setSupersedeText(item.text);
+                                  }}
+                                >
+                                  {t("pa.understandingSupersede")}
+                                </button>
+                              )}
+                            {item.status === "active" &&
+                              onRetractUnderstanding && (
+                                <button
+                                  type="button"
+                                  className="a-btn a-btn-ghost !py-0.5 text-[10px]"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void onRetractUnderstanding(item.id)
+                                  }
+                                >
+                                  {t("pa.understandingRetract")}
+                                </button>
+                              )}
+                          </div>
+                          {supersedingId === item.id &&
+                            onSupersedeUnderstanding && (
+                              <div className="mt-1.5 space-y-1.5 rounded-[--radius-sm] border border-line-subtle bg-surface px-2 py-1.5">
+                                <textarea
+                                  aria-label={t("pa.understandingSupersedeText")}
+                                  className="a-input min-h-16 w-full text-[11px]"
+                                  value={supersedeText}
+                                  disabled={busy}
+                                  onChange={(event) =>
+                                    setSupersedeText(event.target.value)
+                                  }
+                                />
+                                <div className="flex justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    className="a-btn a-btn-outline !py-0.5 text-[10px]"
+                                    onClick={() => setSupersedingId(null)}
+                                  >
+                                    {t("pa.understandingCancel")}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="a-btn a-btn-primary !py-0.5 text-[10px]"
+                                    disabled={busy || !supersedeText.trim()}
+                                    onClick={() => {
+                                      const next = supersedeText.trim();
+                                      if (!next) return;
+                                      setSupersedingId(null);
+                                      void onSupersedeUnderstanding(item.id, {
+                                        text: next,
+                                      });
+                                    }}
+                                  >
+                                    {t("pa.understandingSupersedeConfirm")}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {onAddUnderstanding && (
+                    <div className="space-y-2 rounded-[--radius-md] border border-line-subtle bg-surface-sunken/70 p-2.5">
+                      <p className="text-[11px] font-medium text-ink-muted">
+                        {t("pa.understandingAddTitle")}
+                      </p>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <select
+                          aria-label={t("pa.understandingKindLabel")}
+                          className="a-input !h-8 !py-0 text-[11px]"
+                          value={uKind}
+                          disabled={busy || submittingUnderstanding}
+                          onChange={(event) =>
+                            setUKind(event.target.value as PaUnderstandingKind)
+                          }
+                        >
+                          {UNDERSTANDING_KINDS.map((item) => (
+                            <option key={item.kind} value={item.kind}>
+                              {t(item.key)}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          aria-label={t("pa.understandingScopeLabel")}
+                          className="a-input !h-8 !py-0 text-[11px]"
+                          value={uScopeType}
+                          disabled={busy || submittingUnderstanding}
+                          onChange={(event) =>
+                            setUScopeType(
+                              event.target.value as PaUnderstandingScopeType,
+                            )
+                          }
+                        >
+                          {UNDERSTANDING_SCOPES.map((item) => (
+                            <option key={item.type} value={item.type}>
+                              {t(item.key)}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          aria-label={t("pa.understandingScopeValueLabel")}
+                          className="a-input !h-8 !py-0 text-[11px]"
+                          value={uScopeValue}
+                          placeholder={t("pa.understandingScopeValuePlaceholder")}
+                          disabled={
+                            busy || submittingUnderstanding || uScopeType === "repo"
+                          }
+                          onChange={(event) => setUScopeValue(event.target.value)}
+                        />
+                        <input
+                          aria-label={t("pa.understandingEvidenceLabel")}
+                          className="a-input !h-8 !py-0 text-[11px]"
+                          value={uEvidence}
+                          placeholder={t("pa.understandingEvidencePlaceholder")}
+                          disabled={busy || submittingUnderstanding}
+                          onChange={(event) => setUEvidence(event.target.value)}
+                        />
+                      </div>
+                      <textarea
+                        aria-label={t("pa.understandingTextLabel")}
+                        className="a-input min-h-16 w-full text-[11px]"
+                        value={uText}
+                        maxLength={600}
+                        placeholder={t("pa.understandingTextPlaceholder")}
+                        disabled={busy || submittingUnderstanding}
+                        onChange={(event) => setUText(event.target.value)}
+                      />
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          className="a-btn a-btn-primary !py-1 text-[11px]"
+                          disabled={!canSubmitUnderstanding}
+                          onClick={() => void submitUnderstanding()}
+                        >
+                          {submittingUnderstanding
+                            ? t("pa.understandingAdding")
+                            : t("pa.understandingAdd")}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
+
               {state.last_review && (
                 <div
                   className="rounded-[--radius-md] border border-accent-border/50 bg-accent-soft/40 px-2.5 py-2 text-[11px] leading-relaxed text-ink"
@@ -577,9 +942,20 @@ export function ProjectStatePanel({
     queryFn: () => paAPI.briefPreview(workspaceId),
     enabled: !!workspaceId,
   });
+  const understandings = useQuery({
+    queryKey: ["pa", "project", "understanding", workspaceId],
+    queryFn: () =>
+      paAPI.projectUnderstandings(workspaceId, {
+        include_stale: true,
+        include_candidates: true,
+        limit: 200,
+      }),
+    enabled: !!workspaceId,
+  });
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["pa", "project", workspaceId] });
     queryClient.invalidateQueries({ queryKey: ["pa", "project", "brief", workspaceId] });
+    queryClient.invalidateQueries({ queryKey: ["pa", "project", "understanding", workspaceId] });
     queryClient.invalidateQueries({ queryKey: ["pa", "projects"] });
   };
   const addEntry = useMutation({
@@ -622,6 +998,40 @@ export function ProjectStatePanel({
     mutationFn: (enabled: boolean) => paAPI.setBriefSettings(workspaceId, enabled),
     onSuccess: invalidate,
   });
+  const addUnderstanding = useMutation({
+    mutationFn: (body: PaUnderstandingCreateBody) =>
+      paAPI.addProjectUnderstanding(workspaceId, body),
+    onSuccess: invalidate,
+  });
+  const confirmUnderstanding = useMutation({
+    mutationFn: (id: string) =>
+      paAPI.confirmProjectUnderstanding(workspaceId, id),
+    onSuccess: invalidate,
+  });
+  const rejectUnderstanding = useMutation({
+    mutationFn: (id: string) =>
+      paAPI.rejectProjectUnderstanding(workspaceId, id),
+    onSuccess: invalidate,
+  });
+  const retractUnderstanding = useMutation({
+    mutationFn: (id: string) =>
+      paAPI.retractProjectUnderstanding(workspaceId, id),
+    onSuccess: invalidate,
+  });
+  const verifyUnderstanding = useMutation({
+    mutationFn: (id: string) =>
+      paAPI.verifyProjectUnderstanding(workspaceId, id),
+    onSuccess: invalidate,
+  });
+  const supersedeUnderstanding = useMutation({
+    mutationFn: ({ id, body }: { id: string; body: { text?: string } }) =>
+      paAPI.supersedeProjectUnderstanding(workspaceId, id, body),
+    onSuccess: invalidate,
+  });
+  const distillUnderstanding = useMutation({
+    mutationFn: () => paAPI.distillProjectUnderstanding(workspaceId),
+    onSuccess: invalidate,
+  });
   const error =
     detail.error?.message ||
     addEntry.error?.message ||
@@ -634,8 +1044,18 @@ export function ProjectStatePanel({
     review.error?.message ||
     briefSettings.error?.message ||
     briefPreview.error?.message ||
+    understandings.error?.message ||
+    addUnderstanding.error?.message ||
+    confirmUnderstanding.error?.message ||
+    rejectUnderstanding.error?.message ||
+    retractUnderstanding.error?.message ||
+    verifyUnderstanding.error?.message ||
+    supersedeUnderstanding.error?.message ||
+    distillUnderstanding.error?.message ||
     null;
-  const notice = promote.isSuccess
+  const notice = distillUnderstanding.isSuccess
+    ? t("pa.understandingDistillQueued")
+    : promote.isSuccess
     ? t("pa.projectPromoted")
     : review.isSuccess
       ? t("pa.projectReviewDone")
@@ -651,7 +1071,14 @@ export function ProjectStatePanel({
     rebuild.isPending ||
     promote.isPending ||
     review.isPending ||
-    briefSettings.isPending;
+    briefSettings.isPending ||
+    addUnderstanding.isPending ||
+    confirmUnderstanding.isPending ||
+    rejectUnderstanding.isPending ||
+    retractUnderstanding.isPending ||
+    verifyUnderstanding.isPending ||
+    supersedeUnderstanding.isPending ||
+    distillUnderstanding.isPending;
   return (
     <ProjectStatePanelView
       workspaceId={workspaceId}
@@ -691,6 +1118,28 @@ export function ProjectStatePanel({
         await briefSettings.mutateAsync(enabled);
       }}
       onNewTask={onNewTask}
+      understandings={understandings.data?.items ?? []}
+      onAddUnderstanding={async (body) => {
+        await addUnderstanding.mutateAsync(body);
+      }}
+      onConfirmUnderstanding={async (id) => {
+        await confirmUnderstanding.mutateAsync(id);
+      }}
+      onRejectUnderstanding={async (id) => {
+        await rejectUnderstanding.mutateAsync(id);
+      }}
+      onRetractUnderstanding={async (id) => {
+        await retractUnderstanding.mutateAsync(id);
+      }}
+      onVerifyUnderstanding={async (id) => {
+        await verifyUnderstanding.mutateAsync(id);
+      }}
+      onSupersedeUnderstanding={async (id, body) => {
+        await supersedeUnderstanding.mutateAsync({ id, body });
+      }}
+      onDistillUnderstanding={async () => {
+        await distillUnderstanding.mutateAsync();
+      }}
     />
   );
 }

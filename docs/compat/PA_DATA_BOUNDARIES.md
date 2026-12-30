@@ -1,6 +1,6 @@
 # PA 数据边界、事实源与兼容清单
 
-- 日期：2026-12-28
+- 日期：2026-12-28（最近修订：2026-12-30，PAOS Wave 6 项目理解簇）
 - 适用基线：`8a53a71` 起、`docs/plans/2026-12-28-pa-amy-dsh-refactor-blueprint.md`（M4）之后。
 
 ## 1. 事实源矩阵
@@ -8,6 +8,7 @@
 | 数据 | 权威源 | 投影/派生 | 写入入口 | 边界 |
 | --- | --- | --- | --- | --- |
 | 项目状态 / 项目时间线 / checkpoint | `pa_project_log`（append-only） | `pa_project_state`（可重建归约） | `src/pa/project_state.append_project_log()`（唯一写入口，支持 `dedupe_key` 幂等） | 项目知识只在确认区注入；候选需用户确认 |
+| 项目理解簇（项目 claim / 候选） | `pa_project_log`（append-only：`understanding` / `understanding_confirm` / `understanding_reject` / `understanding_supersede` / `understanding_retract` / `understanding_verify`；payload 含 `claim_id/kind/text/scope/evidence/depends_on/verification/origin/model_meta`） | `pa_project_understanding`（`PaProjectUnderstanding` 可重建投影；文件依赖 SHA-256 校验派生 `stale` 标记，不回写日志） | `UnderstandingService`（`src/pa/understanding_service.py`）复用 `append_project_log`；LLM 蒸馏 `understanding_distill` 仅写 candidate（`dedupe_key` 幂等，受 opt-in 预算/严格校验约束） | 仅 active+fresh 进入 brief/runtime/共享快照；候选与 stale 仅显式请求可见并带原因；证据仅接受项目内相对路径+SHA-256 或同 workspace log/ref（拒绝绝对/越界/符号链接/缺失），文本凭据拦截与脱敏；不复制个人记忆、不存完整会话/绝对路径；变更审计 `profile=pa-understanding` |
 | 任务时间线（兼容 API） | `pa_task_event` | 任务详情/时间线 API | `src/pa/events.append_task_event()`（`PaTaskService._append_event` 委托） | 仅任务时间线，不参与项目状态重建 |
 | 任务 / 工作项 | `pa_task` | `PaTaskService._serialize_task` | `src/pa/work_items.py` / `dispatch.py`（facade `PaTaskService`） | 活跃任务同一会话最多一个；终态不自动变 ready |
 | 审批 / 提问注意力 | `pa_attention` | 统一收件箱 / 移动端 Inbox | `src/pa/attention.py` 单入口；BuildInteraction `reply_to` 幂等 | `user_id` 归属校验；隐藏 Amy 会话审批可进收件箱 |
@@ -19,7 +20,7 @@
 | 个人宪章 | `personal_charter_version`（按个人租户 append-only 不可变版本，单 active） | `/api/personal/charter` 当前内容+版本历史；`/api/personal/instance/manifest` 聚合导出 | `PersonalCharterService.create_version`（`base_revision` CAS，写 `PluginAudit`） | 次级于全局 SOUL 与安全/权限规则；按个人租户隔离；只经服务写入 |
 | 个人实例包 | 上述个人事实源（宪章/设置/陪伴/记忆投影/个人账本）的只读聚合 | `GET /api/personal/instance/bundle`（`ametrine.instance.bundle.v1`） | `POST /api/personal/instance/import` 仅空实例恢复（默认 dry-run，应用需 `confirm=true`） | 非空实例 409 不覆盖；恢复记忆降为 untrusted 待审候选；失败清理半成品并恢复 preferences/Amy 字段 |
 | ShareContract 产物合同 | `Artifact`（索引与文件）+ `BuildWorkspace`（owner 根）+ `ShareContract`（resource_type=artifact，meta 含 title/sha256/workspace_id） | `/api/share/contracts`（create/accept/revoke/rotate/capabilities）、`/api/share/access/contracts/{id}/artifact` 与 `/artifact/content` | `ShareContractService`（`src/share/service.py`）；跨租户读取 owner 工作区仅在短作用域 `activate_rls_tenant(...bypass=True)` 内并恢复 | 产物合同仅 `trusted_local_node` + `read`；访问必须持有效共享能力令牌并校验合同状态/密钥版本/act/clearance；文件走 `build.files.resolve_workspace_file` 防越界/符号链接；响应不泄露绝对路径；撤销/轮换/删除即时阻断；写审计 |
-| ShareContract 项目合同 | `BuildWorkspace` + `PaProjectState`（+ `ShareContract` resource_type=project，meta 含 project_name/project_slug/workspace_id） | `/api/share/contracts`（create/accept/revoke/rotate/capabilities）、`/api/share/access/contracts/{id}/project` | `ShareContractService`（`src/share/service.py`）；跨租户读取 owner 工作区与项目状态在短作用域 `activate_rls_tenant(...bypass=True)` 内并恢复；brief 经 `build_project_brief` 预算截断，结构化状态经 `_public_project_state` 裁剪 | 项目合同仅 `trusted_local_node` + `read`；校验 workspace 属主且未归档/未删除；只暴露已确认项目 state 与 brief，不含候选/原始会话/工作区绝对路径（brief 与 state 均过滤绝对/越界 changed_files）；条目数与单条长度受限；撤销/轮换/归档/删除即时阻断；写 `project_read` 审计 |
+| ShareContract 项目合同 | `BuildWorkspace` + `PaProjectState`（+ `ShareContract` resource_type=project，meta 含 project_name/project_slug/workspace_id） | `/api/share/contracts`（create/accept/revoke/rotate/capabilities）、`/api/share/access/contracts/{id}/project` | `ShareContractService`（`src/share/service.py`）；跨租户读取 owner 工作区与项目状态在短作用域 `activate_rls_tenant(...bypass=True)` 内并恢复；brief 经 `build_project_brief` 预算截断，结构化状态经 `_public_project_state` 裁剪 | 项目合同仅 `trusted_local_node` + `read`；校验 workspace 属主且未归档/未删除；只暴露已确认项目 state、brief 与最多 5 条 active+fresh 裁剪理解（仅 id/kind/text/scope/verification），不含候选/stale/作者身份/原始会话/工作区绝对路径（brief/state 均过滤绝对/越界 changed_files，brief 排 stale）；条目数与单条长度受限；撤销/轮换/归档/删除即时阻断；写 `project_read` 审计（含 `understanding_count`） |
 | ShareContract 代理任务合同 | `PaTask` + `PaTaskReport`/`PaEvidence`/`PaAttention`（+ `ShareContract` resource_type=agent_task，meta 含 task_title/task_stage） | `/api/share/contracts`（create/accept/revoke/rotate/capabilities）、`/api/share/access/contracts/{id}/agent-task` | `ShareContractService`（`src/share/service.py`）；跨租户读取 owner 任务与报告/证据/注意力在短作用域 `activate_rls_tenant(...bypass=True)` 内并恢复；响应白名单裁剪 | 任务合同仅 `trusted_local_node` + `read`；校验任务 `tenant_id` 属主；只暴露任务标题/阶段/时间、最新非 adapter 报告摘要（≤1000 字）、最近 5 条证据摘要（无 ref/meta）与最多 5 条待处理注意力（无 details/response/reply_to）；不含 goal/context/context_refs/project_ref/origin/meta/事件时间线/绝对路径；撤销/轮换/删除即时阻断；写 `agent_task_read` 审计 |
 | ShareContract 协作批注 | `ShareContractNote`（`share_contract_note`：contract_id/author_tenant_id/author_user_id/author_side/kind/body/status/resolved_by/resolved_at） | `/api/share/contracts/{id}/notes`（GET/POST）、`/api/share/contracts/{id}/notes/{note_id}/resolve`（POST）；project/agent_task 能力令牌快照含 `collaboration.open_notes` | `ShareContractService`（`src/share/service.py`）；成员校验复用 `TenantMember`，决议需提供方管理员 `CAP_SHARES_MANAGE`；快照裁剪最多 5 条 open、正文 ≤500 | 仅 project/agent_task 且合同 effective_status=active；两侧活动成员可列/增，仅提供方管理员可决议且仅限接收方 open 批注；撤销/过期/拒绝 409；不写项目日志/任务输入；响应不含 author tenant/user id；写 create/resolve 审计 |
 | 个人实例非空合并 | `PersonalLedger`/`PersonalMemoryItem`/`PersonalCharterVersion`/`PersonalCompanion`/`User.preferences` + 导出包 `ametrine.instance.bundle.v1` | `POST /api/personal/instance/import`（`mode=restore|merge`，默认 restore） | `import_instance_bundle`（`src/personal/instance_bundle.py`）：`_merge_plan` 预检 + `_apply_merge_bundle`；`_cleanup_partial_merge` 只删本次新增 | 非空 merge 跳过 ledger（保本地单链）、memory 按类型/空间/正文去重并导入为 untrusted+tainted 待审、已有宪章/陪伴不覆盖只补缺、preferences 仅补缺失顶层键且排除 personal、settings 不改；重复合并幂等；失败保留既有数据；写 `instance_merge` 审计 |
@@ -59,6 +60,7 @@
 ## 4. 约束
 
 - 新写入项目知识必须经 `project_state.append_project_log`；需要幂等时提供 `dedupe_key`。
+- 项目理解簇（`pa_project_understanding`）只是 `pa_project_log` 的派生投影，可由 `POST /api/pa/projects/{workspace_id}/rebuild` 完整重建；claim 生命周期变更经 `UnderstandingService` 追加 understanding 事件；LLM 蒸馏只能写 candidate，不得自动 active 或并入 brief/共享；stale 是由依赖文件哈希派生的状态，不静默删除/改写历史日志；不把项目理解复制进个人记忆/账本。
 - 新写入任务时间线必须经 `pa/events.append_task_event`（或 `PaTaskService._append_event`）。
 - 新项目投影不得直接查询 `BuildSession` 并按 workspace 裸返回；走 `PaProjectService` viewer-scoped 方法。
 - 隐藏 Amy 会话（`meta.surface="amy"`）默认不进入 Build 列表、项目主会话候选与项目列表 checkpoint；纯问答不生成项目 checkpoint。

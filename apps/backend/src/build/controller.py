@@ -1227,6 +1227,15 @@ async def build_project_state(
     }
     if section in ("all", "brief"):
         payload["brief"] = brief
+    if section in ("all", "understanding"):
+        from src.pa import understanding as pa_understanding  # noqa: PLC0415
+        from src.pa.understanding_service import load_active_fresh_claims  # noqa: PLC0415
+
+        u_items = await load_active_fresh_claims(relation_db, workspace, limit=12)
+        payload["understanding"] = [
+            pa_understanding.serialize_claim(row, freshness=info)
+            for row, info in u_items
+        ]
     if section in ("all", "state", "brief"):
         payload["state"] = state_out["state"]
     if section in ("all", "candidates"):

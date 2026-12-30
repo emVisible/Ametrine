@@ -14,6 +14,7 @@ from src.capability.agents import (
     AGENT_DELEGATION_KIND,
 )
 from src.models import (
+    BuildWorkspace,
     CapabilityGrant,
     PaTask,
     PersonalCharterVersion,
@@ -22,6 +23,7 @@ from src.models import (
     User,
 )
 from src.pa.common import TERMINAL_STAGES
+from src.pa.understanding_service import understanding_counts
 from src.personal.service import PersonalService
 from src.share.service import effective_status
 
@@ -194,6 +196,44 @@ async def build_baseline(
         "by_stage": by_stage,
     }
 
+    # ── 项目理解簇 ───────────────────────────────────────────────────
+    workspaces = (
+        await db.execute(
+            select(BuildWorkspace).where(BuildWorkspace.tenant_id == int(active_tid))
+        )
+    ).scalars().all()
+    understanding_totals = {
+        "total": 0,
+        "active": 0,
+        "fresh": 0,
+        "stale": 0,
+        "candidate": 0,
+        "superseded": 0,
+        "retracted": 0,
+        "active_no_evidence": 0,
+        "workspaces": len(workspaces),
+    }
+    for workspace in workspaces:
+        counts = await understanding_counts(db, workspace)
+        for key in (
+            "total",
+            "active",
+            "fresh",
+            "stale",
+            "candidate",
+            "superseded",
+            "retracted",
+            "active_no_evidence",
+        ):
+            understanding_totals[key] += int(counts.get(key) or 0)
+    active_understanding = understanding_totals["active"]
+    understanding_totals["stale_rate"] = (
+        round(understanding_totals["stale"] / active_understanding, 4)
+        if active_understanding
+        else 0.0
+    )
+    understanding_metrics = understanding_totals
+
     # ── 固定检查项 ───────────────────────────────────────────────────
     if active_untrusted_tainted > 0:
         memory_check = "fail"
@@ -240,6 +280,18 @@ async def build_baseline(
                 "invalid_active": delegations["invalid_active"],
             },
         },
+        {
+            "id": "understanding_hygiene",
+            "status": (
+                "fail"
+                if understanding_metrics["active_no_evidence"] > 0
+                else "warn" if understanding_metrics["stale"] > 0 else "pass"
+            ),
+            "detail": {
+                "active_no_evidence": understanding_metrics["active_no_evidence"],
+                "stale": understanding_metrics["stale"],
+            },
+        },
     ]
     score = {
         "pass": sum(1 for check in checks if check["status"] == "pass"),
@@ -267,5 +319,6 @@ async def build_baseline(
             "contracts": contracts_metrics,
             "agent_delegations": delegations,
             "tasks": tasks_metrics,
+            "understanding": understanding_metrics,
         },
     }

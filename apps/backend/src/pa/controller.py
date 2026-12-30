@@ -40,9 +40,13 @@ from .dto import (
     TaskSpecIn,
     TaskTemplateIn,
     TaskTemplatePatchIn,
+    UnderstandingCreateIn,
+    UnderstandingReasonIn,
+    UnderstandingSupersedeIn,
 )
 from .proactive import PaSourceService
 from .project_service import PaProjectService
+from .understanding_service import UnderstandingService
 from .service import PaTaskService, resolve_active_task
 
 route_pa = APIRouter(prefix="/pa", tags=[ControllerTag.agent])
@@ -54,6 +58,12 @@ def get_pa_service(relation_db: AsyncSession = Depends(get_relation_db)) -> PaTa
 
 def get_pa_project_service(relation_db: AsyncSession = Depends(get_relation_db)) -> PaProjectService:
     return PaProjectService(relation_db)
+
+
+def get_pa_understanding_service(
+    relation_db: AsyncSession = Depends(get_relation_db),
+) -> UnderstandingService:
+    return UnderstandingService(relation_db)
 
 
 @route_pa.get("/projects", summary="[PA] 项目列表与最近同步摘要")
@@ -97,6 +107,161 @@ async def pa_project_state(
     service: PaProjectService = Depends(get_pa_project_service),
 ):
     return await service.state(user, workspace_id)
+
+
+@route_pa.get(
+    "/projects/{workspace_id}/understandings",
+    summary="[PA] 项目理解簇列表（默认 active+fresh）",
+)
+async def pa_project_understanding_list(
+    workspace_id: str,
+    scope_type: Optional[str] = Query(None, max_length=20),
+    scope_value: Optional[str] = Query(None, max_length=200),
+    kind: Optional[str] = Query(None, max_length=24),
+    q: str = Query("", max_length=200),
+    include_stale: bool = Query(False),
+    include_candidates: bool = Query(False),
+    limit: int = Query(100, ge=1, le=200),
+    user: User = Depends(get_current_user),
+    service: UnderstandingService = Depends(get_pa_understanding_service),
+):
+    return await service.list_claims(
+        user,
+        workspace_id,
+        scope_type=scope_type,
+        scope_value=scope_value,
+        kind=kind,
+        q=q,
+        include_stale=include_stale,
+        include_candidates=include_candidates,
+        limit=limit,
+    )
+
+
+@route_pa.post(
+    "/projects/{workspace_id}/understandings",
+    summary="[PA] 手工新增项目理解 claim（active，带证据/依赖哈希）",
+)
+async def pa_project_understanding_create(
+    workspace_id: str,
+    body: UnderstandingCreateIn,
+    user: User = Depends(get_current_user),
+    service: UnderstandingService = Depends(get_pa_understanding_service),
+):
+    return await service.create_manual(
+        user,
+        workspace_id,
+        kind=body.kind,
+        text=body.text,
+        scope=body.scope,
+        evidence=body.evidence,
+        verification=body.verification,
+    )
+
+
+@route_pa.post(
+    "/projects/{workspace_id}/understandings/distill",
+    summary="[PA] 入队项目理解蒸馏候选任务（opt-in 预算，只产候选）",
+)
+async def pa_project_understanding_distill(
+    workspace_id: str,
+    user: User = Depends(get_current_user),
+    service: UnderstandingService = Depends(get_pa_understanding_service),
+):
+    from .understanding_distill import enqueue_understanding_distill  # noqa: PLC0415
+
+    workspace = await service._workspace(user, workspace_id, "write")
+    job = await enqueue_understanding_distill(
+        service.db, workspace=workspace, user_id=user.id, reason="manual"
+    )
+    return {"job_id": str(job.id), "kind": job.kind, "status": job.status}
+
+
+@route_pa.post(
+    "/projects/{workspace_id}/understandings/{claim_id}/confirm",
+    summary="[PA] 确认项目理解候选（candidate → active）",
+)
+async def pa_project_understanding_confirm(
+    workspace_id: str,
+    claim_id: str,
+    user: User = Depends(get_current_user),
+    service: UnderstandingService = Depends(get_pa_understanding_service),
+):
+    return await service.confirm(user, workspace_id, claim_id)
+
+
+@route_pa.post(
+    "/projects/{workspace_id}/understandings/{claim_id}/reject",
+    summary="[PA] 拒绝项目理解候选",
+)
+async def pa_project_understanding_reject(
+    workspace_id: str,
+    claim_id: str,
+    body: Optional[UnderstandingReasonIn] = None,
+    user: User = Depends(get_current_user),
+    service: UnderstandingService = Depends(get_pa_understanding_service),
+):
+    return await service.reject(
+        user,
+        workspace_id,
+        claim_id,
+        reason=(body.reason if body and body.reason else ""),
+    )
+
+
+@route_pa.post(
+    "/projects/{workspace_id}/understandings/{claim_id}/supersede",
+    summary="[PA] 替代项目理解（旧 claim superseded，新 claim active）",
+)
+async def pa_project_understanding_supersede(
+    workspace_id: str,
+    claim_id: str,
+    body: UnderstandingSupersedeIn,
+    user: User = Depends(get_current_user),
+    service: UnderstandingService = Depends(get_pa_understanding_service),
+):
+    return await service.supersede(
+        user,
+        workspace_id,
+        claim_id,
+        text=body.text,
+        kind=body.kind,
+        scope=body.scope,
+        evidence=body.evidence,
+        verification=body.verification,
+    )
+
+
+@route_pa.post(
+    "/projects/{workspace_id}/understandings/{claim_id}/retract",
+    summary="[PA] 撤回项目理解（active → retracted）",
+)
+async def pa_project_understanding_retract(
+    workspace_id: str,
+    claim_id: str,
+    body: Optional[UnderstandingReasonIn] = None,
+    user: User = Depends(get_current_user),
+    service: UnderstandingService = Depends(get_pa_understanding_service),
+):
+    return await service.retract(
+        user,
+        workspace_id,
+        claim_id,
+        reason=(body.reason if body and body.reason else ""),
+    )
+
+
+@route_pa.post(
+    "/projects/{workspace_id}/understandings/{claim_id}/verify",
+    summary="[PA] 重新验证项目理解依赖并标记 verified",
+)
+async def pa_project_understanding_verify(
+    workspace_id: str,
+    claim_id: str,
+    user: User = Depends(get_current_user),
+    service: UnderstandingService = Depends(get_pa_understanding_service),
+):
+    return await service.verify(user, workspace_id, claim_id)
 
 
 @route_pa.post("/projects/{workspace_id}/entries", summary="[PA] 追加项目笔记/决策/约束/未决项/下一步")
