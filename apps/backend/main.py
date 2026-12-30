@@ -93,7 +93,7 @@ from src.relation.controller import route_relation
 from src.share.controller import route_share
 from src.system.arbor import route_arbor
 from src.system.controller import route_system
-from src.capability.controller import route_capability, route_device
+from src.capability.controller import route_agents, route_capability, route_device
 from src.user.auth.controller import route_auth
 from src.user.controller import route_base
 from src.user.permissions.authz_controller import route_authz
@@ -324,6 +324,7 @@ app.include_router(route_user_permission, prefix="/api")
 app.include_router(route_authz, prefix="/api")
 app.include_router(route_device, prefix=route_prefix)
 app.include_router(route_capability, prefix=route_prefix)
+app.include_router(route_agents, prefix=route_prefix)
 app.include_router(route_system, prefix=route_prefix)
 # 推理管理面：整面只允许管理员（闸门挂在 router 的 dependencies 上，新加路由不会漏判）
 app.include_router(route_inference, prefix=route_prefix)

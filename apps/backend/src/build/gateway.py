@@ -183,6 +183,7 @@ async def authorize_grant(
     audience: str = "build.runtime",
     required_scopes: tuple[str, ...] | list[str] = (),
     required_session_id: Optional[str] = None,
+    required_agent_id: Optional[str] = None,
     db=None,
 ) -> GatewayGrant | None:
     """统一校验 runtime/委托能力令牌；非 capability 的旧式/测试 grant 走内存兼容。"""
@@ -199,6 +200,7 @@ async def authorize_grant(
                         audience=audience,
                         required_scopes=required_scopes,
                         required_session_id=required_session_id,
+                        required_agent_id=required_agent_id,
                     )
             else:
                 ctx = await CapabilityService(db).verify(
@@ -206,6 +208,7 @@ async def authorize_grant(
                     audience=audience,
                     required_scopes=required_scopes,
                     required_session_id=required_session_id,
+                    required_agent_id=required_agent_id,
                 )
         except HTTPException as exc:
             config_logger.warning("capability token rejected: %s", exc.detail)
@@ -240,6 +243,11 @@ async def authorize_grant(
         from src.capability.service import scope_allowed  # noqa: PLC0415
 
         if any(not scope_allowed(grant.scopes, item) for item in required_scopes):
+            return None
+    if required_agent_id is not None:
+        from src.capability.service import act_has_agent  # noqa: PLC0415
+
+        if not act_has_agent(grant.act, grant.tenant_id, required_agent_id):
             return None
     return grant
 

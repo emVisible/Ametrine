@@ -14,6 +14,7 @@ import { ResponsePreferencesPanel } from "./ResponsePreferencesPanel";
 import { SoulPrinciplesPanel } from "./SoulPrinciplesPanel";
 import { PersonalCharterPanel } from "./PersonalCharterPanel";
 import { InstancePortabilityPanel } from "./InstancePortabilityPanel";
+import { AgentsPanel } from "./AgentsPanel";
 import {
   EmptyState,
   ErrorState,
@@ -148,7 +149,7 @@ function QuotaBar({
   );
 }
 
-type SystemSection = "persona" | "memory" | "account";
+type SystemSection = "persona" | "agents" | "memory" | "account";
 
 export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
   const { t } = useI18n();
@@ -158,7 +159,9 @@ export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const rawSection = searchParams.get("section");
   const systemSection: SystemSection =
-    rawSection === "memory" || rawSection === "account" ? rawSection : "persona";
+    rawSection === "memory" || rawSection === "account" || rawSection === "agents"
+      ? rawSection
+      : "persona";
   const setSystemSection = (next: SystemSection) => {
     const nextParams = new URLSearchParams(searchParams);
     if (next === "persona") nextParams.delete("section");
@@ -531,6 +534,7 @@ export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
             className="mb-0"
             items={[
               { key: "persona", label: t("personal.systemTabPersona") },
+              { key: "agents", label: t("personal.systemTabAgents") },
               { key: "memory", label: t("personal.systemTabMemory") },
               { key: "account", label: t("personal.systemTabAccount") },
             ]}
@@ -570,6 +574,14 @@ export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
                 <PersonalCharterPanel />
               </Panel>
             </div>
+          )}
+
+          {systemSection === "agents" && (
+            <Panel title={t("agents.title")} description={t("agents.desc")}>
+              <div className="px-4 py-3.5">
+                <AgentsPanel />
+              </div>
+            </Panel>
           )}
 
           {systemSection === "memory" && (

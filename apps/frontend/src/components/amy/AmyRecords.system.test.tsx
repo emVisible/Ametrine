@@ -35,6 +35,7 @@ describe("AmyRecords system layout", () => {
     expect(html).toContain("账户与审计");
     expect(html).toContain("回答偏好");
     expect(html).toContain("Amy 的原则");
+    expect(html).toContain("代理与委托");
   });
 
   it("places companions, maintenance, jobs, migration and legacy ledger in the memory section", () => {

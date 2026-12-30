@@ -84,6 +84,23 @@ def scopes_cover(parent_scopes: Iterable[str], child_scopes: Iterable[str]) -> b
     return all(scope_allowed(parent, item) for item in child_scopes)
 
 
+def act_has_agent(
+    act: Iterable[dict] | None, tenant_id: int | None, agent_id: str
+) -> bool:
+    """动作边界：act 必须同时声明目标 agent 与当前实例租户。"""
+    entries = [item for item in (act or []) if isinstance(item, dict)]
+    agent_ok = any(
+        str(item.get("type")) == "agent" and str(item.get("id")) == str(agent_id)
+        for item in entries
+    )
+    instance_ok = tenant_id is not None and any(
+        str(item.get("type")) == "instance"
+        and str(item.get("id")) == str(tenant_id)
+        for item in entries
+    )
+    return bool(agent_ok and instance_ok)
+
+
 def normalize_act(act: Iterable[dict] | None) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     for item in act or ():
@@ -409,6 +426,7 @@ class CapabilityService:
         required_session_id: str | None = None,
         required_device_id: str | None = None,
         check_acl_epoch: bool = True,
+        required_agent_id: str | None = None,
     ) -> CapabilityContext:
         payload = decode_capability_token(token)
         jti = str(payload.get("jti"))
@@ -481,6 +499,12 @@ class CapabilityService:
 
         if grant.audience != audience and grant.audience != "*":
             raise HTTPException(status_code=403, detail="能力令牌受众不匹配")
+        if required_agent_id is not None and not act_has_agent(
+            grant.act, grant.tenant_id, required_agent_id
+        ):
+            raise HTTPException(
+                status_code=403, detail="能力令牌不是该 agent 的有效委托"
+            )
         needed = tuple(required_scopes or ())
         missing = [item for item in needed if not scope_allowed(grant.scopes or [], item)]
         if missing:
