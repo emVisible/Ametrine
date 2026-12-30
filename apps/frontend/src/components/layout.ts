@@ -20,7 +20,7 @@ export function pageFrame(
 ): string {
   const base = `mx-auto w-full ${PAGE_WIDTHS[width]} ${PAGE_PADDING}`;
   // 填充页：占满 AppLayout main 剩余高度，自己划定 pane 滚动边界，不产生页面级滚动。
-  return options.fill ? `${base} flex h-full min-h-0 flex-col overflow-hidden` : base;
+  return options.fill ? `${base} flex h-full min-h-0 flex-col` : base;
 }
 
 /** 兼容旧导入：默认 standard 页面容器。 */

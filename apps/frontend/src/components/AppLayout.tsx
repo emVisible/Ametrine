@@ -18,7 +18,7 @@ import { systemAPI } from "../api/system";
 import { isBuildMismatch } from "../utils/buildMismatch";
 import CommandPalette from "./CommandPalette";
 import { CompanionAvatar } from "./amy/CompanionAvatar";
-import { visibleSidebarGroups, type NavGroup } from "./sidebarNav";
+import { visibleSidebarNav } from "./sidebarNav";
 import {
   ArchiveIcon,
   ChevronDownIcon,
@@ -482,50 +482,6 @@ function AmySidebarZone({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
-function SidebarNavGroup({
-  group,
-  onNavigate,
-  className = "",
-}: {
-  group: NavGroup;
-  onNavigate?: () => void;
-  className?: string;
-}) {
-  const { t } = useI18n();
-  return (
-    <div className={`px-2 ${className}`}>
-      <p className="px-2 pb-1 text-[10px] font-medium tracking-wide text-ink-subtle">
-        {t(group.labelKey)}
-      </p>
-      <div className="space-y-px">
-        {group.items.map(({ to, labelKey, Icon, exact }) => (
-          <NavLink
-            key={to}
-            to={to}
-            end={exact}
-            onClick={onNavigate}
-            className={({ isActive }) =>
-              `relative flex items-center gap-2 rounded-[--radius-md] px-2 py-1.5 text-[--text-sm] transition-ui ${
-                isActive
-                  ? "bg-accent-soft font-medium text-accent-ink"
-                  : "text-ink-muted hover:bg-surface-hover hover:text-ink"
-              }`
-            }
-          >
-            {({ isActive }) => (
-              <>
-                <ActiveBar show={isActive} />
-                <Icon className="h-4 w-4 shrink-0" />
-                <span className="truncate">{t(labelKey)}</span>
-              </>
-            )}
-          </NavLink>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 function SidebarBody({
   isAdmin,
   isPersonal,
@@ -564,79 +520,72 @@ function SidebarBody({
         <span className="text-[10px] text-ink-subtle tnum">v{APP_VERSION}</span>
       </div>
 
-      <nav aria-label={t("nav.main")} className="flex min-h-0 flex-1 flex-col">
-        {visibleSidebarGroups(isAdmin).filter((group) => group.key === "workspace").map((group) => (
-          <SidebarNavGroup
-            key={group.key}
-            group={group}
-            onNavigate={onNavigate}
-            className="shrink-0 pb-1 pt-2"
-          />
+      <nav aria-label={t("nav.main")} className="shrink-0 space-y-px px-2 py-2">
+        {visibleSidebarNav(isAdmin).map(({ to, labelKey, Icon, exact }) => (
+          <NavLink
+            key={to}
+            to={to}
+            end={exact}
+            onClick={onNavigate}
+            className={({ isActive }) =>
+              `relative flex items-center gap-2 rounded-[--radius-md] px-2 py-1.5 text-[--text-sm] transition-ui ${
+                isActive
+                  ? "bg-accent-soft font-medium text-accent-ink"
+                  : "text-ink-muted hover:bg-surface-hover hover:text-ink"
+              }`
+            }
+          >
+            {({ isActive }) => (
+              <>
+                <ActiveBar show={isActive} />
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="truncate">{t(labelKey)}</span>
+              </>
+            )}
+          </NavLink>
         ))}
-
-        {isPersonal && (
-          <div className="shrink-0 px-2 pb-2">
-            <NavLink
-              to="/amy"
-              onClick={onNavigate}
-              className={({ isActive }) =>
-                `group flex items-center gap-2.5 rounded-[--radius-lg] border px-2.5 py-2.5 transition-ui ${
-                  isActive
-                    ? "border-accent-border bg-accent-soft text-accent-ink shadow-card"
-                    : "border-line bg-surface text-ink hover:border-line-strong hover:bg-surface-hover"
-                }`
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  <CompanionAvatar
-                    companion={{ id: "amy", name: "Amy", color: "rose", is_default: true }}
-                    size="lg"
-                    ringClassName={isActive ? "ring-accent-border" : "ring-line-subtle"}
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[--text-sm] font-semibold leading-tight">
-                      {t("page.amy")}
-                    </span>
-                    <span
-                      className={`mt-0.5 block truncate text-[10px] ${
-                        isActive ? "text-accent-ink/80" : "text-ink-subtle"
-                      }`}
-                    >
-                      {t("nav.amyBlurb")}
-                    </span>
-                  </span>
-                  <ChevronRightIcon className="h-3.5 w-3.5 shrink-0 opacity-60" />
-                </>
-              )}
-            </NavLink>
-          </div>
-        )}
-
-        {isPersonal && <AmySidebarZone onNavigate={onNavigate} />}
-
-        {visibleSidebarGroups(isAdmin)
-          .filter((group) => group.key === "management")
-          .map((group) => (
-            <SidebarNavGroup
-              key={group.key}
-              group={group}
-              onNavigate={onNavigate}
-              className="shrink-0 border-t border-line-subtle pb-1 pt-2"
-            />
-          ))}
-
-        {visibleSidebarGroups(isAdmin)
-          .filter((group) => group.key === "system")
-          .map((group) => (
-            <SidebarNavGroup
-              key={group.key}
-              group={group}
-              onNavigate={onNavigate}
-              className="shrink-0 border-t border-line-subtle pb-1 pt-2"
-            />
-          ))}
       </nav>
+
+      {isPersonal && (
+        <div className="px-2 pb-2">
+          <NavLink
+            to="/amy"
+            onClick={onNavigate}
+            className={({ isActive }) =>
+              `group flex items-center gap-2.5 rounded-[--radius-lg] border px-2.5 py-2.5 transition-ui ${
+                isActive
+                  ? "border-accent-border bg-accent-soft text-accent-ink shadow-card"
+                  : "border-line bg-surface text-ink hover:border-line-strong hover:bg-surface-hover"
+              }`
+            }
+          >
+            {({ isActive }) => (
+              <>
+                <CompanionAvatar
+                  companion={{ id: "amy", name: "Amy", color: "rose", is_default: true }}
+                  size="lg"
+                  ringClassName={isActive ? "ring-accent-border" : "ring-line-subtle"}
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[--text-sm] font-semibold leading-tight">
+                    {t("page.amy")}
+                  </span>
+                  <span
+                    className={`mt-0.5 block truncate text-[10px] ${
+                      isActive ? "text-accent-ink/80" : "text-ink-subtle"
+                    }`}
+                  >
+                    {t("nav.amyBlurb")}
+                  </span>
+                </span>
+                <ChevronRightIcon className="h-3.5 w-3.5 shrink-0 opacity-60" />
+              </>
+            )}
+          </NavLink>
+        </div>
+      )}
+
+      {isPersonal && <AmySidebarZone onNavigate={onNavigate} />}
 
       <div className="flex shrink-0 items-center gap-1 border-t border-line-subtle p-2">
         <UserMenu name={userName} email={userEmail} />

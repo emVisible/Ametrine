@@ -27,7 +27,8 @@ describe("layout primitives", () => {
     const fill = pageFrame("wide", { fill: true });
     expect(fill).toContain(PAGE_WIDTHS.wide);
     expect(fill).toContain(PAGE_PADDING);
-    expect(fill).toContain("h-full min-h-0 flex-col overflow-hidden");
+    expect(fill).toContain("h-full min-h-0 flex-col");
+    expect(fill).not.toContain("overflow-hidden");
     expect(PANE_SCROLL).toContain("min-h-0 flex-1 overflow-y-auto");
     expect(PAGE_STACK).toBe("flex flex-col gap-4");
   });

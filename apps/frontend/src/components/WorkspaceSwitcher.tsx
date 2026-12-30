@@ -44,6 +44,7 @@ export function WorkspaceSwitcher({
   const [newName, setNewName] = useState("");
   const [pickedPath, setPickedPath] = useState<string | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [alignRight, setAlignRight] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -61,6 +62,21 @@ export function WorkspaceSwitcher({
       document.removeEventListener("keydown", onKey);
     };
   }, [open, setOpen]);
+
+  // 面板默认向左对齐；靠近视口右侧（如 Amy 顶部栏右端）时改为右对齐，避免被视口/容器裁切。
+  useEffect(() => {
+    if (!open) return;
+    const update = () => {
+      const el = rootRef.current;
+      if (!el || typeof window === "undefined") return;
+      const rect = el.getBoundingClientRect();
+      const panelWidth = Math.min(336, window.innerWidth - 32);
+      setAlignRight(rect.left + panelWidth > window.innerWidth - 8);
+    };
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [open]);
 
   const filtered = useMemo(
     () => filterWorkspaces(workspaces, query),
@@ -139,7 +155,9 @@ export function WorkspaceSwitcher({
         <div
           role="dialog"
           aria-label={t("workspace.switchTitle")}
-          className="absolute left-0 top-full z-50 mt-1.5 w-[21rem] max-w-[calc(100vw-2rem)] rounded-[--radius-xl] border border-line bg-surface p-2 shadow-pop"
+          className={`absolute top-full z-50 mt-1.5 max-h-[calc(100dvh-4rem)] w-[21rem] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-[--radius-xl] border border-line bg-surface p-2 shadow-pop ${
+            alignRight ? "right-0" : "left-0"
+          }`}
         >
           <div className="flex items-center gap-2 px-1 pb-1.5">
             <p className="min-w-0 flex-1 truncate text-[11px] font-semibold text-ink">

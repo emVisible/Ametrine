@@ -1495,7 +1495,7 @@ export default function BuildPage() {
       : importCollections[0]?.collection_name) || "";
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-canvas">
+    <div className="flex h-full min-h-0 flex-col bg-canvas">
       <header className={`${WORKBENCH_TOP_BAR} min-w-0`}>
         <WorkspaceSwitcher
           onManage={(workspace) => setSettingsWorkspace(workspace)}

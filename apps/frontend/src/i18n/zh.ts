@@ -771,9 +771,6 @@ export const zh = {
   nav: {
     amyBlurb: "助理 · 待办、任务与记忆",
     main: "主导航",
-    groupWorkspace: "工作区",
-    groupManage: "管理",
-    groupSystem: "系统",
     sessionHistory: "会话历史",
     newChat: "新建对话",
     newBuild: "新建会话",

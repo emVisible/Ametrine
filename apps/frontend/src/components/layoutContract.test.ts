@@ -90,14 +90,27 @@ describe("layout contract", () => {
     expect(build).toContain("hidden min-w-0 flex-1 items-center gap-2 md:flex");
   });
 
-  it("renders sidebar groups in workspace -> management -> system order", () => {
+
+  it("keeps workspace switcher popover unclipped and right-aligned near viewport edge", () => {
+    const switcher = source("components/WorkspaceSwitcher.tsx");
+    expect(switcher).toContain("alignRight");
+    expect(switcher).toContain("max-h-[calc(100dvh-4rem)]");
+    expect(switcher).toContain("overflow-y-auto");
+    expect(switcher).toContain('alignRight ? "right-0" : "left-0"');
+    expect(source("components/layout.ts")).not.toContain("flex h-full min-h-0 flex-col overflow-hidden");
+  });
+
+  it("keeps the original sidebar order and drawer search entry", () => {
     const nav = source("components/sidebarNav.ts");
-    const ws = nav.indexOf('key: "workspace"');
-    const mgmt = nav.indexOf('key: "management"');
-    const sys = nav.indexOf('key: "system"');
-    expect(ws).toBeGreaterThan(-1);
-    expect(ws).toBeLessThan(mgmt);
-    expect(mgmt).toBeLessThan(sys);
+    const order = [
+      '/dashboard',
+      '/admin/vector',
+      '/admin/inference',
+      '/admin/access',
+      '/settings',
+    ].map((to) => nav.indexOf(`to: "${to}"`));
+    expect(order.every((idx) => idx > -1)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
     const shell = source("components/AppLayout.tsx");
     expect(shell).toContain("onOpenPalette={() => {");
   });
