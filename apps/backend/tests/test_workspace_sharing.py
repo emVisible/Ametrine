@@ -141,6 +141,15 @@ def test_workspace_sharing_roles_and_acl_api(tmp_path, monkeypatch):
             with pytest.raises(HTTPException) as no_session:
                 await svc.create_session(member, workspace_id=str(ws.id))
             assert no_session.value.status_code == 404
+            # 共享只读工作区：可读/可切换，但 PA 派发被明确拒绝
+            from src.pa.service import PaTaskService  # noqa: PLC0415
+
+            pa = PaTaskService(db)
+            assert (await pa._resolve_workspace(owner, {"project_id": str(ws.id)})).id == ws.id
+            with pytest.raises(HTTPException) as readonly_dispatch:
+                await pa._resolve_workspace(member, {"project_id": str(ws.id)})
+            assert readonly_dispatch.value.status_code == 403
+            assert "只读工作区" in str(readonly_dispatch.value.detail)
 
             # 用 ACL API 记账/读取：owner 可读 workspace ACL；成员只读无权当管理者
             perm = PermissionService(db)

@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.build import lock
 from src.build import projects as build_projects
+from src.build import workspace_access
 from src.inference import bindings as inference_bindings
 from src.models import (
     Artifact,
@@ -43,6 +44,7 @@ from src.user.preferences import apply_memory_preferences_to_prompt
 
 from . import project_state, worktree
 from .delivery import contract_prompt_lines, resolve_contract, run_preflight
+from .templates import sanitize_snapshot, snapshot_for_dispatch
 from .export import parse_export_records, redact, replay_summary
 from .dto import (
     AttentionRespondIn,
@@ -164,10 +166,14 @@ class DispatchMixin:
             except ValueError as exc:
                 raise HTTPException(status_code=404, detail="项目不存在") from exc
             row = await self.db.get(BuildWorkspace, uid)
-            if row is None or row.user_id != user.id:
+            if row is None:
+                raise HTTPException(status_code=404, detail="项目不存在")
+            if not await workspace_access.workspace_allowed(self.db, user, row, "read"):
                 raise HTTPException(status_code=404, detail="项目不存在")
             if build_projects.is_archived_workspace(row):
                 raise HTTPException(status_code=409, detail="项目已归档，请先恢复后再派发")
+            if not await workspace_access.workspace_allowed(self.db, user, row, "write"):
+                raise HTTPException(status_code=403, detail="只读工作区不能派发任务")
             return row
         row = await build_projects.resolve_default_project(self.db, user)
         if row is not None:
@@ -381,7 +387,15 @@ class DispatchMixin:
         start: bool = True,
         supervisor: Any = None,
     ) -> PaTask:
-        delivery_contract = resolve_contract(spec.deliverable_preset)
+        template_snapshot = None
+        if getattr(spec, "template_id", None):
+            template_snapshot = await snapshot_for_dispatch(self.db, user, spec.template_id)
+        elif getattr(spec, "template", None):
+            template_snapshot = sanitize_snapshot(spec.template)
+        deliverable_preset = spec.deliverable_preset
+        if deliverable_preset is None and template_snapshot:
+            deliverable_preset = template_snapshot.get("deliverable_preset")
+        delivery_contract = resolve_contract(deliverable_preset)
         network = _normalize_task_network(spec.network)
         workspace = await self._resolve_workspace(user, spec.project_ref)
         context_refs: list[dict[str, Any]] = []
@@ -444,6 +458,12 @@ class DispatchMixin:
                     "date": str(observed or "")[:10],
                 })
         dispatch_mode = str(getattr(spec, "dispatch_mode", "auto") or "auto")
+        if (
+            dispatch_mode == "auto"
+            and template_snapshot
+            and template_snapshot.get("default_dispatch_mode")
+        ):
+            dispatch_mode = str(template_snapshot["default_dispatch_mode"])
         legacy_workspace_mode = str((spec.project_ref or {}).get("workspace_mode") or "")
         if dispatch_mode == "auto" and legacy_workspace_mode == "worktree":
             dispatch_mode = "new_worktree"
@@ -479,7 +499,9 @@ class DispatchMixin:
             tenant_id=user.tenant_id,
             title=(spec.title or "任务").strip()[:200],
             goal=spec.goal.strip(),
-            acceptance=_clean_lines(spec.acceptance),
+            acceptance=_clean_lines(spec.acceptance) or _clean_lines(
+                (template_snapshot or {}).get("acceptance") or []
+            ),
             origin=dict(spec.origin or {}),
             project_ref=project_ref,
             context_refs=context_refs,
@@ -500,7 +522,13 @@ class DispatchMixin:
                 "workspace_mode": project_ref["workspace_mode"],
                 "dispatch_mode": dispatch_mode,
                 "deliverable_contract": delivery_contract,
+                "deliverable_preset": delivery_contract.get("preset") or "standard",
                 "task_profile": spec.task_profile,
+                **(
+                    {"task_template": template_snapshot}
+                    if template_snapshot
+                    else {}
+                ),
                 **(
                     {"memory_snapshot": memory_snapshot}
                     if memory_snapshot else {}
@@ -551,7 +579,13 @@ class DispatchMixin:
                 "network": network,
                 "approval_policy": task.approval_policy,
                 "deliverable_contract": delivery_contract,
+                "deliverable_preset": delivery_contract.get("preset") or "standard",
                 "task_profile": spec.task_profile,
+                **(
+                    {"task_template": template_snapshot}
+                    if template_snapshot
+                    else {}
+                ),
                 "prompt_revision": active_prompt.version if active_prompt else None,
                 "skill_roots": task.meta.get("skill_roots") or [],
                 "agents_files": task.meta.get("agents_files") or [],

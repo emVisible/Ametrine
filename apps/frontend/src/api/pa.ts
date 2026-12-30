@@ -225,6 +225,18 @@ export interface PaTaskSpec {
   task_profile?: "standard" | "deep_research";
   dispatch_mode?: PaDispatchMode;
   session_id?: string | null;
+  template_id?: string | null;
+  template?: Record<string, unknown> | null;
+}
+
+export interface PaTaskTemplate {
+  id: string;
+  name: string;
+  instructions: string;
+  acceptance: string[];
+  default_dispatch_mode: PaDispatchMode;
+  deliverable_preset?: string | null;
+  builtin: boolean;
 }
 
 export type PaDispatchMode = "auto" | "existing_session" | "new_session" | "new_worktree";
@@ -443,6 +455,35 @@ export interface PaEffect {
 }
 
 export const paAPI = {
+  listTaskTemplates: () =>
+    apiClient<{ items: PaTaskTemplate[]; total: number }>("/pa/task-templates"),
+  createTaskTemplate: (body: {
+    name: string;
+    instructions?: string;
+    acceptance?: string[];
+    default_dispatch_mode?: PaDispatchMode;
+    deliverable_preset?: string | null;
+  }) =>
+    apiClient<PaTaskTemplate>("/pa/task-templates", { method: "POST", body }),
+  updateTaskTemplate: (
+    id: string,
+    body: {
+      name?: string;
+      instructions?: string;
+      acceptance?: string[];
+      default_dispatch_mode?: PaDispatchMode;
+      deliverable_preset?: string | null;
+    },
+  ) =>
+    apiClient<PaTaskTemplate>(`/pa/task-templates/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body,
+    }),
+  deleteTaskTemplate: (id: string) =>
+    apiClient<{ ok: boolean; id: string }>(
+      `/pa/task-templates/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
   listTasks: (params: { stage?: string; project_id?: string; workspace_id?: string; session_id?: string; q?: string; limit?: number; offset?: number } = {}) => {
     const search = new URLSearchParams();
     for (const [key, value] of Object.entries(params)) {
@@ -542,6 +583,7 @@ export const paAPI = {
     project_id?: string;
     title?: string;
     task_profile?: "standard" | "deep_research";
+    template_id?: string;
   }) =>
     apiClient<PaProposeResult>("/pa/amy/propose", { method: "POST", body }),
   writeMemory: (body: { text: string; why?: string; confirm: boolean }) =>

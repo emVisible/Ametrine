@@ -9,8 +9,9 @@ import {
 } from "../hooks/queries";
 import { useI18n } from "../i18n/context";
 import type { TenantRootPolicy } from "../types/knowledge";
-import { Loading, Panel, Select, TextArea, Toggle } from "./ui";
-import { FolderIcon } from "./icons";
+import { Loading, Panel, Select, Toggle } from "./ui";
+import { CloseIcon, FolderIcon } from "./icons";
+import { FolderPickerButton } from "./build/FolderPickerButton";
 import { CAP_SETTINGS_MANAGE } from "../utils/capabilities";
 
 function RootPolicyEditor({
@@ -23,19 +24,17 @@ function RootPolicyEditor({
   const { t } = useI18n();
   const save = useSetTenantRootPolicy();
   const [inherit, setInherit] = useState(policy.allowed_roots === null);
-  const [rootsText, setRootsText] = useState(
-    policy.allowed_roots === null
-      ? policy.server_roots.join("\n")
-      : policy.allowed_roots.join("\n"),
+  const [roots, setRoots] = useState<string[]>(
+    policy.allowed_roots === null ? [...policy.server_roots] : [...policy.allowed_roots],
   );
-
+  const addRoot = (path: string) => {
+    setRoots((current) => (current.includes(path) ? current : [...current, path]));
+  };
+  const removeRoot = (path: string) => {
+    setRoots((current) => current.filter((item) => item !== path));
+  };
   const apply = () => {
-    const allowed = inherit
-      ? null
-      : rootsText
-          .split("\n")
-          .map((line) => line.trim())
-          .filter(Boolean);
+    const allowed = inherit ? null : roots.map((item) => item.trim()).filter(Boolean);
     save.mutate({ tenantId, allowedRoots: allowed });
   };
 
@@ -56,8 +55,8 @@ function RootPolicyEditor({
           label={t("admin.rootPolicy.inheritToggle")}
           onChange={(next) => {
             setInherit(next);
-            if (!next && !rootsText.trim()) {
-              setRootsText(policy.server_roots.join("\n"));
+            if (!next && roots.length === 0) {
+              setRoots([...policy.server_roots]);
             }
           }}
         />
@@ -90,32 +89,70 @@ function RootPolicyEditor({
       </div>
 
       {!inherit && (
-        <div>
-          <TextArea
-            label={t("admin.rootPolicy.rootsLabel")}
-            hint={t("admin.rootPolicy.rootsHint", { max: policy.max_roots })}
-            value={rootsText}
-            onChange={(e) => setRootsText(e.target.value)}
-            rows={4}
-            placeholder={t("admin.rootPolicy.rootsPlaceholder")}
+        <div className="space-y-2">
+          <div>
+            <p className="text-[11px] font-medium text-ink-muted">
+              {t("admin.rootPolicy.rootsLabel")}
+            </p>
+            <p className="mt-0.5 text-[10px] leading-relaxed text-ink-subtle">
+              {t("admin.rootPolicy.rootsHint", { max: policy.max_roots })}
+            </p>
+          </div>
+          {roots.length === 0 ? (
+            <p className="rounded-[--radius-md] border border-dashed border-line-subtle px-3 py-2 text-[11px] text-ink-subtle">
+              {t("admin.rootPolicy.rootsEmpty")}
+            </p>
+          ) : (
+            <ul className="divide-y divide-line-subtle rounded-[--radius-md] border border-line-subtle">
+              {roots.map((root) => (
+                <li key={root} className="flex items-center gap-2 px-2.5 py-1.5">
+                  <FolderIcon className="h-3 w-3 shrink-0 text-ink-subtle" />
+                  <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-ink-muted">
+                    {root}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={t("admin.rootPolicy.removeRoot")}
+                    title={t("admin.rootPolicy.removeRoot")}
+                    className="rounded p-0.5 text-ink-subtle hover:bg-danger-soft hover:text-danger"
+                    disabled={save.isPending}
+                    onClick={() => removeRoot(root)}
+                  >
+                    <CloseIcon className="h-3 w-3" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <FolderPickerButton
+            scope="server"
+            label={t("admin.rootPolicy.addRoot")}
+            disabled={save.isPending || roots.length >= policy.max_roots}
+            onPick={addRoot}
           />
-          <div className="mt-2 flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-1.5">
             <button
               type="button"
               className="a-btn a-btn-outline !py-1 text-[11px]"
-              onClick={() => setRootsText(policy.server_roots.join("\n"))}
+              onClick={() => setRoots([...policy.server_roots])}
             >
               {t("admin.rootPolicy.fillServerRoots")}
             </button>
             <button
               type="button"
               className="a-btn a-btn-outline !py-1 text-[11px]"
-              onClick={() => setRootsText("")}
+              onClick={() => setRoots([])}
             >
               {t("admin.rootPolicy.onlyManaged")}
             </button>
           </div>
         </div>
+      )}
+
+      {save.isError && (
+        <p role="alert" className="rounded-[--radius-md] border border-danger-border bg-danger-soft px-3 py-2 text-[11px] text-danger">
+          {(save.error as Error).message}
+        </p>
       )}
 
       <div className="flex justify-end">

@@ -51,6 +51,9 @@ class TaskSpecIn(BaseModel):
     task_profile: Literal["standard", "deep_research"] = "standard"
     dispatch_mode: Literal["auto", "existing_session", "new_session", "new_worktree"] = "auto"
     session_id: Optional[str] = Field(None, max_length=64)
+    # 用户模板：template_id 从模板表/内置模板解析；template 允许客户端传只读快照。
+    template_id: Optional[str] = Field(None, max_length=64)
+    template: Optional[dict[str, Any]] = None
 
     @model_validator(mode="after")
     def _defaults(self):
@@ -63,6 +66,24 @@ class TaskSpecIn(BaseModel):
             str(item).strip() for item in self.acceptance if str(item).strip()
         ]
         return self
+
+
+class TaskTemplateIn(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    instructions: str = Field("", max_length=20000)
+    acceptance: list[str] = Field(default_factory=list, max_length=40)
+    default_dispatch_mode: Literal["auto", "existing_session", "new_session", "new_worktree"] = "auto"
+    deliverable_preset: Optional[str] = Field(None, max_length=32)
+
+
+class TaskTemplatePatchIn(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=120)
+    instructions: Optional[str] = Field(None, max_length=20000)
+    acceptance: Optional[list[str]] = Field(None, max_length=40)
+    default_dispatch_mode: Optional[
+        Literal["auto", "existing_session", "new_session", "new_worktree"]
+    ] = None
+    deliverable_preset: Optional[str] = Field(None, max_length=32)
 
 
 class ProjectEntryIn(BaseModel):
@@ -184,6 +205,7 @@ class AmyProposeIn(BaseModel):
     title: Optional[str] = Field(None, max_length=200)
     # Task template selected at dispatch time (deep research is a template, not a chat mode).
     task_profile: Literal["standard", "deep_research"] = "standard"
+    template_id: Optional[str] = Field(None, max_length=64)
 
 
 class PromptVersionIn(BaseModel):

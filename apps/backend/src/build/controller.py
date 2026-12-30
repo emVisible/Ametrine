@@ -211,6 +211,40 @@ async def build_project_roots(
     }
 
 
+@route_build.post("/folders/pick", summary="[Build] 打开宿主文件夹选择器（无路径手填）")
+async def build_folder_pick(
+    _user: User = Depends(get_current_user),
+):
+    from . import folders  # noqa: PLC0415
+
+    try:
+        return await folders.pick_folder_native()
+    except folders.PickerBusy as exc:
+        raise HTTPException(status_code=409, detail="目录选择器已打开，请先完成当前选择") from exc
+    except folders.PickerUnavailable as exc:
+        raise HTTPException(status_code=501, detail="当前环境无法打开系统文件夹选择器，请使用目录浏览器") from exc
+    except folders.PickerTimeout as exc:
+        raise HTTPException(status_code=408, detail="目录选择超时，请重试或使用目录浏览器") from exc
+    except folders.PickerFailed as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@route_build.get("/folders/browse", summary="[Build] 允许根内的只读目录浏览器")
+async def build_folder_browse(
+    path: str = Query("", max_length=1024),
+    scope: str = Query("user", pattern="^(user|server)$"),
+    user: User = Depends(get_current_user),
+    relation_db: AsyncSession = Depends(get_relation_db),
+):
+    from . import folders, lock, root_policy  # noqa: PLC0415
+
+    if scope == "server":
+        roots = list(lock.server_shared_roots())
+    else:
+        roots = list(await root_policy.allowed_roots_for_db(relation_db, user))
+    return folders.browse_directories(roots, path)
+
+
 @route_build.get("/local-roots", summary="[Build] 我授权的只读本地资料夹")
 async def build_local_roots(
     user: User = Depends(get_current_user),

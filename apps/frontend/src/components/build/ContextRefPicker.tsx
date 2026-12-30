@@ -31,6 +31,7 @@ export function ContextRefPicker({
   const list = candidateRefs(candidates.data);
   const selectedKeys = new Set(contextRefs.map(contextRefKey));
   const groups = [
+    { title: t("build.refsWorkspaceFiles"), type: "workspace_file" as const },
     { title: t("build.refsKbDatabases"), type: "kb_database" as const },
     { title: t("build.refsKbCollections"), type: "kb_collection" as const },
     { title: t("build.refsKbDocuments"), type: "kb_document" as const },

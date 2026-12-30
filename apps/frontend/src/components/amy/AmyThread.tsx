@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router";
-import { buildAPI, type BuildWorkspace } from "../../api/build";
+import { buildAPI, type BuildContextRef } from "../../api/build";
 import { conversationAPI, type StoredMessage } from "../../api/converstion";
 import { personalAPI } from "../../api/personal";
 import {
@@ -34,11 +34,19 @@ import { useCurrentUser } from "../../hooks/useAuth";
 import { documentAPI } from "../../api/rag";
 import { useI18n } from "../../i18n/context";
 import type { MsgKey } from "../../i18n";
+import { PA_DISPATCH_MODES, type PaDispatchMode } from "../../utils/pa";
 import Markdown from "../Markdown";
 import { Composer, ErrorNotice } from "../chat";
-import { TaskSpecCard } from "../pa/TaskSpecCard";
-import { TaskCreateDialog } from "../pa/TaskCreateDialog";
+import { AttachmentChips } from "../attachments";
+import { ContextRefPicker } from "../build/ContextRefPicker";
+import { LocalRefsPicker } from "../build/LocalRefsPicker";
+import { TaskTemplateDialog } from "../pa/TaskTemplateDialog";
 import { InlineTaskCard, TaskExecutionDrawer } from "./AmyTaskExecution";
+import { useChatAttachments, attachmentPayload } from "../../hooks/useChatAttachments";
+import { useWorkspace } from "../../workspace/useWorkspace";
+import { mergeContextRef, pruneRootContextRefs } from "../../utils/buildContext";
+import { Modal } from "../ui";
+import type { MsgKey as ThreadMsgKey } from "../../i18n";
 import { CompanionAvatar } from "./CompanionAvatar";
 import {
   BookIcon,
@@ -62,6 +70,8 @@ export interface ThreadMessage {
   content: string;
   streaming?: boolean;
   turn?: AmyTurnMeta;
+  attachments?: { name: string; size?: number | null; truncated?: boolean }[];
+  contextRefs?: BuildContextRef[];
 }
 
 type ScopeChoice = { mode: "auto" | "explicit" | "off"; sources: AmySourceRef[] };
@@ -101,11 +111,21 @@ function mapStoredMessage(message: StoredMessage): ThreadMessage | null {
     ? (message.meta.turn as AmyTurnMeta)
     : undefined) || undefined;
   if (message.role === "user") {
+    const rawAttachments = message.meta?.attachments;
+    const rawContextRefs = message.meta?.context_refs;
     return {
       key: message.id || `user-${message.created_at || ""}`,
       serverId: message.id,
       role: "user",
       content: message.content || "",
+      attachments: Array.isArray(rawAttachments)
+        ? (rawAttachments as { name: string; size?: number | null; truncated?: boolean }[])
+        : undefined,
+      contextRefs: Array.isArray(rawContextRefs)
+        ? (rawContextRefs.filter(
+            (item) => item && typeof item === "object",
+          ) as BuildContextRef[])
+        : undefined,
     };
   }
   if (!message.content && !turn) return null;
@@ -604,20 +624,20 @@ function MemoryProposalCard({
 
 function TaskProposalCard({
   proposal,
-  projects,
   linkedTaskId,
   conversationId,
   turnId,
   onDispatched,
   onOpenExecution,
+  onDispatch,
 }: {
   proposal: AmyTaskProposal;
-  projects: BuildWorkspace[];
   linkedTaskId?: string;
   conversationId?: string;
   turnId?: string;
   onDispatched: () => void;
   onOpenExecution: (taskId: string) => void;
+  onDispatch: (spec: Record<string, unknown>) => Promise<string>;
 }) {
   const { t } = useI18n();
   const [state, setState] = useState<"pending" | "cancelled" | "dispatched">(
@@ -626,55 +646,30 @@ function TaskProposalCard({
   const [taskId, setTaskId] = useState<string | null>(linkedTaskId || null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const mergedProjects = useMemo(() => {
-    const byId = new Map<string, BuildWorkspace>();
-    for (const item of projects) byId.set(item.id, item);
-    if (!byId.has(proposal.project.id)) {
-      byId.set(proposal.project.id, {
-        id: proposal.project.id,
-        name: proposal.project.name,
-        path: proposal.project.root_path || "",
-        root_path: proposal.project.root_path || "",
-        slug: "",
-        status: "active",
-        capabilities: (proposal.project.capabilities || {}) as unknown as BuildWorkspace["capabilities"],
-        created_at: "",
-        updated_at: "",
-      });
-    }
-    return Array.from(byId.values());
-  }, [projects, proposal.project]);
-  if (state === "dispatched") {
-    if (taskId) {
-      return (
-        <div className="mt-2 space-y-1">
-          <p className="text-[11px] text-success">{t("amy.taskDispatched")}</p>
-          <InlineTaskCard taskId={taskId} onOpen={onOpenExecution} />
-        </div>
-      );
-    }
-    return (
-      <div className="mt-2 rounded-[--radius-lg] border border-accent-border bg-accent-soft px-3 py-2 text-[11px] text-accent-ink">
-        {t("amy.taskDispatched")}
-        <Link to="/dashboard/workbench" className="ml-2 underline">
-          {t("amy.thread.taskOpenWorkbench")}
-        </Link>
+  const effectiveTaskId = linkedTaskId || taskId;
+  if (state === "dispatched" || effectiveTaskId) {
+    return effectiveTaskId ? (
+      <div className="mt-2 space-y-1">
+        <InlineTaskCard taskId={effectiveTaskId} onOpen={onOpenExecution} />
       </div>
+    ) : (
+      <p className="mt-2 text-[11px] text-success">{t("amy.taskDispatched")}</p>
     );
   }
   if (state === "cancelled") {
     return <p className="mt-2 text-[11px] text-ink-subtle">{t("amy.cancel")}</p>;
   }
-  const confirm = async (spec: PaTaskSpec) => {
+  const spec = proposal.spec as unknown as PaTaskSpec;
+  const dispatch = async () => {
     setBusy(true);
     setError(null);
     try {
-      const task = await paAPI.createTask(spec);
-      setTaskId(task.id);
+      const id = await onDispatch(proposal.spec);
+      setTaskId(id);
       recordAmyMetric("task_confirmed", {
         conversation_id: conversationId,
         turn_id: turnId,
-        task_id: task.id,
+        task_id: id,
       });
       setState("dispatched");
       onDispatched();
@@ -685,19 +680,59 @@ function TaskProposalCard({
     }
   };
   return (
-    <div className="mt-3">
-      <TaskSpecCard
-        spec={proposal.spec as unknown as PaTaskSpec}
-        projects={mergedProjects}
-        busy={busy}
-        onCancel={() => {
-          recordAmyMetric("task_cancelled", { conversation_id: conversationId, turn_id: turnId });
-          setState("cancelled");
-        }}
-        onConfirm={(spec) => void confirm(spec)}
-      />
-      {error && <ErrorNotice message={error} />}
-    </div>
+    <section
+      className="mt-3 overflow-hidden rounded-[--radius-xl] border border-accent-border/70 bg-surface shadow-card"
+      data-testid="quick-dispatch-proposal"
+    >
+      <header className="flex items-center gap-2 border-b border-line-subtle bg-accent-soft/35 px-3.5 py-2.5">
+        <LayersIcon className="h-3.5 w-3.5 shrink-0 text-accent" />
+        <h3 className="min-w-0 flex-1 truncate text-[12px] font-semibold text-ink">
+          {spec.title || t("quickDispatch.proposalTitle")}
+        </h3>
+        {proposal.project?.name && (
+          <span className="shrink-0 rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-[10px] text-ink-subtle">
+            {proposal.project.name}
+          </span>
+        )}
+      </header>
+      <div className="px-3.5 py-3">
+        <p className="line-clamp-3 whitespace-pre-wrap text-[12px] leading-relaxed text-ink-muted">
+          {spec.goal}
+        </p>
+        <p className="mt-1 text-[10px] leading-relaxed text-ink-subtle">
+          {t("quickDispatch.proposalHint")}
+        </p>
+        {error && (
+          <div className="mt-2">
+            <ErrorNotice message={error} />
+          </div>
+        )}
+        <div className="mt-3 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            className="a-btn a-btn-ghost !py-1 text-[11px]"
+            disabled={busy}
+            onClick={() => {
+              recordAmyMetric("task_cancelled", {
+                conversation_id: conversationId,
+                turn_id: turnId,
+              });
+              setState("cancelled");
+            }}
+          >
+            {t("quickDispatch.dismiss")}
+          </button>
+          <button
+            type="button"
+            className="a-btn a-btn-primary !py-1 text-[11px]"
+            disabled={busy}
+            onClick={() => void dispatch()}
+          >
+            {busy ? t("quickDispatch.dispatching") : t("quickDispatch.dispatch")}
+          </button>
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -849,8 +884,20 @@ export function AmyThread() {
   const queryClient = useQueryClient();
   const { data: currentUser } = useCurrentUser();
   const [searchParams, setSearchParams] = useSearchParams();
-  const threadParam = searchParams.get("thread");
-  const projectParam = searchParams.get("project_id") || undefined;
+  const {
+    activeWorkspace,
+    activeWorkspaceId: effectiveWorkspaceId,
+    setActiveWorkspaceId,
+    workspaces: workspaceOptions,
+    requestOpenSwitcher,
+  } = useWorkspace();
+  const projectParam = effectiveWorkspaceId || undefined;
+  const rawThreadParam = searchParams.get("thread");
+  const draftParam = searchParams.get("draft") || "";
+  const workspaceReadOnly = Boolean(
+    activeWorkspace &&
+      (activeWorkspace.can_write === false || activeWorkspace.access === "read"),
+  );
   // null = 跟随用户的“新对话默认”；用户在当前线程里手动改过才写 override。
   const [newCompanionId, setNewCompanionId] = useState(
     () => searchParams.get("companion") || "amy",
@@ -868,28 +915,30 @@ export function AmyThread() {
     () => (threadsQuery.data ?? []).filter((item) => item.mode === "amy"),
     [threadsQuery.data],
   );
+  const workspaceThreads = useMemo(
+    () =>
+      amyThreads.filter(
+        (item) => !item.workspace_id || item.workspace_id === effectiveWorkspaceId,
+      ),
+    [amyThreads, effectiveWorkspaceId],
+  );
+  const threadFromOtherWorkspace = Boolean(
+    rawThreadParam &&
+      rawThreadParam !== "new" &&
+      !workspaceThreads.some((item) => item.id === rawThreadParam),
+  );
+  const threadParam = threadFromOtherWorkspace ? "new" : rawThreadParam;
   const scopeQuery = useQuery({
     queryKey: ["amy", "scope"],
     queryFn: getAmyScope,
     staleTime: 30_000,
     enabled: scopeChoice.mode !== "off" || scopeOpen,
   });
-  const workspacesQuery = useQuery({
-    queryKey: ["build", "workspaces"],
-    queryFn: buildAPI.workspaces,
-    staleTime: 30_000,
-  });
-  const projectQuery = useQuery({
-    queryKey: ["pa", "project", projectParam],
-    queryFn: () => paAPI.getProject(projectParam!),
-    enabled: !!projectParam,
-    staleTime: 30_000,
-  });
   const activeThreadId = useMemo(() => {
     if (threadParam === "new") return null;
     if (threadParam) return threadParam;
-    return amyThreads[0]?.id ?? null;
-  }, [threadParam, amyThreads]);
+    return workspaceThreads[0]?.id ?? null;
+  }, [threadParam, workspaceThreads]);
 
   const messagesQuery = useQuery({
     queryKey: ["amy", "messages", activeThreadId],
@@ -910,24 +959,49 @@ export function AmyThread() {
   const conversationId =
     activeThreadId ?? (threadParam === "new" ? null : localConversationId);
   const conversationIdRef = useRef<string | null>(activeThreadId);
-  const [input, setInput] = useState("");
+  const [input, setInput] = useState(() => draftParam);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [taskProposeBusy, setTaskProposeBusy] = useState(false);
   const [activeCitation, setActiveCitation] = useState<AmyCitation | null>(null);
   const [executionTaskId, setExecutionTaskId] = useState<string | null>(null);
-  const [projectTaskOpen, setProjectTaskOpen] = useState(false);
   const [lastScope, setLastScope] = useState<AmyScope | null>(null);
-  const createProjectTask = useMutation({
-    mutationFn: (spec: PaTaskSpec) => paAPI.createTask(spec),
-    onSuccess: (task) => {
-      setProjectTaskOpen(false);
-      queryClient.invalidateQueries({ queryKey: ["pa", "tasks"] });
-      if (projectParam) {
-        queryClient.invalidateQueries({ queryKey: ["pa", "project", projectParam] });
-      }
-      setExecutionTaskId(task.id);
-    },
+  const {
+    attachments,
+    uploading,
+    addFiles,
+    removeAttachment,
+    clearAttachments,
+    meta: attachmentMeta,
+  } = useChatAttachments();
+  const [contextRefs, setContextRefs] = useState<BuildContextRef[]>([]);
+  const [refsModalOpen, setRefsModalOpen] = useState(false);
+  const [slashOpen, setSlashOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const advancedRef = useRef<HTMLDivElement>(null);
+  const [templateId, setTemplateId] = useState("standard");
+  const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
+  const [quickDispatchMode, setQuickDispatchMode] = useState<PaDispatchMode>("auto");
+  const [quickPolicy, setQuickPolicy] = useState<"standard" | "strict">("standard");
+  const [quickSessionId, setQuickSessionId] = useState("");
+  const [dispatchBusy, setDispatchBusy] = useState(false);
+  const [taskProposeBusy, setTaskProposeBusy] = useState(false);
+  const templatesQuery = useQuery({
+    queryKey: ["pa", "task-templates"],
+    queryFn: paAPI.listTaskTemplates,
+    staleTime: 30_000,
+  });
+  const templates = templatesQuery.data?.items ?? [];
+  const builtinTemplates = templates.filter((item) => item.builtin);
+  const customTemplates = templates.filter((item) => !item.builtin);
+  const selectedTemplate = templates.find((item) => item.id === templateId);
+  const sessionsQuery = useQuery({
+    queryKey: ["build", "sessions", "workspace", effectiveWorkspaceId],
+    queryFn: () =>
+      buildAPI.sessions({ workspace_id: effectiveWorkspaceId!, limit: 50 }),
+    enabled:
+      advancedOpen &&
+      quickDispatchMode === "existing_session" &&
+      Boolean(effectiveWorkspaceId),
   });
   // 线程级记忆三态：以服务端该线程的设置为准，本线程内切换先写本地 override；
   // 线程 id 不匹配时自动跟随服务端值，无需在 effect 里 setState。
@@ -1012,6 +1086,22 @@ export function AmyThread() {
     };
   }, [memoryMenuOpen]);
 
+  useEffect(() => {
+    if (!advancedOpen) return;
+    const onDoc = (event: MouseEvent) => {
+      if (!advancedRef.current?.contains(event.target as Node)) setAdvancedOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setAdvancedOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [advancedOpen]);
+
   const chooseMemoryMode = async (mode: AmyMemoryMode) => {
     setMemoryModeOverride({ threadId: activeThreadId, mode });
     setMemoryMenuOpen(false);
@@ -1073,9 +1163,17 @@ export function AmyThread() {
         sources: chosenScope.mode === "explicit" ? chosenScope.sources : [],
       };
       conversationIdRef.current = conversationId || null;
+      const pendingAttachments = attachmentMeta;
+      const pendingRefs = contextRefs;
       mutateMessages((prev) => [
         ...prev,
-        { key: userKey, role: "user", content: text },
+        {
+          key: userKey,
+          role: "user",
+          content: text,
+          attachments: pendingAttachments,
+          contextRefs: pendingRefs,
+        },
         {
           key: assistantKey,
           role: "assistant",
@@ -1092,6 +1190,10 @@ export function AmyThread() {
       setSending(true);
       const controller = new AbortController();
       abortRef.current = controller;
+      const sentAttachments = attachmentPayload(attachments);
+      const sentRefs = contextRefs;
+      clearAttachments();
+      setContextRefs([]);
       await streamAmyTurn(
         {
           message: text,
@@ -1099,7 +1201,9 @@ export function AmyThread() {
           // Existing threads keep their bound companion server-side; only new threads choose one.
           companion_id: conversationId ? undefined : activeCompanionId,
           memory_mode: memoryMode,
-          ...(projectParam ? { project_id: projectParam } : {}),
+          ...(effectiveWorkspaceId ? { workspace_id: effectiveWorkspaceId } : {}),
+          attachments: sentAttachments,
+          context_refs: sentRefs,
           scope: scopePayload,
         },
         (event: AmyEvent) => {
@@ -1292,11 +1396,15 @@ export function AmyThread() {
     [
       activeCompanionId,
       activeThreadId,
+      attachmentMeta,
+      attachments,
+      clearAttachments,
+      contextRefs,
       conversationId,
+      effectiveWorkspaceId,
       memoryMode,
       mutateMessages,
       patchAssistant,
-      projectParam,
       queryClient,
       scopeChoice,
       sending,
@@ -1317,30 +1425,136 @@ export function AmyThread() {
     setScopeDraft(scopeChoice);
     setScopeOpen((value) => !value);
   };
-  const proposeTask = async (rawText: string) => {
+  const buildQuickSpec = (base?: Record<string, unknown>) => {
+    const goal = String(base?.goal ?? input).trim();
+    const baseOrigin =
+      base && typeof base.origin === "object" && base.origin
+        ? (base.origin as Record<string, unknown>)
+        : {};
+    let mergedRefs: BuildContextRef[] = [];
+    for (const ref of [
+      ...contextRefs,
+      ...attachments.map(
+        (item) =>
+          ({
+            type: "attachment",
+            name: item.name,
+            label: item.name,
+            text: item.text,
+            mime_type: item.mime_type,
+            size: item.size,
+          }) as BuildContextRef,
+      ),
+    ]) {
+      mergedRefs = mergeContextRef(mergedRefs, ref);
+    }
+    for (const ref of Array.isArray(base?.context_refs)
+      ? (base?.context_refs as BuildContextRef[])
+      : []) {
+      mergedRefs = mergeContextRef(mergedRefs, ref);
+    }
+    const spec: Partial<PaTaskSpec> & { goal: string } = {
+      goal,
+      ...(typeof base?.title === "string" && base.title.trim()
+        ? { title: base.title.trim() }
+        : {}),
+      acceptance: Array.isArray(base?.acceptance)
+        ? (base?.acceptance as string[])
+        : [],
+      origin: {
+        ...baseOrigin,
+        source: baseOrigin.source || "amy",
+        workspace_id: effectiveWorkspaceId,
+      },
+      project_ref: {
+        project_id: effectiveWorkspaceId,
+        workspace_id: effectiveWorkspaceId,
+      },
+      context_refs: mergedRefs,
+      capability_profile: "full",
+      model_binding: "build",
+      budget: {},
+      approval_policy: quickPolicy,
+      template_id: templateId || undefined,
+      task_profile: templateId === "deep_research" ? "deep_research" : "standard",
+      dispatch_mode: quickDispatchMode,
+      ...(quickDispatchMode === "existing_session" && quickSessionId
+        ? { session_id: quickSessionId }
+        : {}),
+    };
+    return spec;
+  };
+
+  const createTaskNow = async (base?: Record<string, unknown>) => {
+    if (!effectiveWorkspaceId) throw new Error(t("workspace.none"));
+    if (workspaceReadOnly) throw new Error(t("workspace.readOnlyHint"));
+    if (String(base?.goal ?? input).trim().length === 0) {
+      throw new Error(t("workbench.goalRequired"));
+    }
+    if (quickDispatchMode === "existing_session" && !quickSessionId) {
+      throw new Error(t("quickDispatch.needSession"));
+    }
+    const spec = buildQuickSpec(base);
+    const task = await paAPI.createTask(spec);
+    queryClient.invalidateQueries({ queryKey: ["pa", "tasks"] });
+    if (effectiveWorkspaceId) {
+      queryClient.invalidateQueries({ queryKey: ["pa", "project", effectiveWorkspaceId] });
+    }
+    return task;
+  };
+
+  const appendTaskCard = (taskId: string, base?: Record<string, unknown>) => {
+    const spec = buildQuickSpec(base);
+    mutateMessages((prev) => [
+      ...prev,
+      {
+        key: `local-task-${Date.now()}`,
+        role: "assistant",
+        content: "",
+        turn: {
+          kind: "task_proposal",
+          status: "done",
+          task_id: taskId,
+          task_proposal: {
+            spec: spec as unknown as Record<string, unknown>,
+            project: {
+              id: effectiveWorkspaceId || "",
+              name: activeWorkspace?.name || "",
+              root_path: activeWorkspace?.root_path || "",
+            },
+          },
+        },
+      },
+    ]);
+  };
+
+  const quickDispatch = async () => {
+    const text = input.trim();
+    if (!text || dispatchBusy || sending) return;
+    setDispatchBusy(true);
+    setError(null);
+    try {
+      const task = await createTaskNow();
+      appendTaskCard(task.id);
+      setInput("");
+      clearAttachments();
+      setContextRefs([]);
+    } catch (err) {
+      setError((err as Error).message || t("amy.thread.dispatchFailed"));
+    } finally {
+      setDispatchBusy(false);
+    }
+  };
+
+  const dispatchAsTask = async (rawText: string) => {
     const text = rawText.trim();
     if (!text || taskProposeBusy || sending) return;
     setTaskProposeBusy(true);
     setError(null);
     try {
-      const result = await paAPI.proposeTask({ message: text });
-      mutateMessages((prev) => [
-        ...prev,
-        {
-          key: `local-task-${Date.now()}`,
-          role: "assistant",
-          content: "",
-          turn: {
-            kind: "task_proposal",
-            status: "done",
-            task_proposal: {
-              spec: (result.spec || {}) as unknown as Record<string, unknown>,
-              project: result.project as AmyTaskProposal["project"],
-            },
-          },
-        },
-      ]);
-      setInput("");
+      const base = { goal: text, origin: { source: "amy" } };
+      const task = await createTaskNow(base);
+      appendTaskCard(task.id, base);
     } catch (err) {
       setError((err as Error).message || t("amy.thread.dispatchFailed"));
     } finally {
@@ -1385,6 +1599,17 @@ export function AmyThread() {
   const activeTitle =
     amyThreads.find((item) => item.id === activeThreadId)?.title?.trim() ||
     t("amy.thread.title");
+  const openProjectPanel = () => {
+    const next = new URLSearchParams(searchParams);
+    next.set("panel", "project");
+    setSearchParams(next, { replace: true });
+  };
+  const clearComposerRefs = () => {
+    setInput("");
+    clearAttachments();
+    setContextRefs([]);
+    setSlashOpen(false);
+  };
 
   return (
     <section
@@ -1416,19 +1641,25 @@ export function AmyThread() {
                 <p className="px-2 pb-1 pt-1.5 text-[10px] font-medium tracking-wide text-ink-subtle">
                   {t("amy.thread.historyTitle")}
                 </p>
-                {amyThreads.length === 0 ? (
+                {workspaceThreads.length === 0 ? (
                   <p className="px-2 py-2 text-[11px] text-ink-subtle">
                     {t("amy.thread.emptyTitle", { name: activeCompanionName })}
                   </p>
                 ) : (
                   <ul className="max-h-72 space-y-0.5 overflow-y-auto overscroll-contain">
-                    {amyThreads.map((thread) => {
+                    {workspaceThreads.map((thread) => {
                       const active = thread.id === activeThreadId;
                       return (
                         <li key={thread.id}>
                           <button
                             type="button"
                             onClick={() => {
+                              if (
+                                thread.workspace_id &&
+                                thread.workspace_id !== effectiveWorkspaceId
+                              ) {
+                                setActiveWorkspaceId(thread.workspace_id);
+                              }
                               const next = new URLSearchParams(searchParams);
                               next.set("thread", thread.id);
                               next.delete("tab");
@@ -1519,28 +1750,6 @@ export function AmyThread() {
               </div>
             )}
           </div>
-          {projectParam && (
-            <span className="inline-flex max-w-[13rem] shrink-0 items-center gap-1 rounded-full border border-accent-border bg-accent-soft px-2.5 py-1 text-[11px] text-accent-ink">
-              <span className="truncate">
-                {t("amy.projectContextActive", {
-                  name: projectQuery.data?.project?.name || t("amy.projectContextUnknown"),
-                })}
-              </span>
-              <button
-                type="button"
-                aria-label={t("amy.projectContextClear")}
-                title={t("amy.projectContextClear")}
-                className="shrink-0 rounded-full px-0.5 leading-none hover:text-ink"
-                onClick={() => {
-                  const next = new URLSearchParams(searchParams);
-                  next.delete("project_id");
-                  setSearchParams(next, { replace: true });
-                }}
-              >
-                ×
-              </button>
-            </span>
-          )}
           <button
             type="button"
             onClick={() => startNewThread()}
@@ -1598,9 +1807,32 @@ export function AmyThread() {
                 if (message.role === "user") {
                   return (
                     <article key={message.key} aria-label={t("common.you")} className="flex justify-end">
-                      <p className="max-w-[85%] whitespace-pre-wrap rounded-[18px] rounded-br-[6px] border border-line-subtle bg-surface-sunken px-4 py-2.5 text-[--text-base] leading-[1.65] text-ink">
-                        {message.content}
-                      </p>
+                      <div className="max-w-[85%]">
+                        <p className="whitespace-pre-wrap rounded-[18px] rounded-br-[6px] border border-line-subtle bg-surface-sunken px-4 py-2.5 text-[--text-base] leading-[1.65] text-ink">
+                          {message.content}
+                        </p>
+                        {((message.attachments?.length ?? 0) > 0 ||
+                          (message.contextRefs?.length ?? 0) > 0) && (
+                          <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
+                            {message.contextRefs?.map((ref, refIndex) => (
+                              <span
+                                key={`${ref.type}-${refIndex}`}
+                                className="inline-flex max-w-full items-center gap-1 rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-[10px] text-ink-muted"
+                              >
+                                @{ref.label || ref.path || ref.title || ref.type}
+                              </span>
+                            ))}
+                            {message.attachments?.map((item, attIndex) => (
+                              <span
+                                key={`${item.name}-${attIndex}`}
+                                className="inline-flex max-w-full items-center gap-1 rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-[10px] text-ink-muted"
+                              >
+                                {item.name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </article>
                   );
                 }
@@ -1673,8 +1905,7 @@ export function AmyThread() {
                           onNewTask={
                             projectParam
                               ? () => {
-                                  createProjectTask.reset();
-                                  setProjectTaskOpen(true);
+                                  document.getElementById("chat-composer")?.focus();
                                 }
                               : undefined
                           }
@@ -1719,7 +1950,6 @@ export function AmyThread() {
                       {kind === "task_proposal" && turn.task_proposal && (
                         <TaskProposalCard
                           proposal={turn.task_proposal}
-                          projects={workspacesQuery.data ?? []}
                           linkedTaskId={turn.task_id}
                           conversationId={conversationId ?? undefined}
                           turnId={turn.turn_id}
@@ -1732,6 +1962,9 @@ export function AmyThread() {
                             }
                           }}
                           onOpenExecution={setExecutionTaskId}
+                          onDispatch={(baseSpec) =>
+                            createTaskNow(baseSpec).then((task) => task.id)
+                          }
                         />
                       )}
 
@@ -1766,7 +1999,7 @@ export function AmyThread() {
                             <button
                               type="button"
                               disabled={taskProposeBusy}
-                              onClick={() => void proposeTask(priorPrompt)}
+                              onClick={() => void dispatchAsTask(priorPrompt)}
                               className={MESSAGE_ACTION_CLASS}
                             >
                               {t("amy.thread.dispatchAsTask")}
@@ -1839,6 +2072,94 @@ export function AmyThread() {
             abortRef.current?.abort();
           }}
           placeholder={t("amy.thread.placeholder")}
+          onSlash={() => setSlashOpen((value) => !value)}
+          onMention={() => {
+            setRefsModalOpen(true);
+            setSlashOpen(false);
+          }}
+          onAttachFiles={(files) => void addFiles(files)}
+          attachmentsReady={attachments.length > 0}
+          attachBusy={uploading > 0}
+          attachments={
+            <>
+              {slashOpen && (
+                <div
+                  className="mb-1.5 flex flex-wrap items-center gap-1.5 rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-2 py-1.5"
+                  data-testid="amy-slash-menu"
+                >
+                  <span className="text-[10px] font-medium text-ink-subtle">
+                    {t("quickDispatch.slashTitle")}
+                  </span>
+                  <button
+                    type="button"
+                    className="a-btn a-btn-outline !px-2 !py-0.5 text-[11px]"
+                    onClick={() => {
+                      setSlashOpen(false);
+                      requestOpenSwitcher();
+                    }}
+                  >
+                    {t("quickDispatch.slashWorkspace")}
+                  </button>
+                  <button
+                    type="button"
+                    className="a-btn a-btn-outline !px-2 !py-0.5 text-[11px]"
+                    onClick={() => {
+                      setSlashOpen(false);
+                      openProjectPanel();
+                    }}
+                  >
+                    {t("quickDispatch.slashProject")}
+                  </button>
+                  <button
+                    type="button"
+                    className="a-btn a-btn-outline !px-2 !py-0.5 text-[11px]"
+                    onClick={() => {
+                      setSlashOpen(false);
+                      setTemplateDialogOpen(true);
+                    }}
+                  >
+                    {t("quickDispatch.slashTemplates")}
+                  </button>
+                  <button
+                    type="button"
+                    className="a-btn a-btn-outline !px-2 !py-0.5 text-[11px]"
+                    onClick={clearComposerRefs}
+                  >
+                    {t("quickDispatch.slashClear")}
+                  </button>
+                </div>
+              )}
+              {contextRefs.length > 0 && (
+                <div className="mb-1.5 flex flex-wrap gap-1.5">
+                  {contextRefs.map((ref, index) => (
+                    <span
+                      key={`${ref.type}-${ref.path || ref.document_id || ref.artifact_id || index}`}
+                      className="inline-flex max-w-full items-center gap-1 rounded-[--radius-sm] border border-line-subtle bg-surface-sunken px-1.5 py-0.5 text-[10px] text-ink-muted"
+                    >
+                      <span className="truncate">@{ref.label || ref.path || ref.title || ref.type}</span>
+                      <button
+                        type="button"
+                        aria-label={t("build.removeRef")}
+                        className="shrink-0 text-ink-subtle hover:text-danger"
+                        onClick={() =>
+                          setContextRefs((current) =>
+                            current.filter((_, position) => position !== index),
+                          )
+                        }
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <AttachmentChips
+                items={attachmentMeta}
+                uploading={uploading}
+                onRemove={removeAttachment}
+              />
+            </>
+          }
           context={
             <>
               <button
@@ -1886,13 +2207,159 @@ export function AmyThread() {
               )}
               <button
                 type="button"
-                disabled={!input.trim() || sending || taskProposeBusy}
-                onClick={() => void proposeTask(input)}
-                className="inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] text-ink-muted transition-ui hover:border-line-strong hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={
+                  !input.trim() ||
+                  sending ||
+                  dispatchBusy ||
+                  !effectiveWorkspaceId ||
+                  workspaceReadOnly
+                }
+                title={workspaceReadOnly ? t("workspace.readOnlyHint") : undefined}
+                onClick={() => void quickDispatch()}
+                className="inline-flex items-center gap-1.5 rounded-full border border-accent-border bg-accent-soft px-2.5 py-1 text-[11px] text-accent-ink transition-ui hover:bg-accent-soft-hover disabled:cursor-not-allowed disabled:opacity-50"
+                data-testid="amy-quick-dispatch"
               >
                 <LayersIcon className="h-3.5 w-3.5" />
-                {taskProposeBusy ? t("amy.thread.dispatching") : t("amy.thread.dispatchTask")}
+                {dispatchBusy ? t("amy.thread.dispatching") : t("amy.thread.dispatchTask")}
               </button>
+              <div ref={advancedRef} className="relative">
+                <button
+                  type="button"
+                  aria-expanded={advancedOpen}
+                  aria-haspopup="dialog"
+                  className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] text-ink-muted transition-ui hover:border-line-strong hover:bg-surface-hover hover:text-ink"
+                  onClick={() => setAdvancedOpen((value) => !value)}
+                >
+                  <span className="max-w-[10rem] truncate">
+                    {t("quickDispatch.more")}
+                    {selectedTemplate ? ` · ${selectedTemplate.name}` : ""}
+                  </span>
+                  <ChevronDownIcon className="h-3 w-3 text-ink-subtle" />
+                </button>
+                {advancedOpen && (
+                  <div
+                    role="dialog"
+                    aria-label={t("quickDispatch.advancedTitle")}
+                    className="absolute left-0 top-full z-50 mt-1 w-72 max-w-[calc(100vw-2rem)] space-y-2.5 rounded-[--radius-xl] border border-line bg-surface p-2.5 shadow-pop"
+                  >
+                    <p className="text-[11px] font-semibold text-ink">
+                      {t("quickDispatch.advancedTitle")}
+                    </p>
+                    <label className="block text-[10px] text-ink-subtle">
+                      {t("quickDispatch.workspace")}
+                      <select
+                        className="a-input mt-1 !py-1 text-[11px]"
+                        value={effectiveWorkspaceId ?? ""}
+                        onChange={(event) => setActiveWorkspaceId(event.target.value || null)}
+                      >
+                        {workspaceOptions.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.name}
+                            {item.can_write === false || item.access === "read"
+                              ? ` · ${t("workspace.readonly")}`
+                              : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block text-[10px] text-ink-subtle">
+                      {t("quickDispatch.template")}
+                      <select
+                        className="a-input mt-1 !py-1 text-[11px]"
+                        value={templateId}
+                        onChange={(event) => setTemplateId(event.target.value)}
+                      >
+                        {builtinTemplates.length > 0 && (
+                          <optgroup label={t("templates.builtin")}>
+                            {builtinTemplates.map((item) => (
+                              <option key={item.id} value={item.id}>
+                                {item.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {customTemplates.length > 0 && (
+                          <optgroup label={t("templates.customGroup")}>
+                            {customTemplates.map((item) => (
+                              <option key={item.id} value={item.id}>
+                                {item.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </select>
+                    </label>
+                    <label className="block text-[10px] text-ink-subtle">
+                      {t("quickDispatch.dispatchMode")}
+                      <select
+                        className="a-input mt-1 !py-1 text-[11px]"
+                        value={quickDispatchMode}
+                        onChange={(event) => {
+                          setQuickDispatchMode(event.target.value as PaDispatchMode);
+                          setQuickSessionId("");
+                        }}
+                      >
+                        {PA_DISPATCH_MODES.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {t(item.labelKey as ThreadMsgKey)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {quickDispatchMode === "existing_session" && (
+                      <label className="block text-[10px] text-ink-subtle">
+                        {t("quickDispatch.session")}
+                        <select
+                          className="a-input mt-1 !py-1 text-[11px]"
+                          value={quickSessionId}
+                          onChange={(event) => setQuickSessionId(event.target.value)}
+                        >
+                          <option value="">{t("quickDispatch.pickSession")}</option>
+                          {(sessionsQuery.data?.items ?? [])
+                            .filter((item) => item.kind !== "creator")
+                            .map((item) => (
+                              <option key={item.id} value={item.id}>
+                                {(item.title || item.id.slice(0, 8)).slice(0, 40)}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                    )}
+                    <label className="block text-[10px] text-ink-subtle">
+                      {t("quickDispatch.approval")}
+                      <select
+                        className="a-input mt-1 !py-1 text-[11px]"
+                        value={quickPolicy}
+                        onChange={(event) =>
+                          setQuickPolicy(event.target.value === "strict" ? "strict" : "standard")
+                        }
+                      >
+                        <option value="standard">{t("workbench.approvalStandard")}</option>
+                        <option value="strict">{t("workbench.approvalStrict")}</option>
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      className="a-btn a-btn-outline w-full !py-1 text-[11px]"
+                      onClick={() => {
+                        setAdvancedOpen(false);
+                        setTemplateDialogOpen(true);
+                      }}
+                    >
+                      {t("templates.manage")}
+                    </button>
+                    <p className="text-[10px] leading-relaxed text-ink-subtle">
+                      {t("quickDispatch.advancedHint")}
+                    </p>
+                  </div>
+                )}
+              </div>
+              {workspaceReadOnly && (
+                <span className="inline-flex items-center gap-1 text-[11px] text-warning">
+                  <WarningIcon className="h-3.5 w-3.5" />
+                  {t("workspace.readOnlyHint")}
+                </span>
+              )}
               {lastScope?.excluded && lastScope.excluded.length > 0 && scopeChoice.mode !== "off" && (
                 <span className="inline-flex items-center gap-1 text-[11px] text-warning">
                   <WarningIcon className="h-3.5 w-3.5" />
@@ -1903,18 +2370,73 @@ export function AmyThread() {
           }
         />
       </div>
-      <TaskCreateDialog
-        open={projectTaskOpen}
-        projects={workspacesQuery.data ?? []}
-        projectsLoading={workspacesQuery.isLoading}
-        projectsError={workspacesQuery.isError ? (workspacesQuery.error as Error).message : null}
-        busy={createProjectTask.isPending}
-        createError={createProjectTask.error ? (createProjectTask.error as Error).message : null}
-        initialProjectId={projectParam ?? ""}
-        onClose={() => {
-          if (!createProjectTask.isPending) setProjectTaskOpen(false);
-        }}
-        onSubmit={(spec) => createProjectTask.mutate(spec)}
+      <Modal
+        open={refsModalOpen}
+        onClose={() => setRefsModalOpen(false)}
+        title={t("build.refsTitle")}
+        description={t("quickDispatch.refsDesc")}
+        width="max-w-2xl"
+        footer={
+          <div className="flex justify-end">
+            <button
+              type="button"
+              className="a-btn a-btn-primary !py-1 text-[11px]"
+              onClick={() => setRefsModalOpen(false)}
+            >
+              {t("build.refsDone")}
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          {contextRefs.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {contextRefs.map((ref, index) => (
+                <span
+                  key={`modal-${ref.type}-${index}`}
+                  className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface-sunken px-2 py-0.5 text-[10px] text-ink-muted"
+                >
+                  @{ref.label || ref.path || ref.title || ref.type}
+                  <button
+                    type="button"
+                    aria-label={t("build.removeRef")}
+                    className="text-ink-subtle hover:text-danger"
+                    onClick={() =>
+                      setContextRefs((current) =>
+                        current.filter((_, position) => position !== index),
+                      )
+                    }
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="max-h-[45vh] overflow-y-auto pr-1">
+            <ContextRefPicker
+              workspaceId={effectiveWorkspaceId ?? undefined}
+              contextRefs={contextRefs}
+              onAdd={(ref) => setContextRefs((current) => mergeContextRef(current, ref))}
+              showHeading={false}
+            />
+          </div>
+          <div className="border-t border-line-subtle pt-3">
+            <LocalRefsPicker
+              contextRefs={contextRefs}
+              onAdd={(ref) => setContextRefs((current) => mergeContextRef(current, ref))}
+              onRemoveRootRefs={(rootId) =>
+                setContextRefs((current) => pruneRootContextRefs(current, rootId))
+              }
+              canAuthorize={!workspaceReadOnly}
+              authorizeHint={t("workspace.readOnlyHint")}
+            />
+          </div>
+        </div>
+      </Modal>
+      <TaskTemplateDialog
+        open={templateDialogOpen}
+        onClose={() => setTemplateDialogOpen(false)}
       />
       {activeCitation && (
         <SourceDrawer citation={activeCitation} onClose={() => setActiveCitation(null)} />

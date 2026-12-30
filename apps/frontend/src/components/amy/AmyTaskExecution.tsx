@@ -62,13 +62,27 @@ export function InlineTaskCard({
         busy={control.isPending}
         onControl={(action, meta) => control.mutate({ action, meta })}
       />
-      <button
-        type="button"
-        onClick={() => onOpen(taskId)}
-        className="a-btn a-btn-outline !py-1 text-[11px]"
-      >
-        {t("amy.thread.executionOpen")}
-      </button>
+      <div className="flex flex-wrap items-center gap-2">
+        {task.build_session_id ? (
+          <Link
+            to={`/build/${task.build_session_id}${
+              task.workspace_id ? `?workspace=${encodeURIComponent(task.workspace_id)}` : ""
+            }`}
+            className="a-btn a-btn-primary !py-1 text-[11px]"
+          >
+            {t("quickDispatch.openBuild")}
+          </Link>
+        ) : (
+          <span className="text-[11px] text-ink-subtle">{t("quickDispatch.noSession")}</span>
+        )}
+        <button
+          type="button"
+          onClick={() => onOpen(taskId)}
+          className="a-btn a-btn-outline !py-1 text-[11px]"
+        >
+          {t("amy.thread.executionOpen")}
+        </button>
+      </div>
     </div>
   );
 }

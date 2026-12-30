@@ -30,6 +30,7 @@ export interface StoredConversationSummary {
   last_message?: string | null
   memory_mode?: 'auto' | 'inject_only' | 'off' | string
   companion_id?: string
+  workspace_id?: string | null
 }
 
 export const conversationAPI = {

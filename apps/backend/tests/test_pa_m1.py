@@ -684,6 +684,8 @@ def test_pa_attention_bridge_approval_question_timeout_and_amy_respond(monkeypat
 
 
 def test_pa_amy_memory_gate_and_agent_tool_auth(monkeypatch, tmp_path):
+    monkeypatch.setenv("AMETRINE_PA_WORKER_SLOTS", "10")
+
     async def run(factory):
         seed = await _seed(factory, tmp_path, with_kb=False)
         async with factory() as db:
@@ -764,17 +766,13 @@ def test_pa_amy_memory_gate_and_agent_tool_auth(monkeypatch, tmp_path):
             assert recalled["items"][0]["phase"] == "stable"
             assert "text" not in recalled["items"][0]
 
-            # Amy 任务提案预填 personal_quote 引用（带预览 label）
+            # Amy 任务提案不再自动召回记忆塞入 context_refs
             proposed_with_memory = await service.amy_propose_task(
                 user, AmyProposeIn(message="按我喜欢的方式跑 pytest", project_id=str(seed.workspace.id))
             )
-            refs = proposed_with_memory["spec"]["context_refs"]
-            assert len(refs) == 1
-            assert refs[0]["type"] == "personal_quote"
-            assert refs[0]["event_id"] == event_id
-            assert "pytest" in refs[0]["label"]
+            assert proposed_with_memory["spec"]["context_refs"] == []
 
-            # 创建任务时固化 memory_snapshot，并把显式引用送入 Build 上下文
+            # 未显式选择引用时，任务不自动带入记忆，也不生成 memory_snapshot
             sup_memory = FakeSupervisor()
             memory_task = await service._create_task(
                 user,
@@ -783,7 +781,23 @@ def test_pa_amy_memory_gate_and_agent_tool_auth(monkeypatch, tmp_path):
                 supervisor=sup_memory,
             )
             memory_detail = await service.get_task(user, str(memory_task.id))
-            snapshot = memory_detail["meta"]["memory_snapshot"]
+            assert "memory_snapshot" not in memory_detail["meta"]
+            assert not sup_memory.started[-1]["context_refs"]
+            assert "记住我喜欢 pytest" not in sup_memory.started[-1]["context_text"]
+            # 显式选择记忆引用仍按原语义解析并固化快照
+            explicit_task = await service._create_task(
+                user,
+                TaskSpecIn(
+                    title="显式记忆",
+                    goal="按我喜欢的方式跑 pytest",
+                    project_ref={"project_id": str(seed.workspace.id)},
+                    context_refs=[{"type": "personal_quote", "event_id": event_id}],
+                ),
+                start=True,
+                supervisor=sup_memory,
+            )
+            explicit_detail = await service.get_task(user, str(explicit_task.id))
+            snapshot = explicit_detail["meta"]["memory_snapshot"]
             assert snapshot[0]["event_id"] == event_id
             assert "pytest" in snapshot[0]["excerpt"]
             assert snapshot[0]["hash"] == written["event"]["hash"]
@@ -893,15 +907,19 @@ def test_pa_memory_core_propose_carries_memory_item_and_blocks_withheld(monkeypa
             proposed = await service.amy_propose_task(
                 user, AmyProposeIn(message="整理报告", project_id=str(seed.workspace.id))
             )
-            refs = proposed["spec"]["context_refs"]
-            assert len(refs) == 1
-            assert refs[0]["type"] == "memory_item"
-            assert refs[0]["memory_id"] == item.id
+            # 提案不再自动注入记忆；
+            assert proposed["spec"]["context_refs"] == []
 
+            # 显式选择 memory_item 仍可解析并固化快照
             sup = FakeSupervisor()
             task = await service._create_task(
                 user,
-                TaskSpecIn.model_validate(proposed["spec"]),
+                TaskSpecIn(
+                    title=proposed["spec"]["title"],
+                    goal=proposed["spec"]["goal"],
+                    project_ref=proposed["spec"]["project_ref"],
+                    context_refs=[{"type": "memory_item", "memory_id": item.id}],
+                ),
                 start=True,
                 supervisor=sup,
             )

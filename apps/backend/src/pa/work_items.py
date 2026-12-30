@@ -367,6 +367,8 @@ class WorkItemsMixin:
                     "memory_snapshot",
                     "memory_preferences",
                     "task_profile",
+                    "task_template",
+                    "deliverable_preset",
                 )
             },
         }
@@ -931,40 +933,27 @@ class WorkItemsMixin:
         if not title:
             first = next((line.strip() for line in message.splitlines() if line.strip()), "任务")
             title = " ".join(first.lstrip("#>*-+ ").split())[:60]
-        from src.personal.service import PersonalService  # noqa: PLC0415
+        # 记忆由设置中的记忆偏好统一控制；任务提案不再自动召回并塞入 context_refs。
+        template_acceptance: list[str] = []
+        template_id = getattr(body, "template_id", None)
+        if template_id:
+            from .templates import get_template  # noqa: PLC0415
 
-        recalled = await PersonalService(self.db).recall(
-            user, message, limit=4, companion_id=None
-        )
-        context_refs: list[dict[str, Any]] = []
-        for item in recalled.get("items") or []:
-            memory_id = str(item.get("id") or "").strip()
-            if memory_id:
-                context_refs.append(
-                    {
-                        "type": "memory_item",
-                        "memory_id": memory_id,
-                        "label": (item.get("excerpt") or memory_id)[:120],
-                    }
-                )
-                continue
-            event_id = str(item.get("event_id") or "").strip()
-            if event_id:
-                context_refs.append(
-                    {
-                        "type": "personal_quote",
-                        "event_id": event_id,
-                        "label": (item.get("excerpt") or event_id)[:120],
-                    }
-                )
+            template = await get_template(self.db, user, template_id)
+            template_acceptance = list(template.get("acceptance") or [])
         spec = TaskSpecIn(
             title=title,
             goal=message,
-            acceptance=list(DEFAULT_TASK_ACCEPTANCE),
+            acceptance=template_acceptance,
             origin={"source": "amy", "message_excerpt": message[:200]},
-            project_ref={"project_id": str(workspace.id), "workspace_mode": "existing"},
-            context_refs=context_refs,
+            project_ref={
+                "project_id": str(workspace.id),
+                "workspace_id": str(workspace.id),
+                "workspace_mode": "existing",
+            },
+            context_refs=[],
             task_profile=body.task_profile,
+            template_id=template_id,
         )
         from src.build.service import BuildService  # noqa: PLC0415
 

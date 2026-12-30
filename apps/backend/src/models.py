@@ -2368,3 +2368,33 @@ class MobilePushDelivery(Base):
             name="ck_mobile_push_delivery_one_target",
         ),
     )
+
+
+class PaTaskTemplate(Base):
+    """用户自定义 PA 任务模板：仅在派发时快照写入任务 meta，不约束历史任务。"""
+
+    __tablename__ = "pa_task_template"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    name = Column(String(120), nullable=False)
+    instructions = Column(Text, nullable=False, default="")
+    acceptance = Column(JSONB, nullable=False, default=list,
+                        server_default=text("'[]'::jsonb"))
+    default_dispatch_mode = Column(
+        String(24), nullable=False, default="auto", server_default="auto"
+    )
+    deliverable_preset = Column(String(32), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "name", name="uq_pa_task_template_user_name"),
+    )

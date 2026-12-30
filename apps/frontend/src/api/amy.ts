@@ -1,6 +1,7 @@
 import { API_BASE } from "./base";
 import { apiClient } from "./client";
-import { readErrorMessage } from "./chat";
+import { readErrorMessage, type AttachmentPayload } from "./chat";
+import type { BuildContextRef } from "./build";
 import useAuthStore from "../stores/useAuthStore";
 import { t } from "../i18n";
 
@@ -188,6 +189,9 @@ export interface AmyTurnRequest {
   companion_id?: string;
   memory_mode?: AmyMemoryMode;
   project_id?: string;
+  workspace_id?: string;
+  attachments?: AttachmentPayload[];
+  context_refs?: BuildContextRef[];
   scope?: {
     mode: "auto" | "explicit" | "off";
     sources: AmySourceRef[];
@@ -248,8 +252,10 @@ export async function streamAmyTurn(
         companion_id: dto.companion_id,
         memory_mode: dto.memory_mode,
         ...(dto.project_id ? { project_id: dto.project_id } : {}),
+        ...(dto.workspace_id ? { workspace_id: dto.workspace_id } : {}),
         scope: dto.scope,
-        attachments: [],
+        attachments: dto.attachments ?? [],
+        ...(dto.context_refs?.length ? { context_refs: dto.context_refs } : {}),
         options: { stream: true },
       }),
       signal,

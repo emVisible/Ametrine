@@ -1,11 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useSearchParams } from "react-router";
-import { buildAPI } from "../../api/build";
-import { paAPI, type PaAttentionRespond, type PaTaskSpec } from "../../api/pa";
+import { Link, useNavigate, useSearchParams } from "react-router";
+import { paAPI, type PaAttentionRespond } from "../../api/pa";
 import { PaWorkbenchView } from "../pa/PaWorkbenchView";
 import { AttentionCard } from "../pa/AttentionCard";
-import { TaskCreateDialog } from "../pa/TaskCreateDialog";
 import { ProjectWorkbench } from "../pa/ProjectWorkbench";
 import { PageHeader, Panel } from "../ui";
 import { PlusIcon } from "../icons";
@@ -17,14 +15,10 @@ export function AmyWorkbench() {
   const { t } = useI18n();
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const projectId = searchParams.get("project_id") || "";
-  const [createOpen, setCreateOpen] = useState(false);
-  const [createGoal, setCreateGoal] = useState("");
-  const [createTitle, setCreateTitle] = useState("");
-  const [createProjectId, setCreateProjectId] = useState("");
-  const [debouncedCreateGoal, setDebouncedCreateGoal] = useState("");
 
   const tasks = useQuery({
     // limit 进 key：与工作流的 50 条分开缓存，避免同 key 不同参数互相覆盖
@@ -91,53 +85,6 @@ export function AmyWorkbench() {
     onError: (error: Error) =>
       toast(t("amy.taskFailed", { msg: error.message }), "error"),
   });
-  const workspaces = useQuery({
-    queryKey: ["build", "workspaces"],
-    queryFn: buildAPI.workspaces,
-    enabled: createOpen,
-    staleTime: 30_000,
-  });
-  useEffect(() => {
-    if (!createOpen) return;
-    const timer = window.setTimeout(
-      () => setDebouncedCreateGoal(createGoal.trim()),
-      300,
-    );
-    return () => window.clearTimeout(timer);
-  }, [createGoal, createOpen]);
-  const createGoalTrimmed = createGoal.trim();
-  const memoryReady =
-    createOpen &&
-    createGoalTrimmed.length >= 4 &&
-    debouncedCreateGoal === createGoalTrimmed;
-  const memoryRecall = useQuery({
-    queryKey: ["pa", "memory-recall", debouncedCreateGoal],
-    queryFn: () => paAPI.recallMemory(debouncedCreateGoal, 5),
-    enabled: createOpen && debouncedCreateGoal.length >= 4,
-    staleTime: 30_000,
-    retry: false,
-  });
-  const createMemoryItems = memoryReady ? memoryRecall.data?.items ?? [] : [];
-  const createMemoryLoading =
-    createOpen &&
-    createGoalTrimmed.length >= 4 &&
-    (!memoryReady || memoryRecall.isFetching);
-  const createMemoryError =
-    memoryReady && memoryRecall.isError
-      ? (memoryRecall.error as Error).message
-      : null;
-  const createTask = useMutation({
-    mutationFn: (spec: PaTaskSpec) => paAPI.createTask(spec),
-    onSuccess: (task) => {
-      setCreateOpen(false);
-      setCreateGoal("");
-      setCreateTitle("");
-      setCreateProjectId("");
-      setDebouncedCreateGoal("");
-      setSelectedId(task.id);
-      invalidate();
-    },
-  });
   const respondAttention = useMutation({
     mutationFn: ({ id, body }: { id: string; body: Parameters<typeof paAPI.respondAttention>[1] }) =>
       paAPI.respondAttention(id, body),
@@ -149,49 +96,13 @@ export function AmyWorkbench() {
   const attentionItems = pendingAttention.data?.items ?? [];
 
   const openCreate = () => {
-    createTask.reset();
-    setCreateGoal("");
-    setCreateTitle("");
-    setCreateProjectId(projectId || "");
-    setDebouncedCreateGoal("");
-    setCreateOpen(true);
+    navigate("/amy?thread=new");
   };
   const openProjectTask = (text: string) => {
-    createTask.reset();
-    setCreateGoal(text);
-    setCreateTitle(text.slice(0, 80));
-    setCreateProjectId(projectId);
-    setDebouncedCreateGoal(text.trim());
-    setCreateOpen(true);
+    navigate(
+      `/amy?thread=new${projectId ? `&workspace=${encodeURIComponent(projectId)}` : ""}&draft=${encodeURIComponent(text)}`,
+    );
   };
-  const closeCreate = () => {
-    if (createTask.isPending) return;
-    setCreateOpen(false);
-    setCreateGoal("");
-    setCreateTitle("");
-    setCreateProjectId("");
-    setDebouncedCreateGoal("");
-  };
-
-  const createDialog = (
-    <TaskCreateDialog
-      open={createOpen}
-      projects={workspaces.data ?? []}
-      projectsLoading={workspaces.isLoading}
-      projectsError={workspaces.isError ? (workspaces.error as Error).message : null}
-      busy={createTask.isPending}
-      createError={createTask.error ? (createTask.error as Error).message : null}
-      memoryItems={createMemoryItems}
-      memoryLoading={createMemoryLoading}
-      memoryError={createMemoryError}
-      initialGoal={createGoal}
-      initialTitle={createTitle}
-      initialProjectId={createProjectId}
-      onGoalChange={setCreateGoal}
-      onClose={closeCreate}
-      onSubmit={(spec) => createTask.mutate(spec)}
-    />
-  );
 
   if (projectId) {
     return (
@@ -205,7 +116,6 @@ export function AmyWorkbench() {
           }}
           onNewTask={openProjectTask}
         />
-        {createDialog}
       </div>
     );
   }
@@ -274,7 +184,7 @@ export function AmyWorkbench() {
                     {t("pa.projectOpenWorkbench")}
                   </Link>
                   <Link
-                    to={`/amy?project_id=${encodeURIComponent(item.id)}`}
+                    to={`/amy?workspace=${encodeURIComponent(item.id)}`}
                     className="text-[10px] text-accent-ink hover:underline"
                   >
                     {t("amy.projectAskAmy")}
@@ -346,7 +256,6 @@ export function AmyWorkbench() {
         onControl={(id, action, meta) => control.mutate({ id, action, meta })}
         onRespond={(id, body) => respond.mutate({ id, body })}
       />
-      {createDialog}
     </div>
   );
 }

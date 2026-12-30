@@ -12,6 +12,7 @@ import { LangSwitcher } from "../i18n/I18nProvider";
 import type { MsgKey } from "../i18n";
 import { applyDocumentTitle, pageTitleForPath } from "../utils/pageTitles";
 import { pageLoaders, preloadRoute } from "../pageLoaders";
+import { WorkspaceProvider } from "../workspace/WorkspaceContext";
 import { buildAPI, type BuildSession } from "../api/build";
 import { systemAPI } from "../api/system";
 import { isBuildMismatch } from "../utils/buildMismatch";
@@ -823,7 +824,9 @@ export default function AppLayout() {
               首次发送会把 /amy 改写成 /amy?thread=…，那是同一个页面，
               不能在这里重建 —— 重建会连正在流式输出的消息一起丢掉。 */}
           <div key={routeRoot} className="anim-route h-full">
-            <Outlet />
+            <WorkspaceProvider>
+              <Outlet />
+            </WorkspaceProvider>
           </div>
         </main>
       </div>

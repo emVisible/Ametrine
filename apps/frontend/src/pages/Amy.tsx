@@ -1,8 +1,11 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Navigate, useSearchParams } from "react-router";
+import { Navigate, useNavigate, useSearchParams } from "react-router";
 import { personalAPI } from "../api/personal";
 import { AmyRecords } from "../components/amy/AmyRecords";
 import { AmyWorkspace } from "../components/amy/AmyWorkspace";
+import { WorkspaceSwitcher } from "../components/WorkspaceSwitcher";
+import { ProjectStatePanel } from "../components/pa/ProjectStatePanel";
+import { useWorkspace } from "../workspace/useWorkspace";
 import { EmptyState, PageHeader, Tabs } from "../components/ui";
 import { SparkIcon } from "../components/icons";
 import { useCurrentUser } from "../hooks/useAuth";
@@ -29,7 +32,9 @@ export default function AmyPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { data: user } = useCurrentUser();
+  const { activeWorkspaceId } = useWorkspace();
   const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
   const tab = parseAmyTab(params.get("tab"));
   const setTab = (next: AmyTab) => {
     const nextParams = new URLSearchParams(params);
@@ -84,7 +89,7 @@ export default function AmyPage() {
   return (
     <div className="mx-auto flex h-full min-h-0 w-full max-w-7xl flex-col px-4 pb-4 pt-4 md:px-6">
       <h1 className="sr-only">{t("amy.title")}</h1>
-      <div className="flex shrink-0 items-center">
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
         <Tabs
           value={tab}
           onChange={setTab}
@@ -96,6 +101,15 @@ export default function AmyPage() {
           }))}
           trailing={[{ key: "system", label: t(TAB_LABEL_KEY.system) }]}
         />
+        <WorkspaceSwitcher
+          compact
+          onOpenProjectState={(workspace) => {
+            const next = new URLSearchParams(params);
+            next.set("panel", "project");
+            next.set("workspace", workspace.id);
+            setParams(next, { replace: true });
+          }}
+        />
       </div>
       {/* 工作流保持挂载（隐藏时暂停轮询），切去记忆/时间线再回来不丢未确认草稿 */}
       <div
@@ -103,13 +117,31 @@ export default function AmyPage() {
           tab === "workflow" ? "" : "hidden"
         }`}
       >
-        <AmyWorkspace active={tab === "workflow"} />
+        <AmyWorkspace
+          key={params.get("draft") || "workspace"}
+          active={tab === "workflow"}
+        />
       </div>
       {tab !== "workflow" ? (
         <div className="min-h-0 flex-1 overflow-y-auto pt-4">
           <AmyRecords tab={tab} />
         </div>
       ) : null}
+      {params.get("panel") === "project" && activeWorkspaceId && (
+        <ProjectStatePanel
+          workspaceId={activeWorkspaceId}
+          onClose={() => {
+            const next = new URLSearchParams(params);
+            next.delete("panel");
+            setParams(next, { replace: true });
+          }}
+          onNewTask={(text) => {
+            navigate(
+              `/amy?workspace=${encodeURIComponent(activeWorkspaceId)}&thread=new&draft=${encodeURIComponent(text)}`,
+            );
+          }}
+        />
+      )}
     </div>
   );
 }

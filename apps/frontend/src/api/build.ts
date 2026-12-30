@@ -167,14 +167,25 @@ export interface BuildContextRef {
   artifact_id?: string;
   session_id?: string;
   root_id?: string;
+  workspace_id?: string;
   path?: string;
   title?: string;
+  text?: string;
+  mime_type?: string;
+  size?: number;
   description?: string;
   source_hash?: string;
   truncated?: boolean;
 }
 
 export interface BuildRefCandidates {
+  workspace_files?: {
+    type: "workspace_file";
+    workspace_id: string;
+    path: string;
+    title: string;
+    label: string;
+  }[];
   databases: { type: "kb_database"; name: string; description: string; label: string }[];
   collections: {
     type: "kb_collection";
@@ -229,6 +240,25 @@ export interface LocalEntries {
 
 export interface LocalRootsResponse {
   roots: LocalReferenceRoot[];
+}
+
+export interface BuildFolderPickResult {
+  status: "selected" | "cancelled";
+  path?: string;
+  name?: string;
+}
+
+export interface BuildFolderBrowseEntry {
+  name: string;
+  path: string;
+}
+
+export interface BuildFolderBrowse {
+  path: string;
+  parent: string | null;
+  entries: BuildFolderBrowseEntry[];
+  roots: string[];
+  truncated: boolean;
 }
 
 export interface BuildTreeNode {
@@ -378,6 +408,15 @@ export const buildAPI = {
   status: () => apiClient<BuildStatus>("/build/status"),
   bootstrap: () => apiClient<BuildStatus>("/build/bootstrap", { method: "POST" }),
   projectRoots: () => apiClient<BuildProjectRoots>("/build/project-roots"),
+  pickFolder: () =>
+    apiClient<BuildFolderPickResult>("/build/folders/pick", { method: "POST" }),
+  browseFolders: (path = "", scope: "user" | "server" = "user") => {
+    const search = new URLSearchParams();
+    if (path) search.set("path", path);
+    if (scope !== "user") search.set("scope", scope);
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return apiClient<BuildFolderBrowse>(`/build/folders/browse${suffix}`);
+  },
   workspaces: () => apiClient<BuildWorkspace[]>("/build/workspaces"),
   allWorkspaces: () =>
     apiClient<BuildWorkspace[]>("/build/workspaces?include_archived=true"),

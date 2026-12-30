@@ -157,6 +157,7 @@ class ConversationService:
                 "last_message": last_msg.content[:100] if last_msg else None,
                 "memory_mode": (conv.meta or {}).get("memory_mode") or "auto",
                 "companion_id": (conv.meta or {}).get("companion_id") or "amy",
+                "workspace_id": (conv.meta or {}).get("workspace_id") or None,
             })
         return data
 

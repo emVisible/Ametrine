@@ -123,6 +123,8 @@ describe("LocalRefsPicker", () => {
     expect(html).toContain("浏览中");
     expect(html).toContain("移除授权");
     expect(html).toContain("授权只读");
+    expect(html).not.toContain("~/Documents/notes 或绝对路径");
+    expect(html).toContain("使用目录浏览器");
     expect(html).toContain("引用此文件夹");
     expect(html).toContain("按名称筛选当前文件夹");
     expect(html).toContain("sub");

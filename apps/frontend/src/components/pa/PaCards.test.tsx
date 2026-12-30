@@ -671,7 +671,7 @@ describe("PA cards", () => {
       },
     };
     const html = wrap(<TaskCard task={blocked} onControl={() => {}} />);
-    expect(html).toContain("交付契约：文档 / 报告 v1");
+    expect(html).not.toContain("交付契约");
     expect(html).toContain("交付前检查未通过");
     expect(html).toContain("至少需要 1 个非空产物文件");
     expect(html).toContain("out.md:3 残留占位内容");
@@ -683,7 +683,7 @@ describe("PA cards", () => {
       preflight: { ...blocked.preflight!, ok: true, findings: [] },
     };
     const cleanHtml = wrap(<TaskCard task={clean} onControl={() => {}} />);
-    expect(cleanHtml).toContain("交付契约：文档 / 报告 v1");
+    expect(cleanHtml).not.toContain("交付契约");
     expect(cleanHtml).not.toContain("交付前检查未通过");
     expect(cleanHtml).not.toContain("忽略检查并完成");
     expect(cleanHtml).toContain(">完成</button>");
@@ -715,7 +715,7 @@ describe("PA cards", () => {
         onControl={() => {}}
       />,
     );
-    expect(html).toContain("交付契约：代码改动 v1");
+    expect(html).not.toContain("交付契约");
     expect(html).toContain("缺少 test 证据");
     expect(html).not.toContain("忽略检查并完成");
   });

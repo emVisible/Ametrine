@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   buildAPI,
@@ -11,6 +11,7 @@ import { contextRefKey, localBreadcrumbs } from "../../utils/buildContext";
 import { formatBytes } from "../../utils/buildFiles";
 import { ErrorNotice } from "../chat";
 import { FileIcon, FolderIcon } from "../icons";
+import { FolderPickerButton } from "./FolderPickerButton";
 
 function currentDirRef(root: LocalReferenceRoot, path: string): BuildContextRef {
   if (!path) return root.ref;
@@ -31,12 +32,17 @@ export function LocalRefsPicker({
   onAdd,
   onRemoveRootRefs,
   showHeading = true,
+  canAuthorize = true,
+  authorizeHint,
 }: {
   contextRefs: BuildContextRef[];
   onAdd: (ref: BuildContextRef) => void;
   onRemoveRootRefs?: (rootId: string) => void;
   /** 嵌在自带标题/说明的 Modal 里时可由调用方隐藏重复标题。 */
   showHeading?: boolean;
+  /** 只读共享工作区下禁用新增授权，并显示原因。 */
+  canAuthorize?: boolean;
+  authorizeHint?: string;
 }) {
   const { t } = useI18n();
   const confirm = useConfirm();
@@ -44,7 +50,6 @@ export function LocalRefsPicker({
   const [selectedRootId, setSelectedRootId] = useState<string | null>(null);
   const [currentPath, setCurrentPath] = useState("");
   const [entryQuery, setEntryQuery] = useState("");
-  const [pathInput, setPathInput] = useState("");
 
   const rootsQuery = useQuery({
     queryKey: ["build", "local-roots"],
@@ -77,7 +82,6 @@ export function LocalRefsPicker({
   const addRoot = useMutation({
     mutationFn: (path: string) => buildAPI.addLocalRoot(path),
     onSuccess: () => {
-      setPathInput("");
       invalidateRoots();
     },
   });
@@ -95,12 +99,6 @@ export function LocalRefsPicker({
     },
   });
 
-  const submitRoot = (event: FormEvent) => {
-    event.preventDefault();
-    const value = pathInput.trim();
-    if (!value || addRoot.isPending) return;
-    addRoot.mutate(value);
-  };
   const selectRoot = (root: LocalReferenceRoot) => {
     setSelectedRootId(root.id);
     setCurrentPath("");
@@ -206,24 +204,20 @@ export function LocalRefsPicker({
         </ul>
       )}
 
-      <form className="flex flex-wrap items-center gap-1.5" onSubmit={submitRoot}>
-        <input
-          className="a-input min-w-[12rem] flex-1 !py-1 text-[11px]"
-          aria-label={t("build.localRefsAddPlaceholder")}
-          placeholder={t("build.localRefsAddPlaceholder")}
-          value={pathInput}
-          onChange={(event) => setPathInput(event.target.value)}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <FolderPickerButton
+          label={
+            addRoot.isPending
+              ? t("build.localRefsAdding")
+              : t("build.localRefsAddButton")
+          }
+          disabled={addRoot.isPending || !canAuthorize}
+          onPick={(path) => addRoot.mutate(path)}
         />
-        <button
-          type="submit"
-          className="a-btn a-btn-outline !py-1 text-[11px]"
-          disabled={addRoot.isPending || !pathInput.trim()}
-        >
-          {addRoot.isPending
-            ? t("build.localRefsAdding")
-            : t("build.localRefsAddButton")}
-        </button>
-      </form>
+      </div>
+      {!canAuthorize && authorizeHint && (
+        <p className="text-[10px] leading-relaxed text-warning">{authorizeHint}</p>
+      )}
       {addRoot.isError && <ErrorNotice message={(addRoot.error as Error).message} />}
       {removeRoot.isError && (
         <ErrorNotice message={(removeRoot.error as Error).message} />

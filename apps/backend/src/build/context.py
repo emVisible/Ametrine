@@ -53,6 +53,7 @@ ALLOWED_REF_TYPES = (
     "memory_item",
     "local_file",
     "local_dir",
+    "workspace_file",
 )
 MAX_REFS = 20
 DEFAULT_CONTEXT_BUDGET_CHARS = 16000
@@ -99,6 +100,7 @@ def _sanitize_ref(raw: Any) -> dict[str, Any]:
         "memory_item": ("memory_id",),
         "local_file": ("root_id", "path"),
         "local_dir": ("root_id", "path"),
+        "workspace_file": ("workspace_id", "path", "title"),
     }
     for key in keys_by_type[kind]:
         value = raw.get(key)
@@ -134,6 +136,9 @@ def _sanitize_ref(raw: Any) -> dict[str, Any]:
         if kind == "local_file" and not clean_path:
             raise HTTPException(status_code=422, detail="本地文件引用缺少 path")
         out["path"] = clean_path
+    if kind == "workspace_file":
+        if not out.get("workspace_id") or not out.get("path"):
+            raise HTTPException(status_code=422, detail="工作区文件引用缺少 workspace_id 或 path")
     return out
 
 
@@ -215,6 +220,8 @@ class ContextResolver:
             return await self._resolve_local_file(user, ref)
         if kind == "local_dir":
             return await self._resolve_local_dir(user, ref)
+        if kind == "workspace_file":
+            return await self._resolve_workspace_file(user, ref)
         raise HTTPException(status_code=422, detail=f"不支持的引用类型：{kind}")
 
     async def _resolve_kb_database(self, user, ref: dict[str, Any]):
@@ -602,6 +609,26 @@ class ContextResolver:
             )
         )
 
+    async def _resolve_workspace_file(self, user, ref: dict[str, Any]):
+        from . import workspace_access  # noqa: PLC0415
+
+        workspace = await workspace_access.load_workspace(
+            self.relation_db, user, str(ref.get("workspace_id")), permission="read"
+        )
+        rel = str(ref.get("path") or "")
+        try:
+            data = files.read_content(workspace, rel)
+        except files.WorkspaceError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        if data.get("binary"):
+            text = "（二进制文件，未内联内容）"
+        elif data.get("truncated"):
+            text = str(data.get("content") or "") + "\n…[文件过大已截断]"
+        else:
+            text = str(data.get("content") or "")
+        label = f"工作区文件 {workspace.name}/{rel}"
+        return label, text, _hash_text(text)
+
     async def _resolve_local_dir(self, user, ref: dict[str, Any]):
         root = await local_refs.LocalReferenceService(self.relation_db).active_root(
             user, ref.get("root_id")
@@ -698,7 +725,37 @@ async def list_ref_candidates(
     if needle:
         art_q = art_q.where(Artifact.path.ilike(f"%{_escape_like(needle)}%", escape="\\"))
     artifacts = (await db.execute(art_q.order_by(Artifact.created_at.desc()).limit(50))).scalars().all()
+    workspace_files: list[dict[str, Any]] = []
+    if workspace_id:
+        try:
+            from . import workspace_access  # noqa: PLC0415
+
+            ws_row = await workspace_access.load_workspace(
+                db, user, str(workspace_id), permission="read"
+            )
+            tree = files.read_tree(ws_row, "")
+        except Exception:  # noqa: BLE001 无权限/路径失效时只返回其余候选
+            tree = {"children": []}
+        stack = list(tree.get("children") or [])
+        while stack and len(workspace_files) < 100:
+            node = stack.pop(0)
+            if node.get("kind") == "dir":
+                stack.extend(node.get("children") or [])
+                continue
+            path = str(node.get("path") or "")
+            if needle and needle.lower() not in path.lower():
+                continue
+            workspace_files.append(
+                {
+                    "type": "workspace_file",
+                    "workspace_id": str(workspace_id),
+                    "path": path,
+                    "title": path,
+                    "label": path,
+                }
+            )
     return {
+        "workspace_files": workspace_files,
         "databases": [
             {"type": "kb_database", "name": row.name, "description": row.description or "", "label": row.name}
             for row in databases

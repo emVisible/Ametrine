@@ -23,8 +23,9 @@ import PluginStudio from "../components/build/PluginStudio";
 import { ArtifactFinderButton } from "../components/build/ArtifactFinderButton";
 import { WorkspaceFilesModal } from "../components/build/WorkspaceFilesModal";
 import { ProjectStatePanel } from "../components/pa/ProjectStatePanel";
-import { TaskCreateDialog } from "../components/pa/TaskCreateDialog";
-import { paAPI, type PaTaskSpec } from "../api/pa";
+import { paAPI } from "../api/pa";
+import { WorkspaceSwitcher } from "../components/WorkspaceSwitcher";
+import { useWorkspace } from "../workspace/useWorkspace";
 import { BuildPermissionEditor } from "../components/build/BuildPermissionEditor";
 import { BuildPermissionsModal, type PermissionScope } from "../components/build/BuildPermissionsModal";
 import { AclButton } from "../components/AclDialog";
@@ -50,7 +51,6 @@ import {
   ChevronDownIcon,
   ClockIcon,
   FileIcon,
-  FolderIcon,
   GaugeIcon,
   GitBranchIcon,
   LayersIcon,
@@ -72,10 +72,7 @@ import type { MsgKey } from "../i18n";
 import {
   buildCapabilityPayload,
   capabilityFormFrom,
-  chooseActiveWorkspace,
   effectiveCapabilities,
-  filterWorkspaces,
-  formatProjectRoots,
   presetFromForm,
   type CapabilityForm,
 } from "../utils/buildProjects";
@@ -123,13 +120,6 @@ const EFFORT_LABEL_KEY: Record<string, MsgKey> = {
   low: "build.effortLow",
   medium: "build.effortMedium",
   high: "build.effortHigh",
-};
-
-const WORKSPACE_ACCESS_KEY: Record<string, MsgKey> = {
-  read: "admin.acl.relation.read",
-  write: "admin.acl.relation.write",
-  manage: "admin.acl.relation.manage",
-  owner: "admin.acl.relation.owner",
 };
 
 function statusLabelKey(
@@ -566,29 +556,24 @@ export default function BuildPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const {
+    workspaces: activeProjects,
+    allWorkspaces,
+    activeWorkspace: sharedWorkspace,
+    activeWorkspaceId: sharedWorkspaceId,
+    setActiveWorkspaceId,
+  } = useWorkspace();
   const { data: user } = useCurrentUser();
   const isAdmin = user?.permissions?.includes("admin") ?? false;
   const [input, setInput] = useState("");
   const [respondingId, setRespondingId] = useState<string | null>(null);
   const [artifactsOpen, setArtifactsOpen] = useState(false);
-  const [projectOpen, setProjectOpen] = useState(false);
   const [paPanelOpen, setPaPanelOpen] = useState(false);
-  const [taskCreate, setTaskCreate] = useState<{ goal: string; title?: string } | null>(null);
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const headerMenuRef = useRef<HTMLDivElement>(null);
   const toolsMenuRef = useRef<HTMLDivElement>(null);
-  const [projectFilter, setProjectFilter] = useState("");
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(() => {
-    try {
-      return window.localStorage.getItem("ametrine.build.selectedProjectId");
-    } catch {
-      return null;
-    }
-  });
   const [editProjectName, setEditProjectName] = useState("");
-  const [newProjectName, setNewProjectName] = useState("");
-  const [newProjectPath, setNewProjectPath] = useState("");
   const [settingsProject, setSettingsProject] = useState<BuildWorkspace | null>(null);
   const [deleteProjectFiles, setDeleteProjectFiles] = useState(false);
   const [capForm, setCapForm] = useState<CapabilityForm>(() => capabilityFormFrom(undefined));
@@ -675,20 +660,10 @@ export default function BuildPage() {
     queryFn: () => buildAPI.sessions({ limit: 50 }),
     refetchInterval: 15_000,
   });
-  const workspaces = useQuery({
-    queryKey: ["build", "workspaces"],
-    queryFn: buildAPI.allWorkspaces,
-    refetchInterval: 30_000,
-  });
   const buildModels = useQuery({
     queryKey: ["build", "models"],
     queryFn: buildAPI.models,
     staleTime: 30_000,
-  });
-  const projectRoots = useQuery({
-    queryKey: ["build", "project-roots"],
-    queryFn: buildAPI.projectRoots,
-    staleTime: 60_000,
   });
   const detail = useQuery({
     queryKey: ["build", "session", sessionId],
@@ -702,29 +677,12 @@ export default function BuildPage() {
       return active || hasRunningJobsRef.current ? 1500 : false;
     },
   });
-  const activeWorkspaceId = detail.data?.session.workspace_id ?? null;
+  const activeWorkspaceId = detail.data?.session.workspace_id ?? sharedWorkspaceId ?? null;
   const paProject = useQuery({
     queryKey: ["pa", "project", activeWorkspaceId],
     queryFn: () => paAPI.getProject(activeWorkspaceId!),
     enabled: !!activeWorkspaceId && !isPlugins,
     refetchInterval: 20_000,
-  });
-  const paBriefPreview = useQuery({
-    queryKey: ["pa", "project", "brief", activeWorkspaceId],
-    queryFn: () => paAPI.briefPreview(activeWorkspaceId!),
-    enabled: !!activeWorkspaceId && !isPlugins && (projectOpen || paPanelOpen),
-    staleTime: 15_000,
-  });
-  const createPaTask = useMutation({
-    mutationFn: (spec: PaTaskSpec) => paAPI.createTask(spec),
-    onSuccess: (task) => {
-      setTaskCreate(null);
-      queryClient.invalidateQueries({ queryKey: ["pa", "project", activeWorkspaceId] });
-      queryClient.invalidateQueries({ queryKey: ["pa", "projects"] });
-      queryClient.invalidateQueries({ queryKey: ["pa", "tasks"] });
-      const sid = task.session_id || task.build_session_id;
-      if (sid) navigate(`/build/${sid}`);
-    },
   });
   const refCandidates = useQuery({
     queryKey: ["build", "ref-candidates", activeWorkspaceId, refQuery],
@@ -870,52 +828,31 @@ export default function BuildPage() {
     }
   };
 
-  const activeProjects = useMemo(
-    () => (workspaces.data ?? []).filter((item) => !item.archived),
-    [workspaces.data],
-  );
-  const archivedProjects = useMemo(
-    () => (workspaces.data ?? []).filter((item) => Boolean(item.archived)),
-    [workspaces.data],
-  );
-  const activeWorkspace = chooseActiveWorkspace(
-    activeProjects,
-    detail.data?.session.workspace_id,
-    selectedProjectId,
-  );
+  const activeWorkspace = useMemo(() => {
+    const id = detail.data?.session.workspace_id ?? sharedWorkspaceId;
+    return (
+      activeProjects.find((item) => item.id === id) ??
+      allWorkspaces.find((item) => item.id === id) ??
+      sharedWorkspace
+    );
+  }, [activeProjects, allWorkspaces, sharedWorkspace, sharedWorkspaceId, detail.data?.session.workspace_id]);
   const create = useMutation({
     mutationFn: (args: { kind: "build" | "creator"; workspace_id?: string }) =>
       buildAPI.createSession(args.kind, "", args.workspace_id),
     onSuccess: (session) => {
       queryClient.invalidateQueries({ queryKey: ["build", "sessions"] });
-      setProjectOpen(false);
-      navigate(`/build/${session.id}`);
+      navigate(
+        `/build/${session.id}${session.workspace_id ? `?workspace=${encodeURIComponent(session.workspace_id)}` : ""}`,
+      );
     },
   });
-  const rememberProject = (id: string) => {
-    setSelectedProjectId(id);
-    try {
-      window.localStorage.setItem("ametrine.build.selectedProjectId", id);
-    } catch {
-      /* 隐私模式等无法写 localStorage 时仍保留本次选择 */
+  // 查看会话时把共享 workspace 同步到该会话所属工作区。
+  useEffect(() => {
+    const sessionWorkspace = detail.data?.session.workspace_id;
+    if (sessionWorkspace && sessionWorkspace !== sharedWorkspaceId) {
+      setActiveWorkspaceId(sessionWorkspace);
     }
-  };
-  const createProject = useMutation({
-    mutationFn: (body: { name: string; path: string }) =>
-      buildAPI.createWorkspace({
-        name: body.name.trim(),
-        ...(body.path.trim() ? { path: body.path.trim() } : {}),
-      }),
-    onSuccess: (workspace) => {
-      queryClient.invalidateQueries({ queryKey: ["build", "workspaces"] });
-      rememberProject(workspace.id);
-      setNewProjectName("");
-      setNewProjectPath("");
-      setProjectFilter("");
-      setProjectOpen(false);
-      navigate("/build");
-    },
-  });
+  }, [detail.data?.session.workspace_id, sharedWorkspaceId, setActiveWorkspaceId]);
   const renameProject = useMutation({
     mutationFn: ({ id, name }: { id: string; name: string }) =>
       buildAPI.patchWorkspace(id, { name: name.trim() }),
@@ -1111,15 +1048,16 @@ export default function BuildPage() {
 
   useEffect(() => {
     const list = sessions.data?.items ?? [];
-    if (!isPlugins && !sessionId && list.length) {
-      const first = list[0];
-      if (first) navigate(`/build/${first.id}`, { replace: true });
+    if (isPlugins || sessionId || !list.length) return;
+    const scoped = sharedWorkspaceId
+      ? list.filter((item) => item.workspace_id === sharedWorkspaceId)
+      : list;
+    const first = scoped[0];
+    if (first) {
+      navigate(`/build/${first.id}`, { replace: true });
     }
-  }, [isPlugins, navigate, sessionId, sessions.data]);
+  }, [isPlugins, navigate, sessionId, sessions.data, sharedWorkspaceId]);
 
-  const projectList: BuildWorkspace[] = activeProjects;
-  const visibleProjects = filterWorkspaces(projectList, projectFilter);
-  const visibleArchivedProjects = filterWorkspaces(archivedProjects, projectFilter);
   const activeSession = detail.data?.session;
   const paRevision = paProject.data?.state?.revision ?? 0;
   const paSync = paProject.data?.sync;
@@ -1144,20 +1082,12 @@ export default function BuildPage() {
   };
   const createInWorkspace = (kind: "build" | "creator", workspaceId?: string) =>
     create.mutate({ kind, workspace_id: workspaceId ?? activeWorkspace?.id });
-  const switchProject = (project: BuildWorkspace) => {
-    rememberProject(project.id);
-    setProjectFilter("");
-    setProjectOpen(false);
-    navigate("/build");
-  };
-
   const openProjectSettings = (project: BuildWorkspace) => {
     setSettingsProject(project);
     setEditProjectName(project.name);
     setDeleteProjectFiles(false);
     renameProject.reset();
     setCapForm(capabilityFormFrom(project.capabilities));
-    setProjectOpen(false);
   };
   const submitProjectArchive = async () => {
     if (!settingsProject) return;
@@ -1679,17 +1609,14 @@ export default function BuildPage() {
   return (
     <div className="flex h-full flex-col bg-canvas">
       <header className="flex shrink-0 items-center gap-2 border-b border-line-subtle bg-surface px-4 py-2">
-        <button
-          type="button"
-          className="inline-flex h-7 min-w-0 max-w-[13rem] shrink-0 items-center gap-1.5 rounded-full bg-surface-sunken px-2.5 text-[11px] font-medium text-ink transition-colors hover:bg-surface-hover"
-          title={activeWorkspace?.root_path}
-          onClick={() => setProjectOpen(true)}
-        >
-          <FolderIcon className="h-3.5 w-3.5 shrink-0 text-accent" />
-          <span className="truncate">
-            {activeWorkspace?.name ?? t("build.projectNone")}
-          </span>
-        </button>
+        <WorkspaceSwitcher
+          onManage={(workspace) => openProjectSettings(workspace)}
+          onOpenProjectState={() => setPaPanelOpen(true)}
+          onSelected={(workspace) => {
+            setPaPanelOpen(false);
+            navigate(`/build?workspace=${encodeURIComponent(workspace.id)}`);
+          }}
+        />
         {activeSession && (
           <>
             <span aria-hidden className="h-4 w-px shrink-0 bg-line-subtle" />
@@ -2393,208 +2320,6 @@ export default function BuildPage() {
       </Modal>
 
       <Modal
-        open={projectOpen}
-        onClose={() => setProjectOpen(false)}
-        title={t("build.projectSwitch")}
-        description={t("build.projectHint")}
-        width="max-w-2xl"
-      >
-        <div className="max-h-[60vh] space-y-4 overflow-y-auto">
-          {activeWorkspace && paBriefPreview.data && (
-            <details
-              className="rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-3 py-2 text-[11px] text-ink-muted"
-              data-testid="new-session-brief-preview"
-            >
-              <summary className="cursor-pointer select-none hover:text-ink">
-                {t("build.newSessionBriefPreview", {
-                  rev: paBriefPreview.data.revision,
-                })}
-              </summary>
-              <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap rounded-[--radius-md] bg-surface px-2.5 py-2 font-mono text-[10px] leading-relaxed">
-                {paBriefPreview.data.enabled
-                  ? paBriefPreview.data.text || t("pa.projectBriefEmpty")
-                  : t("pa.projectBriefDisabled")}
-              </pre>
-            </details>
-          )}
-          <div>
-            <div className="mb-1.5 flex flex-wrap items-center gap-2">
-              <h3 className="a-section-title">{t("build.projects")}</h3>
-              {projectList.length > 0 && (
-                <input
-                  className="a-input min-w-[10rem] flex-1 !py-1 text-[11px]"
-                  aria-label={t("build.projectSearch")}
-                  placeholder={t("build.projectSearch")}
-                  value={projectFilter}
-                  onChange={(event) => setProjectFilter(event.target.value)}
-                />
-              )}
-            </div>
-            {projectList.length === 0 ? (
-              <p className="text-[11px] text-ink-subtle">{t("build.projectEmpty")}</p>
-            ) : visibleProjects.length === 0 ? (
-              <p className="text-[11px] text-ink-subtle">{t("build.projectNoMatch")}</p>
-            ) : (
-              <ul className="divide-y divide-line-subtle rounded-[--radius-md] border border-line-subtle">
-                {visibleProjects.map((project) => {
-                  const active = project.id === activeWorkspace?.id;
-                  return (
-                    <li key={project.id} className="px-3 py-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-[--text-sm] text-ink">
-                            {project.name}
-                            {active && (
-                              <span className="ml-2 inline-flex align-middle">
-                                <StatusBadge tone="accent">
-                                  {t("build.projectCurrent")}
-                                </StatusBadge>
-                              </span>
-                            )}
-                            {project.managed && (
-                              <span className="ml-1 inline-flex align-middle">
-                                <StatusBadge tone="neutral">
-                                  {t("build.projectManaged")}
-                                </StatusBadge>
-                              </span>
-                            )}
-                            {project.shared && (
-                              <span className="ml-1 inline-flex align-middle">
-                                <StatusBadge tone="accent">
-                                  {t("build.projectShared")} ·{" "}
-                                  {t(WORKSPACE_ACCESS_KEY[project.access ?? "read"] ?? "admin.acl.relation.read")}
-                                </StatusBadge>
-                              </span>
-                            )}
-                          </p>
-                          <p
-                            className="mt-0.5 truncate font-mono text-[10px] text-ink-subtle"
-                            title={project.root_path}
-                          >
-                            {project.root_path}
-                          </p>
-                          <p className="mt-0.5 truncate text-[10px] text-ink-subtle">
-                            {t(PERMISSION_PRESET_LABEL_KEY[presetFromForm(capabilityFormFrom(project.capabilities))])}
-                          </p>
-                        </div>
-                        {project.can_manage !== false && (
-                          <button
-                            type="button"
-                            className="a-btn a-btn-ghost !py-1 text-[11px]"
-                            onClick={() => openProjectSettings(project)}
-                          >
-                            {t("build.capsProjectSettings")}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="a-btn a-btn-outline !py-1 text-[11px]"
-                          onClick={() => switchProject(project)}
-                          disabled={active}
-                        >
-                          {t("build.projectSelect")}
-                        </button>
-                        <button
-                          type="button"
-                          className="a-btn a-btn-primary !py-1 text-[11px]"
-                          disabled={create.isPending || project.can_write === false}
-                          onClick={() => createInWorkspace("build", project.id)}
-                        >
-                          {t("build.projectUseNewSession")}
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-            {visibleArchivedProjects.length > 0 && (
-              <div className="mt-3">
-                <h3 className="a-section-title mb-1.5">
-                  {t("build.projectArchivedSection")}
-                </h3>
-                <ul className="divide-y divide-line-subtle rounded-[--radius-md] border border-line-subtle">
-                  {visibleArchivedProjects.map((project) => (
-                    <li key={project.id} className="flex items-center gap-2 px-3 py-2">
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-[--text-sm] text-ink-muted">
-                          {project.name}
-                          <span className="ml-2 inline-flex align-middle">
-                            <StatusBadge tone="neutral">
-                              {t("build.projectArchived")}
-                            </StatusBadge>
-                          </span>
-                        </p>
-                        <p
-                          className="mt-0.5 truncate font-mono text-[10px] text-ink-subtle"
-                          title={project.root_path}
-                        >
-                          {project.root_path}
-                        </p>
-                      </div>
-                      {project.can_manage !== false && (
-                        <button
-                          type="button"
-                          className="a-btn a-btn-ghost !py-1 text-[11px]"
-                          onClick={() => openProjectSettings(project)}
-                        >
-                          {t("build.capsProjectSettings")}
-                        </button>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </div>
-          <div className="rounded-[--radius-md] border border-line-subtle p-3">
-            <h3 className="a-section-title mb-2">{t("build.newProject")}</h3>
-            <div className="flex flex-col gap-2">
-              <input
-                className="a-input"
-                placeholder={t("build.projectName")}
-                value={newProjectName}
-                onChange={(event) => setNewProjectName(event.target.value)}
-              />
-              <input
-                className="a-input font-mono text-[11px]"
-                placeholder={t("build.projectPath")}
-                value={newProjectPath}
-                onChange={(event) => setNewProjectPath(event.target.value)}
-              />
-              <p className="text-[11px] text-ink-subtle">{t("build.projectPathHint")}</p>
-              <p className="truncate text-[11px] text-ink-subtle">
-                {t("build.projectRoots", {
-                  roots: formatProjectRoots(projectRoots.data?.roots ?? []),
-                })}
-              </p>
-              {createProject.isError && (
-                <ErrorNotice message={(createProject.error as Error).message} />
-              )}
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  className="a-btn a-btn-primary"
-                  disabled={
-                    createProject.isPending ||
-                    (!newProjectName.trim() && !newProjectPath.trim())
-                  }
-                  onClick={() =>
-                    createProject.mutate({
-                      name: newProjectName,
-                      path: newProjectPath,
-                    })
-                  }
-                >
-                  {t("build.projectCreate")}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </Modal>
-
-      <Modal
         open={settingsProject !== null}
         onClose={() => setSettingsProject(null)}
         title={t("build.capsProjectSettings")}
@@ -2946,6 +2671,8 @@ export default function BuildPage() {
               contextRefs={contextRefs}
               onAdd={(ref) => addContextRef(ref, true)}
               onRemoveRootRefs={removeRootContextRefs}
+              canAuthorize={activeWorkspace?.can_write !== false}
+              authorizeHint={t("workspace.readOnlyHint")}
             />
           </div>
           <div className="max-h-[55vh] space-y-3 overflow-y-auto">
@@ -3106,27 +2833,14 @@ export default function BuildPage() {
           )}
         </div>
       </Modal>
-      <TaskCreateDialog
-        open={!!taskCreate}
-        projects={activeProjects}
-        projectsLoading={workspaces.isLoading}
-        projectsError={workspaces.isError ? (workspaces.error as Error).message : null}
-        busy={createPaTask.isPending}
-        createError={createPaTask.error ? (createPaTask.error as Error).message : null}
-        initialGoal={taskCreate?.goal ?? ""}
-        initialTitle={taskCreate?.title ?? ""}
-        initialProjectId={activeWorkspace?.id ?? ""}
-        onClose={() => {
-          if (!createPaTask.isPending) setTaskCreate(null);
-        }}
-        onSubmit={(spec) => createPaTask.mutate(spec)}
-      />
       {paPanelOpen && activeWorkspace && (
         <ProjectStatePanel
           workspaceId={activeWorkspace.id}
           onNewTask={(text) => {
             setPaPanelOpen(false);
-            setTaskCreate({ goal: text, title: text.slice(0, 80) });
+            navigate(
+              `/amy?workspace=${encodeURIComponent(activeWorkspace.id)}&draft=${encodeURIComponent(text)}`,
+            );
           }}
           onClose={() => setPaPanelOpen(false)}
         />

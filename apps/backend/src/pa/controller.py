@@ -38,6 +38,8 @@ from .dto import (
     TaskInputIn,
     TaskReportIn,
     TaskSpecIn,
+    TaskTemplateIn,
+    TaskTemplatePatchIn,
 )
 from .proactive import PaSourceService
 from .project_service import PaProjectService
@@ -251,6 +253,51 @@ async def pa_project_sync(
     service: PaProjectService = Depends(get_pa_project_service),
 ):
     return await service.sync_project_sessions(user, workspace_id)
+
+
+@route_pa.get("/task-templates", summary="[PA] 任务模板列表（内置只读 + 自定义）")
+async def pa_list_task_templates(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    from .templates import list_templates  # noqa: PLC0415
+
+    items = await list_templates(db, user)
+    return {"items": items, "total": len(items)}
+
+
+@route_pa.post("/task-templates", summary="[PA] 新建自定义任务模板")
+async def pa_create_task_template(
+    body: TaskTemplateIn,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    from .templates import create_template  # noqa: PLC0415
+
+    return await create_template(db, user, body)
+
+
+@route_pa.patch("/task-templates/{template_id}", summary="[PA] 编辑自定义任务模板")
+async def pa_update_task_template(
+    template_id: str,
+    body: TaskTemplatePatchIn,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    from .templates import update_template  # noqa: PLC0415
+
+    return await update_template(db, user, template_id, body)
+
+
+@route_pa.delete("/task-templates/{template_id}", summary="[PA] 删除自定义任务模板")
+async def pa_delete_task_template(
+    template_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    from .templates import delete_template  # noqa: PLC0415
+
+    return await delete_template(db, user, template_id)
 
 
 @route_pa.get("/deliverable-presets", summary="[PA] 交付契约预设（版本化只读）")

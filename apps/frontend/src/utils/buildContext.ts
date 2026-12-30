@@ -117,6 +117,9 @@ export function contextRefLabel(ref: BuildContextRef): string {
   }
   if (ref.type === "local_file") return ref.path ? `本地文件 ${ref.path}` : "本地文件";
   if (ref.type === "local_dir") return ref.path ? `本地文件夹 ${ref.path}` : "本地文件夹";
+  if (ref.type === "workspace_file") {
+    return ref.path ? `工作区文件 ${ref.path}` : "工作区文件";
+  }
   return ref.type;
 }
 
@@ -133,12 +136,20 @@ export function contextRefSecondary(ref: BuildContextRef): string {
     return `${ref.database_name || ""}/${ref.collection_name || ""}`;
   }
   if (ref.type === "build_artifact") return ref.path || "";
+  if (ref.type === "workspace_file") return ref.path || "";
   return "";
 }
 
 export function candidateRefs(data?: BuildRefCandidates): BuildContextRef[] {
   if (!data) return [];
   return [
+    ...(data.workspace_files ?? []).map((item) => ({
+      type: "workspace_file" as const,
+      workspace_id: item.workspace_id,
+      path: item.path,
+      title: item.title,
+      label: `工作区文件 ${item.path}`,
+    })),
     ...data.databases.map((item) => ({
       type: "kb_database" as const,
       name: item.name,
@@ -189,6 +200,9 @@ export function contextRefKey(ref: BuildContextRef): string {
     return `memory_item:${ref.memory_id || ref.label || ""}`;
   }
   if (ref.type === "local_file" || ref.type === "local_dir") return localRefKey(ref);
+  if (ref.type === "workspace_file") {
+    return `workspace_file:${ref.workspace_id || ""}:${ref.path || ""}`;
+  }
   return `${ref.type}:${ref.label || ""}`;
 }
 

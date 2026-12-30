@@ -80,18 +80,24 @@ async def resolve_agent_workspace(
     user: User,
     *,
     project_id: str | None,
+    workspace_id: str | None = None,
     message: str,
     policy: AgentPolicy,
 ) -> tuple[BuildWorkspace, str]:
-    """project_id → 项目名/slug 唯一精确命中 → 用户私有默认工作区。"""
+    """显式 workspace/project → 项目名唯一命中 → 用户可见默认项目。
+
+    不再悄悄创建隐藏的 agent_default 工作区：仓库里已有的旧隐藏工作区仍保留，
+    但新绑定只落在用户可见、可切换的项目上。
+    """
     permission = _required_permission(policy)
-    if project_id:
+    explicit = str(workspace_id or project_id or "").strip()
+    if explicit:
         workspace = await workspace_access.load_workspace(
-            db, user, str(project_id), permission=permission
+            db, user, explicit, permission=permission
         )
         if build_projects.is_archived_workspace(workspace):
             raise HTTPException(status_code=422, detail="项目已归档，不能作为 Amy 工作区")
-        return workspace, "project_id"
+        return workspace, "workspace_id" if workspace_id else "project_id"
 
     listing = await BuildService(db).list_workspaces(user)
     candidates: list[tuple[BuildWorkspace, str, str]] = []
@@ -118,34 +124,22 @@ async def resolve_agent_workspace(
         )
         return workspace, "project_name"
 
-    # 用户私有默认工作区（惰性创建；不出现在 PA 项目列表）
-    rows = (
-        await db.execute(
-            select(BuildWorkspace).where(
-                BuildWorkspace.user_id == user.id,
-                BuildWorkspace.meta["agent_default"].astext == "true",
-            )
-        )
-    ).scalars().all()
-    for row in rows:
-        if build_projects.is_archived_workspace(row):
+    # 用户可见默认项目（最近使用，未归档，不含内部 worktree / 隐藏旧工作区）
+    default_ws = await build_projects.resolve_default_project(db, user)
+    if default_ws is not None:
+        return default_ws, "default_project"
+    listing = await BuildService(db).list_workspaces(user)
+    for item in listing:
+        try:
+            row = await db.get(BuildWorkspace, UUID(str(item["id"])))
+        except (KeyError, ValueError):
             continue
-        return row, "default_existing"
-    try:
-        workspace = await BuildService(db).create_workspace(
-            user, name=DEFAULT_WORKSPACE_NAME, slug="amy-workspace"
-        )
-    except HTTPException as exc:
-        if exc.status_code != 409:
-            raise
-        workspace = await BuildService(db).create_workspace(
-            user,
-            name=DEFAULT_WORKSPACE_NAME,
-            slug=f"amy-workspace-{user.id}",
-        )
-    workspace.meta = {**(workspace.meta or {}), "agent_default": True}
-    await db.commit()
-    await db.refresh(workspace)
+        if row is None or build_projects.is_archived_workspace(row):
+            continue
+        if bool((row.meta or {}).get("agent_default")):
+            continue
+        return row, "default_project"
+    workspace = await BuildService(db).ensure_workspace(user)
     return workspace, "default_created"
 
 
@@ -202,6 +196,7 @@ async def ensure_conversation_binding(
     conversation: Conversation,
     *,
     project_id: str | None,
+    workspace_id: str | None = None,
     message: str,
     policy: AgentPolicy,
     exclude_message_id: str | None = None,
@@ -209,7 +204,12 @@ async def ensure_conversation_binding(
     if conversation.user_id is not None and int(conversation.user_id) != int(user.id):
         raise HTTPException(status_code=403, detail="该会话不属于当前用户")
     workspace, reason = await resolve_agent_workspace(
-        db, user, project_id=project_id, message=message, policy=policy
+        db,
+        user,
+        project_id=project_id,
+        workspace_id=workspace_id,
+        message=message,
+        policy=policy,
     )
     meta = dict(conversation.meta or {})
     raw_sid = meta.get("agent_session_id")
@@ -261,6 +261,7 @@ async def ensure_conversation_binding(
     await db.refresh(new_session)
     conversation.meta = {
         **meta,
+        "workspace_id": str(workspace.id),
         "agent_session_id": str(new_session.id),
         "agent_workspace_id": str(workspace.id),
     }

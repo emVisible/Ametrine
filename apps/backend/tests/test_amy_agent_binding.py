@@ -185,20 +185,21 @@ def test_workspace_resolution_project_name_ambiguity_and_default(monkeypatch, tm
                     policy=policy,
                 )
             assert ambiguous.value.status_code == 422
-            # no match -> lazy default workspace；第二次复用
+            # no match -> 用户可见的默认项目（不再创建隐藏 agent_default 工作区）
             default_ws, reason = await amy_runtime.resolve_agent_workspace(
                 db, user, project_id=None, message="今天天气如何", policy=policy
             )
-            assert reason == "default_created"
-            assert (default_ws.meta or {}).get("agent_default") is True
+            assert reason == "default_project"
+            assert str(default_ws.id) in {str(ws0.id), str(ws1.id)}
+            assert (default_ws.meta or {}).get("agent_default") is not True
             reused, reason2 = await amy_runtime.resolve_agent_workspace(
                 db, user, project_id=None, message="另一个无关问题", policy=policy
             )
-            assert reused.id == default_ws.id and reason2 == "default_existing"
-            # 默认工作区不出现在 PA 项目列表
+            assert reused.id == default_ws.id and reason2 == "default_project"
+            # 默认项目出现在 PA 项目列表，可被用户看见与切换
             listing = await PaProjectService(db).list_projects(user)
             listed_ids = {item["id"] for item in listing["items"]}
-            assert str(default_ws.id) not in listed_ids
+            assert str(default_ws.id) in listed_ids
             assert str(ws1.id) in listed_ids
 
     _with_db(monkeypatch, run)
@@ -410,5 +411,44 @@ def test_hidden_amy_checkpoint_skipped_for_pure_qa_and_tagged_when_work(monkeypa
             assert await project_sync.enqueue_checkpoint_for_session(
                 db, hidden, reason="again"
             ) is None
+
+    _with_db(monkeypatch, run)
+
+
+def test_workspace_id_explicit_binding_writes_conversation_meta(monkeypatch, tmp_path):
+    root = tmp_path / "roots"
+    root.mkdir()
+    monkeypatch.setenv("AMETRINE_BUILD_PROJECT_ROOTS", str(root))
+    monkeypatch.setenv("AMETRINE_BUILD_PROJECTS_ROOT", str(root / "managed"))
+    monkeypatch.setattr("src.build.dsh.get_supervisor", lambda: SimpleSup())
+
+    async def run(factory):
+        seed = await _seed(factory, tmp_path, workspace_count=2)
+        policy = AgentPolicy()
+        async with factory() as db:
+            user = await db.get(User, seed.user.id)
+            other = await db.get(User, seed.other.id)
+            ws1 = await db.get(BuildWorkspace, seed.workspaces[1].id)
+            conv = await db.get(Conversation, seed.conversation.id)
+            # explicit workspace_id
+            got, reason = await amy_runtime.resolve_agent_workspace(
+                db, user, project_id=None, workspace_id=str(ws1.id), message="hi", policy=policy
+            )
+            assert got.id == ws1.id and reason == "workspace_id"
+            # other user cannot bind
+            with pytest.raises(HTTPException) as denied:
+                await amy_runtime.resolve_agent_workspace(
+                    db, other, project_id=None, workspace_id=str(ws1.id), message="hi", policy=policy
+                )
+            assert denied.value.status_code == 404
+            # binding stores workspace_id in conversation.meta alongside agent pointers
+            binding = await amy_runtime.ensure_conversation_binding(
+                db, user, conv, project_id=None, workspace_id=str(ws1.id),
+                message="hi", policy=policy,
+            )
+            await db.refresh(conv)
+            assert binding.workspace.id == ws1.id
+            assert (conv.meta or {})["workspace_id"] == str(ws1.id)
+            assert (conv.meta or {})["agent_workspace_id"] == str(ws1.id)
 
     _with_db(monkeypatch, run)

@@ -4,7 +4,6 @@ import { PreflightFindings } from "./PreflightFindings";
 import {
   PA_ACTION_KEY,
   PA_CONTROL_ACTIONS,
-  paDeliveryPresetLabel,
   paReportStateText,
   paStageDetailText,
   paStageKey,
@@ -22,7 +21,6 @@ export function TaskCard({
 }) {
   const { t } = useI18n();
   const report = task.latest_report;
-  const contract = task.deliverable_contract;
   const stageLabel = t(paStageKey(task.stage));
   const detailLabel = paStageDetailText(task.stage_detail, t);
   const reportStateLabel = paReportStateText(report?.state, t);
@@ -88,17 +86,6 @@ export function TaskCard({
         )}
       </div>
 
-      {contract && (
-        <p className="mt-2 text-[10px] text-ink-subtle">
-          <span className="rounded-full border border-line-subtle bg-surface-sunken px-2 py-0.5">
-            {t("amy.deliveryBadge", {
-              preset: paDeliveryPresetLabel(contract.preset, t),
-              version: contract.version,
-            })}
-          </span>
-        </p>
-      )}
-
       <PreflightFindings
         preflight={task.preflight}
         busy={busy}
@@ -115,7 +102,9 @@ export function TaskCard({
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {task.build_session_id && (
           <a
-            href={`/build/${task.build_session_id}`}
+            href={`/build/${task.build_session_id}${
+              task.workspace_id ? `?workspace=${encodeURIComponent(task.workspace_id)}` : ""
+            }`}
             className="a-btn a-btn-ghost !px-2 !py-1 text-[11px]"
           >
             {t("amy.viewSession")}

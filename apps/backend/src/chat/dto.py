@@ -54,6 +54,10 @@ class ChatRequest(BaseModel):
     memory_mode: Optional[Literal["auto", "inject_only", "off"]] = None
     companion_id: Optional[str] = Field(None, max_length=32)
     project_id: Optional[str] = Field(None, max_length=64)
+    # PA 共享工作区上下文（与 project_id 兼容并存，优先 workspace_id）。
+    workspace_id: Optional[str] = Field(None, max_length=64)
+    # 显式 @ 引用（与 Build 共用 ContextResolver；仅显式选择才注入）。
+    context_refs: list[dict] = Field(default_factory=list, max_length=20)
     # 显式深度检索：复用多查询/多轮证据路径；默认关闭，保证快路径延迟。
     deep: bool = False
     # 入侧预算：与 /api/llm/* 同一组上限（同一个配置键，不另立口径）

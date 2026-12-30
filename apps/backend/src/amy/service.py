@@ -85,6 +85,9 @@ class PreparedAmyTurn:
     agent_policy: Any | None = None
     agent_policy_source: str | None = None
     deep: bool = False
+    workspace_id: str | None = None
+    context_refs: list[dict[str, Any]] = field(default_factory=list)
+    context_text: str = ""
 
 
 def sse(event_type: str, **payload) -> str:
@@ -146,6 +149,38 @@ async def prepare_amy_turn(
     history = await _load_history(history_service, conversation.id)
 
     db = history_service.relation_db
+    # 共享 workspace 绑定：显式 workspace_id（兼容 project_id）校验可读并写入 conversation.meta；
+    # 已绑定线程拒绝跨工作区串上下文；未显式指定的旧线程沿用会话原绑定。
+    from src.build import projects as build_projects  # noqa: PLC0415
+    from src.build import workspace_access  # noqa: PLC0415
+
+    bound_ws = str((conversation.meta or {}).get("workspace_id") or "").strip() or None
+    requested_ws = str(
+        getattr(dto, "workspace_id", None) or getattr(dto, "project_id", None) or ""
+    ).strip() or None
+    effective_workspace_id: str | None = bound_ws
+    workspace_meta_change = False
+    if requested_ws:
+        ws_row = await workspace_access.load_workspace(
+            db, user, requested_ws, permission="read"
+        )
+        if build_projects.is_archived_workspace(ws_row):
+            raise HTTPException(status_code=422, detail="工作区已归档，不能用于 Amy 对话")
+        if bound_ws and bound_ws != str(ws_row.id):
+            raise HTTPException(
+                status_code=409, detail="该线程已绑定其他工作区，请新建线程后切换"
+            )
+        effective_workspace_id = str(ws_row.id)
+        workspace_meta_change = bound_ws != effective_workspace_id
+    context_refs_resolved: list[dict[str, Any]] = []
+    context_text = ""
+    raw_context_refs = list(getattr(dto, "context_refs", []) or [])
+    if raw_context_refs:
+        from src.build.context import ContextResolver  # noqa: PLC0415
+
+        resolved_context = await ContextResolver(db).resolve(user, raw_context_refs)
+        context_refs_resolved = resolved_context["refs"]
+        context_text = resolved_context["text"]
     stored_companion = str((conversation.meta or {}).get("companion_id") or "amy")
     requested_companion = dto.companion_id
     if dto.conversation_id and requested_companion:
@@ -179,6 +214,8 @@ async def prepare_amy_turn(
     if memory_mode not in ("auto", "inject_only", "off"):
         memory_mode = "auto"
     meta_changes: dict[str, Any] = {}
+    if effective_workspace_id and workspace_meta_change:
+        meta_changes["workspace_id"] = effective_workspace_id
     if dto.memory_mode and (conversation.meta or {}).get("memory_mode") != memory_mode:
         meta_changes["memory_mode"] = memory_mode
     if (conversation.meta or {}).get("companion_id") != companion_id:
@@ -220,7 +257,7 @@ async def prepare_amy_turn(
             db,
             user,
             dto.message,
-            getattr(dto, "project_id", None),
+            effective_workspace_id or getattr(dto, "project_id", None),
             max_chars=resolved_agent.policy.budgets.project_brief_chars,
         )
     except Exception as exc:  # noqa: BLE001 项目上下文失败不阻塞回答
@@ -240,6 +277,10 @@ async def prepare_amy_turn(
     }
     if dto.attachments:
         user_meta["attachments"] = attachment_metadata(dto.attachments)
+    if effective_workspace_id:
+        user_meta["workspace_id"] = effective_workspace_id
+    if context_refs_resolved:
+        user_meta["context_refs"] = context_refs_resolved
     user_message = await history_service.create_message(
         conversation.id, "user", dto.message, meta=user_meta
     )
@@ -288,6 +329,9 @@ async def prepare_amy_turn(
         agent_policy=resolved_agent.policy,
         agent_policy_source=resolved_agent.mode_source,
         deep=bool(getattr(dto, "deep", False)),
+        workspace_id=effective_workspace_id,
+        context_refs=context_refs_resolved,
+        context_text=context_text,
     )
 
 
@@ -444,6 +488,8 @@ def _build_messages(
     else:
         parts.append(prepared.dto.message)
     parts.extend(bundle.blocks())
+    if prepared.context_text:
+        parts.append(prepared.context_text)
     user_text = "\n\n".join(parts)
     messages = [
         {"role": "system", "content": bundle.system_prompt},
@@ -488,6 +534,7 @@ async def _stream_agent_turn(
         pc.user,
         pc.conversation,
         project_id=getattr(pc.dto, "project_id", None),
+        workspace_id=getattr(pc, "workspace_id", None),
         message=pc.dto.message,
         policy=policy,
         exclude_message_id=user_message_id,
@@ -498,6 +545,10 @@ async def _stream_agent_turn(
     context_text, ctx_meta = amy_agent.build_agent_context(
         pc, binding, citations, source_texts, evidence_status, evidence_reason, policy
     )
+    if getattr(pc, "context_text", ""):
+        context_text = "\n\n".join(
+            part for part in (context_text, pc.context_text) if part
+        )
     meta_turn.update(
         {
             "route": "agent",

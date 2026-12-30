@@ -196,12 +196,19 @@ def _task_prompt(task: PaTask, extra_prompt: str = "") -> str:
     if task.acceptance:
         lines.append("验收标准：")
         lines.extend(f"- {item}" for item in task.acceptance)
+    template = (task.meta or {}).get("task_template")
+    template_instructions = ""
+    if isinstance(template, dict):
+        template_instructions = str(template.get("instructions") or "").strip()
+        if template_instructions:
+            lines.append(f"任务模板：{template.get('name') or '自定义'}")
+            lines.append(template_instructions)
     if task_meta_contract := (task.meta or {}).get("deliverable_contract"):
         contract_lines = contract_prompt_lines(task_meta_contract if isinstance(task_meta_contract, dict) else None)
         if contract_lines:
             lines.append("")
             lines.extend(contract_lines)
-    if (task.meta or {}).get("task_profile") == "deep_research":
+    if (task.meta or {}).get("task_profile") == "deep_research" and not template_instructions:
         lines.append(
             "任务模板：深度研究。请多来源检索、对比与事实核验，区分已证实/推断/未知，"
             "输出带来源链接或引用编号的结构化研究报告与可执行结论。"
