@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from time import time
 from uuid import UUID, uuid4
 
@@ -262,6 +263,8 @@ async def ingest_document_file(
             },
             **(meta_extra or {}),
         }
+        requested_status = normalize_status(status)
+        create_status = "draft" if (allow_new_version and requested_status == "active") else requested_status
         try:
             document_row = await pg_service.document_create_service(
                 id=document_id,
@@ -271,7 +274,7 @@ async def ingest_document_file(
                 meta=meta,
                 doc_group_id=group_key,
                 version_label=version_label,
-                status=normalize_status(status),
+                status=create_status,
                 valid_from=valid_from,
                 valid_to=valid_to,
                 source_url=source_url,
@@ -316,6 +319,18 @@ async def ingest_document_file(
         if not vector_exists:
             raise RuntimeError("向量集合不存在，无法写入索引")
         available_fields = collection_fields(milvus, collection_name)
+        vector_doc = document_row
+        if allow_new_version and requested_status == "active":
+            # 新版本先以 draft 落 PG 避让唯一 active 约束；紧接着会激活，
+            # 因此写入向量的标量状态直接使用最终状态，避免向量层留下 draft 假象。
+            vector_doc = SimpleNamespace(
+                doc_group_id=document_row.doc_group_id,
+                status="active",
+                valid_from=document_row.valid_from,
+                valid_to=document_row.valid_to,
+                domain=document_row.domain,
+                language=document_row.language,
+            )
         for item in data:
             if "source_type" in available_fields:
                 item["source_type"] = "document"
@@ -323,7 +338,7 @@ async def ingest_document_file(
                 item["embedding_model"] = inference_bindings.embedding_identity()
             if "created_at" in available_fields:
                 item["created_at"] = created_at
-            apply_document_vector_fields(item, document_row, available_fields)
+            apply_document_vector_fields(item, vector_doc, available_fields)
         if data:
             milvus.insert(collection_name=collection_name, data=data)
             milvus.flush(collection_name=collection_name)

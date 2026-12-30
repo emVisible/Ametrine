@@ -246,6 +246,15 @@ class Document(Base):
             "classification IN ('public','internal','confidential','restricted')",
             name="ck_document_classification",
         ),
+        Index(
+            "uq_document_active_group",
+            "collection_id",
+            "doc_group_id",
+            unique=True,
+            postgresql_where=text(
+                "status = 'active' AND doc_group_id IS NOT NULL"
+            ),
+        ),
     )
 
 

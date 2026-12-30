@@ -6,6 +6,7 @@
 // 版本号的一致性由 `scripts/doctor.py` 的「版本与 meta」一节检查。
 interface ImportMetaEnv {
   readonly VITE_APP_VERSION: string;
+  readonly VITE_BACKEND_BUILD: string;
 }
 
 interface ImportMeta {

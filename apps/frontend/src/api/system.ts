@@ -74,6 +74,12 @@ export interface ModelProbe {
   }>;
 }
 
+export interface BackendBuild {
+  version: string;
+  fingerprint: string;
+  started_at: string;
+}
+
 export interface SystemOverview {
   /** all = 全站（管理员）；granted = 仅本人可检索的范围。同一个数字两种含义，必须标出来 */
   scope: "all" | "granted";
@@ -88,8 +94,10 @@ export interface SystemOverview {
   };
   services: Record<string, ServiceProbe>;
   models: ModelProbe;
+  build?: BackendBuild;
 }
 
 export const systemAPI = {
   overview: () => apiClient<SystemOverview>("/system/overview"),
+  build: () => apiClient<BackendBuild>("/system/build"),
 };

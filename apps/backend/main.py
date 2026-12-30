@@ -47,7 +47,7 @@ from src.config import (
     redis_password,
     redis_port,
 )
-from src.version import APP_VERSION
+from src.version import APP_VERSION, build_info
 from src.conversation.controller import route_conversation
 from src.inference import auth as inference_auth
 from src.inference import bindings as inference_bindings
@@ -394,6 +394,7 @@ async def health(
         # 读 src/version.py：这里以前自己写死一个字符串，于是 `/health`、OpenAPI 与
         # pyproject 三个地方可以各说一套（v0.2.0 那次就是这样）。
         "version": APP_VERSION,
+        "build": build_info(),
         "mode": "production" if production_mode() else "development",
         "worker": "single",
         "services": {},

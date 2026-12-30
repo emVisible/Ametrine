@@ -829,7 +829,7 @@ def test_review_resolution_is_idempotent_and_audited(monkeypatch):
                 title="新说明",
                 uploader="owner",
                 collection_id=seed.collection.id,
-                status="active",
+                status="draft",
                 doc_group_id="g1",
                 version_label="v2",
             )
@@ -1324,5 +1324,66 @@ def test_recall_top_k_caps_returned_and_results():
             assert len(out["results"]) == 2
             assert out["candidate_count"] >= 2
             assert out["trace"]["filter"]["status"] == "active"
+
+    _with_db(run)
+
+def test_document_active_group_unique_constraint_and_build_fingerprint():
+    from sqlalchemy.exc import IntegrityError
+
+    from src.system.controller import backend_build
+    from src.version import build_info
+
+    info = build_info()
+    assert info["version"] and info["fingerprint"] and info["started_at"]
+    assert asyncio.run(backend_build()) == info
+
+    async def run(factory):
+        seed = await _seed_kb(factory)
+        async with factory() as db:
+            first = Document(
+                id=uuid.uuid4(),
+                title="active one",
+                uploader="owner",
+                collection_id=seed.collection.id,
+                status="active",
+                doc_group_id="unique-group",
+                version_label="v1",
+            )
+            db.add(first)
+            await db.commit()
+            db.add(
+                Document(
+                    id=uuid.uuid4(),
+                    title="active two",
+                    uploader="owner",
+                    collection_id=seed.collection.id,
+                    status="active",
+                    doc_group_id="unique-group",
+                    version_label="v2",
+                )
+            )
+            with pytest.raises(IntegrityError):
+                await db.commit()
+            await db.rollback()
+            # 旧文档无 doc_group_id 不受约束，可共存
+            db.add_all(
+                [
+                    Document(
+                        id=uuid.uuid4(),
+                        title="legacy one",
+                        uploader="owner",
+                        collection_id=seed.collection.id,
+                        status="active",
+                    ),
+                    Document(
+                        id=uuid.uuid4(),
+                        title="legacy two",
+                        uploader="owner",
+                        collection_id=seed.collection.id,
+                        status="active",
+                    ),
+                ]
+            )
+            await db.commit()
 
     _with_db(run)

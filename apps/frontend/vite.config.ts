@@ -1,4 +1,7 @@
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
@@ -18,6 +21,71 @@ const pkgVersion: string = JSON.parse(
 // 时才用 `VITE_DEV_HTTPS=true pnpm dev --host` 打开 TLS。
 const useHttps = process.env.VITE_DEV_HTTPS === 'true'
 
+const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url))
+
+function collectPyFiles(dir: string): string[] {
+  if (!existsSync(dir)) return []
+  const files: string[] = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (entry.name === '__pycache__') continue
+      files.push(...collectPyFiles(path))
+    } else if (entry.isFile() && entry.name.endsWith('.py')) {
+      files.push(path)
+    }
+  }
+  return files
+}
+
+/** 与 apps/backend/src/version.py 的指纹算法一致：git rev + 后端源码最大 mtime 秒 + 文件数。 */
+function backendBuildFingerprint(): string {
+  const override = process.env.AMETRINE_BUILD_FINGERPRINT?.trim()
+  if (override) return override
+  let rev: string
+  try {
+    rev =
+      execFileSync('git', ['-C', REPO_ROOT, 'rev-parse', '--short=12', 'HEAD'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim() || 'nogit'
+  } catch {
+    rev = 'nogit'
+  }
+  const files = [
+    join(REPO_ROOT, 'apps/backend/main.py'),
+    ...collectPyFiles(join(REPO_ROOT, 'apps/backend/src')),
+    ...collectPyFiles(join(REPO_ROOT, 'apps/backend/alembic/versions')),
+  ]
+  let maxSeconds = 0
+  let count = 0
+  for (const file of files) {
+    if (!existsSync(file)) continue
+    try {
+      const stat = statSync(file, { bigint: true })
+      const seconds = Number(stat.mtimeNs / 1_000_000_000n)
+      if (seconds > maxSeconds) maxSeconds = seconds
+      count += 1
+    } catch {
+      /* 忽略瞬时缺失文件，指纹至少包含剩余文件 */
+    }
+  }
+  return `${rev}:${maxSeconds}:${count}`
+}
+
+function backendBuildFingerprintPlugin() {
+  return {
+    name: 'ametrine-backend-build-fingerprint',
+    configureServer(server: { middlewares: { use: (path: string, fn: (req: unknown, res: { setHeader: (k: string, v: string) => void; end: (body: string) => void }) => void) => void } }) {
+      server.middlewares.use('/__ametrine_build', (_req, res) => {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8')
+        res.setHeader('Cache-Control', 'no-store')
+        res.end(JSON.stringify({ fingerprint: backendBuildFingerprint() }))
+      })
+    },
+  }
+}
+
 export default defineConfig({
   define: {
     // 走 `import.meta.env.VITE_*` 而不是自定义全局量：`__APP_VERSION__` 这种裸标识符
@@ -25,10 +93,14 @@ export default defineConfig({
     // （实测：`/src/components/AppLayout.tsx` 里仍是 `APP_VERSION = __APP_VERSION__`），
     // 于是开发服务器上直接 ReferenceError —— 构建能跑、开发会崩的那种分叉。
     'import.meta.env.VITE_APP_VERSION': JSON.stringify(pkgVersion),
+    'import.meta.env.VITE_BACKEND_BUILD': JSON.stringify(
+      process.env.VITE_BACKEND_BUILD?.trim() || backendBuildFingerprint(),
+    ),
   },
   plugins: [
     react(),
     tailwindcss(),
+    backendBuildFingerprintPlugin(),
     ...(useHttps ? [basicSSL()] : []),
   ],
   server: {

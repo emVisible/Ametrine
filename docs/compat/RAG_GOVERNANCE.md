@@ -9,6 +9,7 @@
 - 分块结构字段：`section_path`、`ordinal`、`page`、`content_hash`。
 - 同集合同 `doc_group_id` 激活新版本时，旧的 `active` 成员自动变为 `superseded` 并写入 `valid_to`；旧版本保留可查，可再次激活回滚。
 - **默认检索只返回 `active` 且处于有效期内的文档**（`DocumentFilter()`）。显式历史查询用 `status=superseded` 或 `status=all` / `as_of`（命中测试与 API 参数均可表达），引用与上下文会带 `version_label/status/valid_from`。
+- **同组唯一 active**：数据库 partial unique index `uq_document_active_group (collection_id, doc_group_id) WHERE status='active' AND doc_group_id IS NOT NULL` 兜底；元数据把状态改为 `active` 也必须经 `DocumentService` 的版本激活（先让旧版 `superseded` 落库，再激活新版），旧文档 `doc_group_id IS NULL` 不参与该约束。
 - 统一过滤覆盖：向量召回（PG 计算可检索 doc_id 下推 Milvus filter；v2 集合同样写有 `doc_status/valid_from/valid_to/domain/language` 标量）、PG 词法召回、PG 正文补全（`chunk_get_many_service`）、Amy、命中测试、Build `kb_search`、ContextResolver。
 - 词法检索口径：当前保留 PG trigram 索引上的 ILIKE 词项召回（英文/标识符完整词 + 中文二元组）+ RRF 融合；候选方案 PG FTS `simple` 在本部署没有中文分词/子串能力，不优于当前实现，未切换。词法异常会回退向量路径并在 trace/管理台标记 `degraded=lexical_unavailable`，不静默失败。
 
@@ -64,6 +65,7 @@
 - `AdminVector` 集合页：元数据/版本编辑与版本链激活、版本状态徽章、重复/冲突审阅、入库任务列表（状态/重试/取消）、统一命中测试（状态/领域/语言/deep/rerank 开关，展示过滤→向量/词法候选→重排/返回阶段与降级原因）。
 - `AdminQueue` 未解决/差评队列：把 Amy 的 `retrieval_trace_summary` 归一成统一检索事实（过滤条件、候选/返回、rerank/degraded、引用版本、查询语句），与旧 `retrieval` 遥测同构；不编造缺失字段。
 - 引用卡片（Amy 对话）展示版本文档的 `version_label/status/valid_from/section_path/page`（旧数据缺失时不显示，不伪造）。
+- **前后端构建指纹**：`/health` 与 `/api/system/build` 返回后端进程启动时冻结的 `build.fingerprint`（git 短 SHA + 后端源码最大 mtime 秒 + 文件数）；前端在开发模式向 Vite 的 `/__ametrine_build` 取当前期望指纹、生产构建期注入 `VITE_BACKEND_BUILD`，不一致时在应用顶部提示重启后端，避免「前端热更、旧后端进程还在跑」静默 404。
 
 ## 8. Golden 评测与基线
 

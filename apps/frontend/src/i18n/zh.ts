@@ -2,6 +2,7 @@
 // 中文原文即「事实来源」：en.ts 的类型是 typeof zh，漏翻会在 tsc 阶段报错。
 export const zh = {
   app: {
+    backendBuildMismatch: "后端代码与前端不一致（期望 {expected}，运行中 {actual}）—— 请重启后端服务",
     name: "Ametrine",
     skipToMain: "跳到主要内容",
     language: "语言",

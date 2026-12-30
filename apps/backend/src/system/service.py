@@ -36,6 +36,7 @@ from src.models import (
     TenantMember,
 )
 from src.user.permissions.service import accessible_database_ids
+from src.version import build_info
 
 ACTIVITY_DAYS = 14
 
@@ -520,6 +521,7 @@ class SystemService:
             "composition": composition,
             "services": services,
             "models": models,
+            "build": build_info(),
         }
 
 

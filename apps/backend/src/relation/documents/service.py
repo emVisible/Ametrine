@@ -70,7 +70,7 @@ class DocumentService:
         return document
 
     async def document_update_metadata_service(
-        self, document_id: UUID, fields: dict
+        self, document_id: UUID, fields: dict, *, actor: str = "user"
     ) -> Document:
         result = await self.relation_db.execute(
             select(Document).where(Document.id == document_id)
@@ -90,12 +90,16 @@ class DocumentService:
             "tags",
             "normalized_hash",
         }
+        requested_active = normalize_status(fields.get("status")) == "active" if "status" in fields else False
         for key, value in fields.items():
             if key not in editable:
                 continue
             if key in ("valid_from", "valid_to"):
                 setattr(document, key, ensure_aware(value))
             elif key == "status":
+                # active 是生命周期动作，延迟到版本激活里统一处理，避免同组瞬时/永久双 active
+                if requested_active:
+                    continue
                 document.status = normalize_status(value)
             elif key == "tags":
                 document.tags = [
@@ -113,6 +117,9 @@ class DocumentService:
                 cleaned = str(value).strip() if value is not None else ""
                 limit = 1024 if key == "source_url" else 64 if key in ("version_label", "domain") else 16
                 setattr(document, key, cleaned[:limit] or None)
+        if requested_active:
+            await self.relation_db.flush()
+            return await self.activate_document_version(document_id, actor=actor)
         await self.relation_db.commit()
         await self.relation_db.refresh(document)
         return document
@@ -150,13 +157,24 @@ class DocumentService:
             previous_id = str(sibling.id)
         if previous_id and not target.supersedes_id:
             target.supersedes_id = previous_id
+        # 先让旧 active 让位并落库，再写目标 active：兼容数据库的
+        # 「同组唯一 active」partial unique index（同一事务内仍可回滚）。
+        await self.relation_db.flush()
         target.status = "active"
         target.superseded_by = None
         # 回滚/激活旧版本时清除之前 supersede 写入的到期时间，避免重新激活仍被有效期过滤掉。
         if ensure_aware(target.valid_to) is not None and ensure_aware(target.valid_to) <= now:
             target.valid_to = None
+        tenant_id = (
+            await self.relation_db.execute(
+                select(Database.tenant_id)
+                .join(Collection, Collection.database_id == Database.id)
+                .where(Collection.id == target.collection_id)
+            )
+        ).scalar_one_or_none()
         self.relation_db.add(
             PluginAudit(
+                tenant_id=tenant_id,
                 profile="kb-version",
                 action="activate_version",
                 target=str(target.id)[:255],

@@ -153,7 +153,7 @@ apps/backend/.venv/bin/python scripts/backup_ametrine.py restore <BACKUP_DIR>
 - 代码：切回上一版 tag/commit，重新 `uv sync` / `pnpm build` / 重启服务。
 - 数据库迁移：优先用备份恢复（§4.2）而不是手写 down migration；若只是代码回滚且迁移兼容，先用
   `alembic current` 确认当前版本与旧代码匹配，不匹配就走备份恢复。RAG 治理新增的
-  `b0c1d2e3f4a5` / `c1d2e3f4a5b6` 为增量列/表，迁移脚本均提供 downgrade；Milvus v2 重建与回滚见
-  `docs/compat/RAG_GOVERNANCE.md` §6。
+  `b0c1d2e3f4a5` / `c1d2e3f4a5b6` / `d2e3f4a5b6c7` 为增量列/表/唯一 active 索引，迁移脚本均提供 downgrade；
+  Milvus v2 重建与回滚见 `docs/compat/RAG_GOVERNANCE.md` §6。
 - dsh：`POST /api/kernel/dsh/rollback`（或界面「回滚」）切回上一已安装版本并确认自检状态。
 - 任何回滚后都跑 `doctor.py` 与一条真实 Build 会话冒烟，确认审批/会话/项目数据正常。

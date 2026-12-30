@@ -4,6 +4,7 @@ import type { Messages } from "./zh";
 
 export const en: Messages = {
   app: {
+    backendBuildMismatch: "Backend code differs from frontend (expected {expected}, running {actual}) — restart the backend service",
     name: "Ametrine",
     skipToMain: "Skip to main content",
     language: "Language",

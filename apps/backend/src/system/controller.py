@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends
 
 from src.middleware.tags import ControllerTag
+from src.version import build_info
 from src.user.auth.service import get_current_user, is_admin
 from .service import SystemService, get_system_service
 
@@ -21,3 +22,8 @@ async def overview(
     return await service.overview(
         user_id=current_user.id, is_admin=is_admin(current_user)
     )
+
+
+@route_system.get("/build", summary="后端当前进程构建指纹（供前端发现旧后端）")
+async def backend_build():
+    return build_info()

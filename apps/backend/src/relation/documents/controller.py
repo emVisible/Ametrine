@@ -971,12 +971,9 @@ async def update_document_metadata(
     await perm_service.require_write_document(current_user.id, str(document_id))
     fields = body.model_dump(exclude_unset=True)
     try:
-        document = await pg_service.document_update_metadata_service(document_id, fields)
-        if fields.get("status") == "active":
-            # 状态改为 active 必须走版本激活，不能只改一个字段导致同组出现两个 active
-            document = await pg_service.activate_document_version(
-                document_id, actor=current_user.name
-            )
+        document = await pg_service.document_update_metadata_service(
+            document_id, fields, actor=current_user.name
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return await _version_payload(pg_service, perm_service, current_user.id, document)
@@ -1791,6 +1788,8 @@ async def resolve_kb_review(
     perm_service: PermissionService = Depends(get_permission_service),
     pg_service: DocumentService = Depends(get_document_service),
 ):
+    from .review_service import resolve_review_candidate  # noqa: PLC0415
+
     db = pg_service.relation_db
     row = await db.get(KbReviewCandidate, review_id)
     if row is None:
@@ -1800,78 +1799,28 @@ async def resolve_kb_review(
         if row.collection_id not in accessible:
             raise HTTPException(status_code=403, detail="无权处理该审阅候选")
     await perm_service.require_write_document(current_user.id, str(row.document_id))
-    target_status = {"ignore": "ignored", "merge": "merged", "supersede": "superseded"}[body.action]
-    if row.status == target_status:
-        doc = await db.get(Document, row.document_id)
-        matched = await db.get(Document, row.matched_document_id) if row.matched_document_id else None
-        return _review_dict(row, doc.title if doc else None, matched.title if matched else None)
-    if row.status != "pending":
-        raise HTTPException(status_code=409, detail=f"审阅候选已处理为 {row.status}")
-
+    info = await perm_service._document_info(row.document_id)
+    tenant_id = info["collection"]["tenant_id"] if info else row.tenant_id
+    row = await resolve_review_candidate(
+        db,
+        row,
+        action=body.action,
+        note=body.note,
+        actor_id=getattr(current_user, "id", None),
+        actor_name=current_user.name,
+        tenant_id=tenant_id,
+    )
     doc = await db.get(Document, row.document_id)
     matched = (
         await db.get(Document, row.matched_document_id)
         if row.matched_document_id
         else None
     )
-    if doc is None:
-        raise HTTPException(status_code=404, detail="文档不存在")
-    now = datetime.now(timezone.utc)
-    if body.action == "merge":
-        if matched is None:
-            raise HTTPException(status_code=409, detail="合并候选缺少匹配文档")
-        doc.status = "archived"
-        doc.superseded_by = str(matched.id)
-        doc.meta = {
-            **(doc.meta or {}),
-            "merged_into": str(matched.id),
-            "merged_at": now.isoformat(),
-            "merge_note": body.note,
-        }
-        if doc.valid_to is None or (doc.valid_to and doc.valid_to > now):
-            doc.valid_to = now
-    elif body.action == "supersede":
-        if matched is None:
-            raise HTTPException(status_code=409, detail="替代候选缺少被替代文档")
-        group = matched.doc_group_id or str(matched.id)
-        matched.doc_group_id = group
-        doc.doc_group_id = group
-        doc.supersedes_id = str(matched.id)
-        matched.status = "superseded"
-        matched.superseded_by = str(doc.id)
-        if matched.valid_to is None or matched.valid_to > now:
-            matched.valid_to = now
-        doc.status = "active"
-        doc.superseded_by = None
-        if doc.valid_to is not None and doc.valid_to <= now:
-            doc.valid_to = None
-    row.status = target_status
-    row.detail = {
-        **(row.detail or {}),
-        "resolution": body.action,
-        "note": body.note,
-        "resolved_by": current_user.name,
-    }
-    info = await perm_service._document_info(row.document_id)
-    tenant_id = info["collection"]["tenant_id"] if info else row.tenant_id
-    db.add(
-        PluginAudit(
-            tenant_id=tenant_id,
-            user_id=current_user.id,
-            profile="kb-review",
-            action=f"resolve_{body.action}",
-            target=str(row.id)[:255],
-            status="ok",
-            detail={
-                "document_id": str(row.document_id),
-                "matched_document_id": str(row.matched_document_id) if row.matched_document_id else None,
-                "note": body.note,
-            },
-        )
+    return _review_dict(
+        row,
+        doc.title if doc else None,
+        matched.title if matched else None,
     )
-    await db.commit()
-    await db.refresh(row)
-    return _review_dict(row, doc.title, matched.title if matched else None)
 
 
 @route_document.post("/backfill-hashes", summary="回填旧文档/分块的去重哈希（管理员）")

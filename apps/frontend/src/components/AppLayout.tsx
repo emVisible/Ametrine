@@ -13,6 +13,8 @@ import type { MsgKey } from "../i18n";
 import { applyDocumentTitle, pageTitleForPath } from "../utils/pageTitles";
 import { pageLoaders, preloadRoute } from "../pageLoaders";
 import { buildAPI, type BuildSession } from "../api/build";
+import { systemAPI } from "../api/system";
+import { isBuildMismatch } from "../utils/buildMismatch";
 import CommandPalette from "./CommandPalette";
 import { CompanionAvatar } from "./amy/CompanionAvatar";
 import {
@@ -649,6 +651,10 @@ export default function AppLayout() {
   const location = useLocation();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [buildMismatch, setBuildMismatch] = useState<{
+    expected: string;
+    actual: string;
+  } | null>(null);
   const mainRef = useRef<HTMLElement>(null);
 
   const routeRoot = `/${location.pathname.split("/")[1] ?? ""}`;
@@ -666,6 +672,41 @@ export default function AppLayout() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // 后端构建指纹与当前代码不一致时显式提示：开发时 Vite 热更了前端、旧后端进程
+  // 仍在跑新接口会 404；收尾重启后轮询/聚焦会自动消掉提示，不靠刷新猜。
+  useEffect(() => {
+    let cancelled = false;
+    const check = async () => {
+      try {
+        const info = await systemAPI.build();
+        let expected = import.meta.env.VITE_BACKEND_BUILD ?? "";
+        if (import.meta.env.DEV) {
+          const response = await fetch("/__ametrine_build", { cache: "no-store" });
+          if (response.ok) {
+            const data = (await response.json()) as { fingerprint?: string };
+            if (data?.fingerprint) expected = String(data.fingerprint);
+          }
+        }
+        if (cancelled) return;
+        setBuildMismatch(
+          isBuildMismatch(expected, info.fingerprint)
+            ? { expected: expected.trim(), actual: info.fingerprint }
+            : null,
+        );
+      } catch {
+        // 后端暂时不可达由现有错误态处理；这里不重复报错
+      }
+    };
+    void check();
+    const timer = window.setInterval(check, 15_000);
+    window.addEventListener("focus", check);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", check);
+    };
   }, []);
 
   // t 随语言变化，所以切语言时标题立刻跟上（不等下一次跳转）
@@ -734,6 +775,19 @@ export default function AppLayout() {
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
+        {buildMismatch && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center gap-x-2 border-b border-warning-border bg-warning-soft px-3 py-1.5 text-[11px] text-ink"
+          >
+            <span className="font-medium">
+              {t("app.backendBuildMismatch", {
+                expected: buildMismatch.expected,
+                actual: buildMismatch.actual,
+              })}
+            </span>
+          </div>
+        )}
         <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-3 md:hidden">
           <button
             type="button"
