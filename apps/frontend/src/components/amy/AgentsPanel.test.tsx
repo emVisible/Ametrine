@@ -41,6 +41,16 @@ describe("AgentsPanel", () => {
           color: "rose",
           card_sha256: "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
           active_delegations: 1,
+          mcp: {
+            endpoint: "/api/agents/amy/mcp",
+            transport: "http",
+            protocol: "jsonrpc-2.0/mcp",
+            protocol_version: "2024-11-05",
+            tools: [
+              { name: "agent_whoami", required_scope: null },
+              { name: "read_context", required_scope: "build:context" },
+            ],
+          },
         },
         {
           id: "lin",
@@ -92,6 +102,12 @@ describe("AgentsPanel", () => {
     expect(html).toContain("jti-1234");
     expect(html).toContain("夜间整理");
     expect(html).toContain("撤销全部");
+    expect(html).toContain("MCP 接入");
+    expect(html).toContain("/api/agents/amy/mcp");
+    expect(html).toContain("2024-11-05");
+    expect(html).toContain("agent_whoami");
+    expect(html).toContain("read_context");
+    expect(html).toContain("build:context");
   });
 
   it("shows archived hint instead of issuing form for archived agents", () => {

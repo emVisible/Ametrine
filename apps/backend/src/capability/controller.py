@@ -5,7 +5,8 @@ from __future__ import annotations
 from typing import Any, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -294,3 +295,21 @@ async def agent_me(
     from .agents import AgentRegistry  # noqa: PLC0415
 
     return await AgentRegistry(db).self_identity(_bearer_token(request), agent_id)
+
+
+@route_agents.post("/{agent_id}/mcp", summary="[Agent] MCP JSON-RPC 工具网关（委托令牌鉴权）")
+async def agent_mcp_gateway(
+    agent_id: str,
+    request: Request,
+    payload: Any = Body(...),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    from .mcp import AgentMcpGateway  # noqa: PLC0415
+
+    result = await AgentMcpGateway(db).handle(
+        agent_id, _bearer_token(request), payload
+    )
+    if result is None:
+        return Response(status_code=202)
+    # MCP 客户端需要裸 JSON-RPC 2.0，不套 Ametrine 的 {code,message,data} 信封。
+    return JSONResponse(content=result)

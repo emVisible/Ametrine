@@ -27,6 +27,7 @@ from src.personal.companions import (
 from .service import (
     BUILD_PROJECT_SCOPE,
     PA_AGENT_SCOPE,
+    CapabilityContext,
     CapabilityService,
     normalize_scopes,
 )
@@ -35,6 +36,37 @@ AGENT_ALLOWED_SCOPES = (PA_AGENT_SCOPE, "build:context", BUILD_PROJECT_SCOPE)
 AGENT_ALLOWED_AUDIENCES = ("build.runtime",)
 AGENT_MAX_TTL_SECONDS = 7200
 AGENT_DELEGATION_KIND = "agent_delegation"
+AGENT_MCP_PROTOCOL_VERSION = "2024-11-05"
+AGENT_MCP_TOOLS: tuple[dict[str, Any], ...] = (
+    {
+        "name": "agent_whoami",
+        "description": "Return the authenticated agent card and current delegation summary.",
+        "required_scope": None,
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "read_context",
+        "description": (
+            "Read the current user's bounded runtime context: personal context, "
+            "memory preferences, recent activity and optional session project brief."
+        ),
+        "required_scope": "build:context",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "section": {
+                    "type": "string",
+                    "enum": ["all", "brief", "now", "activity", "project"],
+                }
+            },
+            "additionalProperties": False,
+        },
+    },
+)
 
 
 def _now() -> datetime:
@@ -113,6 +145,16 @@ class AgentRegistry:
             "color": row.color or "rose",
             "card_sha256": _card_digest(core),
             "active_delegations": await self._active_count(tenant_id, row.companion_id),
+            "mcp": {
+                "endpoint": f"/api/agents/{row.companion_id}/mcp",
+                "transport": "http",
+                "protocol": "jsonrpc-2.0/mcp",
+                "protocol_version": AGENT_MCP_PROTOCOL_VERSION,
+                "tools": [
+                    {"name": tool["name"], "required_scope": tool["required_scope"]}
+                    for tool in AGENT_MCP_TOOLS
+                ],
+            },
         }
 
     async def list_cards(self, tenant_id: int) -> list[dict[str, Any]]:
@@ -396,35 +438,48 @@ class AgentRegistry:
         await self.db.commit()
         return count
 
-    async def self_identity(self, token: str, agent_id: str) -> dict[str, Any]:
-        """Overlay token 自省：必须是已签发且 act 绑定该 agent 的委托令牌。"""
+    async def authenticate_delegation(
+        self, token: str, agent_id: str
+    ) -> tuple[CapabilityContext, dict[str, Any]]:
+        """校验委托令牌：签名/吊销/scope 之外的 agent act 与 meta 归属。"""
         if not token:
             raise HTTPException(status_code=401, detail="缺少能力令牌")
-        service = CapabilityService(self.db)
-        ctx = await service.verify(
+        ctx = await CapabilityService(self.db).verify(
             token,
             audience="build.runtime",
             required_agent_id=str(agent_id),
         )
-        grant = ctx.grant
-        meta = grant.meta or {}
-        if meta.get("kind") != AGENT_DELEGATION_KIND or str(meta.get("agent_id") or "") != str(agent_id):
+        meta = ctx.grant.meta or {}
+        if (
+            meta.get("kind") != AGENT_DELEGATION_KIND
+            or str(meta.get("agent_id") or "") != str(agent_id)
+        ):
             raise HTTPException(status_code=403, detail="能力令牌不是该 agent 的委托")
         if ctx.tenant_id is None:
             raise HTTPException(status_code=403, detail="能力令牌缺少个人实例")
         card = await self.get_card(int(ctx.tenant_id), agent_id)
+        return ctx, card
+
+    @staticmethod
+    def delegation_summary(ctx: CapabilityContext) -> dict[str, Any]:
+        meta = ctx.grant.meta or {}
+        return {
+            "jti": ctx.jti,
+            "scopes": list(ctx.scopes),
+            "audience": ctx.audience,
+            "session_id": ctx.session_id,
+            "workspace_id": ctx.workspace_id,
+            "expires_at": _iso(ctx.expires_at),
+            "parent_jti": ctx.parent_jti,
+            "act": [dict(item) for item in ctx.act],
+            "reason": str(meta.get("reason") or ""),
+        }
+
+    async def self_identity(self, token: str, agent_id: str) -> dict[str, Any]:
+        """委托令牌自省：必须是已签发且 act 绑定该 agent 的委托令牌。"""
+        ctx, card = await self.authenticate_delegation(token, agent_id)
         return {
             "agent": card,
-            "instance": {"tenant_id": int(ctx.tenant_id)},
-            "delegation": {
-                "jti": ctx.jti,
-                "scopes": list(ctx.scopes),
-                "audience": ctx.audience,
-                "session_id": ctx.session_id,
-                "workspace_id": ctx.workspace_id,
-                "expires_at": _iso(ctx.expires_at),
-                "parent_jti": ctx.parent_jti,
-                "act": [dict(item) for item in ctx.act],
-                "reason": str(meta.get("reason") or ""),
-            },
+            "instance": {"tenant_id": int(ctx.tenant_id or 0)},
+            "delegation": self.delegation_summary(ctx),
         }

@@ -17,6 +17,13 @@ export interface AgentCard {
   color: string;
   card_sha256: string;
   active_delegations: number;
+  mcp?: {
+    endpoint: string;
+    transport: string;
+    protocol: string;
+    protocol_version: string;
+    tools: { name: string; required_scope: string | null }[];
+  };
 }
 
 export interface AgentActEntry {

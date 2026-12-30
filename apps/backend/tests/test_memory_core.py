@@ -1514,6 +1514,7 @@ def test_memory_llm_budget_and_toggle_in_worker_and_health():
 def test_memory_preferences_block_applies_to_pa_prompt_and_build_context(monkeypatch):
     from types import SimpleNamespace
     from src.build import controller as build_controller
+    from src.agent import runtime_context as runtime_context_module
     from src.pa.service import _task_prompt
     from src.user.preferences import apply_memory_preferences_to_prompt
 
@@ -1569,8 +1570,8 @@ def test_memory_preferences_block_applies_to_pa_prompt_and_build_context(monkeyp
     async def _grant(*_a, **_k):
         return SimpleNamespace(user_id=user.id, session_id=None)
 
-    monkeypatch.setattr(build_controller, "PersonalService", _FakePersonal)
-    monkeypatch.setattr(build_controller, "ActivityService", _FakeActivity)
+    monkeypatch.setattr(runtime_context_module, "PersonalService", _FakePersonal)
+    monkeypatch.setattr(runtime_context_module, "ActivityService", _FakeActivity)
     monkeypatch.setattr(build_controller.gateway, "authorize_grant", _grant)
     request = SimpleNamespace(headers={"authorization": "Bearer test-token"})
     out = asyncio.run(build_controller.build_context(request, "all", _FakeDB()))

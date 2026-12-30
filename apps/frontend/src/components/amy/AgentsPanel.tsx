@@ -277,6 +277,15 @@ export function AgentsPanel() {
     },
     onError: (error: Error) => toast(t("agents.actionFailed", { msg: error.message }), "error"),
   });
+  const copyMcpEndpoint = async () => {
+    if (!selected?.mcp?.endpoint) return;
+    try {
+      await navigator.clipboard.writeText(selected.mcp.endpoint);
+      toast(t("agents.mcpCopied"), "success");
+    } catch {
+      toast(t("agents.copyFailed"), "error");
+    }
+  };
   const revokeAll = useMutation({
     mutationFn: () => agentsAPI.revokeAllDelegations(selected!.id),
     onSuccess: (result) => {
@@ -360,6 +369,35 @@ export function AgentsPanel() {
                   </span>
                 ))}
               </div>
+              {selected.mcp && (
+                <div className="mt-2 space-y-1 border-t border-line-subtle pt-2 text-[10px] text-ink-subtle">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-ink-muted">{t("agents.mcpTitle")}</span>
+                    <code className="rounded bg-surface-sunken px-1.5 py-0.5 font-mono">
+                      {selected.mcp.endpoint}
+                    </code>
+                    <button
+                      type="button"
+                      className="a-btn a-btn-ghost !px-2 !py-0.5 text-[10px]"
+                      onClick={() => void copyMcpEndpoint()}
+                    >
+                      {t("agents.mcpCopy")}
+                    </button>
+                  </div>
+                  <p>{t("agents.mcpProtocol", { version: selected.mcp.protocol_version })}</p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span>{t("agents.mcpTools")}</span>
+                    {selected.mcp.tools.map((tool) => (
+                      <span
+                        key={tool.name}
+                        className="rounded-full border border-line-subtle bg-surface-sunken px-1.5 font-mono"
+                      >
+                        {tool.name} · {tool.required_scope || t("agents.mcpScopeNone")}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {issued && (
