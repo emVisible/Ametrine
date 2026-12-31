@@ -14,6 +14,7 @@ _DISPLAY = {
     "msoffcrypto": "msoffcrypto-tool",
     "odf": "odfpy",
     "pptx": "python-pptx",
+    "pypdf": "pypdf",
     "pypandoc": "pypandoc",
     "unstructured_inference": "unstructured-inference>=1.6.10",
 }
@@ -27,19 +28,12 @@ _PARSERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     ".docx": (("unstructured.partition.docx", "docx"), ()),
     ".pptx": (("unstructured.partition.pptx", "pptx"), ()),
     ".xlsx": (("unstructured.partition.xlsx", "openpyxl", "msoffcrypto"), ()),
-    ".odt": (("unstructured.partition.odt", "odf", "pypandoc"), ("pandoc",)),
-    ".epub": (("unstructured.partition.epub", "ebooklib", "pypandoc"), ("pandoc",)),
-    ".pdf": (
-        (
-            "unstructured.partition.pdf",
-            "unstructured_inference.inference.pdf_image",
-            "layoutparser",
-            "onnxruntime",
-        ),
-        (),
-    ),
-    ".doc": (("unstructured.partition.doc",), ("soffice",)),
-    ".ppt": (("unstructured.partition.ppt",), ("soffice",)),
+    # odt/epub/pdf 走 loader.py 的纯 Python 解析器（不依赖 pandoc/soffice/unstructured 重栈）
+    ".odt": ((), ()),
+    ".epub": ((), ()),
+    ".pdf": (("pypdf",), ()),
+    ".doc": ((), ("soffice",)),
+    ".ppt": ((), ("soffice",)),
 }
 
 

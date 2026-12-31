@@ -427,6 +427,7 @@ describe("Project understanding section", () => {
         onConfirmUnderstanding={noop}
         onVerifyUnderstanding={noop}
         onDistillUnderstanding={noop}
+        onDraftFromUnderstanding={() => {}}
       />,
     );
     expect(html).toContain("项目理解");
@@ -434,7 +435,42 @@ describe("Project understanding section", () => {
     expect(html).toContain("旧理解：已被变更的文件引用");
     expect(html).toContain("已过期");
     expect(html).toContain("蒸馏候选");
+    expect(html).toContain("基于理解起草");
     expect(html).toContain("file_changed:src/core.py");
+  });
+
+  it("hides draft action when no active fresh claim exists", () => {
+    const html = wrap(
+      <ProjectStatePanelView
+        workspaceId="p1"
+        detail={detail}
+        understandings={[
+          {
+            id: "c2",
+            workspace_id: "p1",
+            kind: "gotcha",
+            text: "旧理解",
+            scope: { type: "repo", value: "repo" },
+            evidence: [],
+            depends_on: [],
+            status: "active",
+            verification: "inferred",
+            stale: true,
+            origin: "llm",
+            created_at: "2026-12-30T00:00:00Z",
+            updated_at: "2026-12-30T00:00:00Z",
+          },
+        ]}
+        onClose={noop}
+        onAddEntry={noop}
+        onConfirm={noop}
+        onReject={noop}
+        onSync={noop}
+        onSetPrimary={noop}
+        onDraftFromUnderstanding={() => {}}
+      />,
+    );
+    expect(html).not.toContain("基于理解起草");
   });
 });
 

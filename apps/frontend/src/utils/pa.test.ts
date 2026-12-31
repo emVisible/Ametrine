@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildUnderstandingDraftPrompt,
   groupTasksByBoard,
   memorySnapshotItems,
   paAttentionKindKey,
@@ -102,5 +103,56 @@ describe("PA presentation utils", () => {
     expect(paStageDetailText("approval", t)).toBe("t:amy.stageDetailApproval");
     expect(paStageDetailText("raw-machine-code", t)).toBe("raw-machine-code");
     expect(paStageDetailText("", t)).toBe("");
+  });
+});
+
+describe("buildUnderstandingDraftPrompt", () => {
+  it("includes only active fresh claims with source and verification metadata", () => {
+    const prompt = buildUnderstandingDraftPrompt({
+      projectName: "机密项目",
+      kindLabel: (kind) => (kind === "domain_rule" ? "领域规则" : kind),
+      claims: [
+        {
+          kind: "domain_rule",
+          text: "客户合同要求数据驻留在境内",
+          status: "active",
+          verification: "verified",
+          evidence: [{ type: "file", path: "contract.pdf" }],
+        },
+        {
+          kind: "gotcha",
+          text: "候选内容不应进入草稿",
+          status: "candidate",
+        },
+        {
+          kind: "gotcha",
+          text: "过期理解不应进入草稿",
+          status: "active",
+          stale: true,
+        },
+        {
+          kind: "invariant",
+          text: "所有导出必须带水印",
+          status: "active",
+          verification: "evidenced",
+          evidence: [{ type: "note", note: "会议纪要 3/12" }],
+        },
+      ],
+    });
+    expect(prompt).toContain("机密项目");
+    expect(prompt).toContain("已确认理解（2 条）");
+    expect(prompt).toContain("1. [领域规则] 客户合同要求数据驻留在境内（验证：verified；依据：contract.pdf）");
+    expect(prompt).toContain("2. [invariant] 所有导出必须带水印（验证：evidenced；依据：会议纪要 3/12）");
+    expect(prompt).not.toContain("候选内容不应进入草稿");
+    expect(prompt).not.toContain("过期理解不应进入草稿");
+  });
+
+  it("returns null when nothing is active and fresh", () => {
+    expect(
+      buildUnderstandingDraftPrompt({
+        claims: [{ kind: "gotcha", text: "仅候选", status: "candidate" }],
+      }),
+    ).toBeNull();
+    expect(buildUnderstandingDraftPrompt({ claims: [] })).toBeNull();
   });
 });

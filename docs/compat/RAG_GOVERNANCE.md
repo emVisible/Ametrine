@@ -47,7 +47,9 @@
 ## 5. 解析能力矩阵
 
 - `GET /api/relation/document/parsers` 返回当前部署逐扩展名的真实解析能力（`supported/available/unavailable/parsers`，含缺失依赖与处理建议）；`scripts/doctor.py` 继续做部署体检。
-- 代码白名单只接受解析器实际认识的后缀；当前本机安装环境实测：可用 `.csv .docx .eml .html .markdown .md .pptx .txt .xlsx`；缺依赖而不可用 `.doc .epub .odt .pdf .ppt`（需要 LibreOffice/pandoc/unstructured-inference>=1.6.10 等，补齐后接口会自动变为可用）。
+- 代码白名单只接受解析器实际认识的后缀；当前本机安装环境实测：可用 `.csv .docx .eml .html .markdown .md .odt .epub .pdf .pptx .txt .xlsx`；仍缺依赖的是 `.doc .ppt`（需要 LibreOffice/soffice 先转成 OOXML，补齐后接口自动变为可用）。
+- `.pdf` 走 `loader.py` 的 `_PdfTextLoader`（pypdf 逐页提取，保留 `page` 元数据；扫描件/加密 PDF 明确报 501 缺 OCR/需去密码，不静默返回空）；`.odt` / `.epub` 走纯 Python zip+XML/HTML 解析（不依赖 pandoc/ebooklib；EPUB 按 OPF spine 顺序，忽略 script/style），均不启用重型 unstructured PDF 栈，避免与推理环境的 torch 版本冲突。
+- 解析限制：轻量解析只提文本，不做 PDF OCR/版面还原、ODT 样式/批注、EPUB 排版；需要 OCR 或复杂版式的 PDF 请先转文字版。
 - 不支持/缺依赖时返回 415/501 且不落盘、不写 PG；可再用 `GET /api/relation/document/parsers` 或 `doctor.py` 查缺什么。
 
 ## 6. Milvus schema v2 与回滚

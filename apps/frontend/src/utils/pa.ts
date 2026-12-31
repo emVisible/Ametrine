@@ -463,3 +463,59 @@ export function groupTasksByBoard<T extends { stage: string }>(
   }
   return out;
 }
+
+export interface UnderstandingDraftClaim {
+  kind: string;
+  text: string;
+  status?: string;
+  stale?: boolean;
+  verification?: string;
+  evidence?: {
+    type?: string;
+    path?: string;
+    ref?: string;
+    note?: string;
+    log_id?: number | null;
+  }[];
+}
+
+/**
+ * 把「已确认且未过期」的项目理解拼成给 Amy 的起草提示。
+ * 只带入 active + fresh 的条目（候选/过期/撤回不进草稿上下文），并附带证据路径，
+ * 让「基于理解起草」保持可核对而不是把全部项目状态倾倒给模型。
+ */
+export function buildUnderstandingDraftPrompt(input: {
+  projectName?: string;
+  claims: UnderstandingDraftClaim[];
+  maxClaims?: number;
+  kindLabel?: (kind: string) => string;
+}): string | null {
+  const maxClaims = Math.max(1, Math.min(input.maxClaims ?? 20, 40));
+  const active = input.claims
+    .filter((claim) => claim.status === "active" && !claim.stale && claim.text.trim())
+    .slice(0, maxClaims);
+  if (active.length === 0) return null;
+  const lines = active.map((claim, index) => {
+    const label = input.kindLabel ? input.kindLabel(claim.kind) : claim.kind;
+    const sources = (claim.evidence ?? [])
+      .map((item) => item.path || item.ref || item.note || (item.log_id != null ? `#${item.log_id}` : item.type || ""))
+      .filter(Boolean)
+      .slice(0, 3)
+      .join("、");
+    const meta: string[] = [];
+    if (claim.verification) meta.push(`验证：${claim.verification}`);
+    if (sources) meta.push(`依据：${sources}`);
+    const suffix = meta.length ? `（${meta.join("；")}）` : "";
+    return `${index + 1}. [${label}] ${claim.text.trim()}${suffix}`;
+  });
+  const name = input.projectName?.trim() || "当前项目";
+  return [
+    `请基于「${name}」的已确认项目理解起草一份简报草稿（Markdown，简洁）：`,
+    "- 先列已确认的事实/决策/约束，并保留依据；",
+    "- 单独列出不确定或待验证项，不要编造；",
+    "- 最后给出下一步建议。",
+    "",
+    `已确认理解（${active.length} 条）：`,
+    ...lines,
+  ].join("\n");
+}

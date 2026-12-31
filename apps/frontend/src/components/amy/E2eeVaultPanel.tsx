@@ -40,6 +40,11 @@ export function E2eeVaultPanel() {
   >({});
   const [decryptFailures, setDecryptFailures] = useState(0);
   const [confirmMigrateId, setConfirmMigrateId] = useState<string | null>(null);
+  const [confirmBulkCount, setConfirmBulkCount] = useState<number | null>(null);
+  const [migrateAllProgress, setMigrateAllProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
   const [error, setError] = useState("");
 
   const devicesQuery = useQuery({
@@ -337,48 +342,112 @@ export function E2eeVaultPanel() {
       toast(t("e2ee.rotateFailed", { msg: err.message }), "error"),
   });
 
+  const migrateOnePlaintext = async (
+    item: MemoryCard,
+    key: CryptoKey,
+    keyVersion: number,
+  ) => {
+    const vaultItemId = `mig-${item.id}`.slice(0, 64);
+    const enc = await encryptVaultItem(
+      key,
+      {
+        text: item.text,
+        memory_type: item.memory_type,
+        space: item.space,
+        summary: item.summary,
+        source_memory_id: item.id,
+        migrated_from: "plaintext",
+      },
+      keyVersion,
+    );
+    await personalAPI.e2eePutMemoryItem(vaultItemId, {
+      key_version: enc.key_version,
+      alg: "AES-256-GCM",
+      nonce: enc.nonce,
+      ciphertext: enc.ciphertext,
+    });
+    return personalAPI.e2eeMigratePlaintext({
+      source_memory_id: item.id,
+      vault_item_id: vaultItemId,
+      confirm: true,
+    });
+  };
+  const currentVaultKeyVersion = () => {
+    const versions = (devicesQuery.data?.items ?? []).flatMap((d) =>
+      d.wrapped_keys.map((w) => w.key_version),
+    );
+    return Math.max(1, ...versions);
+  };
+  const invalidateAfterMigration = () => {
+    invalidateAll();
+    void queryClient.invalidateQueries({ queryKey: ["personal", "memory"] });
+    void queryClient.invalidateQueries({ queryKey: ["personal", "memory-home"] });
+  };
+
   const migratePlaintext = useMutation({
     mutationFn: async (item: MemoryCard) => {
       if (!vaultKey) throw new Error(t("e2ee.locked"));
-      const versions = (devicesQuery.data?.items ?? []).flatMap((d) =>
-        d.wrapped_keys.map((w) => w.key_version),
-      );
-      const keyVersion = Math.max(1, ...versions);
-      const vaultItemId = `mig-${item.id}`.slice(0, 64);
-      const enc = await encryptVaultItem(
-        vaultKey,
-        {
-          text: item.text,
-          memory_type: item.memory_type,
-          space: item.space,
-          summary: item.summary,
-          source_memory_id: item.id,
-          migrated_from: "plaintext",
-        },
-        keyVersion,
-      );
-      await personalAPI.e2eePutMemoryItem(vaultItemId, {
-        key_version: enc.key_version,
-        alg: "AES-256-GCM",
-        nonce: enc.nonce,
-        ciphertext: enc.ciphertext,
-      });
-      return personalAPI.e2eeMigratePlaintext({
-        source_memory_id: item.id,
-        vault_item_id: vaultItemId,
-        confirm: true,
-      });
+      return migrateOnePlaintext(item, vaultKey, currentVaultKeyVersion());
     },
     onSuccess: () => {
       setConfirmMigrateId(null);
       toast(t("e2ee.migrateDone"), "success");
-      invalidateAll();
-      void queryClient.invalidateQueries({ queryKey: ["personal", "memory"] });
-      void queryClient.invalidateQueries({ queryKey: ["personal", "memory-home"] });
+      invalidateAfterMigration();
     },
     onError: (err: Error) =>
       toast(t("e2ee.migrateFailed", { msg: err.message }), "error"),
   });
+
+  const migrateAllPlaintext = useMutation({
+    mutationFn: async (items: MemoryCard[]) => {
+      if (!vaultKey) throw new Error(t("e2ee.locked"));
+      const keyVersion = currentVaultKeyVersion();
+      let done = 0;
+      setMigrateAllProgress({ done, total: items.length });
+      for (const item of items) {
+        setMigrateAllProgress({ done, total: items.length });
+        try {
+          await migrateOnePlaintext(item, vaultKey, keyVersion);
+          done += 1;
+        } catch (err) {
+          // 遇到失败立刻停下：前面已成功的已擦除明文，剩余项留在服务端明文列表里等重试，
+          // 不把「全部迁移成功」的错误结论报给用户。
+          return {
+            done,
+            remaining: items.length - done,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }
+      return { done, remaining: 0, error: "" };
+    },
+    onSuccess: ({ done, remaining, error: failure }) => {
+      setConfirmBulkCount(null);
+      setMigrateAllProgress(null);
+      if (remaining > 0) {
+        toast(
+          t("e2ee.migrateAllPartial", {
+            done,
+            remaining,
+            msg: failure || t("e2ee.actionFailed", { msg: "" }),
+          }),
+          "error",
+        );
+      } else {
+        toast(t("e2ee.migrateAllDone", { n: done }), "success");
+      }
+      invalidateAfterMigration();
+    },
+    onError: (err: Error) => {
+      setMigrateAllProgress(null);
+      toast(t("e2ee.migrateFailed", { msg: err.message }), "error");
+    },
+  });
+
+  const migrationItems = migrationItemsQuery.data?.items ?? [];
+  // 用「确认时的条数」绑定二次确认：列表增减（迁移成功/出现新明文）自动失效，无需 effect 里 setState。
+  const confirmingBulkMigration =
+    migrationItems.length > 0 && confirmBulkCount === migrationItems.length;
 
   const revokeDevice = useMutation({
     mutationFn: (deviceId: string) => personalAPI.e2eeRevokeDevice(deviceId),
@@ -529,6 +598,49 @@ export function E2eeVaultPanel() {
 
         {vaultKey && (
           <>
+            {migrationItems.length > 0 && (
+              <div
+                data-testid="e2ee-plaintext-warning"
+                className="flex flex-wrap items-center gap-2 rounded-[--radius-sm] border border-warning-border bg-warning-soft px-2 py-1.5 text-ink"
+              >
+                <p className="min-w-0 flex-1">
+                  {t("e2ee.plaintextRemaining", { n: migrationItems.length })}
+                </p>
+                {migrateAllPlaintext.isPending && migrateAllProgress && (
+                  <span className="text-[10px] text-ink-subtle tnum">
+                    {t("e2ee.migrateAllProgress", {
+                      done: migrateAllProgress.done,
+                      total: migrateAllProgress.total,
+                    })}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="a-btn a-btn-primary !px-2 !py-0.5 text-[10px]"
+                  disabled={migrateAllPlaintext.isPending}
+                  onClick={() => {
+                    if (confirmingBulkMigration) {
+                      migrateAllPlaintext.mutate(migrationItems);
+                    } else {
+                      setConfirmBulkCount(migrationItems.length);
+                    }
+                  }}
+                >
+                  {confirmingBulkMigration
+                    ? t("e2ee.migrateAllConfirm", { n: migrationItems.length })
+                    : t("e2ee.migrateAllButton")}
+                </button>
+                {confirmingBulkMigration && !migrateAllPlaintext.isPending && (
+                  <button
+                    type="button"
+                    className="a-btn a-btn-ghost !px-2 !py-0.5 text-[10px]"
+                    onClick={() => setConfirmBulkCount(null)}
+                  >
+                    {t("common.cancel")}
+                  </button>
+                )}
+              </div>
+            )}
             <p className="text-ink-subtle">{t("e2ee.ephemeralHint")}</p>
             <p className="text-ink-subtle">{t("e2ee.localKeyHint")}</p>
             <div className="flex flex-wrap items-center gap-2 rounded-[--radius-sm] bg-surface-sunken px-2 py-1.5">
@@ -602,11 +714,11 @@ export function E2eeVaultPanel() {
                   })}
                 </p>
               )}
-              {(migrationItemsQuery.data?.items ?? []).length === 0 ? (
+              {migrationItems.length === 0 ? (
                 <p className="text-ink-subtle">{t("e2ee.migrateEmpty")}</p>
               ) : (
                 <ul className="space-y-1">
-                  {(migrationItemsQuery.data?.items ?? []).map((item) => (
+                  {migrationItems.map((item) => (
                     <li
                       key={item.id}
                       className="flex items-start gap-2 rounded-[--radius-sm] bg-surface px-2 py-1"
@@ -617,7 +729,10 @@ export function E2eeVaultPanel() {
                       <button
                         type="button"
                         className="a-btn a-btn-outline !px-2 !py-0.5 text-[10px]"
-                        disabled={migratePlaintext.isPending}
+                        disabled={
+                          migratePlaintext.isPending ||
+                          migrateAllPlaintext.isPending
+                        }
                         onClick={() => {
                           if (confirmMigrateId === item.id) {
                             migratePlaintext.mutate(item);

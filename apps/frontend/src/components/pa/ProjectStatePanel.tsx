@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   paAPI,
@@ -16,7 +16,11 @@ import { useI18n } from "../../i18n/context";
 import type { MsgKey } from "../../i18n";
 import { ErrorNotice } from "../chat";
 import { CloseIcon, RefreshIcon, SparkIcon } from "../icons";
-import { buildProjectEntryPayload, type ProjectEntryKind } from "../../utils/pa";
+import {
+  buildProjectEntryPayload,
+  buildUnderstandingDraftPrompt,
+  type ProjectEntryKind,
+} from "../../utils/pa";
 
 const UNDERSTANDING_KINDS: { kind: PaUnderstandingKind; key: MsgKey }[] = [
   { kind: "architecture", key: "pa.understandingKindArchitecture" },
@@ -139,6 +143,7 @@ export interface ProjectStatePanelViewProps {
     body: { text?: string },
   ) => Promise<void> | void;
   onDistillUnderstanding?: () => Promise<void> | void;
+  onDraftFromUnderstanding?: () => void;
 }
 
 export function ProjectStatePanelView({
@@ -169,6 +174,7 @@ export function ProjectStatePanelView({
   onVerifyUnderstanding,
   onSupersedeUnderstanding,
   onDistillUnderstanding,
+  onDraftFromUnderstanding,
 }: ProjectStatePanelViewProps) {
   const { t } = useI18n();
   const [kind, setKind] = useState<ProjectEntryKind>("note");
@@ -400,6 +406,20 @@ export function ProjectStatePanelView({
                         {t("pa.understandingHint")}
                       </p>
                     </div>
+                    {onDraftFromUnderstanding &&
+                      understandings.some(
+                        (item) =>
+                          item.status === "active" && !item.stale && item.text.trim(),
+                      ) && (
+                        <button
+                          type="button"
+                          className="a-btn a-btn-primary !py-0.5 text-[10px]"
+                          disabled={busy}
+                          onClick={onDraftFromUnderstanding}
+                        >
+                          {t("pa.understandingDraft")}
+                        </button>
+                      )}
                     {onDistillUnderstanding && (
                       <button
                         type="button"
@@ -931,6 +951,7 @@ export function ProjectStatePanel({
   onNewTask?: (text: string) => void;
 }) {
   const { t } = useI18n();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const detail = useQuery({
     queryKey: ["pa", "project", workspaceId],
@@ -1064,6 +1085,13 @@ export function ProjectStatePanel({
       : sync.data
         ? t("pa.projectSyncQueued", { n: sync.data.queued.length })
         : null;
+  const understandingItems = understandings.data?.items ?? [];
+  const understandingDraftPrompt = buildUnderstandingDraftPrompt({
+    projectName: detail.data?.project?.name,
+    claims: understandingItems,
+    kindLabel: (kind) =>
+      t(UNDERSTANDING_KIND_KEY[kind as PaUnderstandingKind] ?? "pa.understandingKindArchitecture"),
+  });
   const busy =
     addEntry.isPending ||
     confirm.isPending ||
@@ -1120,7 +1148,15 @@ export function ProjectStatePanel({
         await briefSettings.mutateAsync(enabled);
       }}
       onNewTask={onNewTask}
-      understandings={understandings.data?.items ?? []}
+      understandings={understandingItems}
+      onDraftFromUnderstanding={
+        understandingDraftPrompt
+          ? () =>
+              navigate(
+                `/amy?workspace=${encodeURIComponent(workspaceId)}&thread=new&draft=${encodeURIComponent(understandingDraftPrompt)}`,
+              )
+          : undefined
+      }
       onAddUnderstanding={
         canWrite
           ? async (body) => {
