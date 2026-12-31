@@ -4,7 +4,7 @@ import { apiClient } from "./client";
 import { API_BASE } from "./base";
 
 export type ShareMode = "trusted_local_node" | "e2ee_space";
-export type ShareResourceType = "database" | "artifact" | "project" | "agent_task";
+export type ShareResourceType = "database" | "artifact" | "project" | "agent_task" | "memory";
 export type ShareContractStatus =
   | "pending"
   | "active"
@@ -201,6 +201,36 @@ export interface ShareAgentTaskAttention {
   created_at?: string | null;
 }
 
+export interface ShareMemoryItem {
+  id: string;
+  memory_type: string;
+  text: string;
+  summary?: string | null;
+  space: string;
+  pinned: boolean;
+  certified: boolean;
+  updated_at?: string | null;
+}
+
+export interface ShareMemoryAccess {
+  contract_id: string;
+  resource_type: "memory";
+  memory: {
+    scope: string;
+    count: number;
+    truncated: boolean;
+    items: ShareMemoryItem[];
+  };
+  mode: ShareMode;
+  scopes: string[];
+  key_version: number;
+  capabilities: ShareCapabilities;
+  degraded: string[];
+  degraded_reasons: Record<string, string>;
+  notice: string;
+  recall_notice: string;
+}
+
 export interface ShareAgentTaskAccess {
   contract_id: string;
   resource_type: "agent_task";
@@ -378,6 +408,15 @@ export const shareAPI = {
     );
     if (!res.ok) throw new Error(await readShareError(res));
     const body = (await res.json()) as { data?: ShareProjectAccess } & ShareProjectAccess;
+    return body.data ?? body;
+  },
+  memoryAccess: async (id: string, token: string): Promise<ShareMemoryAccess> => {
+    const res = await fetch(
+      `${API_BASE}/share/access/contracts/${encodeURIComponent(id)}/memory`,
+      { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+    );
+    if (!res.ok) throw new Error(await readShareError(res));
+    const body = (await res.json()) as { data?: ShareMemoryAccess } & ShareMemoryAccess;
     return body.data ?? body;
   },
   listNotes: (id: string) =>

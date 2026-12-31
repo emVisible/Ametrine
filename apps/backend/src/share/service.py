@@ -34,6 +34,7 @@ from src.models import (
     PaTask,
     PaTaskInput,
     PaTaskReport,
+    PersonalMemoryItem,
     PluginAudit,
     ShareContract,
     ShareContractKey,
@@ -54,11 +55,12 @@ from src.share import keywrap
 
 SHARE_MODES = ("trusted_local_node", "e2ee_space")
 SHARE_SCOPES = ("read", "write")
-SHARE_RESOURCE_TYPES = ("database", "artifact", "project", "agent_task")
+SHARE_RESOURCE_TYPES = ("database", "artifact", "project", "agent_task", "memory")
 SHARE_CAPABILITY_AUDIENCE = "share.contract"
 SHARE_CAPABILITY_PREFIX_SCOPES = {"read": "share:read", "write": "share:write"}
 DEFAULT_SHARE_CAPABILITY_TTL = 900
 MAX_SHARE_CAPABILITY_TTL = 3600
+MEMORY_SHARE_MAX_ITEMS = 100
 
 _MODE_CAPABILITIES: dict[str, dict[str, Any]] = {
     "trusted_local_node": {
@@ -340,6 +342,10 @@ class ShareContractService:
         elif row.resource_type == "agent_task":
             task = await self._contract_task(row)
             if task is None:
+                raise HTTPException(status_code=404, detail="共享资源不存在")
+        elif row.resource_type == "memory":
+            tenant = await self.db.get(Tenant, int(row.owner_tenant_id))
+            if tenant is None or getattr(tenant, "mode", "") != "personal":
                 raise HTTPException(status_code=404, detail="共享资源不存在")
         else:
             database = await self._contract_database(row)
@@ -1120,6 +1126,64 @@ class ShareContractService:
         )
 
     # ── 资源/参数校验 ─────────────────────────────────────────────────
+    async def _validate_memory_resource(
+        self, owner_tenant_id: int, resource_id: str
+    ) -> Tenant:
+        tenant = await self.db.get(Tenant, int(owner_tenant_id))
+        if tenant is None or getattr(tenant, "mode", "") != "personal":
+            raise HTTPException(status_code=422, detail="只有个人租户可以共享记忆")
+        if str(resource_id) != str(owner_tenant_id):
+            raise HTTPException(
+                status_code=422,
+                detail="记忆共享的 resource_id 必须为当前个人租户 ID",
+            )
+        return tenant
+
+    async def _clean_memory_contract_meta(
+        self, owner_tenant_id: int, meta: dict[str, Any] | None
+    ) -> tuple[str, list[str]]:
+        """规整共享记忆范围：默认全部有效可信 user_core 记忆，或显式选中的记忆 ID。"""
+        raw = (meta or {}).get("memory_ids")
+        if raw is None:
+            return "all_user_core", []
+        if not isinstance(raw, list) or not raw or len(raw) > MEMORY_SHARE_MAX_ITEMS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"memory_ids 必须为 1–{MEMORY_SHARE_MAX_ITEMS} 个记忆 ID 的数组",
+            )
+        ids: list[str] = []
+        for item in raw:
+            if not isinstance(item, str) or not item.strip() or len(item) > 80:
+                raise HTTPException(status_code=422, detail="memory_ids 包含非法记忆 ID")
+            key = item.strip()
+            if key not in ids:
+                ids.append(key)
+        rows = (
+            await self.db.execute(
+                select(PersonalMemoryItem).where(
+                    PersonalMemoryItem.tenant_id == int(owner_tenant_id),
+                    PersonalMemoryItem.id.in_(ids),
+                )
+            )
+        ).scalars().all()
+        by_id = {row.id: row for row in rows}
+        if set(by_id) != set(ids):
+            raise HTTPException(status_code=422, detail="部分记忆不存在或不属于当前个人租户")
+        now = _now()
+        for row in rows:
+            if (
+                row.status != "active"
+                or row.trust_level != "trusted"
+                or bool(row.tainted)
+                or row.space != "user_core"
+                or (row.valid_until is not None and _aware(row.valid_until) <= now)
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail="只能共享有效且可信的 user_core 记忆",
+                )
+        return "selected", ids
+
     async def _validate_database_resource(
         self, owner_tenant_id: int, resource_type: str, resource_id: str
     ) -> Database:
@@ -1268,6 +1332,23 @@ class ShareContractService:
             resource_meta = {
                 "task_title": task.title,
                 "task_stage": task.stage,
+            }
+        elif resource_type == "memory":
+            await self._validate_memory_resource(int(owner_tid), resource_id)
+            if mode != "trusted_local_node":
+                raise HTTPException(
+                    status_code=422, detail="记忆共享仅支持 trusted_local_node 模式"
+                )
+            if scope_tuple != ("read",):
+                raise HTTPException(status_code=422, detail="记忆共享仅支持 read 只读范围")
+            scope_tuple = ("read",)
+            memory_scope, memory_ids = await self._clean_memory_contract_meta(
+                int(owner_tid), meta
+            )
+            resource_key = str(owner_tid)
+            resource_meta = {
+                "memory_scope": memory_scope,
+                "memory_ids": memory_ids,
             }
         if classification == "restricted":
             raise HTTPException(
@@ -1847,6 +1928,101 @@ class ShareContractService:
             "state": self._public_project_state(state),
             "understanding": understanding_payload,
             "collaboration": await self._collaboration_snapshot(row.id),
+            "mode": row.mode,
+            "scopes": list(row.scopes or []),
+            "key_version": int(row.key_version or 0),
+            "capabilities": caps,
+            "degraded": list(caps["degraded"]),
+            "degraded_reasons": dict(caps["degraded_reasons"]),
+            "notice": caps["notice"],
+            "recall_notice": caps["recall_notice"],
+        }
+
+    async def access_memory(
+        self, token: str | None, contract_id: str
+    ) -> dict[str, Any]:
+        """只读共享快照：仅当前有效、可信、未污染、user_core 的记忆；不含证据/来源细节。"""
+        ctx, row = await self.verify_capability(token, contract_id, permission="read")
+        if row.resource_type != "memory":
+            raise HTTPException(status_code=409, detail="该合同不是记忆共享合同")
+        await self._require_contract_clearance(int(ctx.user_id), row)
+        meta = dict(row.meta or {})
+        selected_ids = (
+            [str(item) for item in (meta.get("memory_ids") or [])]
+            if meta.get("memory_scope") == "selected"
+            else []
+        )
+        previous = current_rls_context()
+        await activate_rls_tenant(self.db, int(row.owner_tenant_id), bypass=True)
+        try:
+            now = _now()
+            conds = [
+                PersonalMemoryItem.tenant_id == int(row.owner_tenant_id),
+                PersonalMemoryItem.status == "active",
+                PersonalMemoryItem.trust_level == "trusted",
+                PersonalMemoryItem.tainted.is_(False),
+                PersonalMemoryItem.space == "user_core",
+                or_(
+                    PersonalMemoryItem.valid_until.is_(None),
+                    PersonalMemoryItem.valid_until > now,
+                ),
+            ]
+            if selected_ids:
+                conds.append(PersonalMemoryItem.id.in_(selected_ids))
+            rows = (
+                await self.db.execute(
+                    select(PersonalMemoryItem)
+                    .where(*conds)
+                    .order_by(
+                        PersonalMemoryItem.pinned.desc(),
+                        PersonalMemoryItem.certified.desc(),
+                        PersonalMemoryItem.importance.desc(),
+                        PersonalMemoryItem.updated_at.desc(),
+                        PersonalMemoryItem.id.asc(),
+                    )
+                    .limit(MEMORY_SHARE_MAX_ITEMS + 1)
+                )
+            ).scalars().all()
+        finally:
+            await activate_rls_tenant(self.db, previous[0], bypass=previous[1])
+        truncated = len(rows) > MEMORY_SHARE_MAX_ITEMS
+        rows = rows[:MEMORY_SHARE_MAX_ITEMS]
+        items = [
+            {
+                "id": item.id,
+                "memory_type": item.memory_type,
+                "text": self._clip(item.text, 1000),
+                "summary": self._clip(item.summary, 300) if item.summary else None,
+                "space": item.space,
+                "pinned": bool(item.pinned),
+                "certified": bool(item.certified),
+                "updated_at": _iso(item.updated_at),
+            }
+            for item in rows
+        ]
+        caps = mode_capabilities(row.mode)
+        self._audit(
+            ctx.user_id,
+            int(row.grantee_tenant_id),
+            action="memory_read",
+            target=str(row.id),
+            detail={
+                "item_count": len(items),
+                "truncated": truncated,
+                "memory_scope": meta.get("memory_scope") or "all_user_core",
+                "key_version": int(row.key_version or 0),
+            },
+        )
+        await self.db.commit()
+        return {
+            "contract_id": str(row.id),
+            "resource_type": "memory",
+            "memory": {
+                "scope": meta.get("memory_scope") or "all_user_core",
+                "count": len(items),
+                "truncated": truncated,
+                "items": items,
+            },
             "mode": row.mode,
             "scopes": list(row.scopes or []),
             "key_version": int(row.key_version or 0),

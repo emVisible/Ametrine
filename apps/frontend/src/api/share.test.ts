@@ -456,3 +456,77 @@ describe("share write collaboration API", () => {
     expect(taskInput.source).toBe("share_contract");
   });
 });
+
+describe("share memory API", () => {
+  it("creates memory contracts with optional ids and reads the shared memory snapshot", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ url: String(input), init });
+        const url = String(input);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            code: 0,
+            message: "ok",
+            data: url.includes("/memory")
+              ? {
+                  contract_id: "c4",
+                  resource_type: "memory",
+                  memory: {
+                    scope: "selected",
+                    count: 1,
+                    truncated: false,
+                    items: [
+                      {
+                        id: "m1",
+                        memory_type: "preference",
+                        text: "我喜欢乌龙茶",
+                        summary: "",
+                        space: "user_core",
+                        pinned: false,
+                        certified: true,
+                        updated_at: "2026-12-30T00:00:00Z",
+                      },
+                    ],
+                  },
+                  mode: "trusted_local_node",
+                  scopes: ["read"],
+                  key_version: 1,
+                  capabilities: {},
+                  degraded: [],
+                  degraded_reasons: {},
+                  notice: "",
+                  recall_notice: "",
+                }
+              : { id: "c4", resource_type: "memory" },
+          }),
+        };
+      }),
+    );
+    await shareAPI.create({
+      grantee_tenant_id: 9,
+      resource_type: "memory",
+      resource_id: "3",
+      mode: "trusted_local_node",
+      scopes: ["read"],
+      meta: { memory_ids: ["m1"] },
+    });
+    expect(calls[0]?.url).toContain("/share/contracts");
+    expect(calls[0]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[0]?.init?.body))).toMatchObject({
+      resource_type: "memory",
+      resource_id: "3",
+      meta: { memory_ids: ["m1"] },
+    });
+    const snapshot = await shareAPI.memoryAccess("c4", "cap_token");
+    expect(calls[1]?.url).toContain("/share/access/contracts/c4/memory");
+    expect((calls[1]?.init?.headers as Record<string, string>).Authorization).toBe(
+      "Bearer cap_token",
+    );
+    expect(snapshot.memory.items[0]?.text).toBe("我喜欢乌龙茶");
+    expect(snapshot.memory.scope).toBe("selected");
+  });
+});

@@ -10,6 +10,7 @@ import {
   type ShareMode,
   type ShareAgentTaskAccess,
   type ShareContractProposal,
+  type ShareMemoryAccess,
   type ShareProjectAccess,
   type ShareProposalKind,
   type ShareResourceType,
@@ -17,6 +18,7 @@ import {
 } from "../api/share";
 import { useCurrentUser } from "../hooks/useAuth";
 import { useDatabases } from "../hooks/queries";
+import { personalAPI } from "../api/personal";
 import { useToast } from "../hooks/useToast";
 import { useI18n } from "../i18n/context";
 import type { MsgKey } from "../i18n";
@@ -105,6 +107,10 @@ export function ShareContractsPanel() {
   const [sharedTask, setSharedTask] = useState<ShareAgentTaskAccess | null>(
     null,
   );
+  const [sharedMemory, setSharedMemory] = useState<ShareMemoryAccess | null>(
+    null,
+  );
+  const [memoryIds, setMemoryIds] = useState<string[]>([]);
   const [proposalKind, setProposalKind] = useState<ShareProposalKind>("note");
   const [proposalText, setProposalText] = useState("");
   const [lastProposal, setLastProposal] =
@@ -113,6 +119,16 @@ export function ShareContractsPanel() {
   const [taskInputRequestId, setTaskInputRequestId] = useState("");
   const [lastTaskInput, setLastTaskInput] =
     useState<ShareTaskInputResult | null>(null);
+  const memoryCandidatesQ = useQuery({
+    queryKey: ["share", "memory-candidates"],
+    queryFn: () =>
+      personalAPI.memoryItems({ status: "active", space: "user_core", limit: 100 }),
+    enabled: resourceType === "memory",
+    staleTime: 10_000,
+  });
+  const eligibleMemories = (memoryCandidatesQ.data?.items ?? []).filter(
+    (item) => item.trust_level === "trusted" && !item.tainted,
+  );
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["share", "contracts"] });
@@ -131,15 +147,18 @@ export function ShareContractsPanel() {
               ? projectId.trim()
               : resourceType === "agent_task"
                 ? taskId.trim()
-                : resourceId,
+                : resourceType === "memory"
+                  ? String(activeTenant ?? "")
+                  : resourceId,
         mode:
           resourceType === "artifact" ||
           resourceType === "project" ||
-          resourceType === "agent_task"
+          resourceType === "agent_task" ||
+          resourceType === "memory"
             ? "trusted_local_node"
             : mode,
         scopes:
-          resourceType === "artifact"
+          resourceType === "artifact" || resourceType === "memory"
             ? ["read"]
             : scopeMode === "read_write"
               ? ["read", "write"]
@@ -147,6 +166,10 @@ export function ShareContractsPanel() {
         wrapped_key:
           resourceType === "database" && mode === "e2ee_space"
             ? wrappedKey.trim()
+            : undefined,
+        meta:
+          resourceType === "memory" && memoryIds.length > 0
+            ? { memory_ids: memoryIds }
             : undefined,
       }),
     onSuccess: () => {
@@ -156,6 +179,7 @@ export function ShareContractsPanel() {
       setArtifactId("");
       setProjectId("");
       setTaskId("");
+      setMemoryIds([]);
       invalidate();
       toast(t("share.created"), "success");
     },
@@ -262,6 +286,14 @@ export function ShareContractsPanel() {
       toast(t("share.agentTaskReadFailed", { msg: error.message }), "error"),
   });
 
+  const readMemory = useMutation({
+    mutationFn: (vars: { id: string; token: string }) =>
+      shareAPI.memoryAccess(vars.id, vars.token),
+    onSuccess: (data) => setSharedMemory(data),
+    onError: (error: Error) =>
+      toast(t("share.memoryReadFailed", { msg: error.message }), "error"),
+  });
+
   const submitProjectProposal = useMutation({
     mutationFn: (vars: {
       id: string;
@@ -312,6 +344,7 @@ export function ShareContractsPanel() {
       setIssuedCapability(data);
       setSharedProject(null);
       setSharedTask(null);
+      setSharedMemory(null);
       setLastProposal(null);
       setLastTaskInput(null);
       toast(
@@ -364,6 +397,7 @@ export function ShareContractsPanel() {
     const isArtifact = contract.resource_type === "artifact";
     const isProject = contract.resource_type === "project";
     const isTask = contract.resource_type === "agent_task";
+    const isMemory = contract.resource_type === "memory";
     const artifactTitle =
       typeof contract.meta?.artifact_title === "string" && contract.meta.artifact_title
         ? contract.meta.artifact_title
@@ -386,7 +420,9 @@ export function ShareContractsPanel() {
         ? projectName
         : isTask
           ? `${taskTitle} · ${taskStage}`
-          : dbName(contract.resource_id);
+          : isMemory
+            ? t("share.memoryResourceName")
+            : dbName(contract.resource_id);
     const otherTenant = side === "owned"
       ? contract.grantee_tenant_id
       : contract.owner_tenant_id;
@@ -413,9 +449,13 @@ export function ShareContractsPanel() {
                     ? side === "owned"
                       ? "share.ownedTaskMeta"
                       : "share.receivedTaskMeta"
-                    : side === "owned"
-                      ? "share.ownedMeta"
-                      : "share.receivedMeta",
+                    : isMemory
+                      ? side === "owned"
+                        ? "share.ownedMemoryMeta"
+                        : "share.receivedMemoryMeta"
+                      : side === "owned"
+                        ? "share.ownedMeta"
+                        : "share.receivedMeta",
               {
                 resource: resourceName,
                 tenant: otherTenant,
@@ -666,9 +706,11 @@ export function ShareContractsPanel() {
                     ? "project"
                     : raw === "agent_task"
                       ? "agent_task"
-                      : "database";
+                      : raw === "memory"
+                        ? "memory"
+                        : "database";
               setResourceType(next);
-              if (next === "artifact") {
+              if (next === "artifact" || next === "memory") {
                 setMode("trusted_local_node");
                 setScopeMode("read");
               } else if (next === "project" || next === "agent_task") {
@@ -680,6 +722,7 @@ export function ShareContractsPanel() {
               { value: "artifact", label: t("share.resourceTypeArtifact") },
               { value: "project", label: t("share.resourceTypeProject") },
               { value: "agent_task", label: t("share.resourceTypeAgentTask") },
+              { value: "memory", label: t("share.resourceTypeMemory") },
             ]}
           />
           {resourceType === "artifact" ? (
@@ -702,6 +745,13 @@ export function ShareContractsPanel() {
               placeholder={t("share.taskPlaceholder")}
               value={taskId}
               onChange={(e) => setTaskId(e.target.value)}
+            />
+          ) : resourceType === "memory" ? (
+            <TextInput
+              label={t("share.memoryLabel")}
+              value={t("share.memoryScopeValue")}
+              onChange={() => {}}
+              disabled
             />
           ) : (
             <Select
@@ -732,7 +782,8 @@ export function ShareContractsPanel() {
             value={
               resourceType === "artifact" ||
               resourceType === "project" ||
-              resourceType === "agent_task"
+              resourceType === "agent_task" ||
+              resourceType === "memory"
                 ? "trusted_local_node"
                 : mode
             }
@@ -744,7 +795,8 @@ export function ShareContractsPanel() {
             disabled={
               resourceType === "artifact" ||
               resourceType === "project" ||
-              resourceType === "agent_task"
+              resourceType === "agent_task" ||
+              resourceType === "memory"
             }
             options={[
               { value: "trusted_local_node", label: t("share.modeTrusted") },
@@ -753,11 +805,19 @@ export function ShareContractsPanel() {
           />
           <Select
             label={t("share.scopesLabel")}
-            value={resourceType === "artifact" ? "read" : scopeMode}
+            value={
+              resourceType === "artifact" || resourceType === "memory"
+                ? "read"
+                : scopeMode
+            }
             onChange={(value) =>
               setScopeMode(String(value) as "read" | "read_write")
             }
-            disabled={mode === "e2ee_space" || resourceType === "artifact"}
+            disabled={
+              mode === "e2ee_space" ||
+              resourceType === "artifact" ||
+              resourceType === "memory"
+            }
             options={[
               { value: "read", label: t("share.scopeRead") },
               { value: "read_write", label: t("share.scopeReadWrite") },
@@ -772,6 +832,53 @@ export function ShareContractsPanel() {
         )}
         {resourceType === "agent_task" && (
           <p className="text-[11px] text-ink-subtle">{t("share.taskModeHint")}</p>
+        )}
+        {resourceType === "memory" && (
+          <>
+            <p className="text-[11px] text-ink-subtle">{t("share.memoryModeHint")}</p>
+            <div className="space-y-1.5 rounded-[--radius-md] border border-line-subtle bg-surface-sunken/50 p-2.5">
+              <p className="text-[11px] text-ink-subtle">{t("share.memorySelectHint")}</p>
+              {memoryCandidatesQ.isLoading ? (
+                <p className="text-[11px] text-ink-subtle">{t("common.loading")}</p>
+              ) : memoryCandidatesQ.isError ? (
+                <ErrorState
+                  error={memoryCandidatesQ.error}
+                  onRetry={() => void memoryCandidatesQ.refetch()}
+                />
+              ) : eligibleMemories.length === 0 ? (
+                <p className="text-[11px] text-ink-subtle">{t("share.memorySelectEmpty")}</p>
+              ) : (
+                <ul className="max-h-40 space-y-1 overflow-y-auto overscroll-contain">
+                  {eligibleMemories.map((item) => (
+                    <li key={item.id}>
+                      <label className="flex cursor-pointer items-start gap-2 rounded-[--radius-sm] px-1 py-1 text-[11px] hover:bg-surface-hover">
+                        <input
+                          type="checkbox"
+                          className="mt-0.5"
+                          checked={memoryIds.includes(item.id)}
+                          onChange={(event) =>
+                            setMemoryIds((prev) =>
+                              event.target.checked
+                                ? [...prev, item.id]
+                                : prev.filter((id) => id !== item.id),
+                            )
+                          }
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-[10px] text-ink-subtle">
+                            {item.memory_type}
+                          </span>
+                          <span className="block truncate text-ink" title={item.text}>
+                            {item.text}
+                          </span>
+                        </span>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </>
         )}
         {resourceType === "database" && mode === "e2ee_space" && (
           <TextArea
@@ -802,7 +909,9 @@ export function ShareContractsPanel() {
                   ? !projectId.trim()
                   : resourceType === "agent_task"
                     ? !taskId.trim()
-                    : !resourceId) ||
+                    : resourceType === "memory"
+                      ? activeTenant == null
+                      : !resourceId) ||
               !granteeTenant ||
               (resourceType === "database" &&
                 mode === "e2ee_space" &&
@@ -902,6 +1011,27 @@ export function ShareContractsPanel() {
               </button>
             </div>
           )}
+          {[...(ownedQ.data ?? []), ...(receivedQ.data ?? [])].find(
+            (contract) => contract.id === issuedCapability.contract_id,
+          )?.resource_type === "memory" && (
+            <div>
+              <button
+                type="button"
+                className="a-btn a-btn-primary !py-1 text-[11px]"
+                disabled={readMemory.isPending}
+                onClick={() =>
+                  readMemory.mutate({
+                    id: issuedCapability.contract_id,
+                    token: issuedCapability.token,
+                  })
+                }
+              >
+                {readMemory.isPending
+                  ? t("share.readingMemory")
+                  : t("share.readMemory")}
+              </button>
+            </div>
+          )}
           {sharedTask && (
             <div className="space-y-2 rounded-[--radius-md] border border-line bg-surface-sunken px-3 py-2.5">
               <p className="text-[11px] font-medium text-ink">
@@ -936,6 +1066,40 @@ export function ShareContractsPanel() {
                   attention: sharedTask.attention.length,
                 })}
               </p>
+            </div>
+          )}
+          {sharedMemory && (
+            <div className="space-y-2 rounded-[--radius-md] border border-line bg-surface-sunken px-3 py-2.5">
+              <p className="text-[11px] font-medium text-ink">
+                {t("share.sharedMemoryMeta", {
+                  count: sharedMemory.memory.count,
+                  scope:
+                    sharedMemory.memory.scope === "selected"
+                      ? t("share.memoryScopeSelected")
+                      : t("share.memoryScopeAll"),
+                })}
+              </p>
+              {sharedMemory.memory.items.length === 0 ? (
+                <p className="text-[11px] text-ink-subtle">
+                  {t("share.sharedMemoryEmpty")}
+                </p>
+              ) : (
+                <ul className="max-h-56 space-y-1.5 overflow-y-auto overscroll-contain">
+                  {sharedMemory.memory.items.map((item) => (
+                    <li key={item.id} className="text-[11px] leading-relaxed text-ink">
+                      <span className="mr-1 rounded-full border border-line-subtle px-1.5 text-[10px] text-ink-subtle">
+                        {item.memory_type}
+                      </span>
+                      {item.text}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {sharedMemory.memory.truncated && (
+                <p className="text-[10px] text-ink-subtle">
+                  {t("share.sharedMemoryTruncated")}
+                </p>
+              )}
             </div>
           )}
           {sharedProject && (

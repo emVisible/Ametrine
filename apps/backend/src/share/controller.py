@@ -260,6 +260,20 @@ async def share_access_artifact(
 
 
 @route_share.get(
+    "/access/contracts/{contract_id}/memory",
+    summary="[Share] 用共享能力令牌读取个人记忆只读快照",
+)
+async def share_access_memory(
+    contract_id: str,
+    request: Request,
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).access_memory(
+        _bearer(request), contract_id
+    )
+
+
+@route_share.get(
     "/access/contracts/{contract_id}/project",
     summary="[Share] 用共享能力令牌读取项目黑板只读快照",
 )
