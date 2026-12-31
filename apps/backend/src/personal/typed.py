@@ -11,6 +11,12 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
+from src.context_taint import (
+    TRUST_LEVELS,
+    TRUST_RANK,
+    normalize_trust_level,
+)
+
 MEMORY_TYPES = (
     "profile",
     "preference",
@@ -82,7 +88,6 @@ TYPE_IMPORTANCE = {
 }
 
 PROTECTED_ORIGINS = frozenset({"user_stated", "user_confirmed", "corrected"})
-TRUST_LEVELS = ("trusted", "caution", "untrusted")
 EXTERNAL_SOURCE_KINDS = frozenset(
     {"web", "url", "file", "tool", "connector", "external", "imported", "third_party"}
 )
@@ -143,7 +148,7 @@ def normalize_origin(value: str | None) -> str:
 def classify_trust(
     origin: str | None, evidence: Iterable[dict[str, Any]] | None = None
 ) -> tuple[str, bool]:
-    """按来源与证据分类信任级别与污染标记；外部/导入内容 fail-closed。"""
+    """按来源与证据分类信任级别与污染标记；外部/导入/已污染内容 fail-closed。"""
     origin_name = str(origin or "inferred").strip().lower()
     entries = [entry for entry in (evidence or []) if isinstance(entry, dict)]
     external = any(
@@ -153,7 +158,19 @@ def classify_trust(
     )
     if external or origin_name == "imported":
         return "untrusted", True
+    evidence_levels: list[str] = []
+    for entry in entries:
+        if bool(entry.get("tainted")):
+            return "untrusted", True
+        raw_level = entry.get("trust_level")
+        if raw_level not in (None, ""):
+            level = normalize_trust_level(raw_level, default="untrusted")
+            if level == "untrusted":
+                return "untrusted", True
+            evidence_levels.append(level)
     if origin_name in PROTECTED_ORIGINS:
+        if "caution" in evidence_levels:
+            return "caution", False
         return "trusted", False
     return "caution", False
 
@@ -244,6 +261,16 @@ def normalize_evidence(raw: Any) -> list[dict[str, Any]]:
             value = entry.get(key)
             if value is not None and str(value).strip():
                 clean[key] = str(value).strip()[:160]
+        raw_tainted = bool(entry.get("tainted"))
+        raw_level = entry.get("trust_level")
+        if raw_tainted or raw_level not in (None, ""):
+            level = normalize_trust_level(raw_level, default="untrusted")
+            if raw_tainted or level == "untrusted":
+                clean["trust_level"] = "untrusted"
+                clean["tainted"] = True
+            else:
+                clean["trust_level"] = level
+                clean["tainted"] = False
         if not source_id and quote:
             clean["source_id"] = "quote:" + hashlib.sha256(quote.encode("utf-8")).hexdigest()[:16]
         if not clean["quote_hash"] and quote:
@@ -269,6 +296,46 @@ def validate_evidence_against_sources(
     def norm(value: Any) -> str:
         return " ".join(str(value or "").split())
 
+    def _trust_meta(source: dict[str, Any]) -> tuple[str, bool] | None:
+        if "trust_level" not in source and "tainted" not in source:
+            return None
+        level = normalize_trust_level(source.get("trust_level"), default="caution")
+        tainted = bool(source.get("tainted")) or level == "untrusted"
+        if tainted:
+            return "untrusted", True
+        return level, False
+
+    def _worse(current: tuple[str, bool] | None, incoming: tuple[str, bool]) -> tuple[str, bool]:
+        if current is None:
+            return incoming
+        rank = max(TRUST_RANK[current[0]], TRUST_RANK[incoming[0]])
+        level = next(name for name, value in TRUST_RANK.items() if value == rank)
+        tainted = current[1] or incoming[1] or level == "untrusted"
+        if tainted:
+            return "untrusted", True
+        return level, False
+
+    def _apply_trust(entry: dict[str, Any], matched_sources: list[dict[str, Any]]) -> None:
+        combined: tuple[str, bool] | None = None
+        if "trust_level" in entry or "tainted" in entry:
+            combined = _trust_meta(entry)
+        for src in matched_sources:
+            meta = _trust_meta(src)
+            if meta is not None:
+                combined = _worse(combined, meta)
+        if combined is None:
+            return
+        level, tainted = combined
+        if tainted or level == "untrusted":
+            entry["trust_level"] = "untrusted"
+            entry["tainted"] = True
+        elif level == "caution":
+            entry["trust_level"] = "caution"
+            entry["tainted"] = False
+        else:
+            entry["trust_level"] = "trusted"
+            entry["tainted"] = False
+
     by_id: dict[str, dict[str, Any]] = {}
     for source in source_list:
         for key in ("source_id", "event_id", "message_id", "task_id", "report_id", "attention_id", "id"):
@@ -282,6 +349,7 @@ def validate_evidence_against_sources(
         sid = str(entry.get("source_id") or entry.get("event_id") or "").strip()
         quote = norm(entry.get("quote"))
         matched = False
+        matched_sources: list[dict[str, Any]] = []
         if sid and sid in by_id:
             src = by_id[sid]
             src_text = norm(" ".join(
@@ -291,7 +359,8 @@ def validate_evidence_against_sources(
             ))
             if not quote or quote in src_text or src_text in quote:
                 matched = True
-        if not matched and quote:
+                matched_sources.append(src)
+        if quote:
             for src in source_list:
                 src_text = norm(" ".join(
                     str(src.get(k) or "") for k in (
@@ -299,18 +368,21 @@ def validate_evidence_against_sources(
                     )
                 ))
                 if src_text and quote in src_text:
-                    matched = True
-                    if not sid:
-                        entry["source_id"] = next(
-                            (
-                                str(src.get(k))
-                                for k in ("source_id", "event_id", "message_id", "task_id", "report_id", "attention_id", "id")
-                                if src.get(k) is not None and str(src.get(k))
-                            ),
-                            "",
-                        )
-                    break
+                    if not matched:
+                        matched = True
+                        if not sid:
+                            entry["source_id"] = next(
+                                (
+                                    str(src.get(k))
+                                    for k in ("source_id", "event_id", "message_id", "task_id", "report_id", "attention_id", "id")
+                                    if src.get(k) is not None and str(src.get(k))
+                                ),
+                                "",
+                            )
+                    if src not in matched_sources:
+                        matched_sources.append(src)
         if matched:
+            _apply_trust(entry, matched_sources)
             validated.append(entry)
     return validated
 

@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.client import async_session
+from src.context_taint import message_meta_taint, refs_taint
 from src.middleware.logger import config_logger
 from src.models import (
     Conversation,
@@ -328,17 +329,21 @@ async def _sources_from_conversation(
             pending.append(message)
     # Cap per-job window; older messages are skipped with audit count in job summary.
     pending = pending[-30:]
-    sources = [
-        {
-            "source_kind": "message",
-            "source_id": str(m.id),
-            "message_id": str(m.id),
-            "conversation_id": str(conv_id),
-            "role": m.role,
-            "text": m.content,
-        }
-        for m in pending
-    ]
+    sources = []
+    for m in pending:
+        taint = message_meta_taint(m.meta or {})
+        sources.append(
+            {
+                "source_kind": "message",
+                "source_id": str(m.id),
+                "message_id": str(m.id),
+                "conversation_id": str(conv_id),
+                "role": m.role,
+                "text": m.content,
+                "trust_level": taint["trust_level"],
+                "tainted": bool(taint["tainted"]),
+            }
+        )
     return sources, conversation, latest, False
 
 
@@ -406,6 +411,11 @@ async def _process_task_reflect(
     task = await db.get(PaTask, task_uuid)
     if task is None or int(task.user_id) != int(job.user_id):
         return {"skipped": "task_not_found"}
+    task_taint = refs_taint(task.context_refs or [])
+    source_trust = {
+        "trust_level": task_taint["trust_level"],
+        "tainted": bool(task_taint["tainted"]),
+    }
     sources: list[dict[str, Any]] = []
     if task.title or task.goal:
         sources.append(
@@ -416,6 +426,7 @@ async def _process_task_reflect(
                 "title": task.title,
                 "goal": task.goal,
                 "text": f"{task.title}\n{task.goal}".strip(),
+                **source_trust,
             }
         )
     report_id = _parse_uuid(payload.get("report_id"))
@@ -437,6 +448,7 @@ async def _process_task_reflect(
                         "report_id": str(report.id),
                         "task_id": str(task.id),
                         "text": text[:6000],
+                        **source_trust,
                     }
                 )
     attention_id = _parse_uuid(payload.get("attention_id"))
@@ -460,6 +472,7 @@ async def _process_task_reflect(
                         "attention_id": str(att.id),
                         "task_id": str(task.id),
                         "text": text[:4000],
+                        **source_trust,
                     }
                 )
     if not sources:

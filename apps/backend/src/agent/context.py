@@ -13,6 +13,12 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.amy.soul import build_amy_system_prompt
+from src.context_taint import (
+    memory_refs_taint,
+    merge_taint_summaries,
+    normalize_summary,
+    summarize_taint,
+)
 from src.llm.prompt import wrap_memory_evidence, wrap_reference_material
 from src.user.preferences import (
     render_memory_preferences,
@@ -31,6 +37,8 @@ class ContextSection:
     kind: str = "data"
     source: dict[str, Any] = field(default_factory=dict)
     truncated: bool = False
+    trust_level: str = "caution"
+    tainted: bool = False
 
     def trace_entry(self) -> dict[str, Any]:
         return {
@@ -40,7 +48,19 @@ class ContextSection:
             "chars": len(self.text),
             "truncated": bool(self.truncated),
             "sha256": _short_hash(self.text) if self.text else "",
+            "trust_level": self.trust_level,
+            "tainted": bool(self.tainted),
         }
+
+
+def sections_taint(sections: list[ContextSection]) -> dict[str, Any]:
+    """按实际注入（非空文本）的 section 汇总上下文信任/污染状态。"""
+    entries = [
+        (section.trust_level, section.tainted)
+        for section in sections
+        if section.text
+    ]
+    return summarize_taint(entries, default="caution")
 
 
 @dataclass
@@ -132,6 +152,21 @@ def _reference_blocks(
     return wrap_reference_material(blocks)
 
 
+def _personal_memory_trust(personal: dict[str, Any]) -> tuple[str, bool]:
+    refs = [ref for ref in (personal.get("references") or []) if isinstance(ref, dict)]
+    if refs:
+        summary = memory_refs_taint(refs)
+        return summary["trust_level"], bool(summary["tainted"])
+    if "trust_level" in personal or "tainted" in personal:
+        level = str(personal.get("trust_level") or "caution").strip().lower()
+        if level not in ("trusted", "caution", "untrusted"):
+            level = "untrusted"
+        if bool(personal.get("tainted")) or level == "untrusted":
+            return "untrusted", True
+        return level, False
+    return "trusted", False
+
+
 def build_amy_chat_bundle(
     prepared: Any,
     citations: list[dict[str, Any]],
@@ -156,11 +191,23 @@ def build_amy_chat_bundle(
 
     sections: list[ContextSection] = []
 
-    def add(name: str, text: str, source: dict[str, Any] | None = None) -> None:
+    def add(
+        name: str,
+        text: str,
+        source: dict[str, Any] | None = None,
+        *,
+        trust_level: str = "trusted",
+        tainted: bool = False,
+    ) -> None:
         if text:
             sections.append(
                 ContextSection(
-                    name=name, text=text, kind="data", source=source or {}
+                    name=name,
+                    text=text,
+                    kind="data",
+                    source=source or {},
+                    trust_level=trust_level,
+                    tainted=tainted,
                 )
             )
 
@@ -171,6 +218,7 @@ def build_amy_chat_bundle(
         {"companion_id": getattr(prepared, "companion_id", "")},
     )
     add("memory_preferences", memory_pref_block, {"type": "memory_preferences"})
+    memory_trust, memory_tainted = _personal_memory_trust(personal)
     add(
         "personal_memory",
         memory_block,
@@ -180,6 +228,8 @@ def build_amy_chat_bundle(
             "memory_ids": list(personal.get("memory_ids") or []),
             "version": personal.get("version"),
         },
+        trust_level=memory_trust,
+        tainted=memory_tainted,
     )
     add(
         "project_state",
@@ -188,12 +238,19 @@ def build_amy_chat_bundle(
             "type": "project_state",
             **_safe_project_trace(getattr(prepared, "project_meta", None) or {}),
         },
+        trust_level="caution",
     )
     if has_citations:
         ref_text = _reference_blocks(citations, source_texts)
         source_citations = []
+        citation_entries: list[tuple[Any, Any]] = []
         for item in citations:
             locator = item.get("locator") if isinstance(item.get("locator"), dict) else {}
+            citation_trust = item.get("trust_level")
+            citation_tainted = bool(item.get("tainted"))
+            if citation_trust in (None, ""):
+                citation_trust = "caution"
+            citation_entries.append((citation_trust, citation_tainted))
             source_citations.append(
                 {
                     "index": item.get("index"),
@@ -205,16 +262,27 @@ def build_amy_chat_bundle(
                     "status": item.get("status"),
                 }
             )
+        ref_taint = summarize_taint(citation_entries, default="caution")
         add(
             "kb_references",
             ref_text,
             {"type": "references", "citations": source_citations},
+            trust_level=ref_taint["trust_level"],
+            tainted=ref_taint["tainted"],
         )
 
     fitted = fit_sections(sections, max_chars)
+    turn_taint = sections_taint(fitted)
+    prepared_taint = getattr(prepared, "context_taint", None)
+    if isinstance(prepared_taint, dict):
+        turn_taint = merge_taint_summaries(turn_taint, normalize_summary(prepared_taint))
+    history_taint = getattr(prepared, "history_taint", None)
+    if isinstance(history_taint, dict):
+        turn_taint = merge_taint_summaries(turn_taint, normalize_summary(history_taint))
     meta_trace = {
         "injection_trace": [section.trace_entry() for section in fitted if section.text],
         "injection_truncated": any(section.truncated for section in fitted),
+        "context_taint": turn_taint,
     }
     return ContextBundle(
         system_prompt=system_prompt,
@@ -256,4 +324,5 @@ async def build_project_state_section(
             "section_names": sorted((result.get("sections") or {}).keys()),
         },
         truncated=bool(result.get("truncated")),
+        trust_level="caution",
     )

@@ -19,7 +19,9 @@ from src.agent.context import (
     ContextSection,
     build_amy_chat_bundle,
     fit_sections,
+    sections_taint,
 )
+from src.context_taint import merge_taint_summaries, message_meta_taint
 from src.agent.policy import AgentPolicy
 from src.build import projects as build_projects
 from src.build import workspace_access
@@ -48,6 +50,7 @@ class AgentBinding:
     created: bool
     workspace_reason: str
     seed_text: str = ""
+    seed_tainted: bool = False
 
 
 def _required_permission(policy: AgentPolicy) -> str:
@@ -141,7 +144,7 @@ async def resolve_agent_workspace(
 
 async def _history_seed(
     db: AsyncSession, conversation_id: UUID, *, exclude_message_id: str | None
-) -> str:
+) -> tuple[str, bool]:
     rows = (
         await db.execute(
             select(Message)
@@ -151,6 +154,7 @@ async def _history_seed(
         )
     ).scalars().all()
     lines: list[str] = []
+    seed_tainted = False
     for row in reversed(list(rows)):
         if exclude_message_id and str(row.id) == str(exclude_message_id):
             continue
@@ -159,14 +163,16 @@ async def _history_seed(
         content = " ".join(str(row.content or "").split())
         if not content:
             continue
+        if message_meta_taint(row.meta or {}).get("tainted"):
+            seed_tainted = True
         who = "用户" if row.role == "user" else "Amy"
         lines.append(f"{who}：{content[:600]}")
     if not lines:
-        return ""
+        return "", False
     text = "\n".join(lines)
     if len(text) > SEED_MAX_CHARS:
         text = text[-SEED_MAX_CHARS:]
-    return text
+    return text, seed_tainted
 
 
 async def _archive_hidden_session(db: AsyncSession, session: BuildSession, reason: str) -> None:
@@ -263,13 +269,16 @@ async def ensure_conversation_binding(
     }
     await db.commit()
     await db.refresh(conversation)
-    seed = await _history_seed(db, conversation.id, exclude_message_id=exclude_message_id)
+    seed, seed_tainted = await _history_seed(
+        db, conversation.id, exclude_message_id=exclude_message_id
+    )
     return AgentBinding(
         session=new_session,
         workspace=workspace,
         created=True,
         workspace_reason=reason,
         seed_text=seed,
+        seed_tainted=seed_tainted,
     )
 
 
@@ -340,14 +349,22 @@ def build_agent_context(
                     "type": "conversation_history_seed",
                     "conversation_id": str(prepared.conversation.id),
                 },
+                trust_level="untrusted" if binding.seed_tainted else "caution",
+                tainted=bool(binding.seed_tainted),
             )
         )
     fitted = fit_sections(sections, policy.budgets.max_injection_chars)
     text = "\n\n".join(section.text for section in fitted if section.text)
     trace = [section.trace_entry() for section in fitted if section.text]
+    context_taint = sections_taint(fitted)
+    for attr in ("context_taint", "history_taint"):
+        extra = getattr(prepared, attr, None)
+        if isinstance(extra, dict):
+            context_taint = merge_taint_summaries(context_taint, extra)
     return text, {
         "agent_injection_trace": trace,
         "agent_injection_truncated": any(section.truncated for section in fitted),
+        "context_taint": context_taint,
     }
 
 

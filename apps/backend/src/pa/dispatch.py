@@ -401,6 +401,9 @@ class DispatchMixin:
         context_refs: list[dict[str, Any]] = []
         context_text = ""
         context_truncated = False
+        from src.context_taint import summarize_taint  # noqa: PLC0415
+
+        context_taint = summarize_taint([])
         if spec.context_refs:
             from src.build.context import ContextResolver  # noqa: PLC0415
 
@@ -408,6 +411,8 @@ class DispatchMixin:
             context_refs = resolved["refs"]
             context_text = resolved["text"]
             context_truncated = bool(resolved.get("truncated"))
+            if isinstance(resolved.get("taint"), dict):
+                context_taint = resolved["taint"]
         memory_snapshot: list[dict[str, Any]] = []
         personal_refs = [
             ref for ref in context_refs
@@ -517,6 +522,7 @@ class DispatchMixin:
             session_id=target_session.id if target_session is not None else None,
             meta={
                 "context_truncated": context_truncated,
+                "context_taint": context_taint,
                 "project_id": str(workspace.id),
                 "workspace_id": str(workspace.id),
                 "workspace_mode": project_ref["workspace_mode"],
@@ -574,6 +580,7 @@ class DispatchMixin:
                 "acceptance": task.acceptance,
                 "project_ref": task.project_ref,
                 "context_refs": task.context_refs,
+                "context_taint": context_taint,
                 "capability_profile": task.capability_profile,
                 "model_binding": task.model_binding,
                 "network": network,

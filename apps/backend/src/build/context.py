@@ -20,6 +20,7 @@ from fastapi import HTTPException
 from sqlalchemy import or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.context_taint import normalize_pair, static_ref_trust, summarize_taint
 from src.models import (
     Artifact,
     BuildEvent,
@@ -156,17 +157,24 @@ class ContextResolver:
         per_ref_chars: int = DEFAULT_PER_REF_CHARS,
     ) -> dict[str, Any]:
         if not refs:
-            return {"refs": [], "text": "", "truncated": False, "resolved_at": _now_iso()}
+            return {
+                "refs": [],
+                "text": "",
+                "truncated": False,
+                "resolved_at": _now_iso(),
+                "taint": summarize_taint([]),
+            }
         if len(refs) > MAX_REFS:
             raise HTTPException(status_code=422, detail=f"一次最多引用 {MAX_REFS} 项")
         budget = budget_chars or context_budget_chars()
         normalized: list[dict[str, Any]] = []
         blocks: list[str] = []
+        trust_entries: list[tuple[str, bool]] = []
         used = 0
         any_truncated = False
         for raw in refs:
             ref = _sanitize_ref(raw)
-            label, text, source_hash = await self._resolve_one(user, ref)
+            label, text, source_hash, trust_level, tainted = await self._resolve_one(user, ref)
             text = (text or "").strip()
             remaining = max(0, budget - used)
             limit = min(per_ref_chars, remaining)
@@ -181,8 +189,11 @@ class ContextResolver:
                     "source_hash": source_hash,
                     "truncated": truncated,
                     "resolved_at": _now_iso(),
+                    "trust_level": trust_level,
+                    "tainted": bool(tainted),
                 }
             )
+            trust_entries.append((trust_level, tainted))
             blocks.append(
                 f"[引用 {len(normalized)}] {label} ({ref['type']})\nsha256: {source_hash}\n{text}"
             )
@@ -192,37 +203,43 @@ class ContextResolver:
             "text": "\n\n".join(blocks),
             "truncated": any_truncated,
             "resolved_at": _now_iso(),
+            "taint": summarize_taint(trust_entries),
         }
 
-    async def _resolve_one(self, user, ref: dict[str, Any]) -> tuple[str, str, str]:
+    async def _resolve_one(
+        self, user, ref: dict[str, Any]
+    ) -> tuple[str, str, str, str, bool]:
         kind = ref["type"]
-        if kind == "kb_database":
-            return await self._resolve_kb_database(user, ref)
-        if kind == "kb_collection":
-            return await self._resolve_kb_collection(user, ref)
-        if kind == "kb_document" or kind == "doc":
-            return await self._resolve_kb_document(user, ref)
-        if kind == "chunk":
-            return await self._resolve_chunk(user, ref)
-        if kind == "build_session":
-            return await self._resolve_build_session(user, ref)
-        if kind == "build_artifact":
-            return await self._resolve_build_artifact(user, ref)
-        if kind == "attachment":
-            return self._resolve_attachment(ref)
-        if kind == "url":
-            return self._resolve_url(ref)
         if kind == "personal_quote":
-            return await self._resolve_personal_quote(user, ref)
+            return await self._resolve_personal_quote_trust(user, ref)
         if kind == "memory_item":
-            return await self._resolve_memory_item(user, ref)
-        if kind == "local_file":
-            return await self._resolve_local_file(user, ref)
-        if kind == "local_dir":
-            return await self._resolve_local_dir(user, ref)
-        if kind == "workspace_file":
-            return await self._resolve_workspace_file(user, ref)
-        raise HTTPException(status_code=422, detail=f"不支持的引用类型：{kind}")
+            return await self._resolve_memory_item_trust(user, ref)
+        if kind == "kb_database":
+            label, text, digest = await self._resolve_kb_database(user, ref)
+        elif kind == "kb_collection":
+            label, text, digest = await self._resolve_kb_collection(user, ref)
+        elif kind == "kb_document" or kind == "doc":
+            label, text, digest = await self._resolve_kb_document(user, ref)
+        elif kind == "chunk":
+            label, text, digest = await self._resolve_chunk(user, ref)
+        elif kind == "build_session":
+            label, text, digest = await self._resolve_build_session(user, ref)
+        elif kind == "build_artifact":
+            label, text, digest = await self._resolve_build_artifact(user, ref)
+        elif kind == "attachment":
+            label, text, digest = self._resolve_attachment(ref)
+        elif kind == "url":
+            label, text, digest = self._resolve_url(ref)
+        elif kind == "local_file":
+            label, text, digest = await self._resolve_local_file(user, ref)
+        elif kind == "local_dir":
+            label, text, digest = await self._resolve_local_dir(user, ref)
+        elif kind == "workspace_file":
+            label, text, digest = await self._resolve_workspace_file(user, ref)
+        else:
+            raise HTTPException(status_code=422, detail=f"不支持的引用类型：{kind}")
+        trust_level, tainted = static_ref_trust(kind)
+        return label, text, digest, trust_level, tainted
 
     async def _resolve_kb_database(self, user, ref: dict[str, Any]):
         name = ref.get("name") or ref.get("database_name")
@@ -475,7 +492,24 @@ class ContextResolver:
             text = text + "\n…[文件内容已截断]"
         return f"产物 {artifact.path}", text, digest or artifact.sha256 or _hash_text(text)
 
-    async def _resolve_memory_item(self, user, ref: dict[str, Any]):
+    @staticmethod
+    def _row_trust(row: Any) -> tuple[str, bool]:
+        return normalize_pair(
+            getattr(row, "trust_level", None) or "caution",
+            getattr(row, "tainted", False),
+            default="caution",
+        )
+
+    @staticmethod
+    def _deny_untrusted_memory() -> None:
+        raise HTTPException(
+            status_code=403,
+            detail="该记忆来源不可信或已污染，不能引用",
+        )
+
+    async def _resolve_memory_item_trust(
+        self, user, ref: dict[str, Any]
+    ) -> tuple[str, str, str, str, bool]:
         from src.models import PersonalMemoryItem  # noqa: PLC0415
         from src.personal.service import PersonalService  # noqa: PLC0415
 
@@ -493,10 +527,25 @@ class ContextResolver:
             )
         if row.valid_until is not None and row.valid_until <= datetime.now(timezone.utc):
             raise HTTPException(status_code=403, detail="该记忆已过期，不能引用")
+        trust_level, tainted = self._row_trust(row)
+        if trust_level == "untrusted" or tainted:
+            self._deny_untrusted_memory()
         text = " ".join(str(row.text or "").split())
-        return f"记忆 {row.memory_type}", text, str(row.content_hash or _hash_text(text))
+        return (
+            f"记忆 {row.memory_type}",
+            text,
+            str(row.content_hash or _hash_text(text)),
+            trust_level,
+            tainted,
+        )
 
-    async def _resolve_personal_quote(self, user, ref: dict[str, Any]):
+    async def _resolve_memory_item(self, user, ref: dict[str, Any]):
+        label, text, digest, _level, _tainted = await self._resolve_memory_item_trust(user, ref)
+        return label, text, digest
+
+    async def _resolve_personal_quote_trust(
+        self, user, ref: dict[str, Any]
+    ) -> tuple[str, str, str, str, bool]:
         from src.models import PersonalMemoryItem  # noqa: PLC0415
         from src.personal.service import PersonalService  # noqa: PLC0415
 
@@ -506,10 +555,10 @@ class ContextResolver:
         service = PersonalService(self.relation_db)
         tenant_id = await service.tenant_id(user)
         row = await service.by_id(tenant_id, event_id)
+        now = datetime.now(timezone.utc)
         if row is None:
             # 兼容旧版任务提案：曾把 Memory Core 召回项的 citation_id 误写成
             # personal_quote.event_id。这里按当前有效记忆门解析，仍拒绝跨租户/失效项。
-            now = datetime.now(timezone.utc)
             direct = await self.relation_db.get(PersonalMemoryItem, str(event_id))
             if direct is not None and int(direct.tenant_id) != int(tenant_id):
                 direct = None
@@ -521,9 +570,16 @@ class ContextResolver:
                     )
                 if direct.valid_until is not None and direct.valid_until <= now:
                     raise HTTPException(status_code=403, detail="该记忆已过期，不能引用")
+                trust_level, tainted = self._row_trust(direct)
+                if trust_level == "untrusted" or tainted:
+                    self._deny_untrusted_memory()
                 text = " ".join(str(direct.text or "").split())
-                return f"记忆 {direct.memory_type}", text, str(
-                    direct.content_hash or _hash_text(text)
+                return (
+                    f"记忆 {direct.memory_type}",
+                    text,
+                    str(direct.content_hash or _hash_text(text)),
+                    trust_level,
+                    tainted,
                 )
             matches = (
                 await self.relation_db.execute(
@@ -533,27 +589,37 @@ class ContextResolver:
                     )
                 )
             ).scalars().all()
-            active = next(
-                (
-                    item
-                    for item in matches
-                    if item.status == "active"
-                    and (item.valid_until is None or item.valid_until > now)
-                ),
-                None,
-            )
-            if active is None:
+            valid_active = [
+                item
+                for item in matches
+                if item.status == "active"
+                and (item.valid_until is None or item.valid_until > now)
+            ]
+            if not valid_active:
                 if matches:
                     raise HTTPException(
                         status_code=403,
                         detail="该记忆已撤回/暂不使用/待确认或不在有效状态，不能引用",
                     )
                 raise HTTPException(status_code=404, detail="个人原话不存在")
+            admitted = None
+            for item in valid_active:
+                level, flagged = self._row_trust(item)
+                if level != "untrusted" and not flagged:
+                    admitted = (item, level, flagged)
+                    break
+            if admitted is None:
+                self._deny_untrusted_memory()
+            active, trust_level, tainted = admitted
             text = " ".join(str(active.text or "").split())
-            return f"记忆 {active.memory_type}", text, str(
-                active.content_hash or _hash_text(text)
+            return (
+                f"记忆 {active.memory_type}",
+                text,
+                str(active.content_hash or _hash_text(text)),
+                trust_level,
+                tainted,
             )
-        # 解析边界先看 Memory Core 投影：撤回/候选/屏蔽/替代/过期件一律 fail-closed。
+        # 解析边界先看 Memory Core 投影：撤回/候选/屏蔽/替代/过期/污染件一律 fail-closed。
         projected = (
             await self.relation_db.execute(
                 select(PersonalMemoryItem).where(
@@ -562,20 +628,28 @@ class ContextResolver:
                 )
             )
         ).scalars().all()
+        trust_level, tainted = "trusted", False
         if projected:
-            active = False
-            for item in projected:
-                if item.status != "active":
-                    continue
-                if item.valid_until is not None and item.valid_until <= datetime.now(timezone.utc):
-                    continue
-                active = True
-                break
-            if not active:
+            valid_active = [
+                item
+                for item in projected
+                if item.status == "active"
+                and (item.valid_until is None or item.valid_until > now)
+            ]
+            if not valid_active:
                 raise HTTPException(
                     status_code=403,
                     detail="该记忆已撤回/暂不使用/待确认或不在有效状态，不能引用",
                 )
+            admitted = None
+            for item in valid_active:
+                level, flagged = self._row_trust(item)
+                if level != "untrusted" and not flagged:
+                    admitted = (level, flagged)
+                    break
+            if admitted is None:
+                self._deny_untrusted_memory()
+            trust_level, tainted = admitted
         else:
             # 兼容迁移期尚未投影的旧账本：解析边界仍复核记忆门。
             from src.personal.memory import survey  # noqa: PLC0415
@@ -590,7 +664,19 @@ class ContextResolver:
                     detail="该记忆当前不成立或不在记忆门内，不能引用",
                 )
         text = str(row.get("text") or "")
-        return f"个人原话 {event_id}", text, str(row.get("hash") or _hash_text(text))
+        return (
+            f"个人原话 {event_id}",
+            text,
+            str(row.get("hash") or _hash_text(text)),
+            trust_level,
+            tainted,
+        )
+
+    async def _resolve_personal_quote(self, user, ref: dict[str, Any]):
+        label, text, digest, _level, _tainted = await self._resolve_personal_quote_trust(
+            user, ref
+        )
+        return label, text, digest
 
     async def _resolve_local_file(self, user, ref: dict[str, Any]):
         root = await local_refs.LocalReferenceService(self.relation_db).active_root(

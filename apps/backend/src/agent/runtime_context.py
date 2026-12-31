@@ -9,6 +9,11 @@ from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.activity.service import ActivityService
+from src.context_taint import (
+    memory_refs_taint,
+    merge_taint_summaries,
+    summarize_taint,
+)
 from src.models import BuildSession, BuildWorkspace, User
 from src.personal.service import PersonalService
 from src.user.preferences import render_memory_preferences
@@ -29,6 +34,7 @@ async def build_runtime_context(
     personal = await PersonalService(db).context_for(user, companion_id=None)
     activity_items = await ActivityService(db).list(user, limit=15)
     out: dict[str, Any] = {"user": user.name}
+    taint_parts: list[dict[str, Any]] = []
     if section in ("all", "brief", "now"):
         memory_block, memory_meta = render_memory_preferences(user)
         context_text = personal.get("prompt") or ""
@@ -42,6 +48,10 @@ async def build_runtime_context(
         out["personal_context"] = context_text[:8000]
         out["personal_events"] = personal.get("event_ids") or []
         out["memory_preferences"] = memory_meta
+        if context_text.strip():
+            taint_parts.append(
+                memory_refs_taint(personal.get("references") or [])
+            )
     if section in ("all", "activity"):
         out["recent_activity"] = [
             {
@@ -90,10 +100,12 @@ async def build_runtime_context(
                     pa_understanding.serialize_claim(row, freshness=info)
                     for row, info in understanding_items
                 ]
+                taint_parts.append(summarize_taint([("caution", False)]))
         except Exception as exc:  # noqa: BLE001 项目上下文失败不拖垮通用 context
             from src.middleware.logger import config_logger  # noqa: PLC0415
 
             config_logger.warning("build context project section failed: %s", exc)
     if session_id:
         out["session_id"] = session_id
+    out["context_taint"] = merge_taint_summaries(*taint_parts)
     return out

@@ -236,7 +236,13 @@ def rule_extract(
                         }
                     ],
                     "confidence": 0.68,
-                    "origin": "user_stated" if _source_kind(source) in ("conversation", "message", "user") else "inferred",
+                    "origin": (
+                        "user_stated"
+                        if _source_kind(source) in ("conversation", "message", "user")
+                        and str(source.get("role") or "user").strip().lower()
+                        not in ("assistant", "system", "tool")
+                        else "inferred"
+                    ),
                     "summary": line[:160],
                 }
             )
@@ -493,7 +499,10 @@ async def ingest_candidates(
             summary["rejected_reasons"].append("missing_or_unverified_evidence")
             continue
         untrusted_external = any(
-            e.get("source_kind") in EXTERNAL_SOURCE_KINDS for e in evidence
+            e.get("source_kind") in EXTERNAL_SOURCE_KINDS
+            or bool(e.get("tainted"))
+            or str(e.get("trust_level") or "").strip().lower() == "untrusted"
+            for e in evidence
         )
         if untrusted_external:
             # Quarantine external content as a pending candidate with no auto-accept/injection.

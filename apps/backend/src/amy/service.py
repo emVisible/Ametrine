@@ -22,6 +22,11 @@ from src.attachments import (
 )
 from src.client import TaskType
 from src.chat.dto import ChatRequest
+from src.context_taint import (
+    merge_taint_summaries,
+    message_meta_taint,
+    summarize_taint,
+)
 from src.chat.history import ChatHistoryService
 from src.config import max_history_messages, max_model_len
 from src.inference import usage as inference_usage
@@ -93,6 +98,8 @@ class PreparedAmyTurn:
     workspace_id: str | None = None
     context_refs: list[dict[str, Any]] = field(default_factory=list)
     context_text: str = ""
+    context_taint: dict[str, Any] = field(default_factory=dict)
+    history_taint: dict[str, Any] = field(default_factory=dict)
 
 
 def sse(event_type: str, **payload) -> str:
@@ -101,7 +108,7 @@ def sse(event_type: str, **payload) -> str:
 
 async def _load_history(
     history_service: ChatHistoryService, conversation_id, limit: int | None = None
-) -> list[dict[str, str]]:
+) -> tuple[list[dict[str, str]], dict[str, Any]]:
     max_items = int(limit or max_history_messages or 20)
     rows = (
         await history_service.relation_db.execute(
@@ -112,6 +119,7 @@ async def _load_history(
         )
     ).scalars().all()
     history = []
+    history_taints: list[dict[str, Any]] = []
     for row in reversed(rows):
         if row.role not in ("user", "assistant"):
             continue
@@ -119,7 +127,8 @@ async def _load_history(
         if not content:
             continue
         history.append({"role": row.role, "content": content})
-    return history
+        history_taints.append(message_meta_taint(row.meta or {}))
+    return history, merge_taint_summaries(*history_taints)
 
 
 async def prepare_amy_turn(
@@ -152,7 +161,7 @@ async def prepare_amy_turn(
             detail="该会话不是 Amy 统一线程；请新建线程或在现有统一线程中继续",
         )
 
-    history = await _load_history(history_service, conversation.id)
+    history, history_taint = await _load_history(history_service, conversation.id)
 
     db = history_service.relation_db
     # 共享 workspace 绑定：显式 workspace_id（兼容 project_id）校验可读并写入 conversation.meta；
@@ -181,12 +190,19 @@ async def prepare_amy_turn(
     context_refs_resolved: list[dict[str, Any]] = []
     context_text = ""
     raw_context_refs = list(getattr(dto, "context_refs", []) or [])
+    resolved_taint: dict[str, Any] = summarize_taint([])
     if raw_context_refs:
         from src.build.context import ContextResolver  # noqa: PLC0415
 
         resolved_context = await ContextResolver(db).resolve(user, raw_context_refs)
         context_refs_resolved = resolved_context["refs"]
         context_text = resolved_context["text"]
+        if isinstance(resolved_context.get("taint"), dict):
+            resolved_taint = resolved_context["taint"]
+    attachment_taint = summarize_taint(
+        [("untrusted", True)] * len(getattr(dto, "attachments", []) or [])
+    )
+    context_taint = merge_taint_summaries(resolved_taint, attachment_taint)
     stored_companion = str((conversation.meta or {}).get("companion_id") or "amy")
     requested_companion = dto.companion_id
     if dto.conversation_id and requested_companion:
@@ -287,6 +303,8 @@ async def prepare_amy_turn(
         user_meta["workspace_id"] = effective_workspace_id
     if context_refs_resolved:
         user_meta["context_refs"] = context_refs_resolved
+    if context_refs_resolved or getattr(dto, "attachments", None):
+        user_meta["context_taint"] = context_taint
     user_message = await history_service.create_message(
         conversation.id, "user", dto.message, meta=user_meta
     )
@@ -339,6 +357,8 @@ async def prepare_amy_turn(
         workspace_id=effective_workspace_id,
         context_refs=context_refs_resolved,
         context_text=context_text,
+        context_taint=context_taint,
+        history_taint=history_taint,
     )
 
 
@@ -863,6 +883,7 @@ async def stream_amy_turn(
         "memory_ids": list(pc.personal.get("memory_ids") or []),
         "memory_version": pc.personal.get("version"),
         "project_context": getattr(pc, "project_meta", {}) or {},
+        "context_taint": dict(getattr(pc, "context_taint", None) or summarize_taint([])),
         "soul_version": soul.version,
         "soul_hash": soul.sha256,
         "task_policy_version": TASK_POLICY_VERSION,
@@ -1088,6 +1109,8 @@ async def stream_amy_turn(
                         "snippet": excerpt,
                         "available": True,
                         "usage": "retrieved",
+                        "trust_level": ref.get("trust_level") or "caution",
+                        "tainted": bool(ref.get("tainted")),
                         "locator": {"event_id": event_id} if event_id else None,
                     }
                 )
