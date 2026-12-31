@@ -1,0 +1,52 @@
+{
+  "format": "ametrine.paos.value_golden.v1",
+  "version": "1.0",
+  "thresholds": {
+    "min_pass_rate": 1.0,
+    "max_critical_failures": 0
+  },
+  "cases": [
+    {
+      "id": "memory_trust_gate",
+      "category": "trust",
+      "critical": true,
+      "description": "可信/低权威记忆可准入，untrusted+tainted 外部记忆不得进入 digest/recall。"
+    },
+    {
+      "id": "memory_injection_quarantine",
+      "category": "trust",
+      "critical": true,
+      "description": "受污染来源抽出的记忆候选必须隔离待审，不自动收录、不进入 digest。"
+    },
+    {
+      "id": "memory_audience_isolation",
+      "category": "sovereignty",
+      "critical": true,
+      "description": "user_core 与 relationship:<companion> 记忆按受众空间隔离，不跨空间泄露。"
+    },
+    {
+      "id": "memory_feedback_loop",
+      "category": "value",
+      "critical": false,
+      "description": "helpful 反馈计入使用/引用并保持准入；stale/wrong 反馈使记忆转入 contested 并退出 digest，裁决后恢复。"
+    },
+    {
+      "id": "memory_correction_recall",
+      "category": "value",
+      "critical": false,
+      "description": "明确更正产生新可信记忆并替代旧值；digest/recall 只出现新值。"
+    },
+    {
+      "id": "memory_forget_withhold",
+      "category": "value",
+      "critical": false,
+      "description": "明确忘记/暂不使用后记忆退出 digest/recall，忘记内容不留在正文中。"
+    },
+    {
+      "id": "memory_usage_attribution",
+      "category": "loop",
+      "critical": false,
+      "description": "回答引用记忆 [id] 时写回 memory_used_ids/use_count/cited_count，并进入 PAOS 价值指标。"
+    }
+  ]
+}

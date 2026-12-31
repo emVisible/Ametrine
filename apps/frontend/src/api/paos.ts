@@ -12,6 +12,7 @@ export interface PaosEvalCheck {
     | "share_contract_policy"
     | "agent_delegation_scope"
     | "understanding_hygiene"
+    | "value_feedback_loop"
     | string;
   status: PaosEvalStatus;
   detail: Record<string, unknown>;
@@ -63,6 +64,33 @@ export interface PaosEvalBaseline {
       active_no_evidence: number;
       workspaces: number;
       stale_rate: number;
+    };
+    value: {
+      evidence: boolean;
+      open_quality_signals: number;
+      answers: {
+        total: number;
+        done: number;
+        feedback_total: number;
+        up: number;
+        down: number;
+        positive_rate: number | null;
+        feedback_coverage: number | null;
+      };
+      memory: {
+        active_total: number;
+        active_used: number;
+        active_cited: number;
+        utilization_rate: number | null;
+        citation_rate: number | null;
+        feedback_total: number;
+        helpful: number;
+        stale: number;
+        wrong: number;
+        corrected: number;
+        positive_rate: number | null;
+        contested_negative: number;
+      };
     };
   };
 }

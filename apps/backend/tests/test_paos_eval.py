@@ -19,7 +19,11 @@ from src.config import algorithm, postgre_addr, secret_key
 from src.models import (
     Base,
     CapabilityGrant,
+    Conversation,
+    Message,
+    MessageFeedback,
     PaTask,
+    PersonalMemoryFeedback,
     PersonalMemoryItem,
     PluginAudit,
     Role,
@@ -127,7 +131,7 @@ async def test_paos_eval_baseline_scorecard_and_checks(paos_api, monkeypatch):
     assert base["tenant_id"] == tid
     assert base["personal_tenant_id"] == tid
     assert base["status"] == "warn"
-    assert base["score"] == {"pass": 5, "warn": 1, "fail": 0, "total": 6}
+    assert base["score"] == {"pass": 6, "warn": 1, "fail": 0, "total": 7}
     checks = _check_map(base)
     assert list(checks) == [
         "charter_configured",
@@ -136,6 +140,7 @@ async def test_paos_eval_baseline_scorecard_and_checks(paos_api, monkeypatch):
         "share_contract_policy",
         "agent_delegation_scope",
         "understanding_hygiene",
+        "value_feedback_loop",
     ]
     assert checks["charter_configured"]["status"] == "warn"
     assert checks["ledger_integrity"]["status"] == "pass"
@@ -143,6 +148,8 @@ async def test_paos_eval_baseline_scorecard_and_checks(paos_api, monkeypatch):
     assert checks["share_contract_policy"]["status"] == "pass"
     assert checks["agent_delegation_scope"]["status"] == "pass"
     assert checks["understanding_hygiene"]["status"] == "pass"
+    assert checks["value_feedback_loop"]["status"] == "pass"
+    assert checks["value_feedback_loop"]["detail"]["evidence"] is False
     metrics = base["metrics"]
     assert metrics["ledger"] == {"rows": 0, "verdict": "ledger_ok", "errors": 0}
     assert metrics["memory"]["total"] == 0
@@ -153,6 +160,20 @@ async def test_paos_eval_baseline_scorecard_and_checks(paos_api, monkeypatch):
     assert metrics["understanding"]["total"] == 0
     assert metrics["understanding"]["active"] == 0
     assert metrics["understanding"]["stale_rate"] == 0.0
+    assert metrics["value"]["evidence"] is False
+    assert metrics["value"]["open_quality_signals"] == 0
+    assert metrics["value"]["answers"] == {
+        "total": 0,
+        "done": 0,
+        "feedback_total": 0,
+        "up": 0,
+        "down": 0,
+        "positive_rate": None,
+        "feedback_coverage": None,
+    }
+    assert metrics["value"]["memory"]["active_total"] == 0
+    assert metrics["value"]["memory"]["feedback_total"] == 0
+    assert metrics["value"]["memory"]["utilization_rate"] is None
 
     # charter configured -> pass
     charter_resp = await client.put(
@@ -165,7 +186,7 @@ async def test_paos_eval_baseline_scorecard_and_checks(paos_api, monkeypatch):
         "data"
     ]
     assert after_charter["status"] == "pass"
-    assert after_charter["score"] == {"pass": 6, "warn": 0, "fail": 0, "total": 6}
+    assert after_charter["score"] == {"pass": 7, "warn": 0, "fail": 0, "total": 7}
     assert _check_map(after_charter)["charter_configured"]["status"] == "pass"
     assert after_charter["metrics"]["charter"]["revision"] == 1
 
@@ -369,7 +390,7 @@ async def test_paos_eval_baseline_scorecard_and_checks(paos_api, monkeypatch):
         "terminal": 1,
         "by_stage": {"done": 1, "running": 1},
     }
-    assert task_data["score"] == {"pass": 3, "warn": 1, "fail": 2, "total": 6}
+    assert task_data["score"] == {"pass": 4, "warn": 1, "fail": 2, "total": 7}
 
     # broken ledger -> fail + read-only assertion
     async def broken_verify(self, tenant_id, *args, **kwargs):
@@ -395,7 +416,7 @@ async def test_paos_eval_baseline_scorecard_and_checks(paos_api, monkeypatch):
     assert ledger_check["status"] == "fail"
     assert ledger_check["detail"] == {"verdict": "BROKEN", "rows": 1, "errors": 1}
     assert broken["metrics"]["ledger"]["errors"] == 1
-    assert broken["score"]["fail"] == 3
+    assert broken["score"] == {"pass": 3, "warn": 1, "fail": 3, "total": 7}
     async with session() as db:
         audits_after = int(
             await db.scalar(select(func.count()).select_from(PluginAudit)) or 0
@@ -410,6 +431,171 @@ async def test_paos_eval_baseline_scorecard_and_checks(paos_api, monkeypatch):
         )
         assert audits_after == audits_before
         assert memory_after == memory_before
+
+
+@pytest.mark.anyio
+async def test_paos_eval_value_feedback_loop_metrics_and_check(paos_api):
+    client, ids, session = paos_api
+    headers = {"Authorization": f"Bearer {_token(ids['user'])}"}
+    tid = ids["personal_tenant"]
+    uid = ids["user"]
+    async with session() as db:
+        other = User(
+            name=f"eval-other-{uuid.uuid4().hex[:6]}",
+            password="x",
+            role_id=1,
+            is_active=True,
+            token_version=0,
+            preferences={},
+        )
+        db.add(other)
+        await db.flush()
+        conv = Conversation(
+            id=uuid.uuid4(), title="value", mode="amy", user_id=uid
+        )
+        other_conv = Conversation(
+            id=uuid.uuid4(), title="other", mode="amy", user_id=other.id
+        )
+        db.add_all([conv, other_conv])
+        await db.flush()
+        m_up = Message(
+            id=uuid.uuid4(),
+            conversation_id=conv.id,
+            role="assistant",
+            content="答案一",
+            status="done",
+        )
+        m_down = Message(
+            id=uuid.uuid4(),
+            conversation_id=conv.id,
+            role="assistant",
+            content="答案二",
+            status="done",
+        )
+        m_other = Message(
+            id=uuid.uuid4(),
+            conversation_id=other_conv.id,
+            role="assistant",
+            content="别人的答案",
+            status="done",
+        )
+        db.add_all([m_up, m_down, m_other])
+        await db.flush()
+        db.add_all(
+            [
+                MessageFeedback(message_id=m_up.id, user_id=uid, verdict="up"),
+                MessageFeedback(message_id=m_down.id, user_id=uid, verdict="down"),
+                MessageFeedback(
+                    message_id=m_other.id, user_id=other.id, verdict="down"
+                ),
+                PersonalMemoryItem(
+                    id="mem-value-1",
+                    tenant_id=tid,
+                    memory_type="preference",
+                    status="active",
+                    trust_level="trusted",
+                    tainted=False,
+                    text="喜欢乌龙茶",
+                    origin="user_stated",
+                    content_hash="value-h1",
+                    use_count=2,
+                    cited_count=1,
+                ),
+                PersonalMemoryItem(
+                    id="mem-value-2",
+                    tenant_id=tid,
+                    memory_type="fact",
+                    status="contested",
+                    trust_level="trusted",
+                    tainted=False,
+                    text="旧地址",
+                    origin="user_stated",
+                    content_hash="value-h2",
+                    use_count=0,
+                    cited_count=0,
+                ),
+            ]
+        )
+        await db.flush()
+        db.add_all(
+            [
+                PersonalMemoryFeedback(
+                    tenant_id=tid,
+                    user_id=uid,
+                    item_id="mem-value-1",
+                    signal="helpful",
+                ),
+                PersonalMemoryFeedback(
+                    tenant_id=tid,
+                    user_id=uid,
+                    item_id="mem-value-2",
+                    signal="wrong",
+                ),
+            ]
+        )
+        await db.commit()
+
+    resp = await client.get("/api/paos/eval/baseline", headers=headers)
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    value = data["metrics"]["value"]
+    assert value["evidence"] is True
+    assert value["open_quality_signals"] == 2
+    assert value["answers"] == {
+        "total": 2,
+        "done": 2,
+        "feedback_total": 2,
+        "up": 1,
+        "down": 1,
+        "positive_rate": 0.5,
+        "feedback_coverage": 1.0,
+    }
+    assert value["memory"] == {
+        "active_total": 1,
+        "active_used": 1,
+        "active_cited": 1,
+        "utilization_rate": 1.0,
+        "citation_rate": 1.0,
+        "feedback_total": 2,
+        "helpful": 1,
+        "stale": 0,
+        "wrong": 1,
+        "corrected": 0,
+        "positive_rate": 0.5,
+        "contested_negative": 1,
+    }
+    check = _check_map(data)["value_feedback_loop"]
+    assert check["status"] == "warn"
+    assert check["detail"] == {
+        "evidence": True,
+        "open_quality_signals": 2,
+        "down_answers": 1,
+        "contested_memory": 1,
+        "memory_feedback": 2,
+        "active_used": 1,
+    }
+
+    # Closing the loop: fixing the down vote and resolving the contested item
+    # clears the warning (historical negative feedback on re-confirmed active
+    # items does not keep the check red).
+    async with session() as db:
+        m_down_row = await db.get(Message, m_down.id)
+        feedback = await db.get(MessageFeedback, m_down_row.id)
+        feedback.verdict = "up"
+        item = await db.get(PersonalMemoryItem, "mem-value-2")
+        item.status = "active"
+        await db.commit()
+    fixed = (
+        await client.get("/api/paos/eval/baseline", headers=headers)
+    ).json()["data"]
+    fixed_value = fixed["metrics"]["value"]
+    assert fixed_value["open_quality_signals"] == 0
+    assert fixed_value["answers"]["up"] == 2
+    assert fixed_value["answers"]["down"] == 0
+    assert fixed_value["answers"]["positive_rate"] == 1.0
+    assert fixed_value["memory"]["contested_negative"] == 0
+    assert fixed_value["memory"]["active_total"] == 2
+    assert _check_map(fixed)["value_feedback_loop"]["status"] == "pass"
 
 
 def test_paos_eval_route_registered():

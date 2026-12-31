@@ -2858,7 +2858,7 @@ export const en: Messages = {
   },
   paos: {
     evalTitle: "PAOS evaluation baseline",
-    evalDesc: "Read-only deterministic scorecard across instance, memory trust, contracts, agent delegations and tasks.",
+    evalDesc: "Read-only deterministic scorecard across instance, memory trust, contracts, agent delegations, tasks and the value feedback loop.",
     evalLoading: "Loading PAOS baseline…",
     evalLoadFailed: "Failed to load PAOS baseline: {msg}",
     evalRefresh: "Refresh",
@@ -2872,7 +2872,9 @@ export const en: Messages = {
     evalCheckContracts: "Share contract policy",
     evalCheckDelegations: "Agent delegation scope",
     evalCheckUnderstanding: "Understanding cluster hygiene",
+    evalCheckValue: "Value feedback loop",
     evalMetricUnderstanding: "Understandings: {active} active · {stale} stale",
+    evalMetricValue: "Value: {up} up · {down} down · {helpful} helpful · {used} memories cited · {contested} contested",
     evalMetricLedger: "Ledger: {rows} rows · {verdict}",
     evalMetricMemory: "Memory: {active} active · {candidates} untrusted pending",
     evalMetricCharter: "Charter: revision {revision}",

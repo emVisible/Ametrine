@@ -13,6 +13,7 @@ const CHECK_KEY: Record<string, MsgKey> = {
   share_contract_policy: "paos.evalCheckContracts",
   agent_delegation_scope: "paos.evalCheckDelegations",
   understanding_hygiene: "paos.evalCheckUnderstanding",
+  value_feedback_loop: "paos.evalCheckValue",
 };
 
 function statusTone(status: string) {
@@ -94,6 +95,17 @@ export function PaosEvalPanel() {
               candidates: data.metrics.memory.untrusted_candidates,
             })}
           </p>
+          {data.metrics.value && (
+            <p className="text-[10px] leading-relaxed text-ink-subtle">
+              {t("paos.evalMetricValue", {
+                up: data.metrics.value.answers.up,
+                down: data.metrics.value.answers.down,
+                helpful: data.metrics.value.memory.helpful,
+                used: data.metrics.value.memory.active_used,
+                contested: data.metrics.value.memory.contested_negative,
+              })}
+            </p>
+          )}
           <p className="text-[10px] leading-relaxed text-ink-subtle">
             {t("paos.evalMetricCharter", {
               revision: data.metrics.charter.revision,

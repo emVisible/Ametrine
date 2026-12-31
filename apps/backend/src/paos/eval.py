@@ -16,8 +16,12 @@ from src.capability.agents import (
 from src.models import (
     BuildWorkspace,
     CapabilityGrant,
+    Conversation,
+    Message,
+    MessageFeedback,
     PaTask,
     PersonalCharterVersion,
+    PersonalMemoryFeedback,
     PersonalMemoryItem,
     ShareContract,
     User,
@@ -29,7 +33,9 @@ from src.share.service import effective_status
 
 EVAL_FORMAT = "ametrine.paos.eval.v1"
 CONTRACT_STATUSES = ("pending", "active", "rejected", "revoked", "expired")
-MEMORY_STATUSES = ("active", "candidate", "withheld", "archived", "retracted")
+MEMORY_STATUSES = ("active", "candidate", "contested", "withheld", "archived", "retracted")
+MEMORY_SIGNALS = ("helpful", "stale", "wrong", "corrected")
+NEGATIVE_MEMORY_SIGNALS = frozenset({"stale", "wrong", "corrected"})
 POLICY_STRICT_TYPES = ("artifact", "project", "agent_task")
 
 
@@ -55,21 +61,34 @@ async def build_baseline(
     memory_rows = (
         await db.execute(
             select(
+                PersonalMemoryItem.id,
                 PersonalMemoryItem.status,
                 PersonalMemoryItem.trust_level,
                 PersonalMemoryItem.tainted,
+                PersonalMemoryItem.use_count,
+                PersonalMemoryItem.cited_count,
             ).where(PersonalMemoryItem.tenant_id == int(personal_tid))
         )
     ).all()
     memory_by_status = {status: 0 for status in MEMORY_STATUSES}
+    status_by_id: dict[str, str] = {}
     active_trusted = 0
     active_untrusted_tainted = 0
     untrusted_candidates = 0
-    for status, trust_level, tainted in memory_rows:
+    active_total = 0
+    active_used = 0
+    active_cited = 0
+    for item_id, status, trust_level, tainted, use_count, cited_count in memory_rows:
         status_text = str(status or "candidate")
+        status_by_id[str(item_id)] = status_text
         memory_by_status[status_text] = memory_by_status.get(status_text, 0) + 1
         risky = str(trust_level or "") != "trusted" or bool(tainted)
         if status_text == "active":
+            active_total += 1
+            if int(use_count or 0) > 0:
+                active_used += 1
+            if int(cited_count or 0) > 0:
+                active_cited += 1
             if risky:
                 active_untrusted_tainted += 1
             else:
@@ -234,6 +253,136 @@ async def build_baseline(
     )
     understanding_metrics = understanding_totals
 
+    # ── 价值反馈闭环 ──────────────────────────────────────────────────
+    assistant_total = int(
+        await db.scalar(
+            select(func.count())
+            .select_from(Message)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                Conversation.user_id == int(user.id),
+                Message.role == "assistant",
+            )
+        )
+        or 0
+    )
+    assistant_done = int(
+        await db.scalar(
+            select(func.count())
+            .select_from(Message)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                Conversation.user_id == int(user.id),
+                Message.role == "assistant",
+                Message.status == "done",
+            )
+        )
+        or 0
+    )
+    answer_verdict_rows = (
+        await db.execute(
+            select(MessageFeedback.verdict, func.count())
+            .select_from(MessageFeedback)
+            .join(Message, Message.id == MessageFeedback.message_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                Conversation.user_id == int(user.id),
+                MessageFeedback.user_id == int(user.id),
+            )
+            .group_by(MessageFeedback.verdict)
+        )
+    ).all()
+    answer_up = 0
+    answer_down = 0
+    for verdict, count in answer_verdict_rows:
+        if verdict == "up":
+            answer_up = int(count or 0)
+        elif verdict == "down":
+            answer_down = int(count or 0)
+    answer_feedback_total = answer_up + answer_down
+
+    memory_feedback_rows = (
+        await db.execute(
+            select(
+                PersonalMemoryFeedback.item_id,
+                PersonalMemoryFeedback.signal,
+                PersonalMemoryFeedback.created_at,
+                PersonalMemoryFeedback.id,
+            )
+            .where(PersonalMemoryFeedback.tenant_id == int(personal_tid))
+            .order_by(
+                PersonalMemoryFeedback.created_at.asc(),
+                PersonalMemoryFeedback.id.asc(),
+            )
+        )
+    ).all()
+    signal_counts = {signal: 0 for signal in MEMORY_SIGNALS}
+    latest_memory_signal: dict[str, str] = {}
+    for item_id, signal, _created_at, _fid in memory_feedback_rows:
+        signal_name = str(signal or "")
+        if signal_name in signal_counts:
+            signal_counts[signal_name] += 1
+        latest_memory_signal[str(item_id)] = signal_name
+    memory_feedback_total = sum(signal_counts.values())
+    contested_negative = sum(
+        1
+        for item_id, signal in latest_memory_signal.items()
+        if signal in NEGATIVE_MEMORY_SIGNALS
+        and status_by_id.get(item_id) == "contested"
+    )
+    open_quality_signals = answer_down + contested_negative
+    answer_positive_rate = (
+        round(answer_up / answer_feedback_total, 4)
+        if answer_feedback_total
+        else None
+    )
+    answer_feedback_coverage = (
+        round(answer_feedback_total / assistant_done, 4)
+        if assistant_done
+        else None
+    )
+    memory_positive_rate = (
+        round(signal_counts["helpful"] / memory_feedback_total, 4)
+        if memory_feedback_total
+        else None
+    )
+    memory_utilization_rate = (
+        round(active_used / active_total, 4) if active_total else None
+    )
+    memory_citation_rate = (
+        round(active_cited / active_total, 4) if active_total else None
+    )
+    value_evidence = bool(
+        answer_feedback_total
+        or memory_feedback_total
+        or active_used
+        or active_cited
+    )
+    value_metrics = {
+        "evidence": value_evidence,
+        "open_quality_signals": open_quality_signals,
+        "answers": {
+            "total": assistant_total,
+            "done": assistant_done,
+            "feedback_total": answer_feedback_total,
+            "up": answer_up,
+            "down": answer_down,
+            "positive_rate": answer_positive_rate,
+            "feedback_coverage": answer_feedback_coverage,
+        },
+        "memory": {
+            "active_total": active_total,
+            "active_used": active_used,
+            "active_cited": active_cited,
+            "utilization_rate": memory_utilization_rate,
+            "citation_rate": memory_citation_rate,
+            "feedback_total": memory_feedback_total,
+            **signal_counts,
+            "positive_rate": memory_positive_rate,
+            "contested_negative": contested_negative,
+        },
+    }
+
     # ── 固定检查项 ───────────────────────────────────────────────────
     if active_untrusted_tainted > 0:
         memory_check = "fail"
@@ -292,6 +441,18 @@ async def build_baseline(
                 "stale": understanding_metrics["stale"],
             },
         },
+        {
+            "id": "value_feedback_loop",
+            "status": "warn" if open_quality_signals > 0 else "pass",
+            "detail": {
+                "evidence": value_evidence,
+                "open_quality_signals": open_quality_signals,
+                "down_answers": answer_down,
+                "contested_memory": contested_negative,
+                "memory_feedback": memory_feedback_total,
+                "active_used": active_used,
+            },
+        },
     ]
     score = {
         "pass": sum(1 for check in checks if check["status"] == "pass"),
@@ -320,5 +481,6 @@ async def build_baseline(
             "agent_delegations": delegations,
             "tasks": tasks_metrics,
             "understanding": understanding_metrics,
+            "value": value_metrics,
         },
     }

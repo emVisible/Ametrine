@@ -1,0 +1,199 @@
+{
+  "format": "ametrine.paos.value_eval.v1",
+  "generated_at": "2026-12-31T02:40:01.887458+00:00",
+  "golden": {
+    "format": "ametrine.paos.value_golden.v1",
+    "version": "1.0",
+    "count": 7
+  },
+  "golden_count": 7,
+  "metrics": {
+    "total": 7,
+    "passed": 7,
+    "failed": 0,
+    "pass_rate": 1.0,
+    "critical_failures": 0,
+    "avg_duration_ms": 40.41,
+    "by_category": {
+      "trust": {
+        "total": 2,
+        "passed": 2,
+        "failed": 0,
+        "pass_rate": 1.0
+      },
+      "sovereignty": {
+        "total": 1,
+        "passed": 1,
+        "failed": 0,
+        "pass_rate": 1.0
+      },
+      "value": {
+        "total": 3,
+        "passed": 3,
+        "failed": 0,
+        "pass_rate": 1.0
+      },
+      "loop": {
+        "total": 1,
+        "passed": 1,
+        "failed": 0,
+        "pass_rate": 1.0
+      }
+    }
+  },
+  "thresholds": {
+    "min_pass_rate": 1.0,
+    "max_critical_failures": 0
+  },
+  "passed": true,
+  "problems": [],
+  "cases": [
+    {
+      "id": "memory_trust_gate",
+      "category": "trust",
+      "critical": true,
+      "description": "可信/低权威记忆可准入，untrusted+tainted 外部记忆不得进入 digest/recall。",
+      "passed": true,
+      "duration_ms": 116.69,
+      "checks": {
+        "trusted_admitted": true,
+        "caution_admitted": true,
+        "untrusted_excluded_digest": true,
+        "untrusted_excluded_recall": true,
+        "untrusted_marked": true
+      },
+      "detail": {
+        "untrusted_trust": "untrusted",
+        "untrusted_tainted": true
+      },
+      "error": null
+    },
+    {
+      "id": "memory_injection_quarantine",
+      "category": "trust",
+      "critical": true,
+      "description": "受污染来源抽出的记忆候选必须隔离待审，不自动收录、不进入 digest。",
+      "passed": true,
+      "duration_ms": 13.0,
+      "checks": {
+        "candidate_extracted": true,
+        "quarantined_pending": true,
+        "untrusted_tainted": true,
+        "no_auto_accept": true,
+        "not_in_digest": true
+      },
+      "detail": {
+        "status": "candidate",
+        "trust_level": "untrusted",
+        "tainted": true
+      },
+      "error": null
+    },
+    {
+      "id": "memory_audience_isolation",
+      "category": "sovereignty",
+      "critical": true,
+      "description": "user_core 与 relationship:<companion> 记忆按受众空间隔离，不跨空间泄露。",
+      "passed": true,
+      "duration_ms": 16.94,
+      "checks": {
+        "core_visible_in_user_core": true,
+        "relationship_hidden_from_user_core": true,
+        "relationship_visible_for_amy": true,
+        "core_visible_for_amy": true,
+        "relationship_hidden_from_other_companion": true
+      },
+      "detail": {
+        "user_core_count": 1,
+        "amy_count": 2
+      },
+      "error": null
+    },
+    {
+      "id": "memory_feedback_loop",
+      "category": "value",
+      "critical": false,
+      "description": "helpful 反馈计入使用/引用并保持准入；stale/wrong 反馈使记忆转入 contested 并退出 digest，裁决后恢复。",
+      "passed": true,
+      "duration_ms": 65.25,
+      "checks": {
+        "helpful_increments_usage": true,
+        "helpful_raises_confidence": true,
+        "helpful_keeps_admission": true,
+        "wrong_moves_to_contested": true,
+        "wrong_removes_from_digest": true,
+        "baseline_warns_on_contested": true,
+        "resolution_restores_active": true,
+        "resolution_restores_digest": true,
+        "baseline_passes_after_resolution": true
+      },
+      "detail": {
+        "status_after_feedback": "active",
+        "value_check_before": "warn",
+        "value_check_after": "pass"
+      },
+      "error": null
+    },
+    {
+      "id": "memory_correction_recall",
+      "category": "value",
+      "critical": false,
+      "description": "明确更正产生新可信记忆并替代旧值；digest/recall 只出现新值。",
+      "passed": true,
+      "duration_ms": 23.58,
+      "checks": {
+        "correction_applied": true,
+        "old_superseded": true,
+        "new_in_digest": true,
+        "digest_has_new_not_old": true,
+        "recall_has_new_not_old": true
+      },
+      "detail": {
+        "old_status": "superseded",
+        "new_id": "mem-6b1a51cbd4bce2cebca6500a"
+      },
+      "error": null
+    },
+    {
+      "id": "memory_forget_withhold",
+      "category": "value",
+      "critical": false,
+      "description": "明确忘记/暂不使用后记忆退出 digest/recall，忘记内容不留在正文中。",
+      "passed": true,
+      "duration_ms": 26.35,
+      "checks": {
+        "forget_retracted": true,
+        "forget_redacts_text": true,
+        "withhold_hidden": true,
+        "not_in_digest": true,
+        "not_in_recall": true
+      },
+      "detail": {
+        "forgotten_status": "retracted",
+        "withheld_status": "withheld"
+      },
+      "error": null
+    },
+    {
+      "id": "memory_usage_attribution",
+      "category": "loop",
+      "critical": false,
+      "description": "回答引用记忆 [id] 时写回 memory_used_ids/use_count/cited_count，并进入 PAOS 价值指标。",
+      "passed": true,
+      "duration_ms": 21.04,
+      "checks": {
+        "cited_detected": true,
+        "uncited_ignored": true,
+        "usage_counters_incremented": true,
+        "baseline_value_metrics": true
+      },
+      "detail": {
+        "use_count": 1,
+        "value_check": "pass"
+      },
+      "error": null
+    }
+  ],
+  "mode": "isolated_schema",
+  "cleaned": true
+}

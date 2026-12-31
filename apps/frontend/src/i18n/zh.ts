@@ -2802,7 +2802,7 @@ export const zh = {
   },
   paos: {
     evalTitle: "PAOS 评测基线",
-    evalDesc: "只读确定性 scorecard：覆盖实例、记忆信任门、共享合同、代理委托与任务。",
+    evalDesc: "只读确定性 scorecard：覆盖实例、记忆信任门、共享合同、代理委托、任务与价值反馈闭环。",
     evalLoading: "读取 PAOS 基线…",
     evalLoadFailed: "读取 PAOS 基线失败：{msg}",
     evalRefresh: "刷新",
@@ -2816,7 +2816,9 @@ export const zh = {
     evalCheckContracts: "共享合同策略",
     evalCheckDelegations: "代理委托范围",
     evalCheckUnderstanding: "项目理解簇卫生",
+    evalCheckValue: "价值反馈闭环",
     evalMetricUnderstanding: "理解簇：活跃 {active} · 过期 {stale}",
+    evalMetricValue: "价值：好评 {up} · 差评 {down} · 有用反馈 {helpful} · 已引用记忆 {used} · 待裁决 {contested}",
     evalMetricLedger: "账本：{rows} 行 · {verdict}",
     evalMetricMemory: "记忆：可信活跃 {active} · 未审不可信 {candidates}",
     evalMetricCharter: "宪章：revision {revision}",

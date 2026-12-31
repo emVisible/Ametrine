@@ -131,6 +131,58 @@ async def _load_history(
     return history, merge_taint_summaries(*history_taints)
 
 
+def _memory_usage(prepared: PreparedAmyTurn, answer_text: str) -> dict[str, list[str]]:
+    """从最终回答中识别被引用的个人记忆（使用 [citation_id] 标记）。"""
+    refs = [
+        ref
+        for ref in (getattr(prepared, "personal", None) or {}).get("references") or []
+        if isinstance(ref, dict)
+    ]
+    text = answer_text or ""
+    event_ids: list[str] = []
+    memory_ids: list[str] = []
+    for ref in refs:
+        cid = str(ref.get("id") or "").strip()
+        if not cid or f"[{cid}]" not in text:
+            continue
+        if cid not in event_ids:
+            event_ids.append(cid)
+        memory_id = str(ref.get("memory_id") or "").strip()
+        if memory_id and memory_id not in memory_ids:
+            memory_ids.append(memory_id)
+    return {"event_ids": event_ids, "memory_ids": memory_ids}
+
+
+async def _mark_memory_used(
+    history_service: ChatHistoryService,
+    prepared: PreparedAmyTurn,
+    usage: dict[str, list[str]],
+) -> None:
+    """把本轮实际被引用的记忆写回 use_count/cited_count（失败不影响回答）。"""
+    memory_ids = [str(mid) for mid in (usage.get("memory_ids") or []) if mid]
+    if not memory_ids:
+        return
+    db = getattr(history_service, "relation_db", None)
+    if db is None or not hasattr(db, "execute"):
+        return
+    try:
+        from src.personal.projection import MemoryProjection  # noqa: PLC0415
+        from src.personal.service import PersonalService  # noqa: PLC0415
+
+        tenant_id = await PersonalService(db).tenant_id(prepared.user)
+        if tenant_id is None:
+            return
+        await MemoryProjection(db).mark_used(
+            int(tenant_id), memory_ids, cited_ids=memory_ids
+        )
+    except Exception as exc:  # noqa: BLE001 使用归属失败不阻塞回答
+        try:
+            await db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        config_logger.warning("mark memory used failed: %s", type(exc).__name__)
+
+
 async def prepare_amy_turn(
     *,
     user: User,
@@ -757,6 +809,7 @@ async def _stream_agent_turn(
         trace["cited"] = sum(1 for item in citations if item.get("usage") == "cited")
         trace["citation_detected"] = any_cited
         yield sse("citation", data=citations, final=True)
+    memory_usage = _memory_usage(pc, assistant_content)
     meta_turn.update(
         kind="answer",
         status="done",
@@ -765,6 +818,7 @@ async def _stream_agent_turn(
         evidence_status=evidence_status,
         evidence_reason=evidence_reason,
         memory_context=pc.personal.get("references") or [],
+        memory_used_ids=memory_usage["event_ids"],
         project_context=getattr(pc, "project_meta", {}) or {},
         agent_tool_summary=tool_log[:20],
         agent_interactions=interactions,
@@ -777,6 +831,7 @@ async def _stream_agent_turn(
         {"mode": "amy", "surface": "amy", "turn": meta_turn},
         conversation_id=conversation_id,
     )
+    await _mark_memory_used(history_service, pc, memory_usage)
     await _schedule_memory_extract(history_service, pc, saved_message)
     await activity.record_chat(
         user=activity_user,
@@ -1235,6 +1290,7 @@ async def stream_amy_turn(
         if not token_seen:
             raise RuntimeError("empty model answer")
 
+        memory_usage = _memory_usage(pc, assistant_content)
         meta_turn.update(
             kind="answer" if pc.intent == "answer" else "research",
             status="done",
@@ -1243,6 +1299,7 @@ async def stream_amy_turn(
             evidence_status=evidence_status,
             evidence_reason=evidence_reason,
             memory_context=pc.personal.get("references") or [],
+            memory_used_ids=memory_usage["event_ids"],
             project_context=getattr(pc, "project_meta", {}) or {},
         )
         saved_message = await _save_assistant(
@@ -1252,6 +1309,7 @@ async def stream_amy_turn(
             {"mode": "amy", "surface": "amy", "turn": meta_turn},
             conversation_id=conversation_id,
         )
+        await _mark_memory_used(history_service, pc, memory_usage)
         await _schedule_memory_extract(history_service, pc, saved_message)
         await activity.record_chat(
             user=activity_user,

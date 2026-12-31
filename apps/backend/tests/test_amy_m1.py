@@ -184,6 +184,51 @@ def test_stream_amy_direct_answer_emits_scope_evidence_and_persists(monkeypatch)
     assert types[-1] == "done"
 
 
+def test_stream_amy_records_cited_memory_usage_in_turn_meta(monkeypatch):
+    monkeypatch.setattr(
+        "src.amy.service.activity.record_chat", lambda **kwargs: asyncio.sleep(0)
+    )
+    prepared = _prepared(
+        message="我住在哪里",
+        scope={
+            "mode": "off",
+            "has_kb": False,
+            "sources": [],
+            "available": [],
+            "excluded": [],
+            "reason": "off",
+        },
+        personal={
+            "prompt": "<memory_digest>\n- [ev-1] (profile) 我住在上海\n</memory_digest>",
+            "references": [
+                {
+                    "id": "ev-1",
+                    "memory_id": "mem-1",
+                    "excerpt": "我住在上海",
+                    "trust_level": "trusted",
+                    "tainted": False,
+                }
+            ],
+            "event_ids": ["ev-1"],
+        },
+    )
+    history = _FakeHistory()
+    events = asyncio.run(
+        _collect_events(
+            stream_amy_turn(
+                prepared,
+                history_service=history,
+                llm_service=_FakeLLM(("根据记忆 [ev-1]，你住在上海。",)),
+                document_service=SimpleNamespace(),
+            )
+        )
+    )
+    assert events[-1]["type"] == "done"
+    assistant = next(m for m in history.saved if m.role == "assistant")
+    assert assistant.meta["turn"]["memory_used_ids"] == ["ev-1"]
+    assert assistant.meta["turn"]["memory_context"][0]["memory_id"] == "mem-1"
+
+
 def test_stream_amy_no_hits_is_explicit_and_never_fakes_submitted_flow(monkeypatch):
     monkeypatch.setattr(
         "src.amy.service.activity.record_chat", lambda **kwargs: asyncio.sleep(0)
