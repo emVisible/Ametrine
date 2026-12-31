@@ -251,7 +251,7 @@ def test_project_contract_lifecycle_access_and_security():
                 "scopes": ["read"],
             }
             for kwargs, expected in [
-                ({"mode": "e2ee_space", "wrapped_key": "opaque"}, 422),
+                ({"mode": "weird"}, 422),
                 ({"scopes": ["read", "bogus"]}, 422),
                 ({"resource_id": "not-a-uuid"}, 422),
                 ({"resource_id": str(uuid.uuid4())}, 404),
@@ -464,8 +464,7 @@ def test_project_share_http_api_end_to_end_and_routes():
                             "grantee_tenant_id": seed["t_grantee"].id,
                             "resource_type": "project",
                             "resource_id": str(seed["ws_second"].id),
-                            "mode": "e2ee_space",
-                            "wrapped_key": "opaque",
+                            "mode": "weird",
                             "scopes": ["read"],
                         },
                     )
@@ -524,6 +523,64 @@ def test_project_share_http_api_end_to_end_and_routes():
             await admin.dispose()
 
     asyncio.run(run())
+
+
+def test_project_e2ee_space_snapshot_contract_is_opaque_and_not_live_access():
+    async def run(factory):
+        seed = await _seed_project(factory)
+        async with factory() as db:
+            owner = await db.get(User, seed["owner"].id)
+            grantee = await db.get(User, seed["grantee"].id)
+            service = ShareContractService(db)
+            ws_id = str(seed["ws_main"].id)
+            grantee_tid = seed["t_grantee"].id
+            with pytest.raises(HTTPException) as write_err:
+                await service.create_contract(
+                    owner,
+                    grantee_tenant_id=grantee_tid,
+                    resource_type="project",
+                    resource_id=ws_id,
+                    mode="e2ee_space",
+                    scopes=["read", "write"],
+                    wrapped_key="opaque-wrap",
+                )
+            assert write_err.value.status_code == 422
+            with pytest.raises(HTTPException) as missing_wrap:
+                await service.create_contract(
+                    owner,
+                    grantee_tenant_id=grantee_tid,
+                    resource_type="project",
+                    resource_id=ws_id,
+                    mode="e2ee_space",
+                    scopes=["read"],
+                )
+            assert missing_wrap.value.status_code == 422
+            contract = await service.create_contract(
+                owner,
+                grantee_tenant_id=grantee_tid,
+                resource_type="project",
+                resource_id=ws_id,
+                mode="e2ee_space",
+                scopes=["read"],
+                wrapped_key="opaque-wrap",
+            )
+            assert contract["mode"] == "e2ee_space"
+            assert contract["meta"]["project_name"] == "Apollo 项目"
+            assert contract["meta"]["snapshot_only"] is True
+            await service.accept_contract(grantee, contract["id"])
+            await service.upload_ciphertext(
+                owner, contract["id"], ciphertext="opaque-snapshot-ciphertext"
+            )
+            cap = await service.issue_capability(grantee, contract["id"])
+            key = await service.access_key(cap["token"], contract["id"])
+            assert key["opaque"] is True
+            assert key["wrapped_key"] == "opaque-wrap"
+            content = await service.access_content(cap["token"], contract["id"])
+            assert content["ciphertext"] == "opaque-snapshot-ciphertext"
+            with pytest.raises(HTTPException) as live:
+                await service.access_project(cap["token"], contract["id"])
+            assert live.value.status_code == 409
+    _with_db(run)
 
 
 def test_share_project_route_registered():

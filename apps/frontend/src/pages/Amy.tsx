@@ -5,6 +5,7 @@ import type { BuildWorkspace } from "../api/build";
 import { personalAPI } from "../api/personal";
 import { AmyRecords } from "../components/amy/AmyRecords";
 import { AmyWorkspace } from "../components/amy/AmyWorkspace";
+import { ProjectWorkbench } from "../components/pa/ProjectWorkbench";
 import { WorkspaceSwitcher } from "../components/WorkspaceSwitcher";
 import { WorkspaceSettingsDialog } from "../components/workspace/WorkspaceSettingsDialog";
 import { ProjectStatePanel } from "../components/pa/ProjectStatePanel";
@@ -25,6 +26,7 @@ import {
 
 const TAB_LABEL_KEY: Record<AmyTab, MsgKey> = {
   workflow: "amy.tabWorkflow",
+  projects: "amy.tabProjects",
   memory: "amy.tabMemory",
   timeline: "amy.tabTimeline",
   lineage: "amy.tabLineage",
@@ -148,7 +150,11 @@ export default function AmyPage() {
           initialDraft={draftHandoff?.text}
         />
       </div>
-      {tab !== "workflow" ? (
+      {tab === "projects" ? (
+        <div className="min-h-0 flex-1 overflow-y-auto pt-4">
+          <ProjectWorkbench />
+        </div>
+      ) : tab !== "workflow" ? (
         <div className="min-h-0 flex-1 overflow-y-auto pt-4">
           <AmyRecords tab={tab} />
         </div>

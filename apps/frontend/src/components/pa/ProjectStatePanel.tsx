@@ -19,6 +19,7 @@ import { CloseIcon, RefreshIcon, SparkIcon } from "../icons";
 import {
   buildProjectEntryPayload,
   buildUnderstandingDraftPrompt,
+  UNDERSTANDING_KIND_KEY,
   type ProjectEntryKind,
 } from "../../utils/pa";
 
@@ -32,10 +33,6 @@ const UNDERSTANDING_KINDS: { kind: PaUnderstandingKind; key: MsgKey }[] = [
   { kind: "root_cause", key: "pa.understandingKindRootCause" },
   { kind: "pattern", key: "pa.understandingKindPattern" },
 ];
-
-const UNDERSTANDING_KIND_KEY: Record<PaUnderstandingKind, MsgKey> = Object.fromEntries(
-  UNDERSTANDING_KINDS.map((item) => [item.kind, item.key]),
-) as Record<PaUnderstandingKind, MsgKey>;
 
 const UNDERSTANDING_SCOPES: { type: PaUnderstandingScopeType; key: MsgKey }[] = [
   { type: "repo", key: "pa.understandingScopeRepo" },
@@ -476,6 +473,7 @@ export function ProjectStatePanelView({
                                   .map((ev) =>
                                     ev.path ||
                                     ev.ref ||
+                                    ev.note ||
                                     (ev.log_id != null ? `#${ev.log_id}` : ev.type),
                                   )
                                   .join("、"),

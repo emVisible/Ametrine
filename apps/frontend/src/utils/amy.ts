@@ -2,6 +2,7 @@ import type { PaTask } from "../api/pa";
 
 export type AmyTab =
   | "workflow"
+  | "projects"
   | "memory"
   | "timeline"
   | "lineage"
@@ -13,6 +14,7 @@ export const AMY_PRIMARY_TABS: readonly AmyTab[] = [
   "memory",
   "timeline",
   "lineage",
+  "projects",
 ] as const;
 
 export const AMY_TABS: readonly AmyTab[] = [

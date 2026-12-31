@@ -789,6 +789,33 @@ async def test_understanding_http_api(understanding_api):
         },
     )
     assert bad.status_code == 422
+    # note 证据：允许知识型项目用来源说明/引用作为证据；同样拒绝绝对路径与空说明
+    noted = await client.post(
+        f"/api/pa/projects/{wid}/understandings",
+        headers=headers,
+        json={
+            "kind": "domain_rule",
+            "text": "客户要求交付物带水印。",
+            "scope": {"type": "topic", "value": "交付规范"},
+            "evidence": [{"type": "note", "note": "客户邮件 2026-12-20"}],
+        },
+    )
+    assert noted.status_code == 200, noted.text
+    noted_claim = noted.json()["data"]
+    assert noted_claim["evidence"] == [{"type": "note", "note": "客户邮件 2026-12-20"}]
+    assert noted_claim["stale"] is False
+    for bad_note in ("", "/Users/someone/secret.pdf", "x" * 201):
+        rejected = await client.post(
+            f"/api/pa/projects/{wid}/understandings",
+            headers=headers,
+            json={
+                "kind": "domain_rule",
+                "text": "非法 note 证据",
+                "scope": {"type": "topic", "value": "交付规范"},
+                "evidence": [{"type": "note", "note": bad_note}],
+            },
+        )
+        assert rejected.status_code == 422
     openapi = await client.get("/openapi.json")
     methods = openapi.json()["paths"][
         f"/api/pa/projects/{{workspace_id}}/understandings"

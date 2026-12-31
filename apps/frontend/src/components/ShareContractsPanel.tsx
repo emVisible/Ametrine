@@ -715,7 +715,7 @@ export function ShareContractsPanel() {
           )}
         </div>
 
-        {(isProject || isTask) && contract.status === "active" && (
+        {!isE2ee && (isProject || isTask) && contract.status === "active" && (
           <ShareContractNotes
             contract={contract}
             canManage={canManage}
@@ -724,7 +724,7 @@ export function ShareContractsPanel() {
             }
           />
         )}
-        {(isProject || isTask) && contract.status === "active" && (
+        {!isE2ee && (isProject || isTask) && contract.status === "active" && (
           <ShareContractDisputes
             contract={contract}
             canManage={canManage}
@@ -733,7 +733,7 @@ export function ShareContractsPanel() {
             }
           />
         )}
-        {isProject && contract.status === "active" && (
+        {!isE2ee && isProject && contract.status === "active" && (
           <ShareContractProposals
             contract={contract}
             canManage={canManage}
@@ -1146,7 +1146,8 @@ export function ShareContractsPanel() {
           )}
           {[...(ownedQ.data ?? []), ...(receivedQ.data ?? [])].find(
             (contract) => contract.id === issuedCapability.contract_id,
-          )?.resource_type === "project" && (
+          )?.resource_type === "project" &&
+            issuedCapability.mode !== "e2ee_space" && (
             <div>
               <button
                 type="button"

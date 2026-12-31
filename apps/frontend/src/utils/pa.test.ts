@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildProjectSnapshot,
   buildUnderstandingDraftPrompt,
   groupTasksByBoard,
   memorySnapshotItems,
@@ -154,5 +155,55 @@ describe("buildUnderstandingDraftPrompt", () => {
       }),
     ).toBeNull();
     expect(buildUnderstandingDraftPrompt({ claims: [] })).toBeNull();
+  });
+});
+
+describe("buildProjectSnapshot", () => {
+  it("builds a versioned snapshot with only active fresh claims and text state", () => {
+    const raw = buildProjectSnapshot({
+      projectName: "机密客户项目",
+      projectSlug: "client-x",
+      brief: "  项目简报正文  ",
+      exportedAt: "2026-12-31T00:00:00.000Z",
+      claims: [
+        {
+          kind: "domain_rule",
+          text: "交付物带水印",
+          status: "active",
+          verification: "verified",
+          scope: { type: "topic", value: "交付规范" },
+          evidence: [{ type: "note", note: "客户邮件 2026-12-20" }],
+          updated_at: "2026-12-30T00:00:00Z",
+        },
+        { kind: "gotcha", text: "候选不应出现", status: "candidate" },
+        { kind: "gotcha", text: "过期不应出现", status: "active", stale: true },
+      ],
+      state: {
+        focus: "一期交付",
+        decisions: [{ text: "使用水印" }, { text: "  " }],
+        open_loops: [{ text: "待确认水印位置" }],
+      },
+    });
+    const parsed = JSON.parse(raw);
+    expect(parsed.schema).toBe("ametrine.project_snapshot.v1");
+    expect(parsed.exported_at).toBe("2026-12-31T00:00:00.000Z");
+    expect(parsed.project).toEqual({ name: "机密客户项目", slug: "client-x" });
+    expect(parsed.brief).toBe("项目简报正文");
+    expect(parsed.understanding).toHaveLength(1);
+    expect(parsed.understanding[0]).toMatchObject({
+      kind: "domain_rule",
+      text: "交付物带水印",
+      verification: "verified",
+      evidence: [{ type: "note", note: "客户邮件 2026-12-20" }],
+    });
+    expect(parsed.state).toEqual({
+      focus: "一期交付",
+      decisions: ["使用水印"],
+      constraints: [],
+      open_loops: ["待确认水印位置"],
+      next_steps: [],
+    });
+    expect(raw).not.toContain("候选不应出现");
+    expect(raw).not.toContain("过期不应出现");
   });
 });

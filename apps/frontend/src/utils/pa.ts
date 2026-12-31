@@ -3,6 +3,17 @@ import type { BuildContextRef } from "../api/build";
 import type { PaTaskSpec } from "../api/pa";
 import { mergeContextRef } from "./buildContext";
 
+export const UNDERSTANDING_KIND_KEY: Record<string, MsgKey> = {
+  architecture: "pa.understandingKindArchitecture",
+  invariant: "pa.understandingKindInvariant",
+  command: "pa.understandingKindCommand",
+  domain_rule: "pa.understandingKindDomainRule",
+  gotcha: "pa.understandingKindGotcha",
+  failed_attempt: "pa.understandingKindFailedAttempt",
+  root_cause: "pa.understandingKindRootCause",
+  pattern: "pa.understandingKindPattern",
+};
+
 export const PA_STAGE_KEY: Record<string, MsgKey> = {
   queued: "amy.stageQueued",
   working: "amy.stageWorking",
@@ -470,6 +481,8 @@ export interface UnderstandingDraftClaim {
   status?: string;
   stale?: boolean;
   verification?: string;
+  scope?: { type?: string; value?: string };
+  updated_at?: string | null;
   evidence?: {
     type?: string;
     path?: string;
@@ -518,4 +531,74 @@ export function buildUnderstandingDraftPrompt(input: {
     `已确认理解（${active.length} 条）：`,
     ...lines,
   ].join("\n");
+}
+
+export interface ProjectSnapshotInput {
+  projectName: string;
+  projectSlug?: string;
+  brief: string;
+  claims: UnderstandingDraftClaim[];
+  state?: {
+    focus?: string;
+    decisions?: { text: string }[];
+    constraints?: { text: string }[];
+    open_loops?: { text: string }[];
+    next_steps?: { text: string }[];
+  };
+  exportedAt?: string;
+  maxClaims?: number;
+  maxStateItems?: number;
+}
+
+/**
+ * 生成可客户端加密的项目快照（e2ee_space 项目合同只传这个密文载荷）。
+ * 只纳入 active + fresh 的理解，证据只保留来源标识（path/ref/note/type），
+ * 不包含工作区绝对路径、候选、过期条目或原始文件内容。
+ */
+export function buildProjectSnapshot(input: ProjectSnapshotInput): string {
+  const maxClaims = Math.max(1, Math.min(input.maxClaims ?? 50, 100));
+  const maxState = Math.max(1, Math.min(input.maxStateItems ?? 20, 50));
+  const claims = input.claims
+    .filter((claim) => claim.status === "active" && !claim.stale && claim.text.trim())
+    .slice(0, maxClaims)
+    .map((claim) => ({
+      kind: claim.kind,
+      text: claim.text.trim(),
+      scope: claim.scope ?? null,
+      verification: claim.verification ?? "inferred",
+      evidence: (claim.evidence ?? []).slice(0, 8).map((item) => ({
+        ...(item.type ? { type: item.type } : {}),
+        ...(item.path ? { path: item.path } : {}),
+        ...(item.ref ? { ref: item.ref } : {}),
+        ...(item.note ? { note: item.note } : {}),
+        ...(item.log_id != null ? { log_id: item.log_id } : {}),
+      })),
+      updated_at: claim.updated_at ?? null,
+    }));
+  const entries = (items?: { text: string }[]) =>
+    (items ?? [])
+      .map((item) => item.text?.trim())
+      .filter(Boolean)
+      .slice(0, maxState);
+  return JSON.stringify(
+    {
+      schema: "ametrine.project_snapshot.v1",
+      exported_at: input.exportedAt ?? new Date().toISOString(),
+      project: {
+        name: input.projectName,
+        ...(input.projectSlug ? { slug: input.projectSlug } : {}),
+      },
+      brief: (input.brief ?? "").trim(),
+      understanding: claims,
+      state: {
+        focus: (input.state?.focus ?? "").trim(),
+        decisions: entries(input.state?.decisions),
+        constraints: entries(input.state?.constraints),
+        open_loops: entries(input.state?.open_loops),
+        next_steps: entries(input.state?.next_steps),
+      },
+    },
+    null,
+    2,
+  );
 }

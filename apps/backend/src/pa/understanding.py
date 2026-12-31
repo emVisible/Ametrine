@@ -232,6 +232,15 @@ async def normalize_evidence_and_deps(
                 result = str(item.get("result") or "").strip()
                 if result in ("passed", "failed", "unknown"):
                     entry["result"] = result
+        elif etype == "note":
+            # 非代码/文档型项目（知识工作）常用「客户邮件 2026-12-20」这类来源说明；
+            # 只存储脱敏短文本、不产生文件依赖（static freshness），绝不接受本地绝对路径。
+            note = str(item.get("note") or "").strip()
+            if not note or len(note) > 200:
+                raise HTTPException(status_code=422, detail="note 证据需要 1–200 字说明")
+            if contains_local_absolute_path(note):
+                raise HTTPException(status_code=422, detail="证据说明不能包含本地绝对路径")
+            entry = {"type": "note", "note": str(redact(note))[:200]}
         else:
             raise HTTPException(status_code=422, detail="证据类型不合法")
         evidence.append(entry)

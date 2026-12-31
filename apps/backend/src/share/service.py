@@ -1702,19 +1702,32 @@ class ShareContractService:
             workspace = await self._validate_project_resource(
                 int(owner_tid), resource_id
             )
-            if mode != "trusted_local_node":
-                raise HTTPException(
-                    status_code=422, detail="项目共享仅支持 trusted_local_node 模式"
+            if mode == "e2ee_space":
+                # e2ee_space 项目合同只传递客户端加密的项目快照（密文载荷），
+                # 不授予实时项目状态/批注/提案访问；写范围与实时访问均被拒绝。
+                if scope_tuple != ("read",):
+                    raise HTTPException(status_code=422, detail="e2ee_space 项目合同仅支持 read")
+                resource_key = str(workspace.id)
+                resource_meta = {
+                    "project_name": workspace.name,
+                    "project_slug": workspace.slug or "",
+                    "workspace_id": str(workspace.id),
+                    "snapshot_only": True,
+                }
+            else:
+                if mode != "trusted_local_node":
+                    raise HTTPException(
+                        status_code=422, detail="项目共享仅支持 trusted_local_node / e2ee_space 模式"
+                    )
+                scope_tuple = tuple(
+                    item for item in ("read", "write") if item in scope_tuple
                 )
-            scope_tuple = tuple(
-                item for item in ("read", "write") if item in scope_tuple
-            )
-            resource_key = str(workspace.id)
-            resource_meta = {
-                "project_name": workspace.name,
-                "project_slug": workspace.slug or "",
-                "workspace_id": str(workspace.id),
-            }
+                resource_key = str(workspace.id)
+                resource_meta = {
+                    "project_name": workspace.name,
+                    "project_slug": workspace.slug or "",
+                    "workspace_id": str(workspace.id),
+                }
         elif resource_type == "agent_task":
             task = await self._validate_agent_task_resource(
                 int(owner_tid), resource_id
@@ -2260,6 +2273,11 @@ class ShareContractService:
         ctx, row = await self.verify_capability(token, contract_id, permission="read")
         if row.resource_type != "project":
             raise HTTPException(status_code=409, detail="该合同不是项目共享合同")
+        if row.mode != "trusted_local_node":
+            raise HTTPException(
+                status_code=409,
+                detail="e2ee_space 项目合同仅提供不透明密文快照，不能读取实时项目数据；请使用 key/content 端点",
+            )
         await self._require_contract_clearance(int(ctx.user_id), row)
         workspace = await self._contract_workspace(row)
         if workspace is None:

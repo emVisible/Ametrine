@@ -23,6 +23,7 @@ describe("Amy layout utils", () => {
     expect(parseAmyTab("memory")).toBe("memory");
     expect(parseAmyTab("timeline")).toBe("timeline");
     expect(parseAmyTab("lineage")).toBe("lineage");
+    expect(parseAmyTab("projects")).toBe("projects");
     expect(parseAmyTab("system")).toBe("system");
     expect(parseAmyTab("workflow")).toBe("workflow");
     expect(parseAmyTab("today")).toBe("memory");
