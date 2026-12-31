@@ -55,6 +55,28 @@ class ShareProposalResolveIn(BaseModel):
     decision: Literal["accepted", "declined"]
 
 
+class ShareDisputeCreateIn(BaseModel):
+    kind: Literal[
+        "scope_violation",
+        "deliverable_quality",
+        "evidence_discrepancy",
+        "timeline",
+        "other",
+    ] = "other"
+    body: str = Field(..., min_length=1, max_length=2000)
+    requested_remedy: str = Field("", max_length=1000)
+
+
+class ShareDisputeEntryCreateIn(BaseModel):
+    kind: Literal["statement", "evidence"] = "statement"
+    body: str = Field(..., min_length=1, max_length=2000)
+
+
+class ShareDisputeResolveIn(BaseModel):
+    decision: Literal["upheld", "rejected", "settled"]
+    note: str = Field(..., min_length=1, max_length=2000)
+
+
 class ShareTaskInputIn(BaseModel):
     text: str = Field(..., min_length=1, max_length=4000)
     request_id: Optional[str] = Field(None, min_length=1, max_length=85)

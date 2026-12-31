@@ -2364,6 +2364,80 @@ class ShareContractProposal(Base):
     )
 
 
+class ShareContractDispute(Base):
+    """共享合同争议：project/agent_task 生效合同内任一侧成员发起，另一方陈述/举证，提供方管理员裁决或发起方管理员撤回。"""
+
+    __tablename__ = "share_contract_dispute"
+    __table_args__ = (
+        Index("ix_share_contract_dispute_contract_status", "contract_id", "status"),
+        Index("ix_share_contract_dispute_contract_created", "contract_id", "created_at"),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    contract_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("share_contract.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    opened_by_tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    opened_by_user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
+    opened_by_side = Column(String(8), nullable=False)
+    kind = Column(String(24), nullable=False, default="other")
+    body = Column(Text, nullable=False, default="")
+    requested_remedy = Column(Text, nullable=False, default="", server_default="")
+    status = Column(String(16), nullable=False, default="open", server_default="open")
+    resolution = Column(String(16), nullable=True)
+    resolution_note = Column(Text, nullable=True)
+    resolved_by = Column(
+        Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
+    withdrawn_by = Column(
+        Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
+    withdrawn_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class ShareContractDisputeEntry(Base):
+    """争议内 append-only 陈述/举证条目；不保存作者身份以外的新事实源。"""
+
+    __tablename__ = "share_contract_dispute_entry"
+    __table_args__ = (
+        Index(
+            "ix_share_contract_dispute_entry_dispute_created",
+            "dispute_id",
+            "created_at",
+        ),
+    )
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    dispute_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("share_contract_dispute.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    author_tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    author_user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
+    author_side = Column(String(8), nullable=False)
+    kind = Column(String(16), nullable=False, default="statement")
+    body = Column(Text, nullable=False, default="")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
 class MobileDevice(Base):
     """移动端配对设备：桌面一次性配对码换取的不透明令牌，只存 SHA-256 哈希。"""
 

@@ -126,6 +126,66 @@ export interface ShareCollaborationSnapshot {
   }>;
 }
 
+export type ShareDisputeKind =
+  | "scope_violation"
+  | "deliverable_quality"
+  | "evidence_discrepancy"
+  | "timeline"
+  | "other";
+export type ShareDisputeStatus = "open" | "resolved" | "withdrawn";
+export type ShareDisputeResolution = "upheld" | "rejected" | "settled";
+export type ShareDisputeEntryKind = "statement" | "evidence";
+
+export interface ShareContractDispute {
+  id: string;
+  contract_id: string;
+  opened_by_side: ShareSide;
+  kind: ShareDisputeKind;
+  body: string;
+  requested_remedy: string;
+  status: ShareDisputeStatus;
+  resolution: ShareDisputeResolution | null;
+  resolution_note: string;
+  created_at?: string | null;
+  resolved_at?: string | null;
+  withdrawn_at?: string | null;
+  entries_count?: number;
+}
+
+export interface ShareDisputeEntry {
+  id: string;
+  dispute_id: string;
+  author_side: ShareSide;
+  kind: ShareDisputeEntryKind;
+  body: string;
+  created_at?: string | null;
+}
+
+export interface ShareContractDisputeDetail extends ShareContractDispute {
+  entries: ShareDisputeEntry[];
+}
+
+export interface ShareDisputesResult {
+  contract_id: string;
+  side: ShareSide;
+  counts: { open: number; resolved: number; withdrawn: number; total: number };
+  disputes: ShareContractDispute[];
+}
+
+export interface ShareDisputeSnapshot {
+  open_count: number;
+  resolved_count: number;
+  withdrawn_count: number;
+  open_disputes: Array<{
+    id: string;
+    opened_by_side: ShareSide;
+    kind: ShareDisputeKind;
+    body: string;
+    status: ShareDisputeStatus;
+    created_at?: string | null;
+  }>;
+}
+
 export interface ShareProjectStateEntry {
   text: string;
   actor: string;
@@ -169,6 +229,7 @@ export interface ShareProjectAccess {
   };
   state: ShareProjectStateSnapshot;
   collaboration?: ShareCollaborationSnapshot;
+  disputes?: ShareDisputeSnapshot;
   mode: ShareMode;
   scopes: string[];
   key_version: number;
@@ -246,6 +307,7 @@ export interface ShareAgentTaskAccess {
   evidence: ShareAgentTaskEvidence[];
   attention: ShareAgentTaskAttention[];
   collaboration?: ShareCollaborationSnapshot;
+  disputes?: ShareDisputeSnapshot;
   mode: ShareMode;
   scopes: string[];
   key_version: number;
@@ -436,6 +498,45 @@ export const shareAPI = {
     apiClient<ShareContractNote>(
       `/share/contracts/${encodeURIComponent(id)}/notes/${encodeURIComponent(noteId)}/resolve`,
       { method: "POST", body: { decision } },
+    ),
+  listDisputes: (id: string) =>
+    apiClient<ShareDisputesResult>(
+      `/share/contracts/${encodeURIComponent(id)}/disputes`,
+    ),
+  createDispute: (
+    id: string,
+    body: { kind: ShareDisputeKind; body: string; requested_remedy?: string },
+  ) =>
+    apiClient<ShareContractDispute>(
+      `/share/contracts/${encodeURIComponent(id)}/disputes`,
+      { method: "POST", body },
+    ),
+  getDispute: (id: string, disputeId: string) =>
+    apiClient<ShareContractDisputeDetail>(
+      `/share/contracts/${encodeURIComponent(id)}/disputes/${encodeURIComponent(disputeId)}`,
+    ),
+  addDisputeEntry: (
+    id: string,
+    disputeId: string,
+    body: { kind: ShareDisputeEntryKind; body: string },
+  ) =>
+    apiClient<ShareDisputeEntry>(
+      `/share/contracts/${encodeURIComponent(id)}/disputes/${encodeURIComponent(disputeId)}/entries`,
+      { method: "POST", body },
+    ),
+  resolveDispute: (
+    id: string,
+    disputeId: string,
+    body: { decision: ShareDisputeResolution; note: string },
+  ) =>
+    apiClient<ShareContractDispute>(
+      `/share/contracts/${encodeURIComponent(id)}/disputes/${encodeURIComponent(disputeId)}/resolve`,
+      { method: "POST", body },
+    ),
+  withdrawDispute: (id: string, disputeId: string) =>
+    apiClient<ShareContractDispute>(
+      `/share/contracts/${encodeURIComponent(id)}/disputes/${encodeURIComponent(disputeId)}/withdraw`,
+      { method: "POST" },
     ),
   agentTaskAccess: async (
     id: string,

@@ -33,6 +33,7 @@ import {
   TextInput,
 } from "./ui";
 import { InfoIcon, KeyIcon, WarningIcon } from "./icons";
+import { ShareContractDisputes } from "./ShareContractDisputes";
 import { ShareContractNotes } from "./ShareContractNotes";
 import { ShareContractProposals } from "./ShareContractProposals";
 
@@ -583,6 +584,15 @@ export function ShareContractsPanel() {
 
         {(isProject || isTask) && contract.status === "active" && (
           <ShareContractNotes
+            contract={contract}
+            canManage={canManage}
+            isOwnerSide={
+              activeTenant != null && contract.owner_tenant_id === activeTenant
+            }
+          />
+        )}
+        {(isProject || isTask) && contract.status === "active" && (
+          <ShareContractDisputes
             contract={contract}
             canManage={canManage}
             isOwnerSide={

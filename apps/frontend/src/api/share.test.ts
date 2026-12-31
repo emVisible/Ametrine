@@ -530,3 +530,119 @@ describe("share memory API", () => {
     expect(snapshot.memory.scope).toBe("selected");
   });
 });
+
+describe("share dispute governance API", () => {
+  it("lists, opens, details, adds entries, resolves and withdraws disputes", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        calls.push({ url, init });
+        const payload = url.includes("/disputes")
+          ? url.endsWith("/disputes") && (!init?.method || init.method === "GET")
+            ? {
+                contract_id: "c1",
+                side: "grantee",
+                counts: { open: 1, resolved: 0, withdrawn: 0, total: 1 },
+                disputes: [
+                  {
+                    id: "d1",
+                    contract_id: "c1",
+                    opened_by_side: "grantee",
+                    kind: "deliverable_quality",
+                    body: "缺少验收说明",
+                    requested_remedy: "补充说明",
+                    status: "open",
+                    resolution: null,
+                    resolution_note: "",
+                    entries_count: 0,
+                  },
+                ],
+              }
+            : url.endsWith("/entries")
+              ? {
+                  id: "e1",
+                  dispute_id: "d1",
+                  author_side: "owner",
+                  kind: "statement",
+                  body: "收到",
+                }
+              : url.endsWith("/resolve")
+                ? { id: "d1", status: "resolved", resolution: "upheld" }
+                : url.endsWith("/withdraw")
+                  ? { id: "d1", status: "withdrawn" }
+                  : {
+                      id: "d1",
+                      contract_id: "c1",
+                      opened_by_side: "grantee",
+                      kind: "deliverable_quality",
+                      body: "缺少验收说明",
+                      requested_remedy: "补充说明",
+                      status: "open",
+                      resolution: null,
+                      resolution_note: "",
+                      entries: [],
+                    }
+          : { id: "c1" };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ code: 0, message: "ok", data: payload }),
+        };
+      }),
+    );
+
+    const listed = await shareAPI.listDisputes("c1");
+    expect(calls[0]?.url).toContain("/share/contracts/c1/disputes");
+    expect(calls[0]?.init?.method ?? "GET").toBe("GET");
+    expect(listed.counts.open).toBe(1);
+
+    const created = await shareAPI.createDispute("c1", {
+      kind: "deliverable_quality",
+      body: "缺少验收说明",
+      requested_remedy: "补充说明",
+    });
+    expect(calls[1]?.url).toContain("/share/contracts/c1/disputes");
+    expect(calls[1]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({
+      kind: "deliverable_quality",
+      body: "缺少验收说明",
+      requested_remedy: "补充说明",
+    });
+    expect(created.id).toBe("d1");
+
+    const detail = await shareAPI.getDispute("c1", "d1");
+    expect(calls[2]?.url).toContain("/share/contracts/c1/disputes/d1");
+    expect(detail.entries).toEqual([]);
+
+    const entry = await shareAPI.addDisputeEntry("c1", "d1", {
+      kind: "statement",
+      body: "收到",
+    });
+    expect(calls[3]?.url).toContain("/share/contracts/c1/disputes/d1/entries");
+    expect(calls[3]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[3]?.init?.body))).toEqual({
+      kind: "statement",
+      body: "收到",
+    });
+    expect(entry.id).toBe("e1");
+
+    const resolved = await shareAPI.resolveDispute("c1", "d1", {
+      decision: "upheld",
+      note: "补充验收说明",
+    });
+    expect(calls[4]?.url).toContain("/share/contracts/c1/disputes/d1/resolve");
+    expect(calls[4]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[4]?.init?.body))).toEqual({
+      decision: "upheld",
+      note: "补充验收说明",
+    });
+    expect(resolved.status).toBe("resolved");
+
+    const withdrawn = await shareAPI.withdrawDispute("c1", "d1");
+    expect(calls[5]?.url).toContain("/share/contracts/c1/disputes/d1/withdraw");
+    expect(calls[5]?.init?.method).toBe("POST");
+    expect(withdrawn.status).toBe("withdrawn");
+  });
+});

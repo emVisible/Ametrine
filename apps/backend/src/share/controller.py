@@ -19,6 +19,9 @@ from .dto import (
     ShareCiphertextIn,
     ShareContractCreateIn,
     ShareContractRevokeIn,
+    ShareDisputeCreateIn,
+    ShareDisputeEntryCreateIn,
+    ShareDisputeResolveIn,
     ShareKeyRotateIn,
     ShareNoteCreateIn,
     ShareNoteResolveIn,
@@ -108,6 +111,107 @@ async def share_contract_note_resolve(
 ):
     return await ShareContractService(db).resolve_note(
         current_user, contract_id, note_id, decision=body.decision
+    )
+
+
+@route_share.get(
+    "/contracts/{contract_id}/disputes",
+    summary="[Share] 列出共享合同争议（project/agent_task 生效合同成员）",
+)
+async def share_contract_dispute_list(
+    contract_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).list_disputes(current_user, contract_id)
+
+
+@route_share.post(
+    "/contracts/{contract_id}/disputes",
+    summary="[Share] 发起共享合同争议（project/agent_task 生效合同成员）",
+)
+async def share_contract_dispute_open(
+    contract_id: str,
+    body: ShareDisputeCreateIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).open_dispute(
+        current_user,
+        contract_id,
+        kind=body.kind,
+        body=body.body,
+        requested_remedy=body.requested_remedy,
+    )
+
+
+@route_share.get(
+    "/contracts/{contract_id}/disputes/{dispute_id}",
+    summary="[Share] 查看共享合同争议详情与陈述/举证条目",
+)
+async def share_contract_dispute_detail(
+    contract_id: str,
+    dispute_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).get_dispute(
+        current_user, contract_id, dispute_id
+    )
+
+
+@route_share.post(
+    "/contracts/{contract_id}/disputes/{dispute_id}/entries",
+    summary="[Share] 在 open 争议中追加陈述/举证条目",
+)
+async def share_contract_dispute_entry_add(
+    contract_id: str,
+    dispute_id: str,
+    body: ShareDisputeEntryCreateIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).add_dispute_entry(
+        current_user,
+        contract_id,
+        dispute_id,
+        kind=body.kind,
+        body=body.body,
+    )
+
+
+@route_share.post(
+    "/contracts/{contract_id}/disputes/{dispute_id}/resolve",
+    summary="[Share] 裁决共享合同争议（提供方管理员）",
+)
+async def share_contract_dispute_resolve(
+    contract_id: str,
+    dispute_id: str,
+    body: ShareDisputeResolveIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).resolve_dispute(
+        current_user,
+        contract_id,
+        dispute_id,
+        decision=body.decision,
+        note=body.note,
+    )
+
+
+@route_share.post(
+    "/contracts/{contract_id}/disputes/{dispute_id}/withdraw",
+    summary="[Share] 撤回共享合同争议（发起方管理员）",
+)
+async def share_contract_dispute_withdraw(
+    contract_id: str,
+    dispute_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await ShareContractService(db).withdraw_dispute(
+        current_user, contract_id, dispute_id
     )
 
 

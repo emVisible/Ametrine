@@ -37,6 +37,8 @@ from src.models import (
     PersonalMemoryItem,
     PluginAudit,
     ShareContract,
+    ShareContractDispute,
+    ShareContractDisputeEntry,
     ShareContractKey,
     ShareContractNote,
     ShareContractProposal,
@@ -61,6 +63,16 @@ SHARE_CAPABILITY_PREFIX_SCOPES = {"read": "share:read", "write": "share:write"}
 DEFAULT_SHARE_CAPABILITY_TTL = 900
 MAX_SHARE_CAPABILITY_TTL = 3600
 MEMORY_SHARE_MAX_ITEMS = 100
+SHARE_DISPUTE_KINDS = (
+    "scope_violation",
+    "deliverable_quality",
+    "evidence_discrepancy",
+    "timeline",
+    "other",
+)
+SHARE_DISPUTE_ENTRY_KINDS = ("statement", "evidence")
+SHARE_DISPUTE_RESOLUTIONS = ("upheld", "rejected", "settled")
+SHARE_DISPUTE_MAX_ENTRIES = 100
 
 _MODE_CAPABILITIES: dict[str, dict[str, Any]] = {
     "trusted_local_node": {
@@ -543,6 +555,47 @@ class ShareContractService:
         ]
         return {"open_count": open_count, "open_notes": notes}
 
+    async def _dispute_snapshot(self, contract_id: Any) -> dict[str, Any]:
+        """能力令牌快照里的争议摘要：只暴露计数与最多 5 条 open 争议裁剪正文。"""
+        count_rows = (
+            await self.db.execute(
+                select(ShareContractDispute.status, func.count())
+                .where(ShareContractDispute.contract_id == contract_id)
+                .group_by(ShareContractDispute.status)
+            )
+        ).all()
+        counts = {str(status): int(count) for status, count in count_rows}
+        open_rows = (
+            await self.db.execute(
+                select(ShareContractDispute)
+                .where(
+                    ShareContractDispute.contract_id == contract_id,
+                    ShareContractDispute.status == "open",
+                )
+                .order_by(
+                    ShareContractDispute.created_at.desc(),
+                    ShareContractDispute.id.desc(),
+                )
+                .limit(5)
+            )
+        ).scalars().all()
+        return {
+            "open_count": counts.get("open", 0),
+            "resolved_count": counts.get("resolved", 0),
+            "withdrawn_count": counts.get("withdrawn", 0),
+            "open_disputes": [
+                {
+                    "id": str(row.id),
+                    "opened_by_side": row.opened_by_side,
+                    "kind": row.kind,
+                    "body": self._clip(row.body, 300),
+                    "status": row.status,
+                    "created_at": _iso(row.created_at),
+                }
+                for row in reversed(open_rows)
+            ],
+        }
+
     @classmethod
     def _public_project_state(cls, state: dict[str, Any]) -> dict[str, Any]:
         """裁剪已确认项目状态：只透传已知键，限制条目与长度，不含候选/原始日志。"""
@@ -740,6 +793,351 @@ class ShareContractService:
         await self.db.commit()
         await self.db.refresh(note)
         return self._serialize_note(note)
+
+    async def _dispute_contract_for_member(
+        self, user: User, contract_id: str, *, require_manager: bool = False
+    ) -> tuple[ShareContract, str]:
+        row = await self._load_contract(contract_id)
+        active = getattr(user, "tenant_id", None)
+        if active is None or int(active) not in (
+            int(row.owner_tenant_id),
+            int(row.grantee_tenant_id),
+        ):
+            raise HTTPException(status_code=404, detail="共享合同不存在")
+        side = "owner" if int(active) == int(row.owner_tenant_id) else "grantee"
+        if require_manager:
+            await self._require_manager(user, int(active))
+        else:
+            await self._require_member(user, int(active))
+        if row.resource_type not in ("project", "agent_task"):
+            raise HTTPException(status_code=409, detail="该合同不支持争议治理")
+        status = effective_status(row)
+        if status != "active":
+            raise HTTPException(
+                status_code=409,
+                detail=f"共享合同当前状态为 {status}，争议治理不可用",
+            )
+        return row, side
+
+    @staticmethod
+    def _serialize_dispute(
+        row: ShareContractDispute,
+        *,
+        entries_count: int | None = None,
+        entries: list[ShareContractDisputeEntry] | None = None,
+    ) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "id": str(row.id),
+            "contract_id": str(row.contract_id),
+            "opened_by_side": row.opened_by_side,
+            "kind": row.kind,
+            "body": row.body,
+            "requested_remedy": row.requested_remedy or "",
+            "status": row.status,
+            "resolution": row.resolution,
+            "resolution_note": row.resolution_note or "",
+            "created_at": _iso(row.created_at),
+            "resolved_at": _iso(row.resolved_at),
+            "withdrawn_at": _iso(row.withdrawn_at),
+        }
+        if entries_count is not None:
+            out["entries_count"] = int(entries_count)
+        if entries is not None:
+            out["entries"] = [
+                ShareContractService._serialize_dispute_entry(entry)
+                for entry in entries
+            ]
+        return out
+
+    @staticmethod
+    def _serialize_dispute_entry(row: ShareContractDisputeEntry) -> dict[str, Any]:
+        return {
+            "id": str(row.id),
+            "dispute_id": str(row.dispute_id),
+            "author_side": row.author_side,
+            "kind": row.kind,
+            "body": row.body,
+            "created_at": _iso(row.created_at),
+        }
+
+    @staticmethod
+    def _clean_dispute_text(value: Any, *, limit: int, label: str) -> str:
+        text = str(value or "").strip()
+        if not text:
+            raise HTTPException(status_code=422, detail=f"{label}不能为空")
+        if len(text) > limit:
+            raise HTTPException(
+                status_code=422, detail=f"{label}不能超过 {limit} 字"
+            )
+        return text
+
+    async def _dispute_row(
+        self, row: ShareContract, dispute_id: str
+    ) -> ShareContractDispute:
+        try:
+            did = UUID(str(dispute_id))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail="争议不存在") from exc
+        dispute = await self.db.scalar(
+            select(ShareContractDispute).where(
+                ShareContractDispute.id == did,
+                ShareContractDispute.contract_id == row.id,
+            )
+        )
+        if dispute is None:
+            raise HTTPException(status_code=404, detail="争议不存在")
+        return dispute
+
+    async def _dispute_entry_count(self, dispute_id: Any) -> int:
+        return int(
+            await self.db.scalar(
+                select(func.count())
+                .select_from(ShareContractDisputeEntry)
+                .where(ShareContractDisputeEntry.dispute_id == dispute_id)
+            )
+            or 0
+        )
+
+    async def list_disputes(
+        self, user: User, contract_id: str
+    ) -> dict[str, Any]:
+        row, side = await self._dispute_contract_for_member(user, contract_id)
+        count_rows = (
+            await self.db.execute(
+                select(ShareContractDispute.status, func.count())
+                .where(ShareContractDispute.contract_id == row.id)
+                .group_by(ShareContractDispute.status)
+            )
+        ).all()
+        counts = {"open": 0, "resolved": 0, "withdrawn": 0, "total": 0}
+        for status, count in count_rows:
+            clean = str(status or "")
+            if clean in counts:
+                counts[clean] = int(count)
+            counts["total"] += int(count)
+        rows = (
+            await self.db.execute(
+                select(ShareContractDispute)
+                .where(ShareContractDispute.contract_id == row.id)
+                .order_by(
+                    ShareContractDispute.created_at.desc(),
+                    ShareContractDispute.id.desc(),
+                )
+                .limit(200)
+            )
+        ).scalars().all()
+        entry_counts: dict[Any, int] = {}
+        if rows:
+            entry_rows = (
+                await self.db.execute(
+                    select(
+                        ShareContractDisputeEntry.dispute_id,
+                        func.count(),
+                    )
+                    .where(
+                        ShareContractDisputeEntry.dispute_id.in_(
+                            [item.id for item in rows]
+                        )
+                    )
+                    .group_by(ShareContractDisputeEntry.dispute_id)
+                )
+            ).all()
+            entry_counts = {did: int(count) for did, count in entry_rows}
+        return {
+            "contract_id": str(row.id),
+            "side": side,
+            "counts": counts,
+            "disputes": [
+                self._serialize_dispute(
+                    item, entries_count=entry_counts.get(item.id, 0)
+                )
+                for item in rows
+            ],
+        }
+
+    async def get_dispute(
+        self, user: User, contract_id: str, dispute_id: str
+    ) -> dict[str, Any]:
+        row, _side = await self._dispute_contract_for_member(user, contract_id)
+        dispute = await self._dispute_row(row, dispute_id)
+        entries = (
+            await self.db.execute(
+                select(ShareContractDisputeEntry)
+                .where(ShareContractDisputeEntry.dispute_id == dispute.id)
+                .order_by(
+                    ShareContractDisputeEntry.created_at.asc(),
+                    ShareContractDisputeEntry.id.asc(),
+                )
+                .limit(SHARE_DISPUTE_MAX_ENTRIES)
+            )
+        ).scalars().all()
+        return self._serialize_dispute(
+            dispute, entries_count=len(entries), entries=list(entries)
+        )
+
+    async def open_dispute(
+        self,
+        user: User,
+        contract_id: str,
+        *,
+        kind: str = "other",
+        body: str,
+        requested_remedy: str = "",
+    ) -> dict[str, Any]:
+        row, side = await self._dispute_contract_for_member(user, contract_id)
+        clean_kind = (kind or "other").strip()
+        if clean_kind not in SHARE_DISPUTE_KINDS:
+            raise HTTPException(status_code=422, detail="争议类型不合法")
+        clean_body = self._clean_dispute_text(body, limit=2000, label="争议说明")
+        remedy_raw = str(requested_remedy or "").strip()
+        if len(remedy_raw) > 1000:
+            raise HTTPException(status_code=422, detail="期望处理不能超过 1000 字")
+        dispute = ShareContractDispute(
+            contract_id=row.id,
+            opened_by_tenant_id=int(user.tenant_id),
+            opened_by_user_id=user.id,
+            opened_by_side=side,
+            kind=clean_kind,
+            body=clean_body,
+            requested_remedy=remedy_raw,
+            status="open",
+        )
+        self.db.add(dispute)
+        await self.db.flush()
+        self._audit(
+            user.id,
+            int(user.tenant_id),
+            action="share_contract_dispute_open",
+            target=str(row.id),
+            detail={
+                "dispute_id": str(dispute.id),
+                "kind": clean_kind,
+                "opened_by_side": side,
+            },
+        )
+        await self.db.commit()
+        await self.db.refresh(dispute)
+        return self._serialize_dispute(dispute, entries_count=0)
+
+    async def add_dispute_entry(
+        self,
+        user: User,
+        contract_id: str,
+        dispute_id: str,
+        *,
+        kind: str = "statement",
+        body: str,
+    ) -> dict[str, Any]:
+        row, side = await self._dispute_contract_for_member(user, contract_id)
+        dispute = await self._dispute_row(row, dispute_id)
+        clean_kind = (kind or "statement").strip()
+        if clean_kind not in SHARE_DISPUTE_ENTRY_KINDS:
+            raise HTTPException(status_code=422, detail="争议条目类型不合法")
+        clean_body = self._clean_dispute_text(body, limit=2000, label="条目内容")
+        if dispute.status != "open":
+            raise HTTPException(status_code=409, detail="该争议已结束，不能再补充材料")
+        existing = await self._dispute_entry_count(dispute.id)
+        if existing >= SHARE_DISPUTE_MAX_ENTRIES:
+            raise HTTPException(
+                status_code=409,
+                detail=f"争议条目已达上限（{SHARE_DISPUTE_MAX_ENTRIES} 条）",
+            )
+        entry = ShareContractDisputeEntry(
+            dispute_id=dispute.id,
+            author_tenant_id=int(user.tenant_id),
+            author_user_id=user.id,
+            author_side=side,
+            kind=clean_kind,
+            body=clean_body,
+        )
+        self.db.add(entry)
+        await self.db.flush()
+        self._audit(
+            user.id,
+            int(user.tenant_id),
+            action="share_contract_dispute_entry_add",
+            target=str(row.id),
+            detail={
+                "dispute_id": str(dispute.id),
+                "entry_id": str(entry.id),
+                "kind": clean_kind,
+                "author_side": side,
+            },
+        )
+        await self.db.commit()
+        await self.db.refresh(entry)
+        return self._serialize_dispute_entry(entry)
+
+    async def resolve_dispute(
+        self,
+        user: User,
+        contract_id: str,
+        dispute_id: str,
+        *,
+        decision: str,
+        note: str,
+    ) -> dict[str, Any]:
+        row, side = await self._dispute_contract_for_member(
+            user, contract_id, require_manager=True
+        )
+        if side != "owner":
+            raise HTTPException(status_code=403, detail="仅提供方管理员可裁决争议")
+        clean_decision = (decision or "").strip()
+        if clean_decision not in SHARE_DISPUTE_RESOLUTIONS:
+            raise HTTPException(
+                status_code=422, detail="裁决只允许 upheld / rejected / settled"
+            )
+        clean_note = self._clean_dispute_text(note, limit=2000, label="裁决说明")
+        dispute = await self._dispute_row(row, dispute_id)
+        if dispute.status != "open":
+            raise HTTPException(status_code=409, detail="该争议已处理")
+        dispute.status = "resolved"
+        dispute.resolution = clean_decision
+        dispute.resolution_note = clean_note
+        dispute.resolved_by = user.id
+        dispute.resolved_at = _now()
+        self._audit(
+            user.id,
+            int(user.tenant_id),
+            action="share_contract_dispute_resolve",
+            target=str(row.id),
+            detail={
+                "dispute_id": str(dispute.id),
+                "decision": clean_decision,
+            },
+        )
+        await self.db.commit()
+        await self.db.refresh(dispute)
+        return self._serialize_dispute(
+            dispute, entries_count=await self._dispute_entry_count(dispute.id)
+        )
+
+    async def withdraw_dispute(
+        self, user: User, contract_id: str, dispute_id: str
+    ) -> dict[str, Any]:
+        row, side = await self._dispute_contract_for_member(
+            user, contract_id, require_manager=True
+        )
+        dispute = await self._dispute_row(row, dispute_id)
+        if dispute.opened_by_side != side:
+            raise HTTPException(status_code=403, detail="仅发起方管理员可撤回争议")
+        if dispute.status != "open":
+            raise HTTPException(status_code=409, detail="该争议已处理")
+        dispute.status = "withdrawn"
+        dispute.withdrawn_by = user.id
+        dispute.withdrawn_at = _now()
+        self._audit(
+            user.id,
+            int(user.tenant_id),
+            action="share_contract_dispute_withdraw",
+            target=str(row.id),
+            detail={"dispute_id": str(dispute.id)},
+        )
+        await self.db.commit()
+        await self.db.refresh(dispute)
+        return self._serialize_dispute(
+            dispute, entries_count=await self._dispute_entry_count(dispute.id)
+        )
 
     async def _proposal_contract_for_member(
         self, user: User, contract_id: str, *, require_manager: bool = False
@@ -1928,6 +2326,7 @@ class ShareContractService:
             "state": self._public_project_state(state),
             "understanding": understanding_payload,
             "collaboration": await self._collaboration_snapshot(row.id),
+            "disputes": await self._dispute_snapshot(row.id),
             "mode": row.mode,
             "scopes": list(row.scopes or []),
             "key_version": int(row.key_version or 0),
@@ -2136,6 +2535,7 @@ class ShareContractService:
                 for att in attention_rows
             ],
             "collaboration": await self._collaboration_snapshot(row.id),
+            "disputes": await self._dispute_snapshot(row.id),
             "mode": row.mode,
             "scopes": list(row.scopes or []),
             "key_version": int(row.key_version or 0),
