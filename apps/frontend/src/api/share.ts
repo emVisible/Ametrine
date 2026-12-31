@@ -365,6 +365,26 @@ export interface ShareContractCreateBody {
   meta?: Record<string, unknown>;
 }
 
+export interface ShareAccessKeyResult {
+  contract_id: string;
+  mode: ShareMode;
+  key_version: number;
+  wrap_scheme: string;
+  opaque: boolean;
+  wrapped_key?: string;
+  share_key?: string;
+}
+
+export interface ShareAccessContentResult {
+  contract_id: string;
+  mode: ShareMode;
+  content_version: number;
+  ciphertext: string;
+  ciphertext_sha256?: string | null;
+  bytes: number;
+  key_version: number;
+}
+
 export interface ShareCapabilityResult {
   token: string;
   jti: string;
@@ -453,6 +473,16 @@ export const shareAPI = {
     apiClient<ShareCapabilityResult>(
       `/share/contracts/${encodeURIComponent(id)}/capabilities`,
       { method: "POST", body },
+    ),
+  accessKey: (id: string, token: string) =>
+    shareTokenJson<ShareAccessKeyResult>(
+      `/share/access/contracts/${encodeURIComponent(id)}/key`,
+      token,
+    ),
+  accessContent: (id: string, token: string) =>
+    shareTokenJson<ShareAccessContentResult>(
+      `/share/access/contracts/${encodeURIComponent(id)}/content`,
+      token,
     ),
   artifactAccess: async (id: string, token: string): Promise<ShareArtifactAccess> => {
     const res = await fetch(

@@ -21,6 +21,7 @@ import { useDatabases } from "../hooks/queries";
 import { personalAPI } from "../api/personal";
 import { useToast } from "../hooks/useToast";
 import { useI18n } from "../i18n/context";
+import { decryptSharePayload, encryptSharePayload } from "../utils/e2eeShare";
 import type { MsgKey } from "../i18n";
 import {
   EmptyState,
@@ -96,6 +97,14 @@ export function ShareContractsPanel() {
   const [mode, setMode] = useState<ShareMode>("trusted_local_node");
   const [scopeMode, setScopeMode] = useState<"read" | "read_write">("read");
   const [wrappedKey, setWrappedKey] = useState("");
+  const [e2eePassphrase, setE2eePassphrase] = useState("");
+  const [e2eePlaintext, setE2eePlaintext] = useState("");
+  const [e2eeCiphertext, setE2eeCiphertext] = useState("");
+  const [e2eeError, setE2eeError] = useState("");
+  const [encrypting, setEncrypting] = useState(false);
+  const [decryptPassphrase, setDecryptPassphrase] = useState("");
+  const [decryptError, setDecryptError] = useState("");
+  const [decryptedPlaintext, setDecryptedPlaintext] = useState<Record<string, string>>({});
   const [rotatingId, setRotatingId] = useState<string | null>(null);
   const [rotateWrappedKey, setRotateWrappedKey] = useState("");
   const [uploadingId, setUploadingId] = useState<string | null>(null);
@@ -137,8 +146,8 @@ export function ShareContractsPanel() {
   };
 
   const create = useMutation({
-    mutationFn: () =>
-      shareAPI.create({
+    mutationFn: async () => {
+      const created = await shareAPI.create({
         grantee_tenant_id: Number(granteeTenant),
         resource_type: resourceType,
         resource_id:
@@ -172,9 +181,22 @@ export function ShareContractsPanel() {
           resourceType === "memory" && memoryIds.length > 0
             ? { memory_ids: memoryIds }
             : undefined,
-      }),
+      });
+      if (
+        resourceType === "database" &&
+        mode === "e2ee_space" &&
+        e2eeCiphertext.trim()
+      ) {
+        await shareAPI.uploadCiphertext(created.id, e2eeCiphertext.trim());
+      }
+      return created;
+    },
     onSuccess: () => {
       setWrappedKey("");
+      setE2eePassphrase("");
+      setE2eePlaintext("");
+      setE2eeCiphertext("");
+      setE2eeError("");
       setGranteeTenant("");
       setResourceId("");
       setArtifactId("");
@@ -242,6 +264,51 @@ export function ShareContractsPanel() {
     },
     onError: (error: Error) =>
       toast(t("share.actionFailed", { msg: error.message }), "error"),
+  });
+
+  const prepareE2eePayload = async () => {
+    setE2eeError("");
+    setEncrypting(true);
+    try {
+      const result = await encryptSharePayload(e2eePlaintext, e2eePassphrase);
+      setWrappedKey(result.wrappedKey);
+      setE2eeCiphertext(result.ciphertext);
+      toast(t("share.e2eeEncryptedToast"), "success");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "error";
+      setE2eeError(message);
+      toast(t("share.e2eeEncryptFailed", { msg: message }), "error");
+    } finally {
+      setEncrypting(false);
+    }
+  };
+
+  const decryptE2ee = useMutation({
+    mutationFn: async (vars: { contractId: string; passphrase: string }) => {
+      const capability = await shareAPI.issueCapability(vars.contractId);
+      const key = await shareAPI.accessKey(vars.contractId, capability.token);
+      const content = await shareAPI.accessContent(vars.contractId, capability.token);
+      if (!key.opaque || !key.wrapped_key) {
+        throw new Error(t("share.e2eeNotOpaque"));
+      }
+      const plaintext = await decryptSharePayload(
+        content.ciphertext,
+        key.wrapped_key,
+        vars.passphrase,
+      );
+      return { contractId: vars.contractId, plaintext, capability };
+    },
+    onSuccess: ({ contractId, plaintext, capability }) => {
+      setDecryptedPlaintext((prev) => ({ ...prev, [contractId]: plaintext }));
+      setIssuedCapability(capability);
+      setDecryptPassphrase("");
+      setDecryptError("");
+      toast(t("share.e2eeDecryptDone"), "success");
+    },
+    onError: (error: Error) => {
+      setDecryptError(error.message);
+      toast(t("share.e2eeDecryptFailed", { msg: error.message }), "error");
+    },
   });
 
   const downloadArtifact = useMutation({
@@ -503,6 +570,51 @@ export function ShareContractsPanel() {
           <WarningIcon className="mt-0.5 h-3 w-3 shrink-0" aria-hidden />
           <span>{contract.recall_notice}</span>
         </p>
+        {side === "received" && isE2ee && contract.status === "active" && (
+          <div className="space-y-1.5 rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-2.5 py-2">
+            <p className="text-[10px] leading-relaxed text-ink-subtle">
+              {t("share.e2eeDecryptHint")}
+            </p>
+            <div className="flex flex-wrap items-end gap-1.5">
+              <TextInput
+                type="password"
+                label={t("share.e2eeDecryptPassphraseLabel")}
+                placeholder={t("share.e2eeDecryptPassphrasePlaceholder")}
+                value={decryptPassphrase}
+                onChange={(e) => setDecryptPassphrase(e.target.value)}
+                className="min-w-[180px] flex-1"
+              />
+              <button
+                type="button"
+                className="a-btn a-btn-primary !py-1 text-[11px]"
+                disabled={decryptE2ee.isPending || !decryptPassphrase.trim()}
+                onClick={() =>
+                  decryptE2ee.mutate({
+                    contractId: contract.id,
+                    passphrase: decryptPassphrase,
+                  })
+                }
+              >
+                {decryptE2ee.isPending
+                  ? t("share.e2eeDecrypting")
+                  : t("share.e2eeDecryptButton")}
+              </button>
+            </div>
+            {decryptError && (
+              <p className="text-[10px] text-danger">{decryptError}</p>
+            )}
+            {decryptedPlaintext[contract.id] !== undefined && (
+              <div className="space-y-1">
+                <p className="text-[10px] font-medium text-ink-muted">
+                  {t("share.e2eeDecryptedTitle")}
+                </p>
+                <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-[--radius-sm] border border-line-subtle bg-surface px-2 py-1.5 text-[11px] leading-relaxed text-ink">
+                  {decryptedPlaintext[contract.id]}
+                </pre>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-1.5">
           {side === "received" && contract.status === "pending" && canManage && (
@@ -891,13 +1003,45 @@ export function ShareContractsPanel() {
           </>
         )}
         {resourceType === "database" && mode === "e2ee_space" && (
-          <TextArea
-            label={t("share.wrappedKeyLabel")}
-            placeholder={t("share.wrappedKeyPlaceholder")}
-            value={wrappedKey}
-            onChange={(e) => setWrappedKey(e.target.value)}
-            rows={2}
-          />
+          <>
+            <div className="space-y-2 rounded-[--radius-md] border border-line-subtle bg-surface-sunken/50 p-2.5">
+              <p className="text-[10px] leading-relaxed text-ink-subtle">
+                {t("share.e2eeEncryptHint")}
+              </p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <TextInput
+                  type="password"
+                  label={t("share.e2eePassphraseLabel")}
+                  placeholder={t("share.e2eePassphrasePlaceholder")}
+                  value={e2eePassphrase}
+                  onChange={(e) => setE2eePassphrase(e.target.value)}
+                />
+                <TextArea
+                  label={t("share.e2eePlaintextLabel")}
+                  placeholder={t("share.e2eePlaintextPlaceholder")}
+                  value={e2eePlaintext}
+                  onChange={(e) => setE2eePlaintext(e.target.value)}
+                  rows={2}
+                />
+              </div>
+              <button
+                type="button"
+                className="a-btn a-btn-outline !py-1 text-[11px]"
+                disabled={encrypting || !e2eePassphrase.trim() || !e2eePlaintext.trim()}
+                onClick={() => void prepareE2eePayload()}
+              >
+                {encrypting ? t("share.e2eeEncrypting") : t("share.e2eeEncryptButton")}
+              </button>
+              {e2eeError && <p className="text-[10px] text-danger">{e2eeError}</p>}
+            </div>
+            <TextArea
+              label={t("share.wrappedKeyLabel")}
+              placeholder={t("share.wrappedKeyPlaceholder")}
+              value={wrappedKey}
+              onChange={(e) => setWrappedKey(e.target.value)}
+              rows={2}
+            />
+          </>
         )}
         <div className="flex flex-wrap items-center justify-between gap-2">
           {!canManage ? (

@@ -646,3 +646,49 @@ describe("share dispute governance API", () => {
     expect(withdrawn.status).toBe("withdrawn");
   });
 });
+
+describe("share e2ee access API", () => {
+  it("fetches opaque wrapped key and ciphertext with capability token", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ url: String(input), init });
+        const url = String(input);
+        const data = url.endsWith("/key")
+          ? {
+              contract_id: "c-e2ee",
+              mode: "e2ee_space",
+              key_version: 1,
+              wrap_scheme: "client_opaque",
+              opaque: true,
+              wrapped_key: "wrapped-opaque",
+            }
+          : {
+              contract_id: "c-e2ee",
+              mode: "e2ee_space",
+              content_version: 1,
+              ciphertext: "cipher-opaque",
+              bytes: 14,
+              key_version: 1,
+            };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ code: 0, message: "ok", data }),
+        };
+      }),
+    );
+    const key = await shareAPI.accessKey("c-e2ee", "cap_tok");
+    const content = await shareAPI.accessContent("c-e2ee", "cap_tok");
+    expect(calls[0]?.url).toContain("/share/access/contracts/c-e2ee/key");
+    expect(calls[1]?.url).toContain("/share/access/contracts/c-e2ee/content");
+    const headers0 = calls[0]?.init?.headers as Record<string, string>;
+    const headers1 = calls[1]?.init?.headers as Record<string, string>;
+    expect(headers0.Authorization).toBe("Bearer cap_tok");
+    expect(headers1.Authorization).toBe("Bearer cap_tok");
+    expect(key.opaque).toBe(true);
+    expect(key.wrapped_key).toBe("wrapped-opaque");
+    expect(content.ciphertext).toBe("cipher-opaque");
+  });
+});
