@@ -378,6 +378,36 @@ describe("PA cards", () => {
     expect(html).toContain("允许一次");
     expect(html).toContain("拒绝");
     expect(html).toContain("修复登录问题");
+    expect(html).toContain("删除/不可逆风险");
+    expect(html).toContain("仅本次有效；拒绝则不执行。");
+    expect(html).toContain("原始参数（bash）");
+  });
+
+  it("AttentionCard marks read-only and unknown approvals without claiming safety", () => {
+    const readHtml = wrap(
+      <AttentionCard
+        attention={{
+          ...approval,
+          details: {
+            toolName: "read_file",
+            details: { name: "read_file", arguments: { path: "README.md" }, summary: "README.md" },
+          },
+        }}
+        onRespond={() => {}}
+      />,
+    );
+    expect(readHtml).toContain("只读");
+    const unknownHtml = wrap(
+      <AttentionCard
+        attention={{
+          ...approval,
+          details: { toolName: "mystery_tool", details: { name: "mystery_tool", arguments: {} } },
+        }}
+        onRespond={() => {}}
+      />,
+    );
+    expect(unknownHtml).toContain("范围未知");
+    expect(unknownHtml).not.toContain("只读");
   });
 
   it("AttentionCard response payloads match backend AttentionRespondIn fields", () => {

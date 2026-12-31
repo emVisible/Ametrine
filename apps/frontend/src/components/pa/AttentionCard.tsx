@@ -1,8 +1,27 @@
 import { useState } from "react";
 import type { PaAttention, PaAttentionRespond } from "../../api/pa";
 import { useI18n } from "../../i18n/context";
-import { paAttentionKindKey } from "../../utils/pa";
+import type { MsgKey } from "../../i18n";
+import { classifyApprovalRisk, paAttentionKindKey } from "../../utils/pa";
 import { answerPayload, approvalPayload, optionPayload } from "./attentionPayload";
+
+const RISK_KEY: Record<ReturnType<typeof classifyApprovalRisk>, MsgKey> = {
+  delete: "amy.approvalRiskDelete",
+  network: "amy.approvalRiskNetwork",
+  exec: "amy.approvalRiskExec",
+  write: "amy.approvalRiskWrite",
+  read: "amy.approvalRiskRead",
+  unknown: "amy.approvalRiskUnknown",
+};
+
+const RISK_TONE: Record<ReturnType<typeof classifyApprovalRisk>, string> = {
+  delete: "border-danger-border bg-danger-soft text-danger",
+  network: "border-warning-border bg-warning-soft text-warning",
+  exec: "border-warning-border bg-warning-soft text-warning",
+  write: "border-warning-border bg-warning-soft text-warning",
+  read: "border-line-subtle bg-surface-sunken text-ink-muted",
+  unknown: "border-line-subtle bg-surface-sunken text-ink-subtle",
+};
 
 interface OptionItem {
   value: string;
@@ -43,6 +62,15 @@ export function AttentionCard({
       : null;
   const isApproval = attention.kind === "approval";
   const isQuestion = attention.kind === "question";
+  const approvalName = String(approvalDetails?.name ?? details.toolName ?? "tool");
+  const approvalSummary = String(approvalDetails?.summary ?? "");
+  const approvalRisk = isApproval
+    ? classifyApprovalRisk({
+        name: approvalName,
+        summary: approvalSummary,
+        arguments: approvalDetails?.arguments,
+      })
+    : "unknown";
 
   return (
     <article
@@ -65,10 +93,20 @@ export function AttentionCard({
       <p className="mt-2 whitespace-pre-wrap text-[--text-sm] text-ink">
         {attention.human_action}
       </p>
+      {isApproval && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px]">
+          <span
+            className={`rounded-full border px-1.5 py-0.5 font-medium ${RISK_TONE[approvalRisk]}`}
+          >
+            {t(RISK_KEY[approvalRisk])}
+          </span>
+          <span className="text-ink-subtle">{t("amy.approvalOneShotHint")}</span>
+        </div>
+      )}
       {isApproval && approvalDetails && (
         <details className="mt-2 rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-2.5 py-1.5 text-[11px] text-ink-muted">
           <summary className="cursor-pointer">
-            {String(approvalDetails.name ?? details.toolName ?? "tool")}
+            {t("amy.approvalRawDetails", { name: approvalName })}
           </summary>
           <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words font-mono text-[10px]">
             {JSON.stringify(approvalDetails.arguments ?? approvalDetails, null, 2)}
@@ -94,7 +132,7 @@ export function AttentionCard({
             </button>
             <button
               type="button"
-              className="a-btn a-btn-danger !py-1 text-[11px]"
+              className="a-btn a-btn-primary !py-1 text-[11px]"
               disabled={busy || !approvalDetails}
               onClick={() => onRespond(approvalPayload("allowed-once"))}
             >

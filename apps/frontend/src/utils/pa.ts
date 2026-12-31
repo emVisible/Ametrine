@@ -602,3 +602,110 @@ export function buildProjectSnapshot(input: ProjectSnapshotInput): string {
     2,
   );
 }
+
+export type ApprovalRisk = "delete" | "network" | "exec" | "write" | "read" | "unknown";
+
+function approvalArguments(input: { arguments?: unknown }): {
+  command: string;
+  raw: string;
+} {
+  const args = input.arguments;
+  if (args && typeof args === "object" && !Array.isArray(args)) {
+    const obj = args as Record<string, unknown>;
+    const command = typeof obj.command === "string" ? obj.command : "";
+    return { command, raw: JSON.stringify(obj).toLowerCase().slice(0, 4000) };
+  }
+  if (typeof args === "string") return { command: args, raw: args.toLowerCase().slice(0, 4000) };
+  return { command: "", raw: JSON.stringify(args ?? "").toLowerCase().slice(0, 4000) };
+}
+
+/**
+ * 把审批请求粗分成风险类别，仅用于 UI 提示，不参与后端授权决策。
+ * 规则保守：不能确定的归为 unknown，绝不把未知动作标成只读。
+ */
+export function classifyApprovalRisk(input: {
+  name?: string;
+  summary?: string;
+  arguments?: unknown;
+}): ApprovalRisk {
+  const name = String(input.name ?? "").toLowerCase();
+  const summary = String(input.summary ?? "").toLowerCase();
+  const { command, raw } = approvalArguments(input);
+  const haystack = `${name} ${summary} ${raw}`;
+
+  if (
+    /(^|[\s;&|])(rm|rmdir|unlink|shred)\s/.test(command) ||
+    /rm\s+-[a-z]*[rf]/.test(command) ||
+    /\b(drop\s+table|truncate\s+table|delete\s+from|destroy|purge)\b/.test(haystack) ||
+    /(delete|remove|destroy|drop|truncate|wipe)/.test(name)
+  ) {
+    return "delete";
+  }
+  if (
+    /(^|[\s;&|])(curl|wget|ssh|scp|nc|netcat|ftp|telnet)\s/.test(command) ||
+    /\b(fetch|axios|httpx|requests\.(get|post|put|delete))\b/.test(haystack) ||
+    /https?:\/\//.test(haystack) ||
+    /(fetch|http|network|download|upload|browser|web_search|websearch)/.test(name)
+  ) {
+    return "network";
+  }
+  if (command) {
+    if (
+      /(^|[^<])>{1,2}\s*\S/.test(command) ||
+      /(^|[\s;&|])(tee|mv|cp|mkdir|touch|chmod|chown|ln|sed\s+-i)\s/.test(command) ||
+      /\b(git\s+(commit|push|reset|checkout|apply|merge)|npm\s+(install|uninstall)|pip\s+install|apt(-get)?\s+install)\b/.test(command)
+    ) {
+      return "write";
+    }
+    if (
+      /^\s*(ls|cat|head|tail|grep|rg|find|pwd|stat|file|wc|du|df|tree|which|whoami|env)\b/.test(command) ||
+      /^\s*git\s+(status|diff|log|show|branch)\b/.test(command)
+    ) {
+      return "read";
+    }
+    return "exec";
+  }
+  if (/(write|edit|patch|create|update|append|replace|move|rename|copy|save|mkdir)/.test(name)) {
+    return "write";
+  }
+  if (/(read|list|view|grep|search|find|glob|stat|head|tail|ls|cat)/.test(name)) {
+    return "read";
+  }
+  if (/(bash|shell|exec|terminal|command|run)/.test(name)) {
+    return "exec";
+  }
+  return "unknown";
+}
+
+export type AttentionReceiptOutcome =
+  | "allowed-once"
+  | "rejected"
+  | "cancelled"
+  | "answered"
+  | "expired"
+  | "unknown";
+
+export function attentionReceiptOutcome(item: {
+  kind?: string;
+  status?: string;
+  response?: Record<string, unknown> | null;
+}): AttentionReceiptOutcome {
+  const response = item.response ?? {};
+  const rawOutcome = typeof response.outcome === "string" ? response.outcome : "";
+  if (rawOutcome === "allowed-once" || rawOutcome === "rejected" || rawOutcome === "cancelled") {
+    return rawOutcome;
+  }
+  if (item.status === "expired") return "expired";
+  if (item.status === "cancelled") return "cancelled";
+  if (item.status === "answered") return "answered";
+  return "unknown";
+}
+
+export function formatResponseSeconds(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return "—";
+  if (seconds < 1) return "<1s";
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  const minutes = seconds / 60;
+  if (minutes < 60) return `${minutes.toFixed(1)}m`;
+  return `${(minutes / 60).toFixed(1)}h`;
+}

@@ -8,7 +8,32 @@ import { PageHeader, Panel } from "../ui";
 import { PlusIcon } from "../icons";
 import { ErrorNotice } from "../chat";
 import { useI18n } from "../../i18n/context";
+import type { MsgKey } from "../../i18n";
 import { useToast } from "../../hooks/useToast";
+import {
+  attentionReceiptOutcome,
+  formatResponseSeconds,
+  paAttentionKindKey,
+  type AttentionReceiptOutcome,
+} from "../../utils/pa";
+
+const RECEIPT_OUTCOME_KEY: Record<AttentionReceiptOutcome, MsgKey> = {
+  "allowed-once": "amy.receiptAllowedOnce",
+  rejected: "amy.receiptRejected",
+  cancelled: "amy.receiptCancelled",
+  answered: "amy.receiptAnswered",
+  expired: "amy.receiptExpired",
+  unknown: "amy.receiptUnknown",
+};
+
+const RECEIPT_TONE: Record<AttentionReceiptOutcome, string> = {
+  "allowed-once": "text-success",
+  rejected: "text-danger",
+  cancelled: "text-ink-subtle",
+  answered: "text-accent-ink",
+  expired: "text-warning",
+  unknown: "text-ink-subtle",
+};
 
 export function AmyWorkbench() {
   const { t } = useI18n();
@@ -47,6 +72,11 @@ export function AmyWorkbench() {
     queryFn: () => paAPI.listAttention({ status: "pending", limit: 100 }),
     refetchInterval: 2500,
   });
+  const attentionSummary = useQuery({
+    queryKey: ["pa", "attention", "summary", "workbench"],
+    queryFn: () => paAPI.attentionSummary({ days: 7, receipts_limit: 20 }),
+    refetchInterval: 5000,
+  });
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["pa", "tasks"] });
@@ -84,6 +114,8 @@ export function AmyWorkbench() {
       toast(t("amy.taskFailed", { msg: error.message }), "error"),
   });
   const attentionItems = pendingAttention.data?.items ?? [];
+  const summaryMetrics = attentionSummary.data?.metrics;
+  const receipts = attentionSummary.data?.receipts ?? [];
 
   const openCreate = () => {
     navigate("/amy?thread=new");
@@ -119,6 +151,24 @@ export function AmyWorkbench() {
         description={t("amy.projectAttentionEmpty")}
         bodyClass="space-y-2.5 px-4 py-3"
       >
+        {summaryMetrics && (
+          <p
+            className="text-[10px] leading-relaxed text-ink-subtle"
+            data-testid="attention-metrics"
+          >
+            {t("amy.attentionMetrics", {
+              pending: summaryMetrics.pending_total,
+              days: attentionSummary.data?.window_days ?? 7,
+              resolved: summaryMetrics.resolved_window,
+              allowed: summaryMetrics.approval_outcomes_window["allowed-once"],
+              rejected: summaryMetrics.approval_outcomes_window.rejected,
+              cancelled: summaryMetrics.approval_outcomes_window.cancelled,
+              median: formatResponseSeconds(
+                summaryMetrics.median_approval_response_seconds_window,
+              ),
+            })}
+          </p>
+        )}
         {pendingAttention.isError ? (
           <ErrorNotice
             message={(pendingAttention.error as Error).message}
@@ -135,6 +185,49 @@ export function AmyWorkbench() {
               onRespond={(body) => respondAttention.mutate({ id: item.id, body })}
             />
           ))
+        )}
+        {receipts.length > 0 && (
+          <div
+            className="space-y-1.5 border-t border-line-subtle pt-2"
+            data-testid="attention-receipts"
+          >
+            <p className="text-[11px] font-medium text-ink-muted">
+              {t("amy.receiptsTitle")}
+            </p>
+            <ul className="space-y-1">
+              {receipts.slice(0, 5).map((item) => {
+                const outcome = attentionReceiptOutcome(item);
+                return (
+                  <li
+                    key={item.id}
+                    className="rounded-[--radius-md] border border-line-subtle bg-surface-sunken px-2 py-1 text-[10px]"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium text-ink-muted">
+                        {t(paAttentionKindKey(item.kind))}
+                      </span>
+                      <span className={`font-medium ${RECEIPT_TONE[outcome]}`}>
+                        {t(RECEIPT_OUTCOME_KEY[outcome])}
+                      </span>
+                      <span className="ml-auto text-ink-subtle">
+                        {item.answered_at
+                          ? new Date(item.answered_at).toLocaleString()
+                          : ""}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate text-ink">{item.human_action}</p>
+                    {(item.project_name || item.task_title) && (
+                      <p className="mt-0.5 truncate text-ink-subtle">
+                        {[item.project_name, item.task_title]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
         )}
       </Panel>
       <PaWorkbenchView

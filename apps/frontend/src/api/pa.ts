@@ -47,6 +47,25 @@ export interface PaAttention {
   build_session_id?: string | null;
 }
 
+export interface PaAttentionMetrics {
+  pending_total: number;
+  pending_by_kind: Record<string, number>;
+  resolved_window: number;
+  approval_resolved_window: number;
+  approval_outcomes_window: {
+    "allowed-once": number;
+    rejected: number;
+    cancelled: number;
+  };
+  median_approval_response_seconds_window: number | null;
+}
+
+export interface PaAttentionSummary {
+  window_days: number;
+  metrics: PaAttentionMetrics;
+  receipts: PaAttention[];
+}
+
 export interface PaProjectStateEntry {
   log_id: number;
   text: string;
@@ -773,6 +792,13 @@ export const paAPI = {
     }
     const suffix = search.toString() ? `?${search.toString()}` : "";
     return apiClient<PaAttentionList>(`/pa/attention${suffix}`);
+  },
+  attentionSummary: (params: { days?: number; receipts_limit?: number } = {}) => {
+    const search = new URLSearchParams();
+    if (params.days) search.set("days", String(params.days));
+    if (params.receipts_limit) search.set("receipts_limit", String(params.receipts_limit));
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return apiClient<PaAttentionSummary>(`/pa/attention/summary${suffix}`);
   },
   respondAttention: (id: string, body: PaAttentionRespond) =>
     apiClient<PaAttention>(`/pa/attention/${id}/respond`, {

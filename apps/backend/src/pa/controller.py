@@ -704,6 +704,18 @@ async def pa_list_attention(
     return await service.list_attention(user, status=status, task_id=task_id, limit=limit)
 
 
+@route_pa.get("/attention/summary", summary="[PA] 注意力指标与最近回执（审批减负）")
+async def pa_attention_summary(
+    days: int = Query(7, ge=1, le=30),
+    receipts_limit: int = Query(20, ge=1, le=50),
+    user: User = Depends(get_current_user),
+    service: PaTaskService = Depends(get_pa_service),
+):
+    return await service.attention_summary(
+        user, days=days, receipts_limit=receipts_limit
+    )
+
+
 @route_pa.post("/attention/{attention_id}/respond", summary="[PA] 回答注意力（同一来源：Amy / Build）")
 async def pa_respond_attention(
     attention_id: str,

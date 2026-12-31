@@ -680,6 +680,30 @@ def test_pa_attention_bridge_approval_question_timeout_and_amy_respond(monkeypat
             ).scalars().all()
             assert len(evs) == 1
 
+            # 审批减负指标与回执：全部来自既有 PaAttention 行，不新增表
+            summary = await service.attention_summary(user, days=7, receipts_limit=10)
+            metrics = summary["metrics"]
+            assert summary["window_days"] == 7
+            assert metrics["pending_total"] == 0
+            assert metrics["pending_by_kind"] == {}
+            assert metrics["resolved_window"] == 4
+            assert metrics["approval_resolved_window"] == 2
+            assert metrics["approval_outcomes_window"] == {
+                "allowed-once": 1,
+                "rejected": 1,
+                "cancelled": 0,
+            }
+            assert metrics["median_approval_response_seconds_window"] is not None
+            receipts = summary["receipts"]
+            assert len(receipts) == 4
+            assert all(item["status"] != "pending" for item in receipts)
+            assert any(
+                item["kind"] == "approval"
+                and (item.get("response") or {}).get("outcome") == "rejected"
+                for item in receipts
+            )
+            assert any(item.get("task_title") == "Needs approval" for item in receipts)
+
     _with_db(monkeypatch, run)
 
 

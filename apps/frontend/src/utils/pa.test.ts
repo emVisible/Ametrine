@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  attentionReceiptOutcome,
   buildProjectSnapshot,
   buildUnderstandingDraftPrompt,
+  classifyApprovalRisk,
+  formatResponseSeconds,
   groupTasksByBoard,
   memorySnapshotItems,
   paAttentionKindKey,
@@ -205,5 +208,30 @@ describe("buildProjectSnapshot", () => {
     });
     expect(raw).not.toContain("候选不应出现");
     expect(raw).not.toContain("过期不应出现");
+  });
+});
+
+describe("approval risk and receipt helpers", () => {
+  it("classifies approval risk conservatively", () => {
+    expect(classifyApprovalRisk({ name: "bash", arguments: { command: "rm -rf build" } })).toBe("delete");
+    expect(classifyApprovalRisk({ name: "bash", arguments: { command: "curl https://example.com" } })).toBe("network");
+    expect(classifyApprovalRisk({ name: "bash", arguments: { command: "ls -la" } })).toBe("read");
+    expect(classifyApprovalRisk({ name: "bash", arguments: { command: "python script.py" } })).toBe("exec");
+    expect(classifyApprovalRisk({ name: "write_file", arguments: { file_path: "a.txt", content: "x" } })).toBe("write");
+    expect(classifyApprovalRisk({ name: "read_file", arguments: { path: "a.txt" } })).toBe("read");
+    expect(classifyApprovalRisk({ name: "mystery_tool", arguments: {} })).toBe("unknown");
+    expect(classifyApprovalRisk({ name: "bash", arguments: { command: "echo hi > out.txt" } })).toBe("write");
+  });
+
+  it("maps receipts and formats response durations", () => {
+    expect(attentionReceiptOutcome({ kind: "approval", response: { outcome: "allowed-once" } })).toBe("allowed-once");
+    expect(attentionReceiptOutcome({ kind: "approval", response: { outcome: "rejected" } })).toBe("rejected");
+    expect(attentionReceiptOutcome({ kind: "question", status: "expired" })).toBe("expired");
+    expect(attentionReceiptOutcome({ kind: "question", status: "answered" })).toBe("answered");
+    expect(attentionReceiptOutcome({})).toBe("unknown");
+    expect(formatResponseSeconds(null)).toBe("—");
+    expect(formatResponseSeconds(0.4)).toBe("<1s");
+    expect(formatResponseSeconds(42)).toBe("42s");
+    expect(formatResponseSeconds(90)).toBe("1.5m");
   });
 });

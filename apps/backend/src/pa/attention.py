@@ -320,6 +320,84 @@ class AttentionMixin:
             items.append(out)
         return {"items": items, "total": len(items)}
 
+    async def attention_summary(
+        self,
+        user: User,
+        *,
+        days: int = 7,
+        receipts_limit: int = 20,
+    ) -> dict[str, Any]:
+        """审批减负指标与最近回执：只看当前用户的 PaAttention 行，不新增表。"""
+        window_days = max(1, min(int(days), 30))
+        limit = max(1, min(int(receipts_limit), 50))
+        rows = (
+            await self.db.execute(
+                select(PaAttention).where(PaAttention.user_id == user.id)
+            )
+        ).scalars().all()
+        now = _now()
+        since = now - timedelta(days=window_days)
+        pending = [row for row in rows if row.status == "pending"]
+        pending_by_kind: dict[str, int] = {}
+        for row in pending:
+            pending_by_kind[row.kind] = pending_by_kind.get(row.kind, 0) + 1
+        recent = [
+            row
+            for row in rows
+            if row.status != "pending"
+            and row.answered_at is not None
+            and row.answered_at >= since
+        ]
+        approvals = [row for row in recent if row.kind == "approval"]
+        outcomes = {"allowed-once": 0, "rejected": 0, "cancelled": 0}
+        durations: list[float] = []
+        for row in approvals:
+            outcome = str((row.response or {}).get("outcome") or "")
+            if outcome in outcomes:
+                outcomes[outcome] += 1
+            if row.created_at is not None and row.answered_at is not None:
+                try:
+                    durations.append(
+                        max(0.0, (row.answered_at - row.created_at).total_seconds())
+                    )
+                except TypeError:
+                    # 防御 naive/aware 混用（正常 Postgres 均为 aware）
+                    durations.append(
+                        max(
+                            0.0,
+                            (
+                                row.answered_at.replace(tzinfo=None)
+                                - row.created_at.replace(tzinfo=None)
+                            ).total_seconds(),
+                        )
+                    )
+        median: float | None = None
+        if durations:
+            ordered = sorted(durations)
+            mid = len(ordered) // 2
+            median = round(
+                ordered[mid]
+                if len(ordered) % 2
+                else (ordered[mid - 1] + ordered[mid]) / 2,
+                2,
+            )
+        listed = await self.list_attention(user, limit=200)
+        receipts = [
+            item for item in listed["items"] if item.get("status") != "pending"
+        ][:limit]
+        return {
+            "window_days": window_days,
+            "metrics": {
+                "pending_total": len(pending),
+                "pending_by_kind": pending_by_kind,
+                "resolved_window": len(recent),
+                "approval_resolved_window": len(approvals),
+                "approval_outcomes_window": outcomes,
+                "median_approval_response_seconds_window": median,
+            },
+            "receipts": receipts,
+        }
+
     async def mark_attention_answered(
         self,
         attention_id: UUID | str,
