@@ -56,6 +56,10 @@ jobs:
         working-directory: apps/backend
       - run: uv run python ../../scripts/amy_quality_eval.py --self-test
         working-directory: apps/backend
+      - run: uv run python ../../scripts/amy_quality_llm_judge.py --self-test
+        working-directory: apps/backend
+      - run: uv run python ../../scripts/amy_quality_human_eval.py --self-test
+        working-directory: apps/backend
 
   frontend:
     runs-on: ubuntu-latest

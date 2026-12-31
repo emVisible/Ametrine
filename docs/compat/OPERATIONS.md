@@ -174,10 +174,16 @@ cd apps/backend
 .venv/bin/python ../../scripts/rag_eval.py --self-test
 .venv/bin/python ../../scripts/paos_value_eval.py --self-test
 .venv/bin/python ../../scripts/amy_quality_eval.py --self-test
+.venv/bin/python ../../scripts/amy_quality_llm_judge.py --self-test
+.venv/bin/python ../../scripts/amy_quality_human_eval.py --self-test
 ```
 
-- 三条自检均为离线确定性检查（不连模型/不写业务库），已接入 `.github/workflows/checks.yml` 的 backend job；失败会直接红灯，但不代表真实模型/DB 评测。
-- 真实评测仍需手动：价值评测 `apps/backend/.venv/bin/python scripts/paos_value_eval.py --json-out ...`（需 PostgreSQL，隔离临时 schema 自动清理）；Amy 真实模型质量评测 `apps/backend/.venv/bin/python scripts/amy_quality_eval.py --json-out ...`（需当前绑定 llm，不写聊天/记忆表）。
+- 五条自检均为离线确定性检查（不连模型/不写业务库），已接入 `.github/workflows/checks.yml` 的 backend job；失败会直接红灯，但不代表真实模型/DB/人评评测。
+- 真实评测仍需手动：
+  - 价值评测 `apps/backend/.venv/bin/python scripts/paos_value_eval.py --json-out ...`（需 PostgreSQL，隔离临时 schema 自动清理）。
+  - Amy 真实模型回答质量 `apps/backend/.venv/bin/python scripts/amy_quality_eval.py --json-out ...`（需当前绑定 llm，不写聊天/记忆表）。
+  - Amy LLM 裁判 `apps/backend/.venv/bin/python scripts/amy_quality_llm_judge.py --answers docs/compat/amy_quality_eval_baseline.json --json-out docs/compat/amy_quality_llm_judge_baseline.json`（当前裁判与回答同为绑定 llm，报告含 `same_model_as_answers` 限制标记；输出非法 JSON 会重试一次，仍失败计 `judge_error`）。
+  - 人评基线：`scripts/amy_quality_human_eval.py --template-out docs/compat/amy_quality_human_review_template.json` 生成模板（已提交空模板，未伪造分数）；真人填写 `verdict(pass/fail)/score(1..5)/note` 后 `--ratings <file> --json-out <report>` 聚合多数决、一致率与阈值门。
 
 ### 6.3 移动端个人记忆增量同步
 
