@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -326,6 +327,24 @@ class A2aService:
         await self.db.refresh(row)
         return self._serialize_publication(row, companion)
 
+    @asynccontextmanager
+    async def _request_lock(self, rid: UUID):
+        """同一 A2A 请求的跨事务变更串行化（连接级 advisory lock，异常断开自动释放）。"""
+        key = int.from_bytes(rid.bytes[:8], "big", signed=True)
+        await self.db.execute(text("SELECT pg_advisory_lock(:k)"), {"k": key})
+        try:
+            yield
+        finally:
+            try:
+                if self.db.in_transaction():
+                    await self.db.rollback()
+                await self.db.execute(
+                    text("SELECT pg_advisory_unlock(:k)"), {"k": key}
+                )
+                await self.db.commit()
+            except Exception:  # noqa: BLE001 释放失败不能掩盖主流程结果
+                await self.db.rollback()
+
     @staticmethod
     def _serialize_request(
         row: A2aInboundRequest, *, task_stage: str | None = None
@@ -542,11 +561,26 @@ class A2aService:
             rid = UUID(str(request_id))
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=404, detail="A2A 请求不存在") from exc
+        async with self._request_lock(rid):
+            return await self._decide_request_locked(
+                user, tenant_id, rid, clean_decision, clean_note
+            )
+
+    async def _decide_request_locked(
+        self,
+        user: User,
+        tenant_id: int,
+        rid: UUID,
+        clean_decision: str,
+        clean_note: str,
+    ) -> dict[str, Any]:
         row = await self.db.scalar(
-            select(A2aInboundRequest).where(
+            select(A2aInboundRequest)
+            .where(
                 A2aInboundRequest.id == rid,
                 A2aInboundRequest.tenant_id == int(tenant_id),
             )
+            .with_for_update()
         )
         if row is None:
             raise HTTPException(status_code=404, detail="A2A 请求不存在")
@@ -585,6 +619,19 @@ class A2aService:
             rid = UUID(str(request_id))
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=404, detail="A2A 请求不存在") from exc
+        async with self._request_lock(rid):
+            return await self._dispatch_request_locked(
+                user, tenant_id, rid, workspace_id=workspace_id
+            )
+
+    async def _dispatch_request_locked(
+        self,
+        user: User,
+        tenant_id: int,
+        rid: UUID,
+        *,
+        workspace_id: str | None = None,
+    ) -> dict[str, Any]:
         row = await self.db.scalar(
             select(A2aInboundRequest).where(
                 A2aInboundRequest.id == rid,

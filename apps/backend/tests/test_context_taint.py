@@ -407,7 +407,7 @@ def test_context_resolver_classifies_refs_and_blocks_untrusted_memory_refs():
             ledger = PersonalService(db)
             trusted_event = await ledger.append(
                 tenant.id,
-                PersonalLedgerIn(text="我住在上海", actor="me", kind="note", source="amy"), 
+                PersonalLedgerIn(text="我住在上海", actor="me", kind="note", source="amy"),
             )
             trusted = await projection.remember(
                 tenant.id,

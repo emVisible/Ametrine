@@ -207,4 +207,3 @@ def message_meta_taint(meta: Any) -> dict[str, Any]:
     if isinstance(attachments, list) and attachments:
         entries.extend([("untrusted", True)] * len(attachments))
     return summarize_taint(entries)
-
