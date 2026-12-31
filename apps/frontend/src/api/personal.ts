@@ -2,6 +2,7 @@ import { API_BASE } from "./base";
 import { apiClient } from "./client";
 import useAuthStore from "../stores/useAuthStore";
 import type { MemoryPreferences } from "./amy";
+import type { E2eeDevice, E2eeSyncItem, E2eeSyncResult } from "../utils/e2eeVault";
 
 export interface PersonalMemoryItem {
   event_id: string;
@@ -484,6 +485,67 @@ export interface MemoryImportSummary {
 }
 
 export const personalAPI = {
+  e2eeListDevices: () =>
+    apiClient<{ items: E2eeDevice[]; total: number }>("/personal/e2ee/devices"),
+  e2eeRegisterDevice: (body: {
+    label: string;
+    algorithm: "ECDH-P256";
+    public_key_jwk: Record<string, unknown>;
+  }) =>
+    apiClient<E2eeDevice>("/personal/e2ee/devices", {
+      method: "POST",
+      body,
+    }),
+  e2eeRevokeDevice: (deviceId: string) =>
+    apiClient<E2eeDevice>(
+      `/personal/e2ee/devices/${encodeURIComponent(deviceId)}/revoke`,
+      { method: "POST" },
+    ),
+  e2eePutWrap: (
+    deviceId: string,
+    body: {
+      key_version: number;
+      algorithm: "ECDH-P256+HKDF-SHA256+A256GCM";
+      wrapped_key: string;
+    },
+  ) =>
+    apiClient<{
+      device_id: string;
+      key_version: number;
+      algorithm: string;
+      wrapped_key: string;
+    }>(`/personal/e2ee/devices/${encodeURIComponent(deviceId)}/wraps`, {
+      method: "PUT",
+      body,
+    }),
+  e2eeSyncMemory: (cursor?: string | null, limit = 200) => {
+    const query = new URLSearchParams();
+    if (cursor) query.set("cursor", cursor);
+    if (limit !== 200) query.set("limit", String(limit));
+    const suffix = query.toString();
+    return apiClient<E2eeSyncResult>(
+      `/personal/e2ee/memory/sync${suffix ? `?${suffix}` : ""}`,
+    );
+  },
+  e2eePutMemoryItem: (
+    itemId: string,
+    body: {
+      key_version: number;
+      alg: "AES-256-GCM";
+      nonce: string;
+      ciphertext: string;
+      deleted?: boolean;
+    },
+  ) =>
+    apiClient<E2eeSyncItem>(
+      `/personal/e2ee/memory/items/${encodeURIComponent(itemId)}`,
+      { method: "PUT", body },
+    ),
+  e2eeDeleteMemoryItem: (itemId: string) =>
+    apiClient<E2eeSyncItem>(
+      `/personal/e2ee/memory/items/${encodeURIComponent(itemId)}`,
+      { method: "DELETE" },
+    ),
   bootstrap: () =>
     apiClient<{ created: boolean; tenant_id: number; mode: string }>(
       "/personal/bootstrap",

@@ -255,6 +255,16 @@ async def prepare_amy_turn(
         [("untrusted", True)] * len(getattr(dto, "attachments", []) or [])
     )
     context_taint = merge_taint_summaries(resolved_taint, attachment_taint)
+    e2ee_context = getattr(dto, "e2ee_memory", None) or []
+    if e2ee_context:
+        from src.personal.e2ee import ephemeral_e2ee_context  # noqa: PLC0415
+
+        e2ee_block = ephemeral_e2ee_context(e2ee_context)
+        if e2ee_block:
+            # 仅本轮 prompt 使用；不写 user_meta/messages/记忆/审计正文。
+            context_text = "\n\n".join(
+                part for part in (context_text, e2ee_block) if part
+            )
     stored_companion = str((conversation.meta or {}).get("companion_id") or "amy")
     requested_companion = dto.companion_id
     if dto.conversation_id and requested_companion:

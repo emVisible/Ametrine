@@ -10,6 +10,7 @@ import { useI18n } from "../../i18n/context";
 import type { User } from "../../types/user";
 import { MemoryHome } from "./MemoryHome";
 import { useMemorySync } from "../../hooks/useMemorySync";
+import { E2eeVaultPanel } from "./E2eeVaultPanel";
 import { MemorySystemSection } from "./MemorySystemSection";
 import { ResponsePreferencesPanel } from "./ResponsePreferencesPanel";
 import { SoulPrinciplesPanel } from "./SoulPrinciplesPanel";
@@ -587,7 +588,10 @@ export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
           )}
 
           {systemSection === "memory" && (
-            <MemorySystemSection onOpenEvent={openEvent} />
+            <div className="space-y-4">
+              <MemorySystemSection onOpenEvent={openEvent} />
+              <E2eeVaultPanel />
+            </div>
           )}
 
           {systemSection === "account" && (

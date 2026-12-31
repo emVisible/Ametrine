@@ -1,4 +1,5 @@
 import { API_BASE } from "./base";
+import { loadEphemeralE2eeMemory } from "../utils/e2eeVault";
 import { apiClient } from "./client";
 import { readErrorMessage, type AttachmentPayload } from "./chat";
 import type { BuildContextRef } from "./build";
@@ -240,6 +241,9 @@ export async function streamAmyTurn(
   onError: (error: Error) => void,
   signal?: AbortSignal,
 ): Promise<void> {
+  const ephemeralE2ee = await loadEphemeralE2eeMemory(
+    useAuthStore.getState().token,
+  ).catch(() => []);
   let response: Response;
   try {
     response = await fetch(`${API_BASE}/chat`, {
@@ -256,6 +260,7 @@ export async function streamAmyTurn(
         scope: dto.scope,
         attachments: dto.attachments ?? [],
         ...(dto.context_refs?.length ? { context_refs: dto.context_refs } : {}),
+        ...(ephemeralE2ee.length ? { e2ee_memory: ephemeralE2ee } : {}),
         options: { stream: true },
       }),
       signal,

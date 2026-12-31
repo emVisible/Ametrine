@@ -10,6 +10,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Sequence,
     LargeBinary,
     String,
     Text,
@@ -2581,6 +2582,100 @@ class A2aOutboundRequest(Base):
     )
     sent_at = Column(DateTime(timezone=True), nullable=True)
     checked_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class E2eeDeviceKey(Base):
+    """E2EE 设备公钥登记表：只存公钥 JWK，服务端不持有私钥、不解密记忆。"""
+
+    __tablename__ = "e2ee_device_key"
+    __table_args__ = (
+        Index("ix_e2ee_device_key_tenant_user", "tenant_id", "user_id"),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    label = Column(String(120), nullable=False, default="")
+    algorithm = Column(String(32), nullable=False, default="ECDH-P256")
+    public_key_jwk = Column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    status = Column(String(16), nullable=False, default="active", server_default="active")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class E2eeKeyWrap(Base):
+    """设备包裹的保险库密钥（服务端只存不透明密文包裹，无法解包）。"""
+
+    __tablename__ = "e2ee_key_wrap"
+    __table_args__ = (
+        UniqueConstraint(
+            "device_key_id", "key_version", name="uq_e2ee_key_wrap_device_version"
+        ),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    device_key_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("e2ee_device_key.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    key_version = Column(Integer, nullable=False, default=1)
+    algorithm = Column(
+        String(64), nullable=False, default="ECDH-P256+HKDF-SHA256+A256GCM"
+    )
+    wrapped_key = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class E2eeMemoryItem(Base):
+    """E2EE 记忆保险库条目：服务端只存客户端 AES-GCM 密文/墓碑，不解析明文。"""
+
+    __tablename__ = "e2ee_memory_item"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "item_id", name="uq_e2ee_memory_item_tenant_item"),
+        Index("ix_e2ee_memory_item_tenant_user_seq", "tenant_id", "user_id", "seq"),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id = Column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    item_id = Column(String(64), nullable=False)
+    seq = Column(
+        BigInteger,
+        Sequence("e2ee_memory_item_seq"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    key_version = Column(Integer, nullable=False, default=1)
+    alg = Column(String(32), nullable=False, default="AES-256-GCM")
+    nonce = Column(String(128), nullable=False, default="")
+    ciphertext = Column(Text, nullable=False, default="")
+    deleted = Column(Boolean, nullable=False, default=False, server_default=sa_text("false"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
 
 class MobileDevice(Base):

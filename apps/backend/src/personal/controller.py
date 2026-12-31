@@ -32,6 +32,7 @@ from .dto import (
     PersonalTraceOut,
     PersonalVerifyOut,
 )
+from .e2ee import E2eeDeviceRegisterIn, E2eeKeyWrapIn, E2eeMemoryItemIn
 from .service import PersonalService, get_personal_service
 
 route_personal = APIRouter(
@@ -679,4 +680,94 @@ async def personal_instance_import(
         dry_run=body.dry_run,
         confirm=body.confirm,
         mode=body.mode,
+    )
+
+
+# ── E2EE 记忆保险库（服务端盲存：设备公钥/密钥包裹/密文条目） ─────────────
+
+
+@route_personal.post("/e2ee/devices", summary="[E2EE] 登记设备公钥（只存公钥 JWK）")
+async def personal_e2ee_register_device(
+    body: "E2eeDeviceRegisterIn",
+    current_user=Depends(get_current_user),
+    service: PersonalService = Depends(get_personal_service),
+):
+    from .e2ee import E2eeService  # noqa: PLC0415
+
+    return await E2eeService(service.relation_db).register_device(current_user, body)
+
+
+@route_personal.get("/e2ee/devices", summary="[E2EE] 列出本实例设备公钥与密钥包裹")
+async def personal_e2ee_devices(
+    current_user=Depends(get_current_user),
+    service: PersonalService = Depends(get_personal_service),
+):
+    from .e2ee import E2eeService  # noqa: PLC0415
+
+    return await E2eeService(service.relation_db).list_devices(current_user)
+
+
+@route_personal.post("/e2ee/devices/{device_id}/revoke", summary="[E2EE] 撤销设备")
+async def personal_e2ee_revoke_device(
+    device_id: str,
+    current_user=Depends(get_current_user),
+    service: PersonalService = Depends(get_personal_service),
+):
+    from .e2ee import E2eeService  # noqa: PLC0415
+
+    return await E2eeService(service.relation_db).revoke_device(current_user, device_id)
+
+
+@route_personal.put("/e2ee/devices/{device_id}/wraps", summary="[E2EE] 上传设备密钥包裹")
+async def personal_e2ee_put_wrap(
+    device_id: str,
+    body: "E2eeKeyWrapIn",
+    current_user=Depends(get_current_user),
+    service: PersonalService = Depends(get_personal_service),
+):
+    from .e2ee import E2eeService  # noqa: PLC0415
+
+    return await E2eeService(service.relation_db).put_key_wrap(
+        current_user, device_id, body
+    )
+
+
+@route_personal.get("/e2ee/memory/sync", summary="[E2EE] 增量同步密文记忆条目与墓碑")
+async def personal_e2ee_memory_sync(
+    cursor: str | None = Query(None, max_length=64),
+    limit: int = Query(200, ge=1, le=500),
+    current_user=Depends(get_current_user),
+    service: PersonalService = Depends(get_personal_service),
+):
+    from .e2ee import E2eeService  # noqa: PLC0415
+
+    return await E2eeService(service.relation_db).sync(
+        current_user, cursor=cursor, limit=limit
+    )
+
+
+@route_personal.put("/e2ee/memory/items/{item_id}", summary="[E2EE] 写入/更新密文记忆条目")
+async def personal_e2ee_put_item(
+    item_id: str,
+    body: "E2eeMemoryItemIn",
+    current_user=Depends(get_current_user),
+    service: PersonalService = Depends(get_personal_service),
+):
+    from .e2ee import E2eeService  # noqa: PLC0415
+
+    return await E2eeService(service.relation_db).put_memory_item(
+        current_user, item_id, body
+    )
+
+
+@route_personal.delete("/e2ee/memory/items/{item_id}", summary="[E2EE] 删除密文记忆条目（写墓碑）")
+async def personal_e2ee_delete_item(
+    item_id: str,
+    current_user=Depends(get_current_user),
+    service: PersonalService = Depends(get_personal_service),
+):
+    from .e2ee import E2eeService  # noqa: PLC0415
+
+    return await E2eeService(service.relation_db).delete_memory_item(
+        current_user, item_id
     )

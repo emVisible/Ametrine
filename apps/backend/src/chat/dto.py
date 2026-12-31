@@ -1,9 +1,18 @@
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from src.config import max_history_messages, max_prompt_chars
 from src.llm.dto.chat import ChatMessage
 from src.attachments import AttachmentIn, MAX_ATTACHMENTS
+
+
+class E2eeMemoryContextIn(BaseModel):
+    """客户端本轮临时解密的 E2EE 记忆；仅注入当前 prompt，不持久化。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.:-]+$")
+    text: str = Field(..., min_length=1, max_length=2000)
 
 
 class ChatRAGOptions(BaseModel):
@@ -58,6 +67,8 @@ class ChatRequest(BaseModel):
     workspace_id: Optional[str] = Field(None, max_length=64)
     # 显式 @ 引用（与 Build 共用 ContextResolver；仅显式选择才注入）。
     context_refs: list[dict] = Field(default_factory=list, max_length=20)
+    # E2EE 路线 A：客户端本地解密后的记忆只在本次请求临时提供，不落库/不写消息 meta。
+    e2ee_memory: list[E2eeMemoryContextIn] = Field(default_factory=list, max_length=12)
     # 显式深度检索：复用多查询/多轮证据路径；默认关闭，保证快路径延迟。
     deep: bool = False
     # 入侧预算：与 /api/llm/* 同一组上限（同一个配置键，不另立口径）
@@ -73,6 +84,12 @@ class ChatRequest(BaseModel):
     # 留着它就等于在 API 上挂一个"你可以覆盖系统提示"的假承诺。
     rag: Optional[ChatRAGOptions] = None
     options: ChatOptions = Field(default_factory=ChatOptions)
+
+    @model_validator(mode="after")
+    def _cap_ephemeral_e2ee(self):
+        if sum(len(item.text) for item in self.e2ee_memory) > 6000:
+            raise ValueError("e2ee_memory 明文总长度不能超过 6000")
+        return self
 
 
 class ChatResponse(BaseModel):

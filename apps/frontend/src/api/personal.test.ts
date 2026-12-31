@@ -71,6 +71,69 @@ describe("personal memory APIs", () => {
     expect(calls[10]?.init?.method).toBe("PATCH");
     expect(JSON.parse(String(calls[10]?.init?.body))).toEqual({ name: "Lin", archived: true });
   });
+
+  it("calls E2EE device/wrap and ciphertext memory endpoints", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ url: String(input), init });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ code: 0, message: "ok", data: { ok: true } }),
+        };
+      }),
+    );
+    await personalAPI.e2eeListDevices();
+    await personalAPI.e2eeRegisterDevice({
+      label: "Laptop",
+      algorithm: "ECDH-P256",
+      public_key_jwk: { kty: "EC", crv: "P-256", x: "x", y: "y" },
+    });
+    await personalAPI.e2eePutWrap("dev-1", {
+      key_version: 1,
+      algorithm: "ECDH-P256+HKDF-SHA256+A256GCM",
+      wrapped_key: "wrapped",
+    });
+    await personalAPI.e2eeRevokeDevice("dev-1");
+    await personalAPI.e2eeSyncMemory("v1:9", 50);
+    await personalAPI.e2eePutMemoryItem("mem-1", {
+      key_version: 1,
+      alg: "AES-256-GCM",
+      nonce: "nonce",
+      ciphertext: "ct",
+    });
+    await personalAPI.e2eeDeleteMemoryItem("mem-1");
+    expect(calls[0]?.url).toContain("/personal/e2ee/devices");
+    expect(calls[1]?.url).toContain("/personal/e2ee/devices");
+    expect(calls[1]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({
+      label: "Laptop",
+      algorithm: "ECDH-P256",
+      public_key_jwk: { kty: "EC", crv: "P-256", x: "x", y: "y" },
+    });
+    expect(calls[2]?.url).toContain("/personal/e2ee/devices/dev-1/wraps");
+    expect(calls[2]?.init?.method).toBe("PUT");
+    expect(JSON.parse(String(calls[2]?.init?.body))).toEqual({
+      key_version: 1,
+      algorithm: "ECDH-P256+HKDF-SHA256+A256GCM",
+      wrapped_key: "wrapped",
+    });
+    expect(calls[3]?.url).toContain("/personal/e2ee/devices/dev-1/revoke");
+    expect(calls[3]?.init?.method).toBe("POST");
+    expect(calls[4]?.url).toContain("/personal/e2ee/memory/sync?cursor=v1%3A9&limit=50");
+    expect(calls[5]?.url).toContain("/personal/e2ee/memory/items/mem-1");
+    expect(calls[5]?.init?.method).toBe("PUT");
+    expect(JSON.parse(String(calls[5]?.init?.body))).toEqual({
+      key_version: 1,
+      alg: "AES-256-GCM",
+      nonce: "nonce",
+      ciphertext: "ct",
+    });
+    expect(calls[6]?.url).toContain("/personal/e2ee/memory/items/mem-1");
+    expect(calls[6]?.init?.method).toBe("DELETE");
+  });
 });
 
 describe("personal charter and instance manifest APIs", () => {

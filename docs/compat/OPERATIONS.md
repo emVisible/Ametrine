@@ -193,3 +193,13 @@ cd apps/backend
 ### 6.4 A2A 入站提醒
 
 - 新公开请求同一事务写入 `pa_notification`（`kind=a2a_request`，`dedupe_key=a2a-request:{id}`，payload 仅 `request_id/public_id`，标题/正文通用不含请求内容/署名），复用现有 outbox 与移动 push 投递；主人接受/拒绝/转任务后 pending 通知自动置 `withdrawn`。`GET /api/pa/notifications` 可查看与撤回。
+
+### 6.5 E2EE 记忆保险库（路线 A：服务端盲存）
+
+- 迁移：`d4e5f6a7b8c9_e2ee_memory_vault.py`（新增 `e2ee_device_key` / `e2ee_key_wrap` / `e2ee_memory_item` 与序列 `e2ee_memory_item_seq`）。
+- 客户端入口：Amy → 系统 → 记忆 →「端到端加密记忆保险库」。
+  - 首台设备点「启用 E2EE 保险库」：浏览器 Web Crypto 生成 ECDH-P256 设备密钥与 AES-256 保险库密钥，向服务端登记设备公钥并上传设备密钥包裹；显示恢复密钥（只显示在本机，请离线保存）。
+  - 新设备点「加入已有保险库」登记新设备公钥后，输入恢复密钥解锁，并把保险库密钥包裹给所有缺少包裹的活跃设备；已有设备下次出现后可用本机私钥自动解包。
+  - 保险库条目在浏览器本地加密后上传（`PUT /api/personal/e2ee/memory/items/{item_id}`），同步只拉密文/墓碑（`GET /api/personal/e2ee/memory/sync`），服务端不解析也不保存明文；删除写墓碑。
+- Amy 对话：已解锁设备每次请求会在请求体内临时附带最多 12 条解密记忆（`e2ee_memory`），服务端只把它们作为本轮 `<memory_evidence>` 注入 prompt，不写消息表/meta/记忆/审计正文；模型推理过程仍需服务端在本轮临时处理明文（推理运行期日志层不在密码学保证内）。
+- 安全边界：设备私钥保存在当前浏览器 localStorage，XSS 可读取，因此必须配合前端安全与 CSP；服务端只能存公钥/包裹密文/密文条目，无服务端密钥恢复；撤销设备只阻止新包裹，不自动轮换保险库密钥（轮换/重新加密为后续）；现有服务端明文个人记忆尚未迁移到 E2EE，两者并存；移动端原生界面尚未接入该保险库。
