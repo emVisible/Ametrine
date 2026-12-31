@@ -479,3 +479,24 @@ async def test_mcp_list_understanding_is_workspace_bound_and_fresh_only(mcp_api)
     ).json()
     assert denied["result"]["isError"] is True
     assert "missing_scope: build:context" in denied["result"]["content"][0]["text"]
+
+
+@pytest.mark.anyio
+async def test_mcp_delegation_activates_rls_tenant_context(mcp_api, monkeypatch):
+    client, ids, _session = mcp_api
+    called: list[tuple[int | None, bool]] = []
+
+    async def fake_activate(_db, tenant_id=None, *, bypass=False):
+        called.append((tenant_id, bypass))
+
+    monkeypatch.setattr("src.rls.activate_rls_tenant", fake_activate)
+    issued = await _issue(client, ids, scopes=["build:context"])
+    called.clear()
+    resp = await _rpc(
+        client,
+        "amy",
+        issued["token"],
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert (ids["tenant"], False) in called

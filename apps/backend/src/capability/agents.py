@@ -513,6 +513,12 @@ class AgentRegistry:
             raise HTTPException(status_code=403, detail="能力令牌不是该 agent 的委托")
         if ctx.tenant_id is None:
             raise HTTPException(status_code=403, detail="能力令牌缺少个人实例")
+        # 委托令牌请求不经过 get_current_user；必须在这里激活租户作用域，
+        # 否则 RLS 下的 build_workspace 等表读取会被默认拒绝（live 实测 list_understanding 返回 workspace_not_found）。
+        ctx.bind_active_tenant()
+        from src.rls import activate_rls_tenant  # noqa: PLC0415
+
+        await activate_rls_tenant(self.db, int(ctx.tenant_id))
         card = await self.get_card(int(ctx.tenant_id), agent_id)
         return ctx, card
 
