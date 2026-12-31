@@ -268,6 +268,41 @@ export function AgentsPanel() {
   });
   const delegations = delegationsQuery.data?.items ?? [];
   const activeCount = delegations.filter((item) => item.status === "active").length;
+  const publicationsQuery = useQuery({
+    queryKey: ["a2a-publications"],
+    queryFn: agentsAPI.listA2aPublications,
+  });
+  const selectedPublication = (publicationsQuery.data?.items ?? []).find(
+    (item) => item.agent_id === selected?.id,
+  );
+  const publishA2a = useMutation({
+    mutationFn: (agentId: string) => agentsAPI.publishA2a(agentId),
+    onSuccess: () => {
+      toast(t("agents.a2aPublishedToast"), "success");
+      void queryClient.invalidateQueries({ queryKey: ["a2a-publications"] });
+    },
+    onError: (error: Error) =>
+      toast(t("agents.a2aActionFailed", { msg: error.message }), "error"),
+  });
+  const disableA2a = useMutation({
+    mutationFn: (publicationId: string) =>
+      agentsAPI.disableA2aPublication(publicationId),
+    onSuccess: () => {
+      toast(t("agents.a2aUnpublishedToast"), "success");
+      void queryClient.invalidateQueries({ queryKey: ["a2a-publications"] });
+    },
+    onError: (error: Error) =>
+      toast(t("agents.a2aActionFailed", { msg: error.message }), "error"),
+  });
+  const copyA2aCard = async () => {
+    if (!selectedPublication?.card_url) return;
+    try {
+      await navigator.clipboard.writeText(selectedPublication.card_url);
+      toast(t("agents.a2aCopied"), "success");
+    } catch {
+      toast(t("agents.copyFailed"), "error");
+    }
+  };
 
   const revoke = useMutation({
     mutationFn: (jti: string) => agentsAPI.revokeDelegation(selected!.id, jti),
@@ -398,6 +433,85 @@ export function AgentsPanel() {
                   </div>
                 </div>
               )}
+              <div className="mt-2 space-y-1 border-t border-line-subtle pt-2 text-[10px] text-ink-subtle">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium text-ink-muted">
+                    {t("agents.a2aTitle")}
+                  </span>
+                  {selectedPublication && (
+                    <StatusBadge
+                      tone={selectedPublication.enabled ? "success" : "neutral"}
+                    >
+                      {t(
+                        selectedPublication.enabled
+                          ? "agents.a2aPublished"
+                          : "agents.a2aDisabled",
+                      )}
+                    </StatusBadge>
+                  )}
+                  {selected.status === "active" && !selectedPublication?.enabled && (
+                    <button
+                      type="button"
+                      className="a-btn a-btn-outline !px-2 !py-0.5 text-[10px]"
+                      disabled={publishA2a.isPending}
+                      onClick={() => publishA2a.mutate(selected.id)}
+                    >
+                      {publishA2a.isPending
+                        ? t("agents.a2aPublishing")
+                        : t("agents.a2aPublish")}
+                    </button>
+                  )}
+                  {selectedPublication?.enabled && (
+                    <>
+                      <button
+                        type="button"
+                        className="a-btn a-btn-ghost !px-2 !py-0.5 text-[10px]"
+                        onClick={() => void copyA2aCard()}
+                      >
+                        {t("agents.a2aCopyCard")}
+                      </button>
+                      <button
+                        type="button"
+                        className="a-btn a-btn-ghost !px-2 !py-0.5 text-[10px] text-danger"
+                        disabled={disableA2a.isPending}
+                        onClick={() =>
+                          disableA2a.mutate(selectedPublication.id)
+                        }
+                      >
+                        {t("agents.a2aUnpublish")}
+                      </button>
+                    </>
+                  )}
+                </div>
+                <p>{t("agents.a2aHint")}</p>
+                {publicationsQuery.error && (
+                  <p className="text-danger">
+                    {t("agents.a2aLoadFailed", {
+                      msg: (publicationsQuery.error as Error).message,
+                    })}
+                  </p>
+                )}
+                {selectedPublication?.enabled && (
+                  <>
+                    <p>
+                      {t("agents.a2aPublicId", {
+                        id: selectedPublication.public_id,
+                      })}
+                    </p>
+                    <p className="break-all font-mono">
+                      {t("agents.a2aCardUrl", {
+                        url: selectedPublication.card_url,
+                      })}
+                    </p>
+                    <p className="break-all font-mono">
+                      {t("agents.a2aRpcUrl", {
+                        url: selectedPublication.rpc_url,
+                      })}
+                    </p>
+                    <p>{t("agents.a2aKey", { kid: selectedPublication.key_id })}</p>
+                  </>
+                )}
+              </div>
             </div>
 
             {issued && (

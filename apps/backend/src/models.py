@@ -2438,6 +2438,29 @@ class ShareContractDisputeEntry(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
+class A2aAgentPublication(Base):
+    """Agent 公网 A2A 名片发布：显式 opt-in，每个个人租户每 agent 最多一条，public_id 为公开别名。"""
+
+    __tablename__ = "a2a_agent_publication"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "agent_id", name="uq_a2a_publication_tenant_agent"),
+        Index("ix_a2a_publication_enabled", "enabled"),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    agent_id = Column(String(32), nullable=False)
+    public_id = Column(String(32), nullable=False, unique=True, index=True)
+    enabled = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    created_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
 class MobileDevice(Base):
     """移动端配对设备：桌面一次性配对码换取的不透明令牌，只存 SHA-256 哈希。"""
 

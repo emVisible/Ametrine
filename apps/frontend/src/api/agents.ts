@@ -26,6 +26,30 @@ export interface AgentCard {
   };
 }
 
+export interface A2aPublication {
+  id: string;
+  public_id: string;
+  agent_id: string;
+  name: string;
+  enabled: boolean;
+  card_url: string;
+  card_well_known_url: string;
+  rpc_url: string;
+  public_keys_url: string;
+  public_keys_well_known_url: string;
+  key_id: string;
+  signature_algorithm: string;
+  card_sha256: string;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface A2aPublicationsResult {
+  items: A2aPublication[];
+  total: number;
+  key_id: string;
+}
+
 export interface AgentActEntry {
   type: string;
   id: string;
@@ -96,6 +120,18 @@ export const agentsAPI = {
   revokeAllDelegations: (agentId: string) =>
     apiClient<{ ok: boolean; agent_id: string; revoked: number }>(
       `/agents/${encodeURIComponent(agentId)}/delegations`,
+      { method: "DELETE" },
+    ),
+  listA2aPublications: () =>
+    apiClient<A2aPublicationsResult>("/a2a/publications"),
+  publishA2a: (agentId: string) =>
+    apiClient<A2aPublication>("/a2a/publications", {
+      method: "POST",
+      body: { agent_id: agentId },
+    }),
+  disableA2aPublication: (publicationId: string) =>
+    apiClient<A2aPublication>(
+      `/a2a/publications/${encodeURIComponent(publicationId)}`,
       { method: "DELETE" },
     ),
 };

@@ -89,6 +89,28 @@ describe("AgentsPanel", () => {
       ],
       total: 1,
     });
+    client.setQueryData(["a2a-publications"], {
+      items: [
+        {
+          id: "pub-1",
+          public_id: "a2a_0123456789abcdef",
+          agent_id: "amy",
+          name: "Amy",
+          enabled: true,
+          card_url: "/api/a2a/agents/a2a_0123456789abcdef/agent-card",
+          card_well_known_url:
+            "/.well-known/agent-card/a2a_0123456789abcdef.json",
+          rpc_url: "/api/a2a/agents/a2a_0123456789abcdef/rpc",
+          public_keys_url: "/api/a2a/keys",
+          public_keys_well_known_url: "/.well-known/a2a-keys.json",
+          key_id: "a2a-abcdef123456",
+          signature_algorithm: "Ed25519",
+          card_sha256: "f".repeat(64),
+        },
+      ],
+      total: 1,
+      key_id: "a2a-abcdef123456",
+    });
     const html = wrap(client);
     expect(html).toContain("代理卡片");
     expect(html).toContain("Amy");
@@ -108,6 +130,12 @@ describe("AgentsPanel", () => {
     expect(html).toContain("agent_whoami");
     expect(html).toContain("read_context");
     expect(html).toContain("build:context");
+    expect(html).toContain("公网 A2A 名片");
+    expect(html).toContain("已发布");
+    expect(html).toContain("a2a_0123456789abcdef");
+    expect(html).toContain("/api/a2a/agents/a2a_0123456789abcdef/agent-card");
+    expect(html).toContain("/api/a2a/agents/a2a_0123456789abcdef/rpc");
+    expect(html).toContain("停用公网名片");
   });
 
   it("shows archived hint instead of issuing form for archived agents", () => {
@@ -139,5 +167,6 @@ describe("AgentsPanel", () => {
     expect(html).toContain("已归档的代理不能再签发新委托");
     expect(html).toContain("还没有委托令牌");
     expect(html).not.toContain("签发委托令牌");
+    expect(html).not.toContain("发布公网名片");
   });
 });

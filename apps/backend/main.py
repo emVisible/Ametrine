@@ -20,6 +20,7 @@ from redis import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.a2a.controller import route_a2a, route_a2a_well_known
 from src.activity.controller import route_activity
 from src.agent.controller import route_agent
 from src.build.controller import route_build
@@ -327,6 +328,8 @@ app.include_router(route_authz, prefix="/api")
 app.include_router(route_device, prefix=route_prefix)
 app.include_router(route_capability, prefix=route_prefix)
 app.include_router(route_agents, prefix=route_prefix)
+app.include_router(route_a2a, prefix=route_prefix)
+app.include_router(route_a2a_well_known)
 app.include_router(route_system, prefix=route_prefix)
 # 推理管理面：整面只允许管理员（闸门挂在 router 的 dependencies 上，新加路由不会漏判）
 app.include_router(route_inference, prefix=route_prefix)

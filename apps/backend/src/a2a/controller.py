@@ -1,0 +1,147 @@
+"""公网 A2A 接口：显式发布管理、签名 Agent Card/公钥发现与无状态 JSON-RPC 握手。"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.client import get_relation_db
+from src.middleware.tags import ControllerTag
+from src.models import User
+from src.user.auth.service import get_current_user
+
+from .service import A2aService
+
+route_a2a = APIRouter(prefix="/a2a", tags=[ControllerTag.user])
+route_a2a_well_known = APIRouter(tags=[ControllerTag.user])
+
+
+class A2aPublishIn(BaseModel):
+    agent_id: str = Field(..., min_length=1, max_length=32)
+
+
+def _no_store(response: JSONResponse) -> JSONResponse:
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+async def _card_response(db: AsyncSession, public_id: str) -> JSONResponse:
+    try:
+        card = await A2aService(db).public_card(public_id)
+    except HTTPException as exc:
+        return _no_store(
+            JSONResponse(
+                status_code=exc.status_code,
+                content={
+                    "error": {
+                        "code": "agent_not_found",
+                        "message": str(exc.detail),
+                    }
+                },
+            )
+        )
+    return _no_store(JSONResponse(content=card))
+
+
+async def _keys_response(db: AsyncSession) -> JSONResponse:
+    return _no_store(JSONResponse(content=A2aService.public_keys()))
+
+
+@route_a2a.get("/publications", summary="[A2A] 列出当前个人实例的公网名片发布")
+async def a2a_publication_list(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await A2aService(db).list_publications(current_user)
+
+
+@route_a2a.post("/publications", summary="[A2A] 发布/启用 Agent 的公网签名名片")
+async def a2a_publication_publish(
+    body: A2aPublishIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await A2aService(db).publish(current_user, body.agent_id)
+
+
+@route_a2a.delete("/publications/{publication_id}", summary="[A2A] 停用公网 A2A 名片")
+async def a2a_publication_disable(
+    publication_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await A2aService(db).disable(current_user, publication_id)
+
+
+@route_a2a.get("/keys", summary="[A2A] 公网签名公钥集合（JWKS 风格，无鉴权）")
+async def a2a_public_keys(db: AsyncSession = Depends(get_relation_db)):
+    return await _keys_response(db)
+
+
+@route_a2a.get(
+    "/agents/{public_id}/agent-card",
+    summary="[A2A] 已发布 Agent 的签名 Agent Card（无鉴权）",
+)
+async def a2a_public_agent_card(
+    public_id: str, db: AsyncSession = Depends(get_relation_db)
+):
+    return await _card_response(db, public_id)
+
+
+@route_a2a.get(
+    "/agents/{public_id}/.well-known/agent-card.json",
+    summary="[A2A] 签名 Agent Card（路径式 well-known 别名，无鉴权）",
+)
+async def a2a_public_agent_card_well_known_path(
+    public_id: str, db: AsyncSession = Depends(get_relation_db)
+):
+    return await _card_response(db, public_id)
+
+
+@route_a2a.post(
+    "/agents/{public_id}/rpc",
+    summary="[A2A] 公网无状态 A2A JSON-RPC 握手（message/send；无鉴权）",
+)
+async def a2a_public_rpc(
+    public_id: str,
+    request: Request,
+    payload: Any = Body(...),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    request_id = payload.get("id") if isinstance(payload, dict) else None
+    try:
+        result = await A2aService(db).handle_rpc(public_id, payload)
+    except HTTPException as exc:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "error": {"code": -32004, "message": str(exc.detail)},
+            },
+        )
+    if result is None:
+        return Response(status_code=202)
+    return JSONResponse(content=result)
+
+
+@route_a2a_well_known.get(
+    "/.well-known/agent-card/{public_id}.json",
+    summary="[A2A] 公网签名 Agent Card（标准 well-known 路径，无鉴权）",
+)
+async def a2a_well_known_agent_card(
+    public_id: str, db: AsyncSession = Depends(get_relation_db)
+):
+    return await _card_response(db, public_id)
+
+
+@route_a2a_well_known.get(
+    "/.well-known/a2a-keys.json",
+    summary="[A2A] 公网签名公钥（well-known 路径，无鉴权）",
+)
+async def a2a_well_known_keys(db: AsyncSession = Depends(get_relation_db)):
+    return await _keys_response(db)

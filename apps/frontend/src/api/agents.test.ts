@@ -57,5 +57,16 @@ describe("agents API", () => {
     expect(calls[4]?.init?.method).toBe("DELETE");
     expect(calls[5]?.url).toContain("/agents/amy/delegations");
     expect(calls[5]?.init?.method).toBe("DELETE");
+
+    await agentsAPI.listA2aPublications();
+    await agentsAPI.publishA2a("amy");
+    await agentsAPI.disableA2aPublication("pub-1");
+    expect(calls[6]?.url).toContain("/a2a/publications");
+    expect(calls[6]?.init?.method ?? "GET").toBe("GET");
+    expect(calls[7]?.url).toContain("/a2a/publications");
+    expect(calls[7]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[7]?.init?.body))).toEqual({ agent_id: "amy" });
+    expect(calls[8]?.url).toContain("/a2a/publications/pub-1");
+    expect(calls[8]?.init?.method).toBe("DELETE");
   });
 });
