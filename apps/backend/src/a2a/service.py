@@ -327,7 +327,9 @@ class A2aService:
         return self._serialize_publication(row, companion)
 
     @staticmethod
-    def _serialize_request(row: A2aInboundRequest) -> dict[str, Any]:
+    def _serialize_request(
+        row: A2aInboundRequest, *, task_stage: str | None = None
+    ) -> dict[str, Any]:
         return {
             "id": str(row.id),
             "public_id": row.public_id,
@@ -337,6 +339,7 @@ class A2aService:
             "status": row.status,
             "decision_note": row.decision_note or "",
             "pa_task_id": str(row.pa_task_id) if row.pa_task_id else None,
+            "pa_task_stage": task_stage,
             "created_at": _iso(row.created_at),
             "decided_at": _iso(row.decided_at),
             "dispatched_at": _iso(row.dispatched_at),
@@ -345,12 +348,16 @@ class A2aService:
     @staticmethod
     def _task_state(status: str, task_stage: str | None = None) -> str:
         if status == "dispatched":
+            if task_stage == "queued":
+                return "submitted"
             if task_stage in ("done", "review_ready"):
                 return "completed"
             if task_stage == "failed":
                 return "failed"
             if task_stage == "cancelled":
                 return "canceled"
+            if task_stage is None:
+                return "unknown"
             return "working"
         return {
             "pending": "submitted",
@@ -491,8 +498,27 @@ class A2aService:
                 .limit(100)
             )
         ).scalars().all()
+        stage_by_task_id: dict[UUID, str] = {}
+        task_ids = [row.pa_task_id for row in rows if row.pa_task_id is not None]
+        if task_ids:
+            stage_rows = (
+                await self.db.execute(
+                    select(PaTask.id, PaTask.stage).where(PaTask.id.in_(task_ids))
+                )
+            ).all()
+            stage_by_task_id = {tid: stage for tid, stage in stage_rows}
         return {
-            "items": [self._serialize_request(row) for row in rows],
+            "items": [
+                self._serialize_request(
+                    row,
+                    task_stage=(
+                        stage_by_task_id.get(row.pa_task_id)
+                        if row.pa_task_id is not None
+                        else None
+                    ),
+                )
+                for row in rows
+            ],
             "total": len(rows),
             "counts": counts,
         }
@@ -612,9 +638,60 @@ class A2aService:
         await self.db.commit()
         await self.db.refresh(row)
         return {
-            **self._serialize_request(row),
+            **self._serialize_request(row, task_stage=task.stage),
             "pa_task_id": str(task.id),
         }
+
+    async def start_request(
+        self,
+        user: User,
+        request_id: str,
+        *,
+        supervisor: Any = None,
+    ) -> dict[str, Any]:
+        """主人显式启动已转交的 queued PA 任务；槽位满时转入排队等待。"""
+        tenant_id = await self._tenant_id(user)
+        try:
+            rid = UUID(str(request_id))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail="A2A 请求不存在") from exc
+        row = await self.db.scalar(
+            select(A2aInboundRequest).where(
+                A2aInboundRequest.id == rid,
+                A2aInboundRequest.tenant_id == int(tenant_id),
+            )
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="A2A 请求不存在")
+        if row.status != "dispatched":
+            raise HTTPException(status_code=409, detail="只有已转交 PA 任务的请求才能启动")
+        if row.pa_task_id is None:
+            raise HTTPException(status_code=409, detail="关联的 PA 任务不存在")
+        from src.pa.dto import TaskControlIn  # noqa: PLC0415
+        from src.pa.service import PaTaskService  # noqa: PLC0415
+
+        task_payload = await PaTaskService(self.db).control_task(
+            user,
+            str(row.pa_task_id),
+            TaskControlIn(action="start"),
+            supervisor=supervisor,
+        )
+        stage = str(task_payload.get("stage") or "")
+        row.updated_at = _now()
+        self._audit(
+            user,
+            tenant_id=int(tenant_id),
+            action="a2a_request_start",
+            target=row.public_id,
+            detail={
+                "request_id": str(row.id),
+                "task_id": str(row.pa_task_id),
+                "stage": stage,
+            },
+        )
+        await self.db.commit()
+        await self.db.refresh(row)
+        return self._serialize_request(row, task_stage=stage)
 
     async def _enabled_publication(
         self, public_id: str

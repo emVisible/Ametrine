@@ -532,7 +532,7 @@ export const paAPI = {
   controlTask: (
     id: string,
     body: {
-      action: "continue" | "retry" | "stop" | "steer" | "done";
+      action: "start" | "continue" | "retry" | "stop" | "steer" | "done";
       text?: string;
       request_id?: string;
       meta?: Record<string, unknown>;

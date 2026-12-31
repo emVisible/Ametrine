@@ -17,7 +17,7 @@ function useTaskControl(taskId: string) {
   const [error, setError] = useState<string | null>(null);
   const control = useMutation({
     mutationFn: (args: {
-      action: "continue" | "retry" | "stop" | "done";
+      action: "start" | "continue" | "retry" | "stop" | "done";
       meta?: Record<string, unknown>;
     }) => paAPI.controlTask(taskId, { action: args.action, meta: args.meta }),
     onSuccess: () => {

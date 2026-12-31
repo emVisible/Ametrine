@@ -62,7 +62,7 @@ export function AmyWorkbench() {
       meta,
     }: {
       id: string;
-      action: "continue" | "retry" | "stop" | "done";
+      action: "start" | "continue" | "retry" | "stop" | "done";
       meta?: Record<string, unknown>;
     }) => paAPI.controlTask(id, { action, meta }),
     onSuccess: () => invalidate(),

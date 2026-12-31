@@ -69,6 +69,7 @@ describe("agents API", () => {
     await agentsAPI.acceptA2aRequest("req-1", "looks good");
     await agentsAPI.rejectA2aRequest("req-2");
     await agentsAPI.dispatchA2aRequest("req-1", { workspace_id: "ws-1" });
+    await agentsAPI.startA2aRequest("req-1");
     expect(calls[6]?.url).toContain("/a2a/publications");
     expect(calls[6]?.init?.method ?? "GET").toBe("GET");
     expect(calls[7]?.url).toContain("/a2a/publications");
@@ -98,5 +99,7 @@ describe("agents API", () => {
     expect(JSON.parse(String(calls[13]?.init?.body))).toEqual({
       workspace_id: "ws-1",
     });
+    expect(calls[14]?.url).toContain("/a2a/requests/req-1/start");
+    expect(calls[14]?.init?.method).toBe("POST");
   });
 });

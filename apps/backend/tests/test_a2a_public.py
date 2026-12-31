@@ -38,6 +38,19 @@ def _decode_b64url(value: str) -> bytes:
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
 
+class _FakeSupervisor:
+    def __init__(self):
+        self.started: list[dict] = []
+
+    async def start_turn(
+        self, user, session_id, prompt, attachments=None, *, mode="queue", **kwargs
+    ):
+        self.started.append(
+            {"session_id": session_id, "prompt": prompt, "mode": mode}
+        )
+        return {"run_id": str(uuid.uuid4()), "session_id": session_id}
+
+
 @pytest.fixture
 async def a2a_api():
     schema = f"test_a2a_public_{uuid.uuid4().hex[:8]}"
@@ -60,7 +73,11 @@ async def a2a_api():
         async with session() as db:
             yield db
 
+    from src.build.dsh import get_supervisor
+
+    supervisor = _FakeSupervisor()
     app.dependency_overrides[get_relation_db] = override_db
+    app.dependency_overrides[get_supervisor] = lambda: supervisor
     try:
         async with session() as db:
             db.add(Role(id=1, name="user"))
@@ -113,9 +130,10 @@ async def a2a_api():
         async with httpx.AsyncClient(
             transport=transport, base_url="http://test"
         ) as client:
-            yield client, ids, session
+            yield client, ids, session, supervisor
     finally:
         app.dependency_overrides.pop(get_relation_db, None)
+        app.dependency_overrides.pop(get_supervisor, None)
         await engine.dispose()
         async with admin_engine.begin() as conn:
             await conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
@@ -124,7 +142,7 @@ async def a2a_api():
 
 @pytest.mark.anyio
 async def test_a2a_publication_opt_in_signed_card_keys_and_well_known(a2a_api):
-    client, ids, session = a2a_api
+    client, ids, session, _sup = a2a_api
     headers = {"Authorization": f"Bearer {_jwt(ids['user'])}"}
 
     assert (await client.get("/api/a2a/publications")).status_code == 401
@@ -262,7 +280,7 @@ async def test_a2a_publication_opt_in_signed_card_keys_and_well_known(a2a_api):
 
 @pytest.mark.anyio
 async def test_a2a_public_rpc_handshake_validation_and_no_side_effects(a2a_api):
-    client, ids, session = a2a_api
+    client, ids, session, _sup = a2a_api
     headers = {"Authorization": f"Bearer {_jwt(ids['user'])}"}
     published = (
         await client.post(
@@ -397,7 +415,7 @@ async def test_a2a_public_rpc_handshake_validation_and_no_side_effects(a2a_api):
 
 @pytest.mark.anyio
 async def test_a2a_publication_tenant_isolation(a2a_api):
-    client, ids, session = a2a_api
+    client, ids, session, _sup = a2a_api
     headers = {"Authorization": f"Bearer {_jwt(ids['user'])}"}
     published = (
         await client.post(
@@ -440,7 +458,7 @@ async def test_a2a_publication_tenant_isolation(a2a_api):
 async def test_a2a_request_intake_owner_review_idempotency_and_quota(a2a_api, monkeypatch):
     import src.a2a.service as a2a_service
 
-    client, ids, session = a2a_api
+    client, ids, session, sup = a2a_api
     headers = {"Authorization": f"Bearer {_jwt(ids['user'])}"}
     pub = (
         await client.post(
@@ -684,6 +702,14 @@ async def test_a2a_request_intake_owner_review_idempotency_and_quota(a2a_api, mo
             json={},
         )
     ).status_code == 404
+    assert (
+        await client.post(
+            f"/api/a2a/requests/{first_id}/start", headers=other_headers
+        )
+    ).status_code == 404
+    assert (
+        await client.post(f"/api/a2a/requests/{first_id}/start")
+    ).status_code == 401
 
     # Owner accepts first / rejects second; repeat decision is 409.
     accepted = await client.post(
@@ -747,6 +773,7 @@ async def test_a2a_request_intake_owner_review_idempotency_and_quota(a2a_api, mo
     assert dispatched_data["status"] == "dispatched"
     task_id = dispatched_data["pa_task_id"]
     assert task_id and dispatched_data["dispatched_at"]
+    assert dispatched_data["pa_task_stage"] == "queued"
     async with session() as db:
         from src.models import PaTask
 
@@ -775,9 +802,59 @@ async def test_a2a_request_intake_owner_review_idempotency_and_quota(a2a_api, mo
         "dispatched": 1,
         "total": 2,
     }
-    got_working = await client.post(
+    dispatched_list = await client.get(
+        "/api/a2a/requests?status=dispatched", headers=headers
+    )
+    assert dispatched_list.json()["data"]["items"][0]["pa_task_stage"] == "queued"
+
+    # Queued-but-not-started task is still submitted from the public view.
+    got_submitted = await client.post(
         rpc_url,
         json={"jsonrpc": "2.0", "id": 8, "method": "tasks/get", "params": {"id": first_id}},
+    )
+    submitted_result = got_submitted.json()["result"]
+    assert submitted_result["status"]["state"] == "submitted"
+    assert submitted_result["metadata"]["handed_off_to_pa_task"] is True
+    assert task_id not in json.dumps(submitted_result, ensure_ascii=False)
+
+    # Owner explicitly starts the queued PA task; public status becomes working.
+    assert (
+        await client.post(
+            f"/api/a2a/requests/{second_id}/start", headers=headers
+        )
+    ).status_code == 409
+    assert len(sup.started) == 0
+    started = await client.post(
+        f"/api/a2a/requests/{first_id}/start", headers=headers
+    )
+    assert started.status_code == 200, started.text
+    started_data = started.json()["data"]
+    assert started_data["status"] == "dispatched"
+    assert started_data["pa_task_stage"] == "working"
+    assert len(sup.started) == 1
+    assert sup.started[0]["mode"] == "queue"
+    assert "未认证外部代理" in sup.started[0]["prompt"]
+    assert (
+        await client.post(
+            f"/api/a2a/requests/{first_id}/start", headers=headers
+        )
+    ).status_code == 409
+    async with session() as db:
+        from src.models import PaTaskInput
+
+        task_row = await db.get(PaTask, uuid.UUID(task_id))
+        await db.refresh(task_row)
+        assert task_row.stage == "working"
+        inputs = (
+            await db.execute(
+                select(PaTaskInput).where(PaTaskInput.task_id == task_row.id)
+            )
+        ).scalars().all()
+        assert inputs and inputs[0].status == "delivered"
+
+    got_working = await client.post(
+        rpc_url,
+        json={"jsonrpc": "2.0", "id": 9, "method": "tasks/get", "params": {"id": first_id}},
     )
     working_result = got_working.json()["result"]
     assert working_result["status"]["state"] == "working"
@@ -789,7 +866,7 @@ async def test_a2a_request_intake_owner_review_idempotency_and_quota(a2a_api, mo
         await db.commit()
     got_completed = await client.post(
         rpc_url,
-        json={"jsonrpc": "2.0", "id": 9, "method": "tasks/get", "params": {"id": first_id}},
+        json={"jsonrpc": "2.0", "id": 10, "method": "tasks/get", "params": {"id": first_id}},
     )
     assert got_completed.json()["result"]["status"]["state"] == "completed"
 
@@ -812,6 +889,7 @@ async def test_a2a_request_intake_owner_review_idempotency_and_quota(a2a_api, mo
         "a2a_request_accept",
         "a2a_request_reject",
         "a2a_request_dispatch",
+        "a2a_request_start",
     } <= actions
 
 
@@ -831,3 +909,4 @@ def test_a2a_routes_registered():
     assert "post" in paths["/api/a2a/requests/{request_id}/accept"]
     assert "post" in paths["/api/a2a/requests/{request_id}/reject"]
     assert "post" in paths["/api/a2a/requests/{request_id}/dispatch"]
+    assert "post" in paths["/api/a2a/requests/{request_id}/start"]

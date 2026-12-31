@@ -419,6 +419,7 @@ export function paDeliveryPresetLabel(
 }
 
 export const PA_ACTION_KEY: Record<string, MsgKey> = {
+  start: "amy.actionStart",
   continue: "amy.actionContinue",
   retry: "amy.actionRetry",
   stop: "amy.actionStop",
@@ -426,7 +427,7 @@ export const PA_ACTION_KEY: Record<string, MsgKey> = {
   steer: "amy.actionSteer",
 };
 
-export const PA_CONTROL_ACTIONS = new Set(["continue", "retry", "stop", "done"]);
+export const PA_CONTROL_ACTIONS = new Set(["start", "continue", "retry", "stop", "done"]);
 
 export interface PaBoardColumn {
   key: "needs_you" | "working" | "review" | "ended";

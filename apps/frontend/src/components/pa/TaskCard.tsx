@@ -17,7 +17,7 @@ export function TaskCard({
 }: {
   task: PaTask;
   busy?: boolean;
-  onControl?: (action: "continue" | "retry" | "stop" | "done", meta?: Record<string, unknown>) => void;
+  onControl?: (action: "start" | "continue" | "retry" | "stop" | "done", meta?: Record<string, unknown>) => void;
 }) {
   const { t } = useI18n();
   const report = task.latest_report;
@@ -26,7 +26,7 @@ export function TaskCard({
   const reportStateLabel = paReportStateText(report?.state, t);
   const actions = (task.allowed_actions ?? []).filter((action) =>
     PA_CONTROL_ACTIONS.has(action),
-  ) as ("continue" | "retry" | "stop" | "done")[];
+  ) as ("start" | "continue" | "retry" | "stop" | "done")[];
   const preflightBlocked =
     !!task.preflight &&
     !task.preflight.ok &&

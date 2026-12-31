@@ -711,6 +711,59 @@ class DispatchMixin:
                 await self.db.refresh(task)
         return task
 
+    async def start_queued_task(
+        self,
+        user: User,
+        task_id: str,
+        *,
+        supervisor: Any = None,
+    ) -> dict[str, Any]:
+        """主人显式启动 queued 任务；槽位满时记 queued_for_slot 等槽位释放后启动。"""
+        task = await self._load_task(user, task_id, lock=True)
+        if task.stage != "queued":
+            raise HTTPException(
+                status_code=409, detail=f"当前阶段 {task.stage} 不能启动"
+            )
+        if supervisor is None:
+            from src.build.dsh import get_supervisor  # noqa: PLC0415
+
+            supervisor = get_supervisor()
+        active = await self._active_slot_count(user.id)
+        if active >= worker_slots():
+            already_queued = bool((task.meta or {}).get("queued_for_slot"))
+            if not already_queued:
+                task.meta = {**(task.meta or {}), "queued_for_slot": True}
+                await self.db.commit()
+                await self._append_event(
+                    task.id,
+                    "task/queued",
+                    {
+                        "reason": "worker_slots",
+                        "active": active,
+                        "limit": worker_slots(),
+                    },
+                )
+            await self._refresh_stage(task, reason="queued_for_slot")
+            await self.db.refresh(task)
+            return await self._serialize_task(task, detail=True)
+        pending_input = (
+            await self.db.execute(
+                select(PaTaskInput)
+                .where(
+                    PaTaskInput.task_id == task.id,
+                    PaTaskInput.status == "pending",
+                )
+                .order_by(PaTaskInput.created_at.asc(), PaTaskInput.id.asc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        return await self.start_task(
+            user,
+            str(task.id),
+            supervisor=supervisor,
+            input_id=pending_input.id if pending_input is not None else None,
+        )
+
     async def start_task(
         self,
         user: User,

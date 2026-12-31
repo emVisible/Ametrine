@@ -25,7 +25,7 @@ ATTENTION_KINDS = (
     "failed",
     "proactive_candidate",
 )
-CONTROL_ACTIONS = ("continue", "retry", "stop", "steer", "done")
+CONTROL_ACTIONS = ("start", "continue", "retry", "stop", "steer", "done")
 
 
 class TaskNetworkIn(BaseModel):
@@ -116,7 +116,7 @@ class ProjectMessageIn(BaseModel):
 
 
 class TaskControlIn(BaseModel):
-    action: Literal["continue", "retry", "stop", "steer", "done"]
+    action: Literal["start", "continue", "retry", "stop", "steer", "done"]
     text: Optional[str] = Field(None, max_length=20000)
     request_id: Optional[str] = Field(None, max_length=128)
     meta: dict[str, Any] = Field(default_factory=dict)

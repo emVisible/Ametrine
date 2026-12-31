@@ -5,6 +5,7 @@ import type { MobileAttention } from "../api/mobile";
 import { paReportStateKey, paStageKey } from "../utils/pa";
 
 export const MOBILE_CONTROL_ACTIONS = [
+  "start",
   "continue",
   "retry",
   "stop",
@@ -95,6 +96,8 @@ export function attentionKindKey(kind: string | null | undefined): MsgKey {
 
 export function controlActionKey(action: string): MsgKey {
   switch (action) {
+    case "start":
+      return "mobile.actionStart";
     case "continue":
       return "mobile.actionContinue";
     case "retry":

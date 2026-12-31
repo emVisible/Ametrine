@@ -38,7 +38,7 @@ export function PaWorkbenchView({
   onSelect?: (id: string) => void;
   onControl?: (
     id: string,
-    action: "continue" | "retry" | "stop" | "done",
+    action: "start" | "continue" | "retry" | "stop" | "done",
     meta?: Record<string, unknown>,
   ) => void;
   onRespond?: (id: string, body: PaAttentionRespond) => void;
@@ -48,7 +48,7 @@ export function PaWorkbenchView({
   const worker = health?.items.find((item) => item.key === "worker");
   const actions = (selected?.allowed_actions ?? []).filter((action) =>
     PA_CONTROL_ACTIONS.has(action),
-  ) as ("continue" | "retry" | "stop" | "done")[];
+  ) as ("start" | "continue" | "retry" | "stop" | "done")[];
   // 交付前检查有发现时，通用「完成」会被后端 409 拦下；完成入口收口到检查清单里的显式忽略按钮。
   const preflightBlocked =
     !!selected?.preflight &&

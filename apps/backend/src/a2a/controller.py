@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.build.dsh import EngineSupervisor, get_supervisor
 from src.client import get_relation_db
 from src.middleware.tags import ControllerTag
 from src.models import User
@@ -106,7 +107,9 @@ async def a2a_publication_update(
 
 @route_a2a.get("/requests", summary="[A2A] 查看公网入站请求收件箱")
 async def a2a_request_list(
-    status: str | None = Query(None, pattern="^(pending|accepted|rejected)$"),
+    status: str | None = Query(
+        None, pattern="^(pending|accepted|rejected|dispatched)$"
+    ),
     public_id: str | None = Query(None, max_length=32),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_relation_db),
@@ -166,6 +169,21 @@ async def a2a_request_dispatch(
         current_user,
         request_id,
         workspace_id=(body.workspace_id if body else None),
+    )
+
+
+@route_a2a.post(
+    "/requests/{request_id}/start",
+    summary="[A2A] 显式启动已转交的 queued PA 任务",
+)
+async def a2a_request_start(
+    request_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+    supervisor: EngineSupervisor = Depends(get_supervisor),
+):
+    return await A2aService(db).start_request(
+        current_user, request_id, supervisor=supervisor
     )
 
 

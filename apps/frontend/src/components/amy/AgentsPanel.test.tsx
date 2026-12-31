@@ -128,6 +128,25 @@ describe("AgentsPanel", () => {
       total: 1,
       counts: { pending: 1, accepted: 0, rejected: 0, dispatched: 0, total: 1 },
     });
+    client.setQueryData(["a2a-requests", "a2a_0123456789abcdef", "dispatched"], {
+      items: [
+        {
+          id: "req-2",
+          public_id: "a2a_0123456789abcdef",
+          agent_id: "amy",
+          text: "已转交的外部请求",
+          sender_label: "Remote Agent",
+          status: "dispatched",
+          decision_note: "",
+          pa_task_id: "task-123",
+          pa_task_stage: "queued",
+          created_at: "2026-12-31T00:05:00+00:00",
+          dispatched_at: "2026-12-31T00:06:00+00:00",
+        },
+      ],
+      total: 1,
+      counts: { pending: 1, accepted: 0, rejected: 0, dispatched: 1, total: 2 },
+    });
     const html = wrap(client);
     expect(html).toContain("代理卡片");
     expect(html).toContain("Amy");
@@ -160,6 +179,10 @@ describe("AgentsPanel", () => {
     expect(html).toContain("转为 PA 任务");
     expect(html).toContain("请整理公开活动议程");
     expect(html).toContain("Remote Agent");
+    expect(html).toContain("已转任务");
+    expect(html).toContain("已转交的外部请求");
+    expect(html).toContain("排队中");
+    expect(html).toContain("启动任务");
   });
 
   it("shows archived hint instead of issuing form for archived agents", () => {

@@ -184,7 +184,13 @@ def test_pa_stage_machine_rows_hold_and_recovery(monkeypatch, tmp_path):
             # queued
             queued = await service._create_task(user, spec, start=False)
             dq = await service.get_task(user, str(queued.id))
-            assert dq["stage"] == "queued" and dq["allowed_actions"] == ["stop"]
+            assert dq["stage"] == "queued" and dq["allowed_actions"] == ["start", "stop"]
+            started = await service.control_task(
+                user, str(queued.id), TaskControlIn(action="start"), supervisor=sup
+            )
+            assert started["stage"] == "working"
+            assert started["allowed_actions"] == ["steer", "stop"]
+            assert len(sup.started) == 1
 
             # working
             task = await service._create_task(user, spec, start=True, supervisor=sup)
@@ -437,8 +443,12 @@ def test_pa_slots_queue_human_priority_job_hold_and_effects(monkeypatch, tmp_pat
             t3 = await service._create_task(user, spec, start=True, supervisor=sup)
             assert len(sup.started) == 2
             d3 = await service.get_task(user, str(t3.id))
-            assert d3["stage"] == "queued" and d3["allowed_actions"] == ["stop"]
+            assert d3["stage"] == "queued" and d3["allowed_actions"] == ["start", "stop"]
             assert d3["meta"]["queued_for_slot"] is True
+            started_wait = await service.control_task(
+                user, str(t3.id), TaskControlIn(action="start"), supervisor=sup
+            )
+            assert started_wait["stage"] == "queued" and len(sup.started) == 2
 
             # human 优先槽：steer 不受 worker 槽位阻塞，request_id 幂等
             d1 = await service.get_task(user, str(t1.id))

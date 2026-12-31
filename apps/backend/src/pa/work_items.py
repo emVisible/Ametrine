@@ -252,7 +252,7 @@ class WorkItemsMixin:
         if stage in TERMINAL_STAGES:
             return []
         if stage == "queued":
-            return ["stop"]
+            return ["start", "stop"]
         if stage == "working":
             return ["steer", "stop"]
         if stage == "needs_you":
@@ -654,6 +654,10 @@ class WorkItemsMixin:
             raise HTTPException(
                 status_code=409,
                 detail=f"当前阶段 {stage} 不允许动作 {body.action}（允许：{', '.join(allowed) or '无'}）",
+            )
+        if body.action == "start":
+            return await self.start_queued_task(
+                user, str(task.id), supervisor=supervisor
             )
         if body.action == "done":
             waiver: dict[str, Any] | None = None

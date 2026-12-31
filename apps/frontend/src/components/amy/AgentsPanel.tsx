@@ -9,6 +9,7 @@ import {
 import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n/context";
 import type { MsgKey } from "../../i18n";
+import { paStageKey } from "../../utils/pa";
 import { ErrorNotice } from "../chat";
 import { Loading, StatusBadge } from "../ui";
 
@@ -313,7 +314,22 @@ export function AgentsPanel() {
     enabled: Boolean(selectedPublication?.enabled && selectedPublication?.allow_requests),
   });
   const pendingRequests = requestsQuery.data?.items ?? [];
-  const requestCounts = requestsQuery.data?.counts;
+  const dispatchedQuery = useQuery({
+    queryKey: [
+      "a2a-requests",
+      selectedPublication?.public_id ?? "none",
+      "dispatched",
+    ],
+    queryFn: () =>
+      agentsAPI.listA2aRequests({
+        status: "dispatched",
+        public_id: selectedPublication!.public_id,
+      }),
+    enabled: Boolean(selectedPublication?.enabled && selectedPublication?.allow_requests),
+  });
+  const dispatchedRequests = dispatchedQuery.data?.items ?? [];
+  const requestCounts =
+    requestsQuery.data?.counts ?? dispatchedQuery.data?.counts;
   const toggleIntake = useMutation({
     mutationFn: (allowRequests: boolean) =>
       agentsAPI.updateA2aPublication(selectedPublication!.id, {
@@ -342,6 +358,22 @@ export function AgentsPanel() {
     },
     onError: (error: Error) =>
       toast(t("agents.a2aRequestDispatchFailed", { msg: error.message }), "error"),
+  });
+  const startRequest = useMutation({
+    mutationFn: (requestId: string) => agentsAPI.startA2aRequest(requestId),
+    onSuccess: (updated) => {
+      toast(
+        t(
+          updated.pa_task_stage === "queued"
+            ? "agents.a2aRequestQueuedToast"
+            : "agents.a2aRequestStartedToast",
+        ),
+        "success",
+      );
+      void queryClient.invalidateQueries({ queryKey: ["a2a-requests"] });
+    },
+    onError: (error: Error) =>
+      toast(t("agents.a2aRequestStartFailed", { msg: error.message }), "error"),
   });
   const decideRequest = useMutation({
     mutationFn: (vars: { id: string; action: "accept" | "reject" }) =>
@@ -679,6 +711,51 @@ export function AgentsPanel() {
                             </div>
                           </div>
                         ))}
+                        {!dispatchedQuery.isLoading &&
+                          !dispatchedQuery.error &&
+                          dispatchedRequests.length > 0 && (
+                            <div className="space-y-1 border-t border-line-subtle pt-1.5">
+                              <p className="font-medium text-ink-muted">
+                                {t("agents.a2aDispatchedTitle")}
+                              </p>
+                              {dispatchedRequests.map((request) => (
+                                <div
+                                  key={request.id}
+                                  className="space-y-1 rounded-[--radius-sm] bg-surface px-2 py-1.5"
+                                >
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-ink-subtle">
+                                      {t("agents.a2aRequestSender", {
+                                        sender:
+                                          request.sender_label ||
+                                          t("agents.a2aUnknownSender"),
+                                      })}
+                                    </span>
+                                    <span className="ml-auto text-[10px] text-ink-subtle">
+                                      {request.pa_task_stage
+                                        ? t(paStageKey(request.pa_task_stage))
+                                        : "—"}
+                                    </span>
+                                  </div>
+                                  <p className="whitespace-pre-wrap break-words text-[11px] leading-relaxed text-ink">
+                                    {request.text}
+                                  </p>
+                                  {request.pa_task_stage === "queued" && (
+                                    <div>
+                                      <button
+                                        type="button"
+                                        className="a-btn a-btn-primary !px-2 !py-0.5 text-[10px]"
+                                        disabled={startRequest.isPending}
+                                        onClick={() => startRequest.mutate(request.id)}
+                                      >
+                                        {t("agents.a2aRequestStart")}
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
                       </div>
                     )}
                   </>

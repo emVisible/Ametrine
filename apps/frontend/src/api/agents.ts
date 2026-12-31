@@ -54,6 +54,7 @@ export interface A2aInboundRequest {
   status: "pending" | "accepted" | "rejected" | "dispatched";
   decision_note: string;
   pa_task_id?: string | null;
+  pa_task_stage?: string | null;
   created_at?: string | null;
   decided_at?: string | null;
   dispatched_at?: string | null;
@@ -192,5 +193,10 @@ export const agentsAPI = {
     apiClient<A2aInboundRequest>(
       `/a2a/requests/${encodeURIComponent(requestId)}/dispatch`,
       { method: "POST", body },
+    ),
+  startA2aRequest: (requestId: string) =>
+    apiClient<A2aInboundRequest>(
+      `/a2a/requests/${encodeURIComponent(requestId)}/start`,
+      { method: "POST" },
     ),
 };
