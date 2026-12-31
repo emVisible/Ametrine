@@ -2497,6 +2497,14 @@ class A2aInboundRequest(Base):
     decision_note = Column(Text, nullable=False, default="", server_default="")
     decided_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
     decided_at = Column(DateTime(timezone=True), nullable=True)
+    pa_task_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("pa_task.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    dispatched_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    dispatched_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()

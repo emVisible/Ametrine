@@ -334,6 +334,15 @@ export function AgentsPanel() {
     onError: (error: Error) =>
       toast(t("agents.a2aActionFailed", { msg: error.message }), "error"),
   });
+  const dispatchRequest = useMutation({
+    mutationFn: (requestId: string) => agentsAPI.dispatchA2aRequest(requestId),
+    onSuccess: () => {
+      toast(t("agents.a2aRequestDispatchedToast"), "success");
+      void queryClient.invalidateQueries({ queryKey: ["a2a-requests"] });
+    },
+    onError: (error: Error) =>
+      toast(t("agents.a2aRequestDispatchFailed", { msg: error.message }), "error"),
+  });
   const decideRequest = useMutation({
     mutationFn: (vars: { id: string; action: "accept" | "reject" }) =>
       vars.action === "accept"
@@ -594,6 +603,7 @@ export function AgentsPanel() {
                               pending: requestCounts.pending,
                               accepted: requestCounts.accepted,
                               rejected: requestCounts.rejected,
+                              dispatched: requestCounts.dispatched,
                             })}
                           </p>
                         )}
@@ -657,6 +667,14 @@ export function AgentsPanel() {
                                 }
                               >
                                 {t("agents.a2aRequestReject")}
+                              </button>
+                              <button
+                                type="button"
+                                className="a-btn a-btn-outline !px-2 !py-0.5 text-[10px]"
+                                disabled={dispatchRequest.isPending}
+                                onClick={() => dispatchRequest.mutate(request.id)}
+                              >
+                                {t("agents.a2aRequestDispatch")}
                               </button>
                             </div>
                           </div>

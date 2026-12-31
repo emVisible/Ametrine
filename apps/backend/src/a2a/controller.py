@@ -32,6 +32,10 @@ class A2aRequestDecisionIn(BaseModel):
     note: str = Field("", max_length=1000)
 
 
+class A2aRequestDispatchIn(BaseModel):
+    workspace_id: str | None = Field(None, max_length=64)
+
+
 def _no_store(response: JSONResponse) -> JSONResponse:
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -145,6 +149,23 @@ async def a2a_request_reject(
         request_id,
         decision="rejected",
         note=(body.note if body else ""),
+    )
+
+
+@route_a2a.post(
+    "/requests/{request_id}/dispatch",
+    summary="[A2A] 将公网入站请求转为 queued PA 任务（不自动启动）",
+)
+async def a2a_request_dispatch(
+    request_id: str,
+    body: A2aRequestDispatchIn | None = None,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await A2aService(db).dispatch_request(
+        current_user,
+        request_id,
+        workspace_id=(body.workspace_id if body else None),
     )
 
 

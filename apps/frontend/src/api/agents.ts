@@ -51,16 +51,24 @@ export interface A2aInboundRequest {
   agent_id: string;
   text: string;
   sender_label: string;
-  status: "pending" | "accepted" | "rejected";
+  status: "pending" | "accepted" | "rejected" | "dispatched";
   decision_note: string;
+  pa_task_id?: string | null;
   created_at?: string | null;
   decided_at?: string | null;
+  dispatched_at?: string | null;
 }
 
 export interface A2aRequestsResult {
   items: A2aInboundRequest[];
   total: number;
-  counts: { pending: number; accepted: number; rejected: number; total: number };
+  counts: {
+    pending: number;
+    accepted: number;
+    rejected: number;
+    dispatched: number;
+    total: number;
+  };
 }
 
 export interface A2aPublicationsResult {
@@ -179,5 +187,10 @@ export const agentsAPI = {
     apiClient<A2aInboundRequest>(
       `/a2a/requests/${encodeURIComponent(requestId)}/reject`,
       { method: "POST", body: { note } },
+    ),
+  dispatchA2aRequest: (requestId: string, body: { workspace_id?: string } = {}) =>
+    apiClient<A2aInboundRequest>(
+      `/a2a/requests/${encodeURIComponent(requestId)}/dispatch`,
+      { method: "POST", body },
     ),
 };

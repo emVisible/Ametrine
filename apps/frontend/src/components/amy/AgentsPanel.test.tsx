@@ -126,7 +126,7 @@ describe("AgentsPanel", () => {
         },
       ],
       total: 1,
-      counts: { pending: 1, accepted: 0, rejected: 0, total: 1 },
+      counts: { pending: 1, accepted: 0, rejected: 0, dispatched: 0, total: 1 },
     });
     const html = wrap(client);
     expect(html).toContain("代理卡片");
@@ -156,7 +156,8 @@ describe("AgentsPanel", () => {
     expect(html).toContain("公开请求：开");
     expect(html).toContain("关闭公开请求收件");
     expect(html).toContain("待审公开请求");
-    expect(html).toContain("待审 1 · 已接受 0 · 已拒绝 0");
+    expect(html).toContain("待审 1 · 已接受 0 · 已拒绝 0 · 已转任务 0");
+    expect(html).toContain("转为 PA 任务");
     expect(html).toContain("请整理公开活动议程");
     expect(html).toContain("Remote Agent");
   });

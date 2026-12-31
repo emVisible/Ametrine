@@ -77,6 +77,7 @@ async def a2a_api():
                 is_active=True,
                 token_version=0,
                 personal_tenant_id=tenant.id,
+                tenant_id=tenant.id,
                 preferences={},
             )
             other_tenant = Tenant(
@@ -522,6 +523,7 @@ async def test_a2a_request_intake_owner_review_idempotency_and_quota(a2a_api, mo
         "public_id": public_id,
         "public_request_intake": True,
         "requires_owner_review": True,
+        "handed_off_to_pa_task": False,
     }
     assert "私人数据" not in json.dumps(task, ensure_ascii=False)
     first_id = task["id"]
@@ -633,6 +635,7 @@ async def test_a2a_request_intake_owner_review_idempotency_and_quota(a2a_api, mo
         "pending": 2,
         "accepted": 0,
         "rejected": 0,
+        "dispatched": 0,
         "total": 2,
     }
     assert [item["text"] for item in listed_data["items"]] == [
@@ -672,6 +675,13 @@ async def test_a2a_request_intake_owner_review_idempotency_and_quota(a2a_api, mo
             f"/api/a2a/requests/{first_id}/accept",
             headers=other_headers,
             json={"note": "越权"},
+        )
+    ).status_code == 404
+    assert (
+        await client.post(
+            f"/api/a2a/requests/{first_id}/dispatch",
+            headers=other_headers,
+            json={},
         )
     ).status_code == 404
 
@@ -728,6 +738,61 @@ async def test_a2a_request_intake_owner_review_idempotency_and_quota(a2a_api, mo
     assert accepted_list.json()["data"]["counts"]["rejected"] == 1
     assert [item["id"] for item in accepted_list.json()["data"]["items"]] == [first_id]
 
+    # Owner hands accepted request off to a queued PA task (start=False, explicit action only).
+    dispatched = await client.post(
+        f"/api/a2a/requests/{first_id}/dispatch", headers=headers, json={}
+    )
+    assert dispatched.status_code == 200, dispatched.text
+    dispatched_data = dispatched.json()["data"]
+    assert dispatched_data["status"] == "dispatched"
+    task_id = dispatched_data["pa_task_id"]
+    assert task_id and dispatched_data["dispatched_at"]
+    async with session() as db:
+        from src.models import PaTask
+
+        task_row = await db.get(PaTask, uuid.UUID(task_id))
+        assert task_row is not None
+        assert task_row.stage == "queued"
+        assert task_row.origin["source"] == "a2a_public_request"
+        assert task_row.origin["request_id"] == first_id
+        assert "未认证外部代理" in task_row.goal
+        assert "请帮我整理公开活动议程" in task_row.goal
+    assert (
+        await client.post(
+            f"/api/a2a/requests/{first_id}/dispatch", headers=headers, json={}
+        )
+    ).status_code == 409
+    assert (
+        await client.post(
+            f"/api/a2a/requests/{second_id}/dispatch", headers=headers, json={}
+        )
+    ).status_code == 409
+    post_dispatch_list = await client.get("/api/a2a/requests", headers=headers)
+    assert post_dispatch_list.json()["data"]["counts"] == {
+        "pending": 0,
+        "accepted": 0,
+        "rejected": 1,
+        "dispatched": 1,
+        "total": 2,
+    }
+    got_working = await client.post(
+        rpc_url,
+        json={"jsonrpc": "2.0", "id": 8, "method": "tasks/get", "params": {"id": first_id}},
+    )
+    working_result = got_working.json()["result"]
+    assert working_result["status"]["state"] == "working"
+    assert working_result["metadata"]["handed_off_to_pa_task"] is True
+    assert task_id not in json.dumps(working_result, ensure_ascii=False)
+    async with session() as db:
+        task_row = await db.get(PaTask, uuid.UUID(task_id))
+        task_row.stage = "done"
+        await db.commit()
+    got_completed = await client.post(
+        rpc_url,
+        json={"jsonrpc": "2.0", "id": 9, "method": "tasks/get", "params": {"id": first_id}},
+    )
+    assert got_completed.json()["result"]["status"]["state"] == "completed"
+
     # Disabling the publication blocks public RPC but owner can still review history.
     await client.delete(f"/api/a2a/publications/{publication_id}", headers=headers)
     assert (await client.post(rpc_url, json=request_payload)).status_code == 404
@@ -746,6 +811,7 @@ async def test_a2a_request_intake_owner_review_idempotency_and_quota(a2a_api, mo
         "a2a_request_intake_enable",
         "a2a_request_accept",
         "a2a_request_reject",
+        "a2a_request_dispatch",
     } <= actions
 
 
@@ -764,3 +830,4 @@ def test_a2a_routes_registered():
     assert "get" in paths["/api/a2a/requests"]
     assert "post" in paths["/api/a2a/requests/{request_id}/accept"]
     assert "post" in paths["/api/a2a/requests/{request_id}/reject"]
+    assert "post" in paths["/api/a2a/requests/{request_id}/dispatch"]
