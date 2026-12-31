@@ -133,6 +133,41 @@ describe("personal memory APIs", () => {
     });
     expect(calls[6]?.url).toContain("/personal/e2ee/memory/items/mem-1");
     expect(calls[6]?.init?.method).toBe("DELETE");
+    await personalAPI.e2eeDeleteWrap("dev-1", 2);
+    expect(calls[7]?.url).toContain("/personal/e2ee/devices/dev-1/wraps/2");
+    expect(calls[7]?.init?.method).toBe("DELETE");
+  });
+
+  it("paginates E2EE sync all pages", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        calls.push(url);
+        const second = url.includes("cursor=v1%3A1");
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            code: 0,
+            message: "ok",
+            data: {
+              cursor: second ? "v1:2" : "v1:1",
+              full: !second,
+              has_more: !second,
+              head_seq: 2,
+              items: [{ item_id: second ? "b" : "a", seq: second ? 2 : 1, key_version: 1, alg: "AES-256-GCM", nonce: "n", ciphertext: "c", deleted: false }],
+            },
+          }),
+        };
+      }),
+    );
+    const items = await personalAPI.e2eeSyncAll(500);
+    expect(items.map((i) => i.item_id)).toEqual(["a", "b"]);
+    expect(calls.length).toBe(2);
+    expect(calls[0]).toContain("limit=500");
+    expect(calls[1]).toContain("cursor=v1%3A1");
   });
 });
 

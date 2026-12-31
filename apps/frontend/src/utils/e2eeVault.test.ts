@@ -9,6 +9,7 @@ import {
   importVaultRecoveryKey,
   loadDeviceIdentity,
   loadEphemeralE2eeMemory,
+  nextVaultKeyVersion,
   saveDeviceIdentity,
   unwrapVaultKey,
   wrapVaultKeyForDevice,
@@ -53,6 +54,27 @@ describe("E2EE vault cryptography", () => {
     expect(decrypted.text).toBe("我对花生过敏");
     const other = await decryptVaultItem(vault2, encrypted);
     expect(other.text).toBe("我对花生过敏");
+    const rotated = await encryptVaultItem(unwrappedA, { text: "轮换后" }, 3);
+    expect(rotated.key_version).toBe(3);
+    expect((await decryptVaultItem(unwrappedB, rotated)).text).toBe("轮换后");
+    expect(
+      nextVaultKeyVersion(
+        [
+          {
+            id: "d1",
+            label: "A",
+            algorithm: "ECDH-P256",
+            public_key_jwk: deviceA.publicJwk,
+            status: "active",
+            wrapped_keys: [
+              { key_version: 1, algorithm: "x", wrapped_key: "w" },
+              { key_version: 2, algorithm: "x", wrapped_key: "w" },
+            ],
+          },
+        ],
+        [{ key_version: 2 }, { key_version: 4 }],
+      ),
+    ).toBe(5);
     await expect(
       decryptVaultItem(unwrappedB, {
         nonce: encrypted.nonce,
@@ -150,5 +172,86 @@ describe("E2EE vault cryptography", () => {
     );
     expect(await loadEphemeralE2eeMemory("tok-1")).toEqual([]);
     expect(await loadEphemeralE2eeMemory(null)).toEqual([]);
+  });
+
+  it("paginates memory sync until has_more is false", async () => {
+    const vault = await generateVaultKey();
+    const identity = await createDeviceIdentity("Laptop");
+    saveDeviceIdentity({ ...identity, deviceId: "dev-page" });
+    const wrapped = await wrapVaultKeyForDevice(vault, identity.publicJwk);
+    const itemA = await encryptVaultItem(vault, { text: "第一页记忆" });
+    const itemB = await encryptVaultItem(vault, { text: "第二页记忆" });
+    const syncUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/personal/e2ee/devices")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              code: 0,
+              message: "ok",
+              data: {
+                items: [
+                  {
+                    id: "dev-page",
+                    label: "Laptop",
+                    algorithm: "ECDH-P256",
+                    public_key_jwk: identity.publicJwk,
+                    status: "active",
+                    wrapped_keys: [
+                      { key_version: 1, algorithm: "x", wrapped_key: wrapped },
+                    ],
+                  },
+                ],
+                total: 1,
+              },
+            }),
+          } as Response;
+        }
+        syncUrls.push(url);
+        const second = url.includes("cursor=v1%3A1");
+        const data = {
+          cursor: second ? "v1:2" : "v1:1",
+          full: !second,
+          has_more: !second,
+          head_seq: 2,
+          items: second
+            ? [
+                {
+                  item_id: "mem-b",
+                  seq: 2,
+                  key_version: 1,
+                  alg: "AES-256-GCM",
+                  nonce: itemB.nonce,
+                  ciphertext: itemB.ciphertext,
+                  deleted: false,
+                },
+              ]
+            : [
+                {
+                  item_id: "mem-a",
+                  seq: 1,
+                  key_version: 1,
+                  alg: "AES-256-GCM",
+                  nonce: itemA.nonce,
+                  ciphertext: itemA.ciphertext,
+                  deleted: false,
+                },
+              ],
+        };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ code: 0, message: "ok", data }),
+        } as Response;
+      }),
+    );
+    const result = await loadEphemeralE2eeMemory("tok-p");
+    expect(result.map((item) => item.text)).toEqual(["第一页记忆", "第二页记忆"]);
+    expect(syncUrls.length).toBe(2);
+    expect(syncUrls[1]).toContain("cursor=v1%3A1");
   });
 });

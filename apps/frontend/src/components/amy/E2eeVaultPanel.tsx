@@ -13,6 +13,7 @@ import {
   importVaultRecoveryKey,
   loadDeviceIdentity,
   newVaultItemId,
+  nextVaultKeyVersion,
   saveDeviceIdentity,
   unwrapVaultKey,
   wrapVaultKeyForDevice,
@@ -46,7 +47,7 @@ export function E2eeVaultPanel() {
   });
   const syncQuery = useQuery({
     queryKey: ["personal", "e2ee", "items"],
-    queryFn: () => personalAPI.e2eeSyncMemory(null, 500),
+    queryFn: () => personalAPI.e2eeSyncAll(500),
     enabled: Boolean(vaultKey),
   });
 
@@ -87,7 +88,7 @@ export function E2eeVaultPanel() {
       }
       const next: Record<string, { id: string; text: string; seq: number }> = {};
       let failed = 0;
-      for (const item of syncQuery.data.items) {
+      for (const item of syncQuery.data) {
         if (item.deleted) continue;
         try {
           const payload = await decryptVaultItem(vaultKey, item);
@@ -225,6 +226,109 @@ export function E2eeVaultPanel() {
     },
     onError: (err: Error) =>
       toast(t("e2ee.deleteFailed", { msg: err.message }), "error"),
+  });
+
+  const rotateVault = useMutation({
+    mutationFn: async () => {
+      const oldKey = vaultKey;
+      if (!oldKey) throw new Error(t("e2ee.locked"));
+      const allItems = await personalAPI.e2eeSyncAll(500);
+      const devices = await personalAPI.e2eeListDevices();
+      const activeDevices = devices.items.filter((d) => d.status === "active");
+      if (activeDevices.length === 0) throw new Error(t("e2ee.noDevices"));
+      const nextVersion = nextVaultKeyVersion(activeDevices, allItems);
+      const newKey = await generateVaultKey();
+      const prepared: {
+        id: string;
+        text: string;
+        oldVersion: number;
+        enc: Awaited<ReturnType<typeof encryptVaultItem>>;
+      }[] = [];
+      for (const item of allItems) {
+        if (item.deleted) continue;
+        const payload = await decryptVaultItem(oldKey, item);
+        const text = typeof payload.text === "string" ? payload.text : "";
+        if (!text) continue;
+        const enc = await encryptVaultItem(newKey, { text }, nextVersion);
+        prepared.push({ id: item.item_id, text, oldVersion: item.key_version, enc });
+      }
+      const uploadedDevices: string[] = [];
+      const updatedItems: { id: string; text: string; oldVersion: number }[] = [];
+      const oldWraps = activeDevices.map((device) => ({
+        id: device.id,
+        versions: device.wrapped_keys
+          .map((wrap) => wrap.key_version)
+          .filter((version) => version !== nextVersion),
+      }));
+      try {
+        for (const device of activeDevices) {
+          const wrapped = await wrapVaultKeyForDevice(newKey, device.public_key_jwk);
+          await personalAPI.e2eePutWrap(device.id, {
+            key_version: nextVersion,
+            algorithm: WRAP_ALG,
+            wrapped_key: wrapped,
+          });
+          uploadedDevices.push(device.id);
+        }
+        for (const item of prepared) {
+          await personalAPI.e2eePutMemoryItem(item.id, {
+            key_version: item.enc.key_version,
+            alg: "AES-256-GCM",
+            nonce: item.enc.nonce,
+            ciphertext: item.enc.ciphertext,
+          });
+          updatedItems.push({
+            id: item.id,
+            text: item.text,
+            oldVersion: item.oldVersion,
+          });
+        }
+      } catch (err) {
+        for (const item of updatedItems) {
+          try {
+            const oldEnc = await encryptVaultItem(
+              oldKey,
+              { text: item.text },
+              item.oldVersion,
+            );
+            await personalAPI.e2eePutMemoryItem(item.id, {
+              key_version: item.oldVersion,
+              alg: "AES-256-GCM",
+              nonce: oldEnc.nonce,
+              ciphertext: oldEnc.ciphertext,
+            });
+          } catch {
+            // 回滚尽力而为；失败时保留混合版本由用户重试/排查
+          }
+        }
+        for (const deviceId of uploadedDevices) {
+          try {
+            await personalAPI.e2eeDeleteWrap(deviceId, nextVersion);
+          } catch {
+            // ignore rollback cleanup failures
+          }
+        }
+        throw err;
+      }
+      for (const item of oldWraps) {
+        for (const version of item.versions) {
+          try {
+            await personalAPI.e2eeDeleteWrap(item.id, version);
+          } catch {
+            // 旧包裹清理失败不影响新版本解密
+          }
+        }
+      }
+      return { key: newKey, version: nextVersion, count: prepared.length };
+    },
+    onSuccess: ({ key, version, count }) => {
+      setVaultKey(key);
+      setRecoveryCode(null);
+      toast(t("e2ee.rotateDone", { n: count, version }), "success");
+      invalidateAll();
+    },
+    onError: (err: Error) =>
+      toast(t("e2ee.rotateFailed", { msg: err.message }), "error"),
   });
 
   const revokeDevice = useMutation({
@@ -378,6 +482,17 @@ export function E2eeVaultPanel() {
           <>
             <p className="text-ink-subtle">{t("e2ee.ephemeralHint")}</p>
             <p className="text-ink-subtle">{t("e2ee.localKeyHint")}</p>
+            <div className="flex flex-wrap items-center gap-2 rounded-[--radius-sm] bg-surface-sunken px-2 py-1.5">
+              <p className="min-w-0 flex-1 text-ink-subtle">{t("e2ee.rotateHint")}</p>
+              <button
+                type="button"
+                className="a-btn a-btn-outline !px-2 !py-0.5 text-[10px]"
+                disabled={rotateVault.isPending}
+                onClick={() => rotateVault.mutate()}
+              >
+                {t("e2ee.rotateButton")}
+              </button>
+            </div>
             <div className="space-y-1.5 rounded-[--radius-sm] bg-surface-sunken px-2 py-1.5">
               <p className="font-medium text-ink-muted">{t("e2ee.vaultTitle")}</p>
               {decryptFailures > 0 && (

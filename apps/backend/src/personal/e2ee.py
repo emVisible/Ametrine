@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import delete as sa_delete
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -309,6 +310,9 @@ class E2eeService:
         tenant_id = await self._tenant_id(user)
         row = await self._owned_device(int(tenant_id), user.id, device_id)
         if row.status != "revoked":
+            deleted = await self.db.execute(
+                sa_delete(E2eeKeyWrap).where(E2eeKeyWrap.device_key_id == row.id)
+            )
             row.status = "revoked"
             row.revoked_at = _now()
             row.updated_at = _now()
@@ -317,18 +321,14 @@ class E2eeService:
                 tenant_id=int(tenant_id),
                 action="e2ee_device_revoke",
                 target=str(row.id),
-                detail={"status": "revoked"},
+                detail={
+                    "status": "revoked",
+                    "wraps_deleted": int(deleted.rowcount or 0),
+                },
             )
             await self.db.commit()
             await self.db.refresh(row)
-        wraps = (
-            await self.db.execute(
-                select(E2eeKeyWrap)
-                .where(E2eeKeyWrap.device_key_id == row.id)
-                .order_by(E2eeKeyWrap.key_version.desc(), E2eeKeyWrap.created_at.desc())
-            )
-        ).scalars().all()
-        return self._serialize_device(row, list(wraps))
+        return self._serialize_device(row, [])
 
     async def put_key_wrap(
         self, user: User, device_id: str, body: E2eeKeyWrapIn
@@ -375,6 +375,35 @@ class E2eeService:
         return {
             "device_id": str(device.id),
             **self._serialize_wrap(row),
+        }
+
+    async def delete_key_wrap(
+        self, user: User, device_id: str, key_version: int
+    ) -> dict[str, Any]:
+        tenant_id = await self._tenant_id(user)
+        device = await self._owned_device(int(tenant_id), user.id, device_id)
+        if key_version < 1 or key_version > 1_000_000:
+            raise HTTPException(status_code=422, detail="key_version 不合法")
+        existing = await self.db.scalar(
+            select(E2eeKeyWrap).where(
+                E2eeKeyWrap.device_key_id == device.id,
+                E2eeKeyWrap.key_version == int(key_version),
+            )
+        )
+        if existing is not None:
+            await self.db.delete(existing)
+            self._audit(
+                user,
+                tenant_id=int(tenant_id),
+                action="e2ee_key_wrap_delete",
+                target=str(device.id),
+                detail={"key_version": int(key_version)},
+            )
+            await self.db.commit()
+        return {
+            "ok": True,
+            "device_id": str(device.id),
+            "key_version": int(key_version),
         }
 
     async def _next_seq(self) -> int:

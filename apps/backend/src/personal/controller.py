@@ -732,6 +732,23 @@ async def personal_e2ee_put_wrap(
     )
 
 
+@route_personal.delete(
+    "/e2ee/devices/{device_id}/wraps/{key_version}",
+    summary="[E2EE] 删除设备指定版本的密钥包裹（轮换失败回滚/清理旧版本）",
+)
+async def personal_e2ee_delete_wrap(
+    device_id: str,
+    key_version: int,
+    current_user=Depends(get_current_user),
+    service: PersonalService = Depends(get_personal_service),
+):
+    from .e2ee import E2eeService  # noqa: PLC0415
+
+    return await E2eeService(service.relation_db).delete_key_wrap(
+        current_user, device_id, key_version
+    )
+
+
 @route_personal.get("/e2ee/memory/sync", summary="[E2EE] 增量同步密文记忆条目与墓碑")
 async def personal_e2ee_memory_sync(
     cursor: str | None = Query(None, max_length=64),

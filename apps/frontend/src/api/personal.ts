@@ -546,6 +546,27 @@ export const personalAPI = {
       `/personal/e2ee/memory/items/${encodeURIComponent(itemId)}`,
       { method: "DELETE" },
     ),
+  e2eeDeleteWrap: (deviceId: string, keyVersion: number) =>
+    apiClient<{ ok: boolean; device_id: string; key_version: number }>(
+      `/personal/e2ee/devices/${encodeURIComponent(deviceId)}/wraps/${keyVersion}`,
+      { method: "DELETE" },
+    ),
+  e2eeSyncAll: async (limit = 500) => {
+    const items: E2eeSyncItem[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 20; page += 1) {
+      const query = new URLSearchParams();
+      if (cursor) query.set("cursor", cursor);
+      query.set("limit", String(limit));
+      const res = await apiClient<E2eeSyncResult>(
+        `/personal/e2ee/memory/sync?${query.toString()}`,
+      );
+      items.push(...res.items);
+      if (!res.has_more || !res.cursor || res.cursor === cursor) break;
+      cursor = res.cursor;
+    }
+    return items;
+  },
   bootstrap: () =>
     apiClient<{ created: boolean; tenant_id: number; mode: string }>(
       "/personal/bootstrap",

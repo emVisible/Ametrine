@@ -203,6 +203,30 @@ async def test_e2ee_devices_wraps_and_tenant_isolation(e2ee_api):
     assert set(devices) == {dev1["id"], dev2["id"]}
     versions = [w["key_version"] for w in devices[dev1["id"]]["wrapped_keys"]]
     assert versions == [2, 1]
+    removed = await client.delete(
+        f"/api/personal/e2ee/devices/{dev1['id']}/wraps/1", headers=headers
+    )
+    assert removed.status_code == 200 and removed.json()["data"]["ok"] is True
+    assert (
+        await client.delete(
+            f"/api/personal/e2ee/devices/{dev1['id']}/wraps/2", headers=other_headers
+        )
+    ).status_code == 404
+    after_delete = await client.get("/api/personal/e2ee/devices", headers=headers)
+    v_after = [
+        w["key_version"]
+        for item in after_delete.json()["data"]["items"]
+        if item["id"] == dev1["id"]
+        for w in item["wrapped_keys"]
+    ]
+    assert v_after == [2]
+    assert (
+        await client.put(
+            f"/api/personal/e2ee/devices/{dev1['id']}/wraps",
+            headers=headers,
+            json={"key_version": 1, "wrapped_key": wrap_value},
+        )
+    ).status_code == 200
     assert (
         await client.get("/api/personal/e2ee/devices", headers=other_headers)
     ).json()["data"]["total"] == 0
@@ -225,6 +249,21 @@ async def test_e2ee_devices_wraps_and_tenant_isolation(e2ee_api):
     assert revoked.status_code == 200
     assert revoked.json()["data"]["status"] == "revoked"
     assert revoked.json()["data"]["revoked_at"]
+    assert revoked.json()["data"]["wrapped_keys"] == []
+    after_revoke = await client.get("/api/personal/e2ee/devices", headers=headers)
+    revoked_row = next(
+        item for item in after_revoke.json()["data"]["items"] if item["id"] == dev1["id"]
+    )
+    assert revoked_row["wrapped_keys"] == []
+    async with session() as db:
+        assert (
+            await db.scalar(
+                select(func.count())
+                .select_from(E2eeKeyWrap)
+                .where(E2eeKeyWrap.device_key_id == uuid.UUID(dev1["id"]))
+            )
+            == 0
+        )
     assert (
         await client.put(
             f"/api/personal/e2ee/devices/{dev1['id']}/wraps",
@@ -250,6 +289,7 @@ async def test_e2ee_devices_wraps_and_tenant_isolation(e2ee_api):
         assert {
             "e2ee_device_register",
             "e2ee_key_wrap_put",
+            "e2ee_key_wrap_delete",
             "e2ee_device_revoke",
         } <= actions
 

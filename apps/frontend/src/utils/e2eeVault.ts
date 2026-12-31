@@ -384,6 +384,26 @@ async function fetchE2eeJson<T>(
   return payload.data;
 }
 
+export function nextVaultKeyVersion(
+  devices: E2eeDevice[],
+  items: { key_version: number }[],
+): number {
+  let max = 0;
+  for (const item of items) {
+    if (Number.isFinite(item.key_version) && item.key_version > max) {
+      max = item.key_version;
+    }
+  }
+  for (const device of devices) {
+    for (const wrap of device.wrapped_keys) {
+      if (Number.isFinite(wrap.key_version) && wrap.key_version > max) {
+        max = wrap.key_version;
+      }
+    }
+  }
+  return max + 1;
+}
+
 /**
  * 为 Amy 对话临时解密 E2EE 保险库条目：只在本轮请求体里发送明文，不落服务端。
  * 未初始化保险库/解锁失败/网络异常时安静返回空数组，不阻塞普通对话。
@@ -407,12 +427,21 @@ export async function loadEphemeralE2eeMemory(
     )[0];
     if (!wrap) return [];
     const vaultKey = await unwrapVaultKey(wrap.wrapped_key, identity.privateJwk);
-    const sync = await fetchE2eeJson<E2eeSyncResult>(
-      "/personal/e2ee/memory/sync?limit=500",
-      token,
-    );
+    const syncItems: E2eeSyncItem[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 20; page += 1) {
+      const query = new URLSearchParams({ limit: "500" });
+      if (cursor) query.set("cursor", cursor);
+      const sync = await fetchE2eeJson<E2eeSyncResult>(
+        `/personal/e2ee/memory/sync?${query.toString()}`,
+        token,
+      );
+      syncItems.push(...sync.items);
+      if (!sync.has_more || !sync.cursor || sync.cursor === cursor) break;
+      cursor = sync.cursor;
+    }
     const out: { id: string; text: string }[] = [];
-    for (const item of sync.items) {
+    for (const item of syncItems) {
       if (item.deleted || out.length >= limit) continue;
       try {
         const payload = await decryptVaultItem(vaultKey, item);
