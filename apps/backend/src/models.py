@@ -2454,7 +2454,49 @@ class A2aAgentPublication(Base):
     agent_id = Column(String(32), nullable=False)
     public_id = Column(String(32), nullable=False, unique=True, index=True)
     enabled = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    allow_requests = Column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     created_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class A2aInboundRequest(Base):
+    """公网 A2A 入站请求收件箱：外部请求只进入待主人审阅队列，不自动执行、不暴露个人数据。"""
+
+    __tablename__ = "a2a_inbound_request"
+    __table_args__ = (
+        UniqueConstraint(
+            "publication_id",
+            "client_message_id",
+            name="uq_a2a_inbound_request_publication_client_msg",
+        ),
+        Index("ix_a2a_inbound_request_tenant_status", "tenant_id", "status"),
+        Index("ix_a2a_inbound_request_publication_created", "publication_id", "created_at"),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    publication_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("a2a_agent_publication.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    public_id = Column(String(32), nullable=False, index=True)
+    agent_id = Column(String(32), nullable=False)
+    client_message_id = Column(String(160), nullable=True)
+    sender_label = Column(String(80), nullable=False, default="", server_default="")
+    text = Column(Text, nullable=False, default="")
+    status = Column(String(16), nullable=False, default="pending", server_default="pending")
+    decision_note = Column(Text, nullable=False, default="", server_default="")
+    decided_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    decided_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()

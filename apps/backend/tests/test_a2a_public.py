@@ -179,6 +179,7 @@ async def test_a2a_publication_opt_in_signed_card_keys_and_well_known(a2a_api):
         "pushNotifications": False,
         "stateTransitionHistory": False,
         "publicHandshakeOnly": True,
+        "publicRequestIntake": False,
     }
     assert card["skills"][0]["id"] == "public-handshake"
     assert card["url"] == f"/api/a2a/agents/{public_id}/rpc"
@@ -301,6 +302,7 @@ async def test_a2a_public_rpc_handshake_validation_and_no_side_effects(a2a_api):
         "mode": "public_handshake",
         "public_id": public_id,
         "requires_delegation": True,
+        "public_request_intake": False,
         "supported_methods": ["message/send"],
         "skills": ["public-handshake"],
     }
@@ -433,6 +435,320 @@ async def test_a2a_publication_tenant_isolation(a2a_api):
     assert denied.status_code == 404
 
 
+@pytest.mark.anyio
+async def test_a2a_request_intake_owner_review_idempotency_and_quota(a2a_api, monkeypatch):
+    import src.a2a.service as a2a_service
+
+    client, ids, session = a2a_api
+    headers = {"Authorization": f"Bearer {_jwt(ids['user'])}"}
+    pub = (
+        await client.post(
+            "/api/a2a/publications", headers=headers, json={"agent_id": "amy"}
+        )
+    ).json()["data"]
+    publication_id = pub["id"]
+    public_id = pub["public_id"]
+    rpc_url = f"/api/a2a/agents/{public_id}/rpc"
+
+    # Default: request intake disabled; handshake only.
+    card_off = (await client.get(f"/api/a2a/agents/{public_id}/agent-card")).json()
+    assert card_off["capabilities"]["publicRequestIntake"] is False
+    assert [skill["id"] for skill in card_off["skills"]] == ["public-handshake"]
+    disabled_request = await client.post(
+        rpc_url,
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "message/send",
+            "params": {
+                "metadata": {"skill": "public-request-intake"},
+                "message": "请帮我整理公开议程",
+            },
+        },
+    )
+    assert disabled_request.json()["error"]["code"] == -32003
+    assert (
+        await client.post(
+            rpc_url,
+            json={"jsonrpc": "2.0", "id": 2, "method": "tasks/get", "params": {"id": "x"}},
+        )
+    ).json()["error"]["code"] == -32601
+
+    # Owner enables request intake; signed card changes and advertises request skill/tasks/get.
+    enabled = await client.patch(
+        f"/api/a2a/publications/{publication_id}",
+        headers=headers,
+        json={"allow_requests": True},
+    )
+    assert enabled.status_code == 200, enabled.text
+    assert enabled.json()["data"]["allow_requests"] is True
+    card_on = (await client.get(f"/api/a2a/agents/{public_id}/agent-card")).json()
+    assert card_on["capabilities"]["publicRequestIntake"] is True
+    assert [skill["id"] for skill in card_on["skills"]] == [
+        "public-handshake",
+        "public-request-intake",
+    ]
+    assert card_on["security"]["supported_methods"] == ["message/send", "tasks/get"]
+    assert card_on["security"]["public_request_intake"] is True
+    assert card_on["signature"]["value"] != card_off["signature"]["value"]
+    assert verify_agent_card(card_on) is True
+    assert (
+        await client.patch(
+            f"/api/a2a/publications/{publication_id}", json={"allow_requests": True}
+        )
+    ).status_code == 401
+
+    request_payload = {
+        "jsonrpc": "2.0",
+        "id": "r1",
+        "method": "message/send",
+        "params": {
+            "metadata": {"skill": "public-request-intake"},
+            "message": {
+                "role": "user",
+                "messageId": "client-msg-1",
+                "metadata": {"sender_label": "Remote Agent"},
+                "parts": [{"kind": "text", "text": "请帮我整理公开活动议程，不访问私人数据。"}],
+            },
+        },
+    }
+    first = await client.post(rpc_url, json=request_payload)
+    assert first.status_code == 200, first.text
+    task = first.json()["result"]
+    assert task["kind"] == "task"
+    assert task["contextId"] == public_id
+    assert task["status"]["state"] == "submitted"
+    assert task["metadata"] == {
+        "public_id": public_id,
+        "public_request_intake": True,
+        "requires_owner_review": True,
+    }
+    assert "私人数据" not in json.dumps(task, ensure_ascii=False)
+    first_id = task["id"]
+
+    # Same client messageId is idempotent: returns same task, no duplicate row.
+    duplicate = await client.post(rpc_url, json=request_payload)
+    assert duplicate.json()["result"]["id"] == first_id
+
+    second_payload = {
+        **request_payload,
+        "id": "r2",
+        "params": {
+            **request_payload["params"],
+            "message": {
+                "role": "user",
+                "messageId": "client-msg-2",
+                "metadata": {"sender_label": "Other Agent"},
+                "parts": [{"kind": "text", "text": "请提供公开的活动时间表。"}],
+            },
+        },
+    }
+    second = await client.post(rpc_url, json=second_payload)
+    second_id = second.json()["result"]["id"]
+    assert second_id != first_id
+
+    # Notification does not create a request.
+    notification = await client.post(
+        rpc_url,
+        json={
+            "jsonrpc": "2.0",
+            "method": "message/send",
+            "params": {
+                "metadata": {"skill": "public-request-intake"},
+                "message": "no id notification",
+            },
+        },
+    )
+    assert notification.status_code == 202
+    invalid_skill = await client.post(
+        rpc_url,
+        json={
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "message/send",
+            "params": {"metadata": {"skill": "public-request-intake"}, "message": "   "},
+        },
+    )
+    assert invalid_skill.json()["error"]["code"] == -32602
+
+    # tasks/get returns bounded Task state only (no text / sender / decision note).
+    got = await client.post(
+        rpc_url,
+        json={"jsonrpc": "2.0", "id": 3, "method": "tasks/get", "params": {"id": first_id}},
+    )
+    assert got.status_code == 200
+    assert got.json()["result"]["status"]["state"] == "submitted"
+    assert "text" not in got.json()["result"]
+    assert "公开活动议程" not in json.dumps(got.json()["result"], ensure_ascii=False)
+    missing_task = await client.post(
+        rpc_url,
+        json={
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tasks/get",
+            "params": {"id": str(uuid.uuid4())},
+        },
+    )
+    assert missing_task.json()["error"]["code"] == -32004
+
+    async with session() as db:
+        from src.models import A2aInboundRequest
+
+        pending_rows = (
+            await db.execute(
+                select(A2aInboundRequest).where(
+                    A2aInboundRequest.publication_id == uuid.UUID(publication_id)
+                )
+            )
+        ).scalars().all()
+    assert len(pending_rows) == 2
+
+    # Quota: pending cap protects the owner inbox from unauthenticated flooding.
+    monkeypatch.setattr(a2a_service, "A2A_MAX_PENDING_REQUESTS", 2)
+    full = await client.post(
+        rpc_url,
+        json={
+            **request_payload,
+            "id": "r3",
+            "params": {
+                **request_payload["params"],
+                "message": {
+                    "role": "user",
+                    "messageId": "client-msg-3",
+                    "parts": [{"kind": "text", "text": "第三条请求"}],
+                },
+            },
+        },
+    )
+    assert full.json()["error"]["code"] == -32003
+    monkeypatch.setattr(a2a_service, "A2A_MAX_PENDING_REQUESTS", 50)
+
+    # Owner inbox list (JWT) shows bounded request details; other tenant sees nothing.
+    listed = await client.get(
+        f"/api/a2a/requests?status=pending&public_id={public_id}", headers=headers
+    )
+    assert listed.status_code == 200, listed.text
+    listed_data = listed.json()["data"]
+    assert listed_data["counts"] == {
+        "pending": 2,
+        "accepted": 0,
+        "rejected": 0,
+        "total": 2,
+    }
+    assert [item["text"] for item in listed_data["items"]] == [
+        "请提供公开的活动时间表。",
+        "请帮我整理公开活动议程，不访问私人数据。",
+    ]
+    assert listed_data["items"][1]["sender_label"] == "Remote Agent"
+
+    async with session() as db:
+        other_user = User(
+            name=f"a2a-other-{uuid.uuid4().hex[:6]}",
+            password="x",
+            role_id=1,
+            is_active=True,
+            token_version=0,
+            preferences={},
+        )
+        db.add(other_user)
+        await db.flush()
+        other_tenant = Tenant(
+            name=f"personal-a2a-other-{uuid.uuid4().hex[:6]}", mode="personal"
+        )
+        db.add(other_tenant)
+        await db.flush()
+        other_user.personal_tenant_id = other_tenant.id
+        db.add(
+            TenantMember(tenant_id=other_tenant.id, user_id=other_user.id, role="owner")
+        )
+        await db.commit()
+        other_id = other_user.id
+    other_headers = {"Authorization": f"Bearer {_jwt(other_id)}"}
+    assert (
+        await client.get("/api/a2a/requests", headers=other_headers)
+    ).json()["data"]["total"] == 0
+    assert (
+        await client.post(
+            f"/api/a2a/requests/{first_id}/accept",
+            headers=other_headers,
+            json={"note": "越权"},
+        )
+    ).status_code == 404
+
+    # Owner accepts first / rejects second; repeat decision is 409.
+    accepted = await client.post(
+        f"/api/a2a/requests/{first_id}/accept",
+        headers=headers,
+        json={"note": "已收悉，仅人工处理"},
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["data"]["status"] == "accepted"
+    assert accepted.json()["data"]["decision_note"] == "已收悉，仅人工处理"
+    rejected = await client.post(
+        f"/api/a2a/requests/{second_id}/reject", headers=headers, json={}
+    )
+    assert rejected.status_code == 200
+    assert rejected.json()["data"]["status"] == "rejected"
+    assert (
+        await client.post(f"/api/a2a/requests/{first_id}/accept", headers=headers, json={})
+    ).status_code == 409
+    assert (
+        await client.post(
+            f"/api/a2a/requests/{first_id}/accept",
+            headers=headers,
+            json={"note": "x" * 1001},
+        )
+    ).status_code == 422
+
+    # public tasks/get reflects terminal state but never exposes owner note or body.
+    got_done = await client.post(
+        rpc_url,
+        json={"jsonrpc": "2.0", "id": 6, "method": "tasks/get", "params": {"id": first_id}},
+    )
+    result_done = got_done.json()["result"]
+    assert result_done["status"]["state"] == "completed"
+    assert result_done["metadata"]["requires_owner_review"] is False
+    dumped = json.dumps(result_done, ensure_ascii=False)
+    assert "已收悉" not in dumped and "公开活动议程" not in dumped
+    got_rejected = await client.post(
+        rpc_url,
+        json={
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tasks/get",
+            "params": {"id": second_id},
+        },
+    )
+    assert got_rejected.json()["result"]["status"]["state"] == "rejected"
+
+    accepted_list = await client.get(
+        "/api/a2a/requests?status=accepted", headers=headers
+    )
+    assert accepted_list.json()["data"]["counts"]["accepted"] == 1
+    assert accepted_list.json()["data"]["counts"]["rejected"] == 1
+    assert [item["id"] for item in accepted_list.json()["data"]["items"]] == [first_id]
+
+    # Disabling the publication blocks public RPC but owner can still review history.
+    await client.delete(f"/api/a2a/publications/{publication_id}", headers=headers)
+    assert (await client.post(rpc_url, json=request_payload)).status_code == 404
+    still_listed = await client.get("/api/a2a/requests", headers=headers)
+    assert still_listed.json()["data"]["counts"]["total"] == 2
+
+    async with session() as db:
+        actions = set(
+            (
+                await db.execute(
+                    select(PluginAudit.action).where(PluginAudit.profile == "a2a")
+                )
+            ).scalars().all()
+        )
+    assert {
+        "a2a_request_intake_enable",
+        "a2a_request_accept",
+        "a2a_request_reject",
+    } <= actions
+
+
 def test_a2a_routes_registered():
     paths = app.openapi()["paths"]
     assert "get" in paths["/api/a2a/publications"]
@@ -444,3 +760,7 @@ def test_a2a_routes_registered():
     assert "post" in paths["/api/a2a/agents/{public_id}/rpc"]
     assert "get" in paths["/.well-known/agent-card/{public_id}.json"]
     assert "get" in paths["/.well-known/a2a-keys.json"]
+    assert "patch" in paths["/api/a2a/publications/{publication_id}"]
+    assert "get" in paths["/api/a2a/requests"]
+    assert "post" in paths["/api/a2a/requests/{request_id}/accept"]
+    assert "post" in paths["/api/a2a/requests/{request_id}/reject"]

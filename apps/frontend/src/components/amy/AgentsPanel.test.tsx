@@ -97,6 +97,7 @@ describe("AgentsPanel", () => {
           agent_id: "amy",
           name: "Amy",
           enabled: true,
+          allow_requests: true,
           card_url: "/api/a2a/agents/a2a_0123456789abcdef/agent-card",
           card_well_known_url:
             "/.well-known/agent-card/a2a_0123456789abcdef.json",
@@ -110,6 +111,22 @@ describe("AgentsPanel", () => {
       ],
       total: 1,
       key_id: "a2a-abcdef123456",
+    });
+    client.setQueryData(["a2a-requests", "a2a_0123456789abcdef"], {
+      items: [
+        {
+          id: "req-1",
+          public_id: "a2a_0123456789abcdef",
+          agent_id: "amy",
+          text: "请整理公开活动议程",
+          sender_label: "Remote Agent",
+          status: "pending",
+          decision_note: "",
+          created_at: "2026-12-31T00:00:00+00:00",
+        },
+      ],
+      total: 1,
+      counts: { pending: 1, accepted: 0, rejected: 0, total: 1 },
     });
     const html = wrap(client);
     expect(html).toContain("代理卡片");
@@ -136,6 +153,12 @@ describe("AgentsPanel", () => {
     expect(html).toContain("/api/a2a/agents/a2a_0123456789abcdef/agent-card");
     expect(html).toContain("/api/a2a/agents/a2a_0123456789abcdef/rpc");
     expect(html).toContain("停用公网名片");
+    expect(html).toContain("公开请求：开");
+    expect(html).toContain("关闭公开请求收件");
+    expect(html).toContain("待审公开请求");
+    expect(html).toContain("待审 1 · 已接受 0 · 已拒绝 0");
+    expect(html).toContain("请整理公开活动议程");
+    expect(html).toContain("Remote Agent");
   });
 
   it("shows archived hint instead of issuing form for archived agents", () => {

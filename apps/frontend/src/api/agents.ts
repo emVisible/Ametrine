@@ -32,6 +32,7 @@ export interface A2aPublication {
   agent_id: string;
   name: string;
   enabled: boolean;
+  allow_requests: boolean;
   card_url: string;
   card_well_known_url: string;
   rpc_url: string;
@@ -42,6 +43,24 @@ export interface A2aPublication {
   card_sha256: string;
   created_at?: string | null;
   updated_at?: string | null;
+}
+
+export interface A2aInboundRequest {
+  id: string;
+  public_id: string;
+  agent_id: string;
+  text: string;
+  sender_label: string;
+  status: "pending" | "accepted" | "rejected";
+  decision_note: string;
+  created_at?: string | null;
+  decided_at?: string | null;
+}
+
+export interface A2aRequestsResult {
+  items: A2aInboundRequest[];
+  total: number;
+  counts: { pending: number; accepted: number; rejected: number; total: number };
 }
 
 export interface A2aPublicationsResult {
@@ -133,5 +152,32 @@ export const agentsAPI = {
     apiClient<A2aPublication>(
       `/a2a/publications/${encodeURIComponent(publicationId)}`,
       { method: "DELETE" },
+    ),
+  updateA2aPublication: (
+    publicationId: string,
+    body: { allow_requests: boolean },
+  ) =>
+    apiClient<A2aPublication>(
+      `/a2a/publications/${encodeURIComponent(publicationId)}`,
+      { method: "PATCH", body },
+    ),
+  listA2aRequests: (params: { status?: string; public_id?: string } = {}) => {
+    const query = new URLSearchParams();
+    if (params.status) query.set("status", params.status);
+    if (params.public_id) query.set("public_id", params.public_id);
+    const suffix = query.toString();
+    return apiClient<A2aRequestsResult>(
+      `/a2a/requests${suffix ? `?${suffix}` : ""}`,
+    );
+  },
+  acceptA2aRequest: (requestId: string, note = "") =>
+    apiClient<A2aInboundRequest>(
+      `/a2a/requests/${encodeURIComponent(requestId)}/accept`,
+      { method: "POST", body: { note } },
+    ),
+  rejectA2aRequest: (requestId: string, note = "") =>
+    apiClient<A2aInboundRequest>(
+      `/a2a/requests/${encodeURIComponent(requestId)}/reject`,
+      { method: "POST", body: { note } },
     ),
 };

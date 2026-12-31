@@ -61,6 +61,13 @@ describe("agents API", () => {
     await agentsAPI.listA2aPublications();
     await agentsAPI.publishA2a("amy");
     await agentsAPI.disableA2aPublication("pub-1");
+    await agentsAPI.updateA2aPublication("pub-1", { allow_requests: true });
+    await agentsAPI.listA2aRequests({
+      status: "pending",
+      public_id: "a2a_abc",
+    });
+    await agentsAPI.acceptA2aRequest("req-1", "looks good");
+    await agentsAPI.rejectA2aRequest("req-2");
     expect(calls[6]?.url).toContain("/a2a/publications");
     expect(calls[6]?.init?.method ?? "GET").toBe("GET");
     expect(calls[7]?.url).toContain("/a2a/publications");
@@ -68,5 +75,22 @@ describe("agents API", () => {
     expect(JSON.parse(String(calls[7]?.init?.body))).toEqual({ agent_id: "amy" });
     expect(calls[8]?.url).toContain("/a2a/publications/pub-1");
     expect(calls[8]?.init?.method).toBe("DELETE");
+    expect(calls[9]?.url).toContain("/a2a/publications/pub-1");
+    expect(calls[9]?.init?.method).toBe("PATCH");
+    expect(JSON.parse(String(calls[9]?.init?.body))).toEqual({
+      allow_requests: true,
+    });
+    expect(calls[10]?.url).toContain(
+      "/a2a/requests?status=pending&public_id=a2a_abc",
+    );
+    expect(calls[10]?.init?.method ?? "GET").toBe("GET");
+    expect(calls[11]?.url).toContain("/a2a/requests/req-1/accept");
+    expect(calls[11]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[11]?.init?.body))).toEqual({
+      note: "looks good",
+    });
+    expect(calls[12]?.url).toContain("/a2a/requests/req-2/reject");
+    expect(calls[12]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[12]?.init?.body))).toEqual({ note: "" });
   });
 });

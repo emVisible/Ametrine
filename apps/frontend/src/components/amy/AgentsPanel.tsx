@@ -303,6 +303,56 @@ export function AgentsPanel() {
       toast(t("agents.copyFailed"), "error");
     }
   };
+  const requestsQuery = useQuery({
+    queryKey: ["a2a-requests", selectedPublication?.public_id ?? "none"],
+    queryFn: () =>
+      agentsAPI.listA2aRequests({
+        status: "pending",
+        public_id: selectedPublication!.public_id,
+      }),
+    enabled: Boolean(selectedPublication?.enabled && selectedPublication?.allow_requests),
+  });
+  const pendingRequests = requestsQuery.data?.items ?? [];
+  const requestCounts = requestsQuery.data?.counts;
+  const toggleIntake = useMutation({
+    mutationFn: (allowRequests: boolean) =>
+      agentsAPI.updateA2aPublication(selectedPublication!.id, {
+        allow_requests: allowRequests,
+      }),
+    onSuccess: (updated) => {
+      toast(
+        t(
+          updated.allow_requests
+            ? "agents.a2aIntakeEnableToast"
+            : "agents.a2aIntakeDisableToast",
+        ),
+        "success",
+      );
+      void queryClient.invalidateQueries({ queryKey: ["a2a-publications"] });
+      void queryClient.invalidateQueries({ queryKey: ["a2a-requests"] });
+    },
+    onError: (error: Error) =>
+      toast(t("agents.a2aActionFailed", { msg: error.message }), "error"),
+  });
+  const decideRequest = useMutation({
+    mutationFn: (vars: { id: string; action: "accept" | "reject" }) =>
+      vars.action === "accept"
+        ? agentsAPI.acceptA2aRequest(vars.id)
+        : agentsAPI.rejectA2aRequest(vars.id),
+    onSuccess: (_data, vars) => {
+      toast(
+        t(
+          vars.action === "accept"
+            ? "agents.a2aRequestAcceptedToast"
+            : "agents.a2aRequestRejectedToast",
+        ),
+        "success",
+      );
+      void queryClient.invalidateQueries({ queryKey: ["a2a-requests"] });
+    },
+    onError: (error: Error) =>
+      toast(t("agents.a2aRequestActionFailed", { msg: error.message }), "error"),
+  });
 
   const revoke = useMutation({
     mutationFn: (jti: string) => agentsAPI.revokeDelegation(selected!.id, jti),
@@ -509,6 +559,110 @@ export function AgentsPanel() {
                       })}
                     </p>
                     <p>{t("agents.a2aKey", { kid: selectedPublication.key_id })}</p>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <StatusBadge
+                        tone={selectedPublication.allow_requests ? "warning" : "neutral"}
+                      >
+                        {t(
+                          selectedPublication.allow_requests
+                            ? "agents.a2aIntakeOn"
+                            : "agents.a2aIntakeOff",
+                        )}
+                      </StatusBadge>
+                      <button
+                        type="button"
+                        className="a-btn a-btn-outline !px-2 !py-0.5 text-[10px]"
+                        disabled={toggleIntake.isPending}
+                        onClick={() =>
+                          toggleIntake.mutate(!selectedPublication.allow_requests)
+                        }
+                      >
+                        {selectedPublication.allow_requests
+                          ? t("agents.a2aIntakeDisable")
+                          : t("agents.a2aIntakeEnable")}
+                      </button>
+                    </div>
+                    <p>{t("agents.a2aIntakeHint")}</p>
+                    {selectedPublication.allow_requests && (
+                      <div className="space-y-1 rounded-[--radius-sm] border border-line-subtle bg-surface px-2 py-1.5">
+                        <p className="font-medium text-ink-muted">
+                          {t("agents.a2aRequestsTitle")}
+                        </p>
+                        {requestCounts && (
+                          <p>
+                            {t("agents.a2aRequestsCounts", {
+                              pending: requestCounts.pending,
+                              accepted: requestCounts.accepted,
+                              rejected: requestCounts.rejected,
+                            })}
+                          </p>
+                        )}
+                        {requestsQuery.error && (
+                          <p className="text-danger">
+                            {t("agents.a2aLoadFailed", {
+                              msg: (requestsQuery.error as Error).message,
+                            })}
+                          </p>
+                        )}
+                        {!requestsQuery.isLoading &&
+                          !requestsQuery.error &&
+                          pendingRequests.length === 0 && (
+                            <p>{t("agents.a2aRequestsEmpty")}</p>
+                          )}
+                        {pendingRequests.map((request) => (
+                          <div
+                            key={request.id}
+                            className="space-y-1 rounded-[--radius-sm] bg-surface-sunken px-2 py-1.5"
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-ink-subtle">
+                                {t("agents.a2aRequestSender", {
+                                  sender:
+                                    request.sender_label ||
+                                    t("agents.a2aUnknownSender"),
+                                })}
+                              </span>
+                              <span className="ml-auto">
+                                {request.created_at
+                                  ? request.created_at.slice(0, 16).replace("T", " ")
+                                  : "—"}
+                              </span>
+                            </div>
+                            <p className="whitespace-pre-wrap break-words text-[11px] leading-relaxed text-ink">
+                              {request.text}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                className="a-btn a-btn-primary !px-2 !py-0.5 text-[10px]"
+                                disabled={decideRequest.isPending}
+                                onClick={() =>
+                                  decideRequest.mutate({
+                                    id: request.id,
+                                    action: "accept",
+                                  })
+                                }
+                              >
+                                {t("agents.a2aRequestAccept")}
+                              </button>
+                              <button
+                                type="button"
+                                className="a-btn a-btn-outline !px-2 !py-0.5 text-[10px]"
+                                disabled={decideRequest.isPending}
+                                onClick={() =>
+                                  decideRequest.mutate({
+                                    id: request.id,
+                                    action: "reject",
+                                  })
+                                }
+                              >
+                                {t("agents.a2aRequestReject")}
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </>
                 )}
               </div>

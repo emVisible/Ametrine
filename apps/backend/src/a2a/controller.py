@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,6 +22,14 @@ route_a2a_well_known = APIRouter(tags=[ControllerTag.user])
 
 class A2aPublishIn(BaseModel):
     agent_id: str = Field(..., min_length=1, max_length=32)
+
+
+class A2aPublicationUpdateIn(BaseModel):
+    allow_requests: bool
+
+
+class A2aRequestDecisionIn(BaseModel):
+    note: str = Field("", max_length=1000)
 
 
 def _no_store(response: JSONResponse) -> JSONResponse:
@@ -75,6 +83,69 @@ async def a2a_publication_disable(
     db: AsyncSession = Depends(get_relation_db),
 ):
     return await A2aService(db).disable(current_user, publication_id)
+
+
+@route_a2a.patch(
+    "/publications/{publication_id}",
+    summary="[A2A] 开关公网待审请求收件（不自动执行）",
+)
+async def a2a_publication_update(
+    publication_id: str,
+    body: A2aPublicationUpdateIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await A2aService(db).set_request_intake(
+        current_user, publication_id, allow_requests=body.allow_requests
+    )
+
+
+@route_a2a.get("/requests", summary="[A2A] 查看公网入站请求收件箱")
+async def a2a_request_list(
+    status: str | None = Query(None, pattern="^(pending|accepted|rejected)$"),
+    public_id: str | None = Query(None, max_length=32),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await A2aService(db).list_requests(
+        current_user, status=status, public_id=public_id
+    )
+
+
+@route_a2a.post(
+    "/requests/{request_id}/accept",
+    summary="[A2A] 接受公网入站请求（仅记录处置，不自动执行）",
+)
+async def a2a_request_accept(
+    request_id: str,
+    body: A2aRequestDecisionIn | None = None,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await A2aService(db).decide_request(
+        current_user,
+        request_id,
+        decision="accepted",
+        note=(body.note if body else ""),
+    )
+
+
+@route_a2a.post(
+    "/requests/{request_id}/reject",
+    summary="[A2A] 拒绝公网入站请求",
+)
+async def a2a_request_reject(
+    request_id: str,
+    body: A2aRequestDecisionIn | None = None,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await A2aService(db).decide_request(
+        current_user,
+        request_id,
+        decision="rejected",
+        note=(body.note if body else ""),
+    )
 
 
 @route_a2a.get("/keys", summary="[A2A] 公网签名公钥集合（JWKS 风格，无鉴权）")
