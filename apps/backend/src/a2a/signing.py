@@ -66,22 +66,58 @@ def canonical_card_bytes(body: dict[str, Any]) -> bytes:
     ).encode("utf-8")
 
 
-def sign_agent_card(body: dict[str, Any]) -> dict[str, Any]:
-    payload = canonical_card_bytes(body)
-    signature = _private_key().sign(payload)
+def _base_card(body: dict[str, Any]) -> dict[str, Any]:
+    """签名的卡体：排除两种签名容器，避免签名覆盖自身。"""
     return {
-        **body,
+        key: value
+        for key, value in body.items()
+        if key not in ("signature", "signatures")
+    }
+
+
+def _protected_header_b64() -> str:
+    header = {"alg": "EdDSA", "kid": key_id(), "typ": "JOSE"}
+    raw = json.dumps(
+        header, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    return _b64url(raw)
+
+
+def sign_agent_card(body: dict[str, Any]) -> dict[str, Any]:
+    """同时输出 Ametrine 旧式 Ed25519 签名与 A2A v1.0 兼容 JWS `signatures`。
+
+    - 旧式 `signature`: 对去掉 signature/signatures 的卡体做排序键 JSON 签名；
+    - A2A v1.0 `signatures`: Flattened JWS，EdDSA 保护头 {alg,kid,typ}，
+      payload 为去掉 `signatures` 后的卡体（含旧式 signature）经 JCS 兼容规范化 +
+      base64url；签名输入 = protected "." payload。
+    """
+    base = _base_card(body)
+    legacy = _private_key().sign(canonical_card_bytes(base))
+    with_legacy = {
+        **base,
         "signature": {
             "algorithm": SIGNATURE_ALGORITHM,
             "canonicalization": CANONICALIZATION,
             "kid": key_id(),
-            "value": _b64url(signature),
+            "value": _b64url(legacy),
         },
+    }
+    protected = _protected_header_b64()
+    payload_b64 = _b64url(canonical_card_bytes(with_legacy))
+    jws_signature = _private_key().sign(f"{protected}.{payload_b64}".encode("ascii"))
+    return {
+        **with_legacy,
+        "signatures": [
+            {
+                "protected": protected,
+                "signature": _b64url(jws_signature),
+            }
+        ],
     }
 
 
 def verify_agent_card(card: dict[str, Any]) -> bool:
-    """离线校验卡签名（测试/客户端参考实现）；不依赖私钥。"""
+    """离线校验旧式卡签名（测试/客户端参考实现）；不依赖私钥。"""
     signature = card.get("signature")
     if not isinstance(signature, dict):
         return False
@@ -91,7 +127,7 @@ def verify_agent_card(card: dict[str, Any]) -> bool:
         or signature.get("kid") != key_id()
     ):
         return False
-    body = {key: value for key, value in card.items() if key != "signature"}
+    body = _base_card(card)
     try:
         Ed25519PublicKey.from_public_bytes(_public_bytes()).verify(
             _b64url_decode(str(signature.get("value") or "")),
@@ -100,3 +136,38 @@ def verify_agent_card(card: dict[str, Any]) -> bool:
     except (InvalidSignature, ValueError):
         return False
     return True
+
+
+def verify_jws_signatures(card: dict[str, Any]) -> bool:
+    """离线校验 A2A v1.0 JWS `signatures`（任一合法即通过）；不依赖私钥。"""
+    signatures = card.get("signatures")
+    if not isinstance(signatures, list) or not signatures:
+        return False
+    payload = {key: value for key, value in card.items() if key != "signatures"}
+    payload_b64 = _b64url(canonical_card_bytes(payload))
+    public_key = Ed25519PublicKey.from_public_bytes(_public_bytes())
+    for entry in signatures:
+        if not isinstance(entry, dict):
+            continue
+        protected = str(entry.get("protected") or "")
+        encoded_sig = str(entry.get("signature") or "")
+        if not protected or not encoded_sig:
+            continue
+        try:
+            header = json.loads(_b64url_decode(protected).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if (
+            not isinstance(header, dict)
+            or header.get("alg") != "EdDSA"
+            or header.get("kid") != key_id()
+            or header.get("typ") != "JOSE"
+        ):
+            continue
+        signing_input = f"{protected}.{payload_b64}".encode("ascii")
+        try:
+            public_key.verify(_b64url_decode(encoded_sig), signing_input)
+            return True
+        except (InvalidSignature, ValueError):
+            continue
+    return False

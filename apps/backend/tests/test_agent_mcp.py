@@ -15,7 +15,16 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from main import app
 from src.client import get_relation_db
 from src.config import algorithm, postgre_addr, secret_key
-from src.models import Base, PluginAudit, Role, Tenant, TenantMember, User
+from src.models import (
+    Base,
+    BuildWorkspace,
+    PaProjectUnderstanding,
+    PluginAudit,
+    Role,
+    Tenant,
+    TenantMember,
+    User,
+)
 from src.utils.security import hash
 
 
@@ -88,7 +97,12 @@ async def mcp_api():
 
 
 async def _issue(
-    client, ids, *, scopes: list[str], session_id: str | None = None
+    client,
+    ids,
+    *,
+    scopes: list[str],
+    session_id: str | None = None,
+    workspace_id: str | None = None,
 ) -> dict:
     resp = await client.post(
         "/api/agents/amy/delegations",
@@ -97,6 +111,7 @@ async def _issue(
             "scopes": scopes,
             "ttl_seconds": 300,
             "session_id": session_id,
+            "workspace_id": workspace_id,
             "reason": "mcp test",
         },
     )
@@ -126,8 +141,10 @@ async def test_mcp_protocol_tools_scope_and_shared_context(mcp_api):
     assert [tool["name"] for tool in card["mcp"]["tools"]] == [
         "agent_whoami",
         "read_context",
+        "list_understanding",
     ]
     assert card["mcp"]["tools"][1]["required_scope"] == "build:context"
+    assert card["mcp"]["tools"][2]["required_scope"] == "build:context"
 
     init_resp = await _rpc(
         client,
@@ -148,7 +165,7 @@ async def test_mcp_protocol_tools_scope_and_shared_context(mcp_api):
         )
     ).json()
     names = [tool["name"] for tool in listed["result"]["tools"]]
-    assert names == ["agent_whoami", "read_context"]
+    assert names == ["agent_whoami", "read_context", "list_understanding"]
     assert all("inputSchema" in tool for tool in listed["result"]["tools"])
 
     whoami = (
@@ -327,3 +344,138 @@ async def test_mcp_scope_denial_wrong_agent_and_revocation(mcp_api):
         and row.detail.get("required_scope") == "build:context"
         for row in denied_rows
     )
+
+
+@pytest.mark.anyio
+async def test_mcp_list_understanding_is_workspace_bound_and_fresh_only(mcp_api):
+    client, ids, session = mcp_api
+    async with session() as db:
+        ws = BuildWorkspace(
+            tenant_id=ids["tenant"],
+            user_id=ids["user"],
+            name="MCP 项目",
+            path=f"/tmp/mcp-{uuid.uuid4().hex[:8]}",
+            root_path=f"/tmp/mcp-{uuid.uuid4().hex[:8]}",
+            slug=f"mcp-{uuid.uuid4().hex[:8]}",
+        )
+        db.add(ws)
+        await db.flush()
+        db.add_all(
+            [
+                PaProjectUnderstanding(
+                    workspace_id=ws.id,
+                    kind="domain_rule",
+                    text="交付物带水印",
+                    scope={"type": "topic", "value": "交付"},
+                    evidence=[{"type": "note", "note": "客户邮件"}],
+                    depends_on=[],
+                    status="active",
+                    verification="evidenced",
+                    origin="manual",
+                ),
+                PaProjectUnderstanding(
+                    workspace_id=ws.id,
+                    kind="gotcha",
+                    text="候选不应返回",
+                    scope={"type": "repo", "value": "repo"},
+                    evidence=[],
+                    depends_on=[],
+                    status="candidate",
+                    verification="inferred",
+                    origin="llm",
+                ),
+                PaProjectUnderstanding(
+                    workspace_id=ws.id,
+                    kind="invariant",
+                    text="过期依赖不应返回",
+                    scope={"type": "repo", "value": "repo"},
+                    evidence=[],
+                    depends_on=[{"path": "missing.txt", "sha256": "deadbeef"}],
+                    status="active",
+                    verification="evidenced",
+                    origin="manual",
+                ),
+            ]
+        )
+        await db.commit()
+        ws_id = str(ws.id)
+
+    no_ws = await _issue(client, ids, scopes=["build:context"])
+    missing = (
+        await _rpc(
+            client,
+            "amy",
+            no_ws["token"],
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "list_understanding", "arguments": {}},
+            },
+        )
+    ).json()
+    assert missing["result"]["isError"] is True
+    assert "missing_workspace_scope" in missing["result"]["content"][0]["text"]
+
+    scoped = await _issue(
+        client, ids, scopes=["build:context"], workspace_id=ws_id
+    )
+    ok = (
+        await _rpc(
+            client,
+            "amy",
+            scoped["token"],
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "list_understanding", "arguments": {"limit": 10}},
+            },
+        )
+    ).json()
+    result = ok["result"]
+    assert result["isError"] is False
+    structured = result["structuredContent"]
+    assert structured["workspace_id"] == ws_id
+    assert structured["project_name"] == "MCP 项目"
+    assert structured["count"] == 1
+    item = structured["understanding"][0]
+    assert item["text"] == "交付物带水印"
+    assert item["evidence"] == [{"type": "note", "note": "客户邮件"}]
+    dumped = json.dumps(structured, ensure_ascii=False)
+    assert "候选不应返回" not in dumped and "过期依赖不应返回" not in dumped
+
+    invalid = (
+        await _rpc(
+            client,
+            "amy",
+            scoped["token"],
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "list_understanding", "arguments": {"limit": 0}},
+            },
+        )
+    ).json()
+    assert invalid["result"]["isError"] is True
+    assert "invalid_limit" in invalid["result"]["content"][0]["text"]
+
+    wrong_scope = await _issue(
+        client, ids, scopes=["pa:agent"], workspace_id=ws_id
+    )
+    denied = (
+        await _rpc(
+            client,
+            "amy",
+            wrong_scope["token"],
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {"name": "list_understanding", "arguments": {}},
+            },
+        )
+    ).json()
+    assert denied["result"]["isError"] is True
+    assert "missing_scope: build:context" in denied["result"]["content"][0]["text"]

@@ -16,7 +16,11 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from main import app
-from src.a2a.signing import canonical_card_bytes, verify_agent_card
+from src.a2a.signing import (
+    canonical_card_bytes,
+    verify_agent_card,
+    verify_jws_signatures,
+)
 from src.client import get_relation_db
 from src.config import algorithm, postgre_addr, secret_key
 from src.models import (
@@ -206,6 +210,20 @@ async def test_a2a_publication_opt_in_signed_card_keys_and_well_known(a2a_api):
     assert signature["algorithm"] == "Ed25519"
     assert signature["kid"] == pub["key_id"]
     assert verify_agent_card(card) is True
+    assert card["supportedInterfaces"] == [
+        {
+            "url": f"/api/a2a/agents/{public_id}/rpc",
+            "protocolBinding": "JSONRPC",
+            "protocolVersion": "1.0",
+        }
+    ]
+    assert len(card["signatures"]) == 1
+    jws_entry = card["signatures"][0]
+    protected = json.loads(_decode_b64url(jws_entry["protected"]).decode("utf-8"))
+    assert protected == {"alg": "EdDSA", "kid": pub["key_id"], "typ": "JOSE"}
+    assert verify_jws_signatures(card) is True
+    tampered_card = {**card, "name": "Evil"}
+    assert verify_jws_signatures(tampered_card) is False
     dumped = json.dumps(card, ensure_ascii=False)
     for hidden in (ids["name"], "user_id", "tenant_id", "password"):
         assert hidden not in dumped
@@ -231,7 +249,11 @@ async def test_a2a_publication_opt_in_signed_card_keys_and_well_known(a2a_api):
     assert jwk["kid"] == signature["kid"] and jwk["use"] == "sig"
     assert (await client.get("/.well-known/a2a-keys.json")).json() == keys
     public_key = Ed25519PublicKey.from_public_bytes(_decode_b64url(jwk["x"]))
-    body = {key: value for key, value in card.items() if key != "signature"}
+    body = {
+        key: value
+        for key, value in card.items()
+        if key not in ("signature", "signatures")
+    }
     payload = canonical_card_bytes(body)
     public_key.verify(_decode_b64url(signature["value"]), payload)
     tampered = {**body, "name": "Evil"}
@@ -326,6 +348,30 @@ async def test_a2a_public_rpc_handshake_validation_and_no_side_effects(a2a_api):
         "skills": ["public-handshake"],
     }
     assert ids["name"] not in json.dumps(result, ensure_ascii=False)
+
+    # A2A v1.0 method alias SendMessage: unified Part shape and ROLE_AGENT / TASK_STATE_* enums
+    v1 = await client.post(
+        rpc_url,
+        json={
+            "jsonrpc": "2.0",
+            "id": "v1-1",
+            "method": "SendMessage",
+            "params": {
+                "message": {
+                    "role": "ROLE_USER",
+                    "messageId": "v1-client-1",
+                    "parts": [{"text": "你好，你能做什么？", "mediaType": "text/plain"}],
+                }
+            },
+        },
+    )
+    assert v1.status_code == 200, v1.text
+    v1_result = v1.json()["result"]
+    assert v1_result["role"] == "ROLE_AGENT"
+    assert "kind" not in v1_result
+    assert v1_result["parts"][0]["mediaType"] == "text/plain"
+    assert "公网 A2A 握手" in v1_result["parts"][0]["text"]
+    assert v1_result["metadata"]["mode"] == "public_handshake"
 
     # shorthand string message is accepted; still deterministic public-only handshake
     shorthand = await client.post(
@@ -600,6 +646,15 @@ async def test_a2a_request_intake_owner_review_idempotency_and_quota(a2a_api, mo
     assert got.json()["result"]["status"]["state"] == "submitted"
     assert "text" not in got.json()["result"]
     assert "公开活动议程" not in json.dumps(got.json()["result"], ensure_ascii=False)
+    got_v1 = await client.post(
+        rpc_url,
+        json={"jsonrpc": "2.0", "id": "v1-get", "method": "GetTask", "params": {"id": first_id}},
+    )
+    assert got_v1.status_code == 200
+    v1_task = got_v1.json()["result"]
+    assert v1_task["status"]["state"] == "TASK_STATE_SUBMITTED"
+    assert "kind" not in v1_task
+    assert v1_task["metadata"]["requires_owner_review"] is True
     missing_task = await client.post(
         rpc_url,
         json={

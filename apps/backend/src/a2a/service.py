@@ -138,6 +138,13 @@ class A2aService:
             "agent_card_url": f"/api/a2a/agents/{public_id}/agent-card",
             "agent_card_well_known_url": f"/.well-known/agent-card/{public_id}.json",
             "url": f"/api/a2a/agents/{public_id}/rpc",
+            "supportedInterfaces": [
+                {
+                    "url": f"/api/a2a/agents/{public_id}/rpc",
+                    "protocolBinding": "JSONRPC",
+                    "protocolVersion": "1.0",
+                }
+            ],
             "public_keys_url": "/api/a2a/keys",
             "public_keys_well_known_url": "/.well-known/a2a-keys.json",
             "capabilities": {
@@ -881,12 +888,41 @@ class A2aService:
             },
         }
 
-    async def _task_payload(self, row: A2aInboundRequest) -> dict[str, Any]:
+    @classmethod
+    def _v1_task_view(
+        cls, row: A2aInboundRequest, *, task_stage: str | None = None
+    ) -> dict[str, Any]:
+        legacy_state = cls._task_state(row.status, task_stage)
+        v1_state = (
+            "TASK_STATE_UNSPECIFIED"
+            if legacy_state == "unknown"
+            else f"TASK_STATE_{legacy_state.upper()}"
+        )
+        return {
+            "id": str(row.id),
+            "contextId": row.public_id,
+            "status": {
+                "state": v1_state,
+                "timestamp": _iso(row.updated_at or row.created_at) or "",
+            },
+            "metadata": {
+                "public_id": row.public_id,
+                "public_request_intake": True,
+                "requires_owner_review": row.status == "pending",
+                "handed_off_to_pa_task": row.status == "dispatched",
+            },
+        }
+
+    async def _task_payload(
+        self, row: A2aInboundRequest, *, v1: bool = False
+    ) -> dict[str, Any]:
         stage: str | None = None
         if row.status == "dispatched" and row.pa_task_id is not None:
             task = await self.db.get(PaTask, row.pa_task_id)
             if task is not None:
                 stage = task.stage
+        if v1:
+            return self._v1_task_view(row, task_stage=stage)
         return self._task_view(row, task_stage=stage)
 
     async def _owned_publication(
@@ -1245,6 +1281,12 @@ class A2aService:
             "format": KEYS_FORMAT,
             "signing_algorithm": SIGNATURE_ALGORITHM,
             "canonicalization": "json-sorted-keys-utf8",
+            "jws": {
+                "alg": "EdDSA",
+                "typ": "JOSE",
+                "canonicalization": "RFC8785",
+                "signature_field": "signatures",
+            },
             "keys": [public_jwk()],
         }
 
@@ -1258,7 +1300,12 @@ class A2aService:
         return ""
 
     async def _handle_request_message(
-        self, row: A2aAgentPublication, request_id: Any, params: dict[str, Any]
+        self,
+        row: A2aAgentPublication,
+        request_id: Any,
+        params: dict[str, Any],
+        *,
+        v1: bool = False,
     ) -> dict[str, Any]:
         if not bool(row.allow_requests):
             return _rpc_error(
@@ -1310,7 +1357,7 @@ class A2aService:
                 return {
                     "jsonrpc": "2.0",
                     "id": request_id,
-                    "result": await self._task_payload(existing),
+                    "result": await self._task_payload(existing, v1=v1),
                 }
         pending = int(
             await self.db.scalar(
@@ -1387,9 +1434,13 @@ class A2aService:
             return {
                 "jsonrpc": "2.0",
                 "id": request_id,
-                "result": await self._task_payload(existing),
+                "result": await self._task_payload(existing, v1=v1),
             }
-        return {"jsonrpc": "2.0", "id": request_id, "result": await self._task_payload(req)}
+        return {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": await self._task_payload(req, v1=v1),
+        }
 
     async def handle_rpc(self, public_id: str, payload: Any) -> dict[str, Any] | None:
         """公网 A2A JSON-RPC：默认为无状态公开握手；显式开启收件后可按 skill 提交待审请求。"""
@@ -1401,10 +1452,16 @@ class A2aService:
             return None
         if payload.get("jsonrpc") != "2.0" or not isinstance(payload.get("method"), str):
             return _rpc_error(request_id, -32600, "Invalid Request")
-        method = str(payload["method"])
+        raw_method = str(payload["method"])
+        # A2A v1.0 的 PascalCase 方法与旧版斜杠方法共存：语义相同，响应形状按版本区分。
+        v1 = raw_method in ("SendMessage", "GetTask")
+        method = {
+            "SendMessage": "message/send",
+            "GetTask": "tasks/get",
+        }.get(raw_method, raw_method)
         if method == "tasks/get":
             if not bool(row.allow_requests):
-                return _rpc_error(request_id, -32601, f"Method not found: {method}")
+                return _rpc_error(request_id, -32601, f"Method not found: {raw_method}")
             params = payload.get("params")
             if not isinstance(params, dict) or not isinstance(params.get("id"), str):
                 return _rpc_error(request_id, -32602, "Invalid params: id required")
@@ -1423,15 +1480,17 @@ class A2aService:
             return {
                 "jsonrpc": "2.0",
                 "id": request_id,
-                "result": await self._task_payload(req),
+                "result": await self._task_payload(req, v1=v1),
             }
         if method != "message/send":
-            return _rpc_error(request_id, -32601, f"Method not found: {method}")
+            return _rpc_error(request_id, -32601, f"Method not found: {raw_method}")
         params = payload.get("params")
         if not isinstance(params, dict) or "message" not in params:
             return _rpc_error(request_id, -32602, "Invalid params: message required")
         if self._extract_skill(params) == REQUEST_SKILL_ID:
-            return await self._handle_request_message(row, request_id, params)
+            return await self._handle_request_message(
+                row, request_id, params, v1=v1
+            )
         text = _extract_message_text(params.get("message"))
         if text is None or not text.strip() or len(text) > MAX_A2A_MESSAGE_CHARS:
             return _rpc_error(
@@ -1444,23 +1503,32 @@ class A2aService:
             "当前仅提供公开身份与能力声明；不访问个人记忆、上下文或任务，不调用模型，也不执行写操作。"
             "需要个人协作时，请由实例主人签发显式跨实例委托。"
         )
-        reply = {
-            "role": "agent",
-            "messageId": str(uuid4()),
-            "parts": [{"kind": "text", "text": reply_text}],
-            "metadata": {
-                "mode": "public_handshake",
-                "public_id": row.public_id,
-                "requires_delegation": True,
-                "public_request_intake": bool(row.allow_requests),
-                "supported_methods": list(
-                    REQUEST_RPC_METHODS if row.allow_requests else PUBLIC_RPC_METHODS
-                ),
-                "skills": (
-                    [PUBLIC_SKILL_ID, REQUEST_SKILL_ID]
-                    if row.allow_requests
-                    else [PUBLIC_SKILL_ID]
-                ),
-            },
+        metadata = {
+            "mode": "public_handshake",
+            "public_id": row.public_id,
+            "requires_delegation": True,
+            "public_request_intake": bool(row.allow_requests),
+            "supported_methods": list(
+                REQUEST_RPC_METHODS if row.allow_requests else PUBLIC_RPC_METHODS
+            ),
+            "skills": (
+                [PUBLIC_SKILL_ID, REQUEST_SKILL_ID]
+                if row.allow_requests
+                else [PUBLIC_SKILL_ID]
+            ),
         }
+        if v1:
+            reply = {
+                "messageId": str(uuid4()),
+                "role": "ROLE_AGENT",
+                "parts": [{"text": reply_text, "mediaType": "text/plain"}],
+                "metadata": metadata,
+            }
+        else:
+            reply = {
+                "role": "agent",
+                "messageId": str(uuid4()),
+                "parts": [{"kind": "text", "text": reply_text}],
+                "metadata": metadata,
+            }
         return {"jsonrpc": "2.0", "id": request_id, "result": reply}

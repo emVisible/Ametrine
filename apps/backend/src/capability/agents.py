@@ -66,6 +66,22 @@ AGENT_MCP_TOOLS: tuple[dict[str, Any], ...] = (
             "additionalProperties": False,
         },
     },
+    {
+        "name": "list_understanding",
+        "description": (
+            "List active, fresh project understanding claims for the delegated "
+            "workspace only (read-only, with evidence/provenance). Candidates, "
+            "stale claims and other workspaces are never returned."
+        ),
+        "required_scope": "build:context",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+            },
+            "additionalProperties": False,
+        },
+    },
 )
 
 
