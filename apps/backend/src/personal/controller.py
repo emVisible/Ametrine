@@ -641,6 +641,7 @@ async def personal_charter_put(
         content=body.content,
         note=body.note,
         base_revision=body.base_revision,
+        policy=body.policy,
     )
 
 

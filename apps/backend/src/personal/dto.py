@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -146,6 +146,7 @@ class PersonalCharterIn(BaseModel):
     content: str = Field(..., max_length=6000)
     note: str = Field("", max_length=200)
     base_revision: int = Field(0, ge=0)
+    policy: dict[str, Any] = Field(default_factory=dict)
 
 
 class PersonalQuotaIn(BaseModel):

@@ -47,6 +47,13 @@ describe("PersonalCharterPanel", () => {
         created_by: 1,
         created_at: "2026-12-29T10:00:00+00:00",
         content: "我的目标：做可验证的个人系统。\n边界：默认不外发。",
+        policy: {
+          delegation_enabled: true,
+          allowed_scopes: ["build:context"],
+          max_delegation_ttl_seconds: 600,
+          max_active_delegations_per_agent: 3,
+          require_delegation_reason: true,
+        },
       },
       versions: [
         {
@@ -76,5 +83,10 @@ describe("PersonalCharterPanel", () => {
     expect(html).toContain("补充边界");
     expect(html).toContain("初版");
     expect(html).toContain("当前生效");
+    expect(html).toContain("委托政策");
+    expect(html).toContain("代理委托：允许");
+    expect(html).toContain("build:context");
+    expect(html).toContain("600s");
+    expect(html).toContain("必填用途");
   });
 });

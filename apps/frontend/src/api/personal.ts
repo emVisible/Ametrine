@@ -257,10 +257,21 @@ export interface PersonalSettings {
   timezone: string;
 }
 
+export type PersonalCharterScope = "pa:agent" | "build:context" | "build:project";
+
+export interface PersonalCharterPolicy {
+  delegation_enabled: boolean;
+  allowed_scopes: PersonalCharterScope[];
+  max_delegation_ttl_seconds: number;
+  max_active_delegations_per_agent: number;
+  require_delegation_reason: boolean;
+}
+
 export interface PersonalCharterEntry {
   revision: number;
   sha256: string;
   note: string;
+  policy?: PersonalCharterPolicy;
   is_active: boolean;
   created_by: number | null;
   created_at: string | null;
@@ -276,6 +287,7 @@ export interface PersonalCharterInput {
   content: string;
   note: string;
   base_revision: number;
+  policy?: PersonalCharterPolicy;
 }
 
 export interface BundleSectionAction {

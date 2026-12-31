@@ -2861,6 +2861,9 @@ class PersonalCharterVersion(Base):
     revision = Column(Integer, nullable=False)
     content = Column(Text, nullable=False)
     sha256 = Column(String(64), nullable=False)
+    policy = Column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
     note = Column(String(200), nullable=False, default="", server_default="")
     is_active = Column(
         Boolean, nullable=False, default=False, server_default=text("false")

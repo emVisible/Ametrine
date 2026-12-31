@@ -202,6 +202,13 @@ describe("personal charter and instance manifest APIs", () => {
       content: "我的宪章",
       note: "初版",
       base_revision: 0,
+      policy: {
+        delegation_enabled: true,
+        allowed_scopes: ["build:context"],
+        max_delegation_ttl_seconds: 600,
+        max_active_delegations_per_agent: 3,
+        require_delegation_reason: true,
+      },
     });
     await personalAPI.instanceManifest();
     expect(calls[0]?.url).toContain("/personal/charter");
@@ -212,6 +219,13 @@ describe("personal charter and instance manifest APIs", () => {
       content: "我的宪章",
       note: "初版",
       base_revision: 0,
+      policy: {
+        delegation_enabled: true,
+        allowed_scopes: ["build:context"],
+        max_delegation_ttl_seconds: 600,
+        max_active_delegations_per_agent: 3,
+        require_delegation_reason: true,
+      },
     });
     expect(calls[2]?.url).toContain("/personal/instance/manifest");
     expect(calls[2]?.init?.method).toBe("GET");

@@ -138,7 +138,22 @@ class AgentRegistry:
     async def _serialize_card(
         self, tenant_id: int, row: PersonalCompanion
     ) -> dict[str, Any]:
+        from src.personal.charter import PersonalCharterService  # noqa: PLC0415
+
         core = self.card_core(tenant_id, row)
+        policy = await PersonalCharterService(self.db).current_policy(int(tenant_id))
+        effective_scopes = (
+            [s for s in core["allowed_scopes"] if s in policy.allowed_scopes]
+            if policy.delegation_enabled
+            else []
+        )
+        if effective_scopes != core["allowed_scopes"]:
+            core = {**core, "allowed_scopes": effective_scopes}
+        effective_ttl = min(
+            int(core["max_ttl_seconds"]), int(policy.max_delegation_ttl_seconds)
+        )
+        if effective_ttl != core["max_ttl_seconds"]:
+            core = {**core, "max_ttl_seconds": effective_ttl}
         return {
             **core,
             "tagline": row.tagline or "",
@@ -227,14 +242,28 @@ class AgentRegistry:
         card = await self._serialize_card(tenant_id, row)
         if row.archived_at is not None:
             raise HTTPException(status_code=409, detail="Agent 已归档，不能签发新委托")
+        from src.personal.charter import PersonalCharterService  # noqa: PLC0415
+
+        policy = await PersonalCharterService(self.db).current_policy(int(tenant_id))
+        if not policy.delegation_enabled:
+            raise HTTPException(status_code=403, detail="个人宪章已关闭代理委托")
         scope_tuple = self._clean_scopes(scopes)
+        disallowed = [
+            item for item in scope_tuple if item not in policy.allowed_scopes
+        ]
+        if disallowed:
+            raise HTTPException(
+                status_code=403,
+                detail=f"个人宪章不允许委托 scope：{', '.join(disallowed)}",
+            )
         audience_text = (audience or "").strip()
         if audience_text not in AGENT_ALLOWED_AUDIENCES:
             raise HTTPException(status_code=403, detail="agent 委托 audience 不在允许范围")
-        if int(ttl_seconds) < 1 or int(ttl_seconds) > AGENT_MAX_TTL_SECONDS:
+        max_ttl = min(AGENT_MAX_TTL_SECONDS, int(policy.max_delegation_ttl_seconds))
+        if int(ttl_seconds) < 1 or int(ttl_seconds) > max_ttl:
             raise HTTPException(
                 status_code=422,
-                detail=f"ttl_seconds 必须在 1..{AGENT_MAX_TTL_SECONDS} 之间",
+                detail=f"ttl_seconds 必须在 1..{max_ttl} 之间",
             )
         if workspace_id is not None:
             try:
@@ -246,6 +275,17 @@ class AgentRegistry:
             if session_id is not None and len(session_id) > 128:
                 raise HTTPException(status_code=422, detail="session_id 过长")
         clean_reason = (reason or "").strip()[:200]
+        if policy.require_delegation_reason and not clean_reason:
+            raise HTTPException(status_code=422, detail="个人宪章要求填写委托用途（reason）")
+        active_count = await self._active_count(tenant_id, cid)
+        if active_count >= int(policy.max_active_delegations_per_agent):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "该 Agent 活跃委托已达个人宪章上限"
+                    f"（{policy.max_active_delegations_per_agent}）"
+                ),
+            )
         parent: CapabilityGrant | None = None
         if parent_jti:
             parent, _meta, workspace_id, session_id = await self._validate_parent(
