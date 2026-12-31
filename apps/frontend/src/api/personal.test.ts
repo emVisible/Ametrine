@@ -136,6 +136,18 @@ describe("personal memory APIs", () => {
     await personalAPI.e2eeDeleteWrap("dev-1", 2);
     expect(calls[7]?.url).toContain("/personal/e2ee/devices/dev-1/wraps/2");
     expect(calls[7]?.init?.method).toBe("DELETE");
+    await personalAPI.e2eeMigratePlaintext({
+      source_memory_id: "mem-src",
+      vault_item_id: "mig-mem-src",
+      confirm: true,
+    });
+    expect(calls[8]?.url).toContain("/personal/e2ee/memory/migrate");
+    expect(calls[8]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[8]?.init?.body))).toEqual({
+      source_memory_id: "mem-src",
+      vault_item_id: "mig-mem-src",
+      confirm: true,
+    });
   });
 
   it("paginates E2EE sync all pages", async () => {

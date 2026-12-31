@@ -24,6 +24,8 @@ from src.models import (
     E2eeKeyWrap,
     E2eeMemoryItem,
     Message,
+    PersonalLedger,
+    PersonalMemoryItem,
     PluginAudit,
     Role,
     Tenant,
@@ -503,3 +505,141 @@ async def test_e2ee_context_injected_ephemerally_not_persisted(e2ee_api):
         assert row is not None
         assert secret_text not in (row.content or "")
         assert secret_text not in str(row.meta or {})
+
+
+@pytest.mark.anyio
+async def test_e2ee_migrate_plaintext_memory_scrubs_without_server_backup(e2ee_api):
+    from src.personal.projection import MemoryProjection
+
+    client, ids, session, _engine = e2ee_api
+    headers = {"Authorization": f"Bearer {_jwt(ids['user'])}"}
+    other_headers = {"Authorization": f"Bearer {_jwt(ids['other'])}"}
+    secret_text = "E2EE_MIGRATE_SECRET_我对花生过敏"
+    async with session() as db:
+        item = await MemoryProjection(db).remember(
+            ids["tenant"],
+            actor="me",
+            text=secret_text,
+            memory_type="preference",
+            evidence=[
+                {
+                    "source_kind": "message",
+                    "source_id": "msg-1",
+                    "quote": secret_text,
+                }
+            ],
+        )
+        source_id = item.id
+        await db.commit()
+    async with session() as db:
+        ledger_rows = (await db.execute(select(PersonalLedger))).scalars().all()
+        ledger_dump = "\n".join(
+            (row.text or "") + str(row.payload or {}) for row in ledger_rows
+        )
+        assert secret_text in ledger_dump
+
+    vault_item_id = f"mig-{source_id}"
+    nonce = _b64(os.urandom(12))
+    ct = _b64(os.urandom(96))
+
+    async def ensure_vault_item() -> None:
+        put = await client.put(
+            f"/api/personal/e2ee/memory/items/{vault_item_id}",
+            headers=headers,
+            json={"key_version": 1, "nonce": nonce, "ciphertext": ct},
+        )
+        assert put.status_code == 200, put.text
+
+    # confirm 必须为 true；未先写密文条目 409；跨租户 404。
+    assert (
+        await client.post(
+            "/api/personal/e2ee/memory/migrate",
+            headers=headers,
+            json={
+                "source_memory_id": source_id,
+                "vault_item_id": vault_item_id,
+                "confirm": False,
+            },
+        )
+    ).status_code == 422
+    assert (
+        await client.post(
+            "/api/personal/e2ee/memory/migrate",
+            headers=headers,
+            json={
+                "source_memory_id": source_id,
+                "vault_item_id": vault_item_id,
+                "confirm": True,
+            },
+        )
+    ).status_code == 409
+    await ensure_vault_item()
+    assert (
+        await client.post(
+            "/api/personal/e2ee/memory/migrate",
+            headers=other_headers,
+            json={
+                "source_memory_id": source_id,
+                "vault_item_id": vault_item_id,
+                "confirm": True,
+            },
+        )
+    ).status_code == 404
+    assert (
+        await client.post(
+            "/api/personal/e2ee/memory/migrate",
+            headers=headers,
+            json={
+                "source_memory_id": "missing-id",
+                "vault_item_id": vault_item_id,
+                "confirm": True,
+            },
+        )
+    ).status_code == 404
+
+    migrated = await client.post(
+        "/api/personal/e2ee/memory/migrate",
+        headers=headers,
+        json={
+            "source_memory_id": source_id,
+            "vault_item_id": vault_item_id,
+            "confirm": True,
+        },
+    )
+    assert migrated.status_code == 200, migrated.text
+    data = migrated.json()["data"]
+    assert data["ok"] is True and data["backup_name"] is None
+    assert data["vault_item_id"] == vault_item_id
+
+    async with session() as db:
+        assert await db.get(PersonalMemoryItem, source_id) is None
+        rows = (
+            await db.execute(select(PersonalLedger).order_by(PersonalLedger.seq))
+        ).scalars().all()
+        dumped_ledger = "\n".join(
+            [row.text or "" for row in rows] + [str(row.payload or {}) for row in rows]
+        )
+        assert secret_text not in dumped_ledger
+        marker = next(
+            row
+            for row in rows
+            if (row.provenance or {}).get("e2ee_migration")
+        )
+        assert marker.provenance["e2ee_migration"] == {
+            "vault_item_id": vault_item_id
+        }
+        assert marker.payload["provenance"]["e2ee_migration"] == {
+            "vault_item_id": vault_item_id
+        }
+        vault = await db.scalar(
+            select(E2eeMemoryItem).where(E2eeMemoryItem.item_id == vault_item_id)
+        )
+        assert vault is not None and vault.ciphertext == ct and vault.deleted is False
+        audits = (
+            await db.execute(
+                select(PluginAudit.action).where(
+                    PluginAudit.profile == "personal-e2ee"
+                )
+            )
+        ).scalars().all()
+        assert "e2ee_memory_migrate" in audits

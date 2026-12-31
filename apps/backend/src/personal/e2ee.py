@@ -24,6 +24,7 @@ from src.models import (
     E2eeDeviceKey,
     E2eeKeyWrap,
     E2eeMemoryItem,
+    PersonalMemoryItem,
     PluginAudit,
     User,
 )
@@ -68,6 +69,12 @@ class E2eeMemoryItemIn(_ForbidExtra):
     nonce: str = Field("", max_length=MAX_NONCE_CHARS)
     ciphertext: str = Field("", max_length=MAX_CIPHERTEXT_CHARS)
     deleted: bool = False
+
+
+class E2eeMemoryMigrateIn(_ForbidExtra):
+    source_memory_id: str = Field(..., min_length=1, max_length=64)
+    vault_item_id: str = Field(..., min_length=1, max_length=64)
+    confirm: bool = False
 
 
 def _now() -> datetime:
@@ -508,6 +515,72 @@ class E2eeService:
             await self.db.commit()
             await self.db.refresh(row)
         return self._serialize_item(row)
+
+    async def migrate_plaintext_memory(
+        self, user: User, body: E2eeMemoryMigrateIn
+    ) -> dict[str, Any]:
+        """客户端已把明文记忆加密写入保险库后，擦除服务端明文/账本副本（不可恢复）。"""
+        tenant_id = await self._tenant_id(user)
+        if body.confirm is not True:
+            raise HTTPException(status_code=422, detail="迁移需要 confirm=true")
+        source_id = str(body.source_memory_id or "").strip()
+        vault_item_id = str(body.vault_item_id or "").strip()
+        if not ITEM_ID_RE.fullmatch(vault_item_id):
+            raise HTTPException(status_code=422, detail="vault_item_id 不合法")
+        source = await self.db.scalar(
+            select(PersonalMemoryItem).where(
+                PersonalMemoryItem.id == source_id,
+                PersonalMemoryItem.tenant_id == int(tenant_id),
+            )
+        )
+        if source is None:
+            raise HTTPException(status_code=404, detail="明文记忆不存在")
+        vault = await self.db.scalar(
+            select(E2eeMemoryItem).where(
+                E2eeMemoryItem.tenant_id == int(tenant_id),
+                E2eeMemoryItem.user_id == user.id,
+                E2eeMemoryItem.item_id == vault_item_id,
+            )
+        )
+        if vault is None or vault.deleted or not (vault.ciphertext or "").strip():
+            raise HTTPException(
+                status_code=409, detail="请先把该记忆加密写入保险库（有效密文条目）再迁移"
+            )
+        from .erase import erase_memory_item  # noqa: PLC0415
+
+        result = await erase_memory_item(
+            self.db,
+            user=user,
+            tenant_id=int(tenant_id),
+            item_id=source_id,
+            confirm=True,
+            reason="e2ee-migrate",
+            allow_non_retracted=True,
+            skip_backup=True,
+            extra_provenance={"vault_item_id": vault_item_id},
+        )
+        self._audit(
+            user,
+            tenant_id=int(tenant_id),
+            action="e2ee_memory_migrate",
+            target=source_id,
+            detail={
+                "vault_item_id": vault_item_id,
+                "erased_traces": int(result.get("erased_traces") or 0),
+                "chain_rewritten_from": result.get("chain_rewritten_from"),
+            },
+        )
+        await self.db.commit()
+        return {
+            "ok": True,
+            "source_memory_id": source_id,
+            "vault_item_id": vault_item_id,
+            "backup_name": result.get("backup", {}).get("name"),
+            "erased_traces": result.get("erased_traces", 0),
+            "scrubbed_tasks": result.get("scrubbed_tasks", 0),
+            "scrubbed_inputs": result.get("scrubbed_inputs", 0),
+            "chain_rewritten_from": result.get("chain_rewritten_from"),
+        }
 
     async def sync(
         self,

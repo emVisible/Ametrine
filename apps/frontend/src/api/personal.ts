@@ -546,6 +546,18 @@ export const personalAPI = {
       `/personal/e2ee/memory/items/${encodeURIComponent(itemId)}`,
       { method: "DELETE" },
     ),
+  e2eeMigratePlaintext: (body: {
+    source_memory_id: string;
+    vault_item_id: string;
+    confirm: boolean;
+  }) =>
+    apiClient<{
+      ok: boolean;
+      source_memory_id: string;
+      vault_item_id: string;
+      backup_name?: string | null;
+      erased_traces: number;
+    }>("/personal/e2ee/memory/migrate", { method: "POST", body }),
   e2eeDeleteWrap: (deviceId: string, keyVersion: number) =>
     apiClient<{ ok: boolean; device_id: string; key_version: number }>(
       `/personal/e2ee/devices/${encodeURIComponent(deviceId)}/wraps/${keyVersion}`,

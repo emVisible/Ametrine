@@ -217,6 +217,9 @@ async def erase_memory_item(
     item_id: str,
     confirm: bool = False,
     reason: str = "",
+    allow_non_retracted: bool = False,
+    skip_backup: bool = False,
+    extra_provenance: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if confirm is not True:
         raise HTTPException(status_code=422, detail="彻底擦除需要 confirm=true")
@@ -228,7 +231,7 @@ async def erase_memory_item(
     )
     if item is None:
         raise HTTPException(status_code=404, detail="记忆不存在或已彻底擦除")
-    if item.status != "retracted":
+    if item.status != "retracted" and not allow_non_retracted:
         raise HTTPException(
             status_code=409, detail="只有已忘记的记忆才能彻底擦除；请先忘记该记忆"
         )
@@ -246,9 +249,12 @@ async def erase_memory_item(
     evidence_ids.add(target_id)
 
     # 1) Mandatory pre-erase encrypted backup (local crypto only, no LLM).
-    from src.offline.backup import BackupService  # noqa: PLC0415
+    #    E2EE 迁移不生成服务端可解密的明文备份：客户端已持有密文保险库副本。
+    backup: dict[str, Any] = {}
+    if not skip_backup:
+        from src.offline.backup import BackupService  # noqa: PLC0415
 
-    backup = await BackupService(db).create(user, int(tenant_id))
+        backup = await BackupService(db).create(user, int(tenant_id))
 
     # 2) Lock tenant chain and rewrite rows in one transaction.
     await db.execute(
@@ -476,6 +482,7 @@ async def erase_memory_item(
         if reason
         else "",
         "erased_traces": erased_traces,
+        **({"e2ee_migration": extra_provenance} if extra_provenance else {}),
     }
     marker_text = f"[memory:erase] {target_id}"
     marker_row_dict = {

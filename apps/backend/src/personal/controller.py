@@ -32,7 +32,12 @@ from .dto import (
     PersonalTraceOut,
     PersonalVerifyOut,
 )
-from .e2ee import E2eeDeviceRegisterIn, E2eeKeyWrapIn, E2eeMemoryItemIn
+from .e2ee import (
+    E2eeDeviceRegisterIn,
+    E2eeKeyWrapIn,
+    E2eeMemoryItemIn,
+    E2eeMemoryMigrateIn,
+)
 from .service import PersonalService, get_personal_service
 
 route_personal = APIRouter(
@@ -746,6 +751,22 @@ async def personal_e2ee_delete_wrap(
 
     return await E2eeService(service.relation_db).delete_key_wrap(
         current_user, device_id, key_version
+    )
+
+
+@route_personal.post(
+    "/e2ee/memory/migrate",
+    summary="[E2EE] 客户端加密后迁移并擦除服务端明文记忆",
+)
+async def personal_e2ee_migrate_memory(
+    body: E2eeMemoryMigrateIn,
+    current_user=Depends(get_current_user),
+    service: PersonalService = Depends(get_personal_service),
+):
+    from .e2ee import E2eeService  # noqa: PLC0415
+
+    return await E2eeService(service.relation_db).migrate_plaintext_memory(
+        current_user, body
     )
 
 
