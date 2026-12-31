@@ -2,6 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
 import { create } from "zustand";
 import type { MobileDeviceInfo } from "../api/contracts";
+import { clearMemorySyncCursor } from "../sync/memorySync";
 
 const TOKEN_KEY = "amy.deviceToken";
 const SESSION_KEY = "amy.session";
@@ -68,6 +69,7 @@ export const useSession = create<SessionState>((set, get) => ({
     }
   },
   setPairing: async ({ baseUrl, token, device }) => {
+    await clearMemorySyncCursor(baseUrl).catch(() => {});
     await secureStore.set(TOKEN_KEY, token);
     await asyncStore.set(
       SESSION_KEY,
@@ -85,11 +87,13 @@ export const useSession = create<SessionState>((set, get) => ({
     }
   },
   clearSession: async () => {
+    const { baseUrl } = get();
     try {
       await Promise.all([
         secureStore.remove(TOKEN_KEY),
         asyncStore.remove(SESSION_KEY),
         asyncStore.remove("amy.pushToken"),
+        clearMemorySyncCursor(baseUrl),
       ]);
     } catch {
       /* local clear still wins */

@@ -757,6 +757,15 @@ class DispatchMixin:
                 .limit(1)
             )
         ).scalar_one_or_none()
+        if not task.build_session_id:
+            raise HTTPException(status_code=409, detail="任务没有关联构建会话")
+        if await self.db.get(BuildSession, task.build_session_id) is None:
+            raise HTTPException(status_code=409, detail="任务关联的构建会话不存在")
+        # 先提交 working 状态并释放 pa_task 行锁：supervisor.start_turn 会开新 DB 会话写
+        # build_run/任务关联（FK 需要 pa_task 行锁），持锁等待会与自身形成死锁。
+        task.stage = "working"
+        task.updated_at = _now()
+        await self.db.commit()
         return await self.start_task(
             user,
             str(task.id),

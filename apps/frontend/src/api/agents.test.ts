@@ -70,6 +70,14 @@ describe("agents API", () => {
     await agentsAPI.rejectA2aRequest("req-2");
     await agentsAPI.dispatchA2aRequest("req-1", { workspace_id: "ws-1" });
     await agentsAPI.startA2aRequest("req-1");
+    await agentsAPI.previewA2aOutboundTarget("https://remote.test/card.json");
+    await agentsAPI.listA2aOutboundTargets();
+    await agentsAPI.registerA2aOutboundTarget("https://remote.test/card.json", "a".repeat(64));
+    await agentsAPI.checkA2aOutboundTarget("target-1");
+    await agentsAPI.deleteA2aOutboundTarget("target-1");
+    await agentsAPI.sendA2aOutboundMessage("target-1", { text: "hi", message_id: "m1" });
+    await agentsAPI.listA2aOutboundRequests({ target_id: "target-1", limit: 20 });
+    await agentsAPI.refreshA2aOutboundRequest("req-out-1");
     expect(calls[6]?.url).toContain("/a2a/publications");
     expect(calls[6]?.init?.method ?? "GET").toBe("GET");
     expect(calls[7]?.url).toContain("/a2a/publications");
@@ -101,5 +109,34 @@ describe("agents API", () => {
     });
     expect(calls[14]?.url).toContain("/a2a/requests/req-1/start");
     expect(calls[14]?.init?.method).toBe("POST");
+    expect(calls[15]?.url).toContain("/a2a/outbound/targets/preview");
+    expect(calls[15]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[15]?.init?.body))).toEqual({
+      card_url: "https://remote.test/card.json",
+    });
+    expect(calls[16]?.url).toContain("/a2a/outbound/targets");
+    expect(calls[16]?.init?.method ?? "GET").toBe("GET");
+    expect(calls[17]?.url).toContain("/a2a/outbound/targets");
+    expect(calls[17]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[17]?.init?.body))).toEqual({
+      card_url: "https://remote.test/card.json",
+      expected_card_sha256: "a".repeat(64),
+    });
+    expect(calls[18]?.url).toContain("/a2a/outbound/targets/target-1/check");
+    expect(calls[18]?.init?.method).toBe("POST");
+    expect(calls[19]?.url).toContain("/a2a/outbound/targets/target-1");
+    expect(calls[19]?.init?.method).toBe("DELETE");
+    expect(calls[20]?.url).toContain("/a2a/outbound/targets/target-1/messages");
+    expect(calls[20]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[20]?.init?.body))).toEqual({
+      text: "hi",
+      message_id: "m1",
+    });
+    expect(calls[21]?.url).toContain(
+      "/a2a/outbound/requests?target_id=target-1&limit=20",
+    );
+    expect(calls[21]?.init?.method ?? "GET").toBe("GET");
+    expect(calls[22]?.url).toContain("/a2a/outbound/requests/req-out-1/refresh");
+    expect(calls[22]?.init?.method).toBe("POST");
   });
 });

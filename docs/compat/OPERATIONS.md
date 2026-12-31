@@ -157,3 +157,33 @@ apps/backend/.venv/bin/python scripts/backup_ametrine.py restore <BACKUP_DIR>
   Milvus v2 重建与回滚见 `docs/compat/RAG_GOVERNANCE.md` §6。
 - dsh：`POST /api/kernel/dsh/rollback`（或界面「回滚」）切回上一已安装版本并确认自检状态。
 - 任何回滚后都跑 `doctor.py` 与一条真实 Build 会话冒烟，确认审批/会话/项目数据正常。
+
+## 6. 剩余闭环：A2A 出站、离线评测自检与移动同步
+
+### 6.1 公网 A2A 出站开关（默认关闭）
+
+- 配置 `apps/backend/.env` 的 `AMETRINE_A2A_OUTBOUND_ALLOWED_HOSTS=<host1>,<host2>`（只写主机名，不含协议/端口；留空 = 出站完全关闭，接口返回 403）。
+- 仅允许 HTTPS 默认端口 443；目标卡与 endpoint 必须都在白名单；解析到私网/回环/链路本地等非公网地址一律拒绝；不跟随重定向；卡片 ≤64KB、RPC 响应 ≤128KB、超时 10s/15s。
+- 登记分两步：先 `preview` 拿到 `card_sha256`，再由主人显式 `register` 提交 `expected_card_sha256` 固定指纹；目标卡片变化后 `check` 会标 `changed` 并阻断发送，需重新预览+确认。
+- 改配置后重启后端（`./dev.sh restart backend`）；出站响应仅作不可信展示，不自动写入记忆/任务。
+
+### 6.2 离线评测自检（CI 与本地一致）
+
+```bash
+cd apps/backend
+.venv/bin/python ../../scripts/rag_eval.py --self-test
+.venv/bin/python ../../scripts/paos_value_eval.py --self-test
+.venv/bin/python ../../scripts/amy_quality_eval.py --self-test
+```
+
+- 三条自检均为离线确定性检查（不连模型/不写业务库），已接入 `.github/workflows/checks.yml` 的 backend job；失败会直接红灯，但不代表真实模型/DB 评测。
+- 真实评测仍需手动：价值评测 `apps/backend/.venv/bin/python scripts/paos_value_eval.py --json-out ...`（需 PostgreSQL，隔离临时 schema 自动清理）；Amy 真实模型质量评测 `apps/backend/.venv/bin/python scripts/amy_quality_eval.py --json-out ...`（需当前绑定 llm，不写聊天/记忆表）。
+
+### 6.3 移动端个人记忆增量同步
+
+- 后端路由：JWT `GET /api/personal/memory/sync?cursor=&limit=`，设备令牌 `GET /api/mobile/memory/sync?cursor=&limit=`；游标形如 `v1:<seq>:<hash16>`，账本重链/旧游标返回 `full=true + resync_required=true`。
+- `amy-mobile` 在记忆页前台每 10s 用持久化游标调用移动端同步端点，有变更/删除或 `resync_required` 时失效并重取记忆查询；退出配对/登出清理游标；非前台不轮询，不宣称 E2EE。
+
+### 6.4 A2A 入站提醒
+
+- 新公开请求同一事务写入 `pa_notification`（`kind=a2a_request`，`dedupe_key=a2a-request:{id}`，payload 仅 `request_id/public_id`，标题/正文通用不含请求内容/署名），复用现有 outbox 与移动 push 投递；主人接受/拒绝/转任务后 pending 通知自动置 `withdrawn`。`GET /api/pa/notifications` 可查看与撤回。

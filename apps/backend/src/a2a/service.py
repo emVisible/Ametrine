@@ -17,15 +17,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.models import (
     A2aAgentPublication,
     A2aInboundRequest,
+    A2aOutboundRequest,
+    A2aOutboundTarget,
     PersonalCompanion,
+    PaNotification,
     PaTask,
     PluginAudit,
+    TenantMember,
     User,
 )
+from src.config import settings
 from src.personal.companions import get_companion, normalize_companion_id
 from src.personal.service import PersonalService
 from src.version import APP_VERSION
 
+from . import outbound
 from .signing import (
     SIGNATURE_ALGORITHM,
     canonical_card_bytes,
@@ -327,6 +333,477 @@ class A2aService:
         await self.db.refresh(row)
         return self._serialize_publication(row, companion)
 
+    async def _request_notification_user(
+        self, publication: A2aAgentPublication
+    ) -> int | None:
+        if publication.created_by is not None:
+            user = await self.db.get(User, publication.created_by)
+            if user is not None and bool(getattr(user, "is_active", False)):
+                return int(user.id)
+        owner_id = await self.db.scalar(
+            select(TenantMember.user_id)
+            .join(User, User.id == TenantMember.user_id)
+            .where(
+                TenantMember.tenant_id == int(publication.tenant_id),
+                TenantMember.role == "owner",
+                User.is_active.is_(True),
+            )
+            .order_by(TenantMember.id.asc())
+            .limit(1)
+        )
+        return int(owner_id) if owner_id is not None else None
+
+    async def _withdraw_request_notification(self, rid: UUID) -> None:
+        row = await self.db.scalar(
+            select(PaNotification).where(
+                PaNotification.dedupe_key == f"a2a-request:{rid}"
+            )
+        )
+        if row is not None and row.status == "pending":
+            row.status = "withdrawn"
+            row.updated_at = _now()
+
+    @staticmethod
+    def _serialize_outbound_target(row: A2aOutboundTarget) -> dict[str, Any]:
+        snapshot = row.card_snapshot or {}
+        return {
+            "id": str(row.id),
+            "name": row.name or str(snapshot.get("name") or ""),
+            "card_url": row.card_url,
+            "endpoint_url": row.endpoint_url,
+            "card_sha256": row.card_sha256,
+            "status": row.status,
+            "public_request_intake": bool(snapshot.get("public_request_intake")),
+            "skills": snapshot.get("skills") or [],
+            "created_at": _iso(row.created_at),
+            "updated_at": _iso(row.updated_at),
+        }
+
+    @staticmethod
+    def _serialize_outbound_request(
+        row: A2aOutboundRequest, *, target_name: str = ""
+    ) -> dict[str, Any]:
+        return {
+            "id": str(row.id),
+            "target_id": str(row.target_id),
+            "target_name": target_name,
+            "client_message_id": row.client_message_id,
+            "text": row.text,
+            "status": row.status,
+            "remote_task_id": row.remote_task_id,
+            "remote_state": row.remote_state,
+            "response_text": row.response_text or "",
+            "error": row.error or "",
+            "untrusted": bool(row.untrusted),
+            "created_at": _iso(row.created_at),
+            "updated_at": _iso(row.updated_at),
+            "sent_at": _iso(row.sent_at),
+            "checked_at": _iso(row.checked_at),
+        }
+
+    @staticmethod
+    def _outbound_http_error(exc: outbound.OutboundError) -> HTTPException:
+        return HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+    def _outbound_hosts(self) -> set[str]:
+        return outbound.require_allowed_hosts(settings.a2a_outbound_allowed_hosts)
+
+    async def _owned_outbound_target(
+        self, tenant_id: int, target_id: str
+    ) -> A2aOutboundTarget:
+        try:
+            tid = UUID(str(target_id))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail="A2A 出站目标不存在") from exc
+        row = await self.db.scalar(
+            select(A2aOutboundTarget).where(
+                A2aOutboundTarget.id == tid,
+                A2aOutboundTarget.tenant_id == int(tenant_id),
+            )
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="A2A 出站目标不存在")
+        return row
+
+    async def preview_outbound_target(
+        self, user: User, card_url: str
+    ) -> dict[str, Any]:
+        await self._tenant_id(user)
+        try:
+            hosts = self._outbound_hosts()
+        except outbound.OutboundError as exc:
+            raise self._outbound_http_error(exc) from exc
+        try:
+            fetched = await outbound.fetch_remote_card(card_url, hosts)
+        except outbound.OutboundError as exc:
+            raise self._outbound_http_error(exc) from exc
+        return {
+            "card_url": fetched["card_url"],
+            "endpoint_url": fetched["endpoint_url"],
+            "name": fetched["name"],
+            "description": fetched["description"],
+            "version": fetched["version"],
+            "skills": fetched["skills"],
+            "public_request_intake": fetched["public_request_intake"],
+            "card_sha256": fetched["card_sha256"],
+        }
+
+    async def list_outbound_targets(self, user: User) -> dict[str, Any]:
+        tenant_id = await self._tenant_id(user)
+        rows = (
+            await self.db.execute(
+                select(A2aOutboundTarget)
+                .where(A2aOutboundTarget.tenant_id == int(tenant_id))
+                .order_by(A2aOutboundTarget.created_at.desc(), A2aOutboundTarget.id.desc())
+            )
+        ).scalars().all()
+        return {
+            "items": [self._serialize_outbound_target(row) for row in rows],
+            "total": len(rows),
+        }
+
+    async def register_outbound_target(
+        self,
+        user: User,
+        *,
+        card_url: str,
+        expected_card_sha256: str,
+    ) -> dict[str, Any]:
+        tenant_id = await self._tenant_id(user)
+        expected = str(expected_card_sha256 or "").strip().lower()
+        if len(expected) != 64 or any(ch not in "0123456789abcdef" for ch in expected):
+            raise HTTPException(
+                status_code=422, detail="expected_card_sha256 必须是 64 位十六进制 SHA-256"
+            )
+        try:
+            hosts = self._outbound_hosts()
+        except outbound.OutboundError as exc:
+            raise self._outbound_http_error(exc) from exc
+        try:
+            fetched = await outbound.fetch_remote_card(card_url, hosts)
+        except outbound.OutboundError as exc:
+            raise self._outbound_http_error(exc) from exc
+        if fetched["card_sha256"] != expected:
+            raise HTTPException(
+                status_code=409,
+                detail="Agent Card 指纹与确认值不一致，请先预览最新卡片",
+            )
+        existing = await self.db.scalar(
+            select(A2aOutboundTarget).where(
+                A2aOutboundTarget.tenant_id == int(tenant_id),
+                A2aOutboundTarget.card_url == fetched["card_url"],
+            )
+        )
+        if existing is not None:
+            row = existing
+            row.name = fetched["name"]
+            row.endpoint_url = fetched["endpoint_url"]
+            row.card_sha256 = fetched["card_sha256"]
+            row.card_snapshot = fetched["card_snapshot"]
+            row.status = "active"
+            row.updated_at = _now()
+        else:
+            row = A2aOutboundTarget(
+                tenant_id=int(tenant_id),
+                created_by=user.id,
+                name=fetched["name"],
+                card_url=fetched["card_url"],
+                endpoint_url=fetched["endpoint_url"],
+                card_sha256=fetched["card_sha256"],
+                card_snapshot=fetched["card_snapshot"],
+                status="active",
+            )
+            self.db.add(row)
+        await self.db.flush()
+        self._audit(
+            user,
+            tenant_id=int(tenant_id),
+            action="a2a_outbound_target_register",
+            target=str(row.id),
+            detail={"card_sha256": row.card_sha256},
+        )
+        await self.db.commit()
+        await self.db.refresh(row)
+        return self._serialize_outbound_target(row)
+
+    async def check_outbound_target(
+        self, user: User, target_id: str
+    ) -> dict[str, Any]:
+        tenant_id = await self._tenant_id(user)
+        row = await self._owned_outbound_target(tenant_id, target_id)
+        try:
+            hosts = self._outbound_hosts()
+            fetched = await outbound.fetch_remote_card(row.card_url, hosts)
+        except outbound.OutboundError as exc:
+            raise self._outbound_http_error(exc) from exc
+        changed = fetched["card_sha256"] != row.card_sha256
+        if changed:
+            row.status = "changed"
+        else:
+            row.status = "active"
+            row.name = fetched["name"]
+            row.endpoint_url = fetched["endpoint_url"]
+            row.card_snapshot = fetched["card_snapshot"]
+        row.updated_at = _now()
+        self._audit(
+            user,
+            tenant_id=int(tenant_id),
+            action="a2a_outbound_target_check",
+            target=str(row.id),
+            detail={
+                "changed": changed,
+                "observed_card_sha256": fetched["card_sha256"],
+            },
+        )
+        await self.db.commit()
+        await self.db.refresh(row)
+        return {
+            **self._serialize_outbound_target(row),
+            "changed": changed,
+            "observed_card_sha256": fetched["card_sha256"],
+        }
+
+    async def delete_outbound_target(
+        self, user: User, target_id: str
+    ) -> dict[str, Any]:
+        tenant_id = await self._tenant_id(user)
+        row = await self._owned_outbound_target(tenant_id, target_id)
+        target_uid = str(row.id)
+        await self.db.delete(row)
+        self._audit(
+            user,
+            tenant_id=int(tenant_id),
+            action="a2a_outbound_target_delete",
+            target=target_uid,
+            detail={"deleted": True},
+        )
+        await self.db.commit()
+        return {"ok": True, "id": target_uid}
+
+    async def send_outbound_message(
+        self,
+        user: User,
+        target_id: str,
+        *,
+        text: str,
+        message_id: str | None = None,
+    ) -> dict[str, Any]:
+        tenant_id = await self._tenant_id(user)
+        clean_text = str(text or "").strip()
+        if not clean_text or len(clean_text) > outbound.MAX_OUTBOUND_TEXT_CHARS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"消息文本长度必须为 1..{outbound.MAX_OUTBOUND_TEXT_CHARS} 字",
+            )
+        if message_id is None or not str(message_id).strip():
+            clean_mid = outbound.new_message_id()
+        else:
+            clean_mid = str(message_id).strip()
+            if len(clean_mid) > 80 or any(
+                not (ch.isalnum() or ch in "_.:-") for ch in clean_mid
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail="message_id 只允许 1..80 位字母数字与 _ . : -",
+                )
+        target = await self._owned_outbound_target(tenant_id, target_id)
+        if target.status != "active":
+            raise HTTPException(
+                status_code=409,
+                detail="目标卡片已变化或已停用，请重新检查并确认指纹",
+            )
+        existing = await self.db.scalar(
+            select(A2aOutboundRequest).where(
+                A2aOutboundRequest.target_id == target.id,
+                A2aOutboundRequest.client_message_id == clean_mid,
+            )
+        )
+        if existing is not None:
+            return {
+                **self._serialize_outbound_request(
+                    existing, target_name=target.name
+                ),
+                "idempotent": True,
+            }
+        try:
+            hosts = self._outbound_hosts()
+        except outbound.OutboundError as exc:
+            raise self._outbound_http_error(exc) from exc
+        target_name = target.name
+        snapshot = target.card_snapshot or {}
+        payload = outbound.build_send_payload(
+            clean_mid,
+            clean_text,
+            public_request_intake=bool(snapshot.get("public_request_intake")),
+        )
+        try:
+            result = await outbound.send_remote_message(
+                target.endpoint_url, payload, allowed_hosts=hosts
+            )
+        except outbound.OutboundError as exc:
+            if exc.policy:
+                raise self._outbound_http_error(exc) from exc
+            result = {
+                "status": "failed",
+                "remote_task_id": None,
+                "remote_state": None,
+                "response_text": "",
+                "error": exc.detail[: outbound.MAX_ERROR_TEXT],
+            }
+        now = _now()
+        row = A2aOutboundRequest(
+            tenant_id=int(tenant_id),
+            target_id=target.id,
+            created_by=user.id,
+            client_message_id=clean_mid,
+            text=clean_text,
+            status=str(result.get("status") or "failed"),
+            remote_task_id=result.get("remote_task_id"),
+            remote_state=result.get("remote_state"),
+            response_text=str(result.get("response_text") or ""),
+            error=str(result.get("error") or "")[: outbound.MAX_ERROR_TEXT],
+            untrusted=True,
+            sent_at=now,
+            checked_at=now,
+        )
+        self.db.add(row)
+        await self.db.flush()
+        self._audit(
+            user,
+            tenant_id=int(tenant_id),
+            action="a2a_outbound_send",
+            target=str(target.id),
+            detail={
+                "request_id": str(row.id),
+                "status": row.status,
+                "remote_state": row.remote_state,
+            },
+        )
+        try:
+            await self.db.commit()
+        except IntegrityError:
+            await self.db.rollback()
+            existing = await self.db.scalar(
+                select(A2aOutboundRequest).where(
+                    A2aOutboundRequest.target_id == target.id,
+                    A2aOutboundRequest.client_message_id == clean_mid,
+                )
+            )
+            if existing is None:
+                raise
+            return {
+                **self._serialize_outbound_request(
+                    existing, target_name=target_name
+                ),
+                "idempotent": True,
+            }
+        await self.db.refresh(row)
+        return self._serialize_outbound_request(row, target_name=target_name)
+
+    async def list_outbound_requests(
+        self,
+        user: User,
+        *,
+        target_id: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        tenant_id = await self._tenant_id(user)
+        filters: list[Any] = [A2aOutboundRequest.tenant_id == int(tenant_id)]
+        if target_id:
+            try:
+                tid = UUID(str(target_id))
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail="target_id 不合法") from exc
+            filters.append(A2aOutboundRequest.target_id == tid)
+        bounded = max(1, min(int(limit), 100))
+        rows = (
+            await self.db.execute(
+                select(A2aOutboundRequest, A2aOutboundTarget.name)
+                .join(
+                    A2aOutboundTarget,
+                    A2aOutboundTarget.id == A2aOutboundRequest.target_id,
+                )
+                .where(*filters)
+                .order_by(
+                    A2aOutboundRequest.created_at.desc(),
+                    A2aOutboundRequest.id.desc(),
+                )
+                .limit(bounded)
+            )
+        ).all()
+        return {
+            "items": [
+                self._serialize_outbound_request(row, target_name=name or "")
+                for row, name in rows
+            ],
+            "total": len(rows),
+        }
+
+    async def refresh_outbound_request(
+        self, user: User, request_id: str
+    ) -> dict[str, Any]:
+        tenant_id = await self._tenant_id(user)
+        try:
+            rid = UUID(str(request_id))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail="A2A 出站记录不存在") from exc
+        row = await self.db.scalar(
+            select(A2aOutboundRequest).where(
+                A2aOutboundRequest.id == rid,
+                A2aOutboundRequest.tenant_id == int(tenant_id),
+            )
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="A2A 出站记录不存在")
+        if not row.remote_task_id:
+            raise HTTPException(status_code=409, detail="该出站消息没有远端任务 id")
+        target = await self.db.get(A2aOutboundTarget, row.target_id)
+        if target is None:
+            raise HTTPException(status_code=404, detail="A2A 出站目标不存在")
+        try:
+            hosts = self._outbound_hosts()
+        except outbound.OutboundError as exc:
+            raise self._outbound_http_error(exc) from exc
+        payload = {
+            "jsonrpc": "2.0",
+            "id": str(uuid4()),
+            "method": "tasks/get",
+            "params": {"id": row.remote_task_id},
+        }
+        try:
+            result = await outbound.fetch_remote_task(
+                target.endpoint_url, payload, allowed_hosts=hosts
+            )
+        except outbound.OutboundError as exc:
+            if exc.policy:
+                raise self._outbound_http_error(exc) from exc
+            row.error = exc.detail[: outbound.MAX_ERROR_TEXT]
+            row.checked_at = _now()
+            row.updated_at = _now()
+            await self.db.commit()
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        row.status = str(result.get("status") or row.status)
+        row.remote_state = result.get("remote_state")
+        if result.get("response_text"):
+            row.response_text = str(result["response_text"])
+        row.error = ""
+        row.checked_at = _now()
+        row.updated_at = _now()
+        self._audit(
+            user,
+            tenant_id=int(tenant_id),
+            action="a2a_outbound_refresh",
+            target=str(target.id),
+            detail={
+                "request_id": str(row.id),
+                "status": row.status,
+                "remote_state": row.remote_state,
+            },
+        )
+        await self.db.commit()
+        await self.db.refresh(row)
+        return self._serialize_outbound_request(row, target_name=target.name)
+
     @asynccontextmanager
     async def _request_lock(self, rid: UUID):
         """同一 A2A 请求的跨事务变更串行化（连接级 advisory lock，异常断开自动释放）。"""
@@ -591,6 +1068,7 @@ class A2aService:
         row.decided_by = user.id
         row.decided_at = _now()
         row.updated_at = _now()
+        await self._withdraw_request_notification(row.id)
         self._audit(
             user,
             tenant_id=int(tenant_id),
@@ -675,6 +1153,7 @@ class A2aService:
         row.dispatched_by = user.id
         row.dispatched_at = _now()
         row.updated_at = _now()
+        await self._withdraw_request_notification(row.id)
         self._audit(
             user,
             tenant_id=int(tenant_id),
@@ -874,6 +1353,25 @@ class A2aService:
         )
         self.db.add(req)
         try:
+            await self.db.flush()
+            notify_user_id = await self._request_notification_user(row)
+            if notify_user_id is not None:
+                self.db.add(
+                    PaNotification(
+                        user_id=notify_user_id,
+                        task_id=None,
+                        attention_id=None,
+                        kind="a2a_request",
+                        dedupe_key=f"a2a-request:{req.id}",
+                        status="pending",
+                        title="有新的公开请求待审",
+                        body="",
+                        payload={
+                            "request_id": str(req.id),
+                            "public_id": row.public_id,
+                        },
+                    )
+                )
             await self.db.commit()
             await self.db.refresh(req)
         except IntegrityError:

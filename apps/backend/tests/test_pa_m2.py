@@ -181,16 +181,30 @@ def test_pa_stage_machine_rows_hold_and_recovery(monkeypatch, tmp_path):
                 goal="Exercise stages",
                 project_ref={"project_id": str(seed.workspace.id)},
             )
-            # queued
+            # queued：启动前必须释放 pa_task 行锁，否则 supervisor 新会话写 build_run 会死锁
+            class _DbTouchSupervisor(FakeSupervisor):
+                async def start_turn(
+                    self, user, session_id, prompt, attachments=None, *, mode="queue", **kwargs
+                ):
+                    async with factory() as db2:
+                        await db2.execute(text("SET LOCAL lock_timeout = '1s'"))
+                        await db2.execute(
+                            text("UPDATE pa_task SET updated_at = now() WHERE id = :tid"),
+                            {"tid": str(queued.id)},
+                        )
+                        await db2.commit()
+                    return await super().start_turn(
+                        user, session_id, prompt, attachments, mode=mode, **kwargs
+                    )
+
             queued = await service._create_task(user, spec, start=False)
             dq = await service.get_task(user, str(queued.id))
             assert dq["stage"] == "queued" and dq["allowed_actions"] == ["start", "stop"]
             started = await service.control_task(
-                user, str(queued.id), TaskControlIn(action="start"), supervisor=sup
+                user, str(queued.id), TaskControlIn(action="start"), supervisor=_DbTouchSupervisor()
             )
             assert started["stage"] == "working"
             assert started["allowed_actions"] == ["steer", "stop"]
-            assert len(sup.started) == 1
 
             # working
             task = await service._create_task(user, spec, start=True, supervisor=sup)

@@ -2511,6 +2511,78 @@ class A2aInboundRequest(Base):
     )
 
 
+class A2aOutboundTarget(Base):
+    """公网 A2A 出站目标：主人显式登记并 pin 远端 Agent Card 指纹（HTTPS + allowlist）。"""
+
+    __tablename__ = "a2a_outbound_target"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "card_url", name="uq_a2a_outbound_target_tenant_card"
+        ),
+        Index("ix_a2a_outbound_target_tenant_status", "tenant_id", "status"),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    name = Column(String(200), nullable=False, default="", server_default="")
+    card_url = Column(String(1024), nullable=False)
+    endpoint_url = Column(String(1024), nullable=False)
+    card_sha256 = Column(String(64), nullable=False)
+    card_snapshot = Column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    status = Column(String(16), nullable=False, default="active", server_default="active")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class A2aOutboundRequest(Base):
+    """公网 A2A 出站消息记录：主人显式发送，远端响应仅作不可信裁剪展示。"""
+
+    __tablename__ = "a2a_outbound_request"
+    __table_args__ = (
+        UniqueConstraint(
+            "target_id",
+            "client_message_id",
+            name="uq_a2a_outbound_request_target_msg",
+        ),
+        Index("ix_a2a_outbound_request_tenant_created", "tenant_id", "created_at"),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id = Column(
+        Integer, ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    target_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("a2a_outbound_target.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    created_by = Column(Integer, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    client_message_id = Column(String(80), nullable=False)
+    text = Column(Text, nullable=False, default="")
+    status = Column(String(16), nullable=False, default="sent", server_default="sent")
+    remote_task_id = Column(String(128), nullable=True)
+    remote_state = Column(String(32), nullable=True)
+    response_text = Column(Text, nullable=False, default="", server_default="")
+    error = Column(Text, nullable=False, default="", server_default="")
+    untrusted = Column(
+        Boolean, nullable=False, default=True, server_default=sa_text("true")
+    )
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    sent_at = Column(DateTime(timezone=True), nullable=True)
+    checked_at = Column(DateTime(timezone=True), nullable=True)
+
+
 class MobileDevice(Base):
     """移动端配对设备：桌面一次性配对码换取的不透明令牌，只存 SHA-256 哈希。"""
 

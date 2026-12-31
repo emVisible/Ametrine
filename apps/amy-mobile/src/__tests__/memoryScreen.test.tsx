@@ -11,6 +11,10 @@ import {
   useMemoryTimelineQuery,
 } from "../hooks/queries";
 
+jest.mock("../hooks/useMemorySync", () => ({
+  useMemorySync: jest.fn(),
+}));
+
 jest.mock("../hooks/queries", () => ({
   useMemoryCompanionsQuery: jest.fn(),
   useMemoryDigestQuery: jest.fn(),

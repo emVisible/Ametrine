@@ -43,6 +43,10 @@ class Settings(BaseSettings):
     expo_push_url: str = Field(
         default="https://exp.host/--/api/v2/push/send", alias="EXPO_PUSH_URL"
     )
+    # 公网 A2A 出站：管理员配置的远端 host 白名单（逗号分隔，空 = 出站关闭）。
+    a2a_outbound_allowed_hosts: str = Field(
+        default="", alias="AMETRINE_A2A_OUTBOUND_ALLOWED_HOSTS"
+    )
 
     xinference_addr: str = Field(..., alias="XINFERENCE_MAIN_ADDR")
     # xinference 2.x 匿名可用；3.x 服务端强制鉴权（见 docs/refactor 那篇依赖分析）。

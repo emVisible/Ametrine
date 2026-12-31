@@ -32,6 +32,7 @@ import {
   useMemoryItemsQuery,
   useMemoryTimelineQuery,
 } from "../../src/hooks/queries";
+import { useMemorySync } from "../../src/hooks/useMemorySync";
 import { useI18n, type MsgKey } from "../../src/i18n";
 import { radii, spacing, useThemeColors, type ThemeColors } from "../../src/theme";
 
@@ -230,6 +231,7 @@ function MemoryItemCard({
 }
 
 export default function MemoryScreen() {
+  useMemorySync(true);
   const { t } = useI18n();
   const colors = useThemeColors();
   const [companion, setCompanion] = useState("amy");

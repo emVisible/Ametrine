@@ -623,6 +623,31 @@ async def test_a2a_request_intake_owner_review_idempotency_and_quota(a2a_api, mo
         ).scalars().all()
     assert len(pending_rows) == 2
 
+    async with session() as db:
+        from src.mobile.push import build_push_payload
+        from src.models import PaNotification
+
+        notifications = (
+            await db.execute(
+                select(PaNotification).where(PaNotification.kind == "a2a_request")
+            )
+        ).scalars().all()
+        assert len(notifications) == 2
+        assert {row.status for row in notifications} == {"pending"}
+        assert {row.user_id for row in notifications} == {ids["user"]}
+        for row in notifications:
+            assert row.dedupe_key == f"a2a-request:{row.payload['request_id']}"
+            assert set(row.payload) == {"request_id", "public_id"}
+            assert row.body == ""
+            dumped = json.dumps(
+                {"title": row.title, "body": row.body, "payload": row.payload},
+                ensure_ascii=False,
+            )
+            assert "公开活动" not in dumped and "Remote Agent" not in dumped
+            push = build_push_payload(row)
+            assert push["kind"] == "a2a_request" and push["url"] == "/m"
+            assert "公开活动" not in json.dumps(push, ensure_ascii=False)
+
     # Quota: pending cap protects the owner inbox from unauthenticated flooding.
     monkeypatch.setattr(a2a_service, "A2A_MAX_PENDING_REQUESTS", 2)
     full = await client.post(
@@ -725,6 +750,15 @@ async def test_a2a_request_intake_owner_review_idempotency_and_quota(a2a_api, mo
     )
     assert rejected.status_code == 200
     assert rejected.json()["data"]["status"] == "rejected"
+    async with session() as db:
+        from src.models import PaNotification
+
+        notif_rows = (
+            await db.execute(
+                select(PaNotification).where(PaNotification.kind == "a2a_request")
+            )
+        ).scalars().all()
+        assert {row.status for row in notif_rows} == {"withdrawn"}
     assert (
         await client.post(f"/api/a2a/requests/{first_id}/accept", headers=headers, json={})
     ).status_code == 409

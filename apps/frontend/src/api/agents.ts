@@ -72,6 +72,68 @@ export interface A2aRequestsResult {
   };
 }
 
+export interface A2aOutboundSkill {
+  id: string;
+}
+
+export interface A2aOutboundPreview {
+  card_url: string;
+  endpoint_url: string;
+  name: string;
+  description: string;
+  version: string;
+  skills: A2aOutboundSkill[];
+  public_request_intake: boolean;
+  card_sha256: string;
+}
+
+export interface A2aOutboundTarget {
+  id: string;
+  name: string;
+  card_url: string;
+  endpoint_url: string;
+  card_sha256: string;
+  status: "active" | "changed";
+  public_request_intake: boolean;
+  skills: A2aOutboundSkill[];
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface A2aOutboundTargetCheck extends A2aOutboundTarget {
+  changed: boolean;
+  observed_card_sha256: string;
+}
+
+export interface A2aOutboundTargetList {
+  items: A2aOutboundTarget[];
+  total: number;
+}
+
+export interface A2aOutboundRequest {
+  id: string;
+  target_id: string;
+  target_name: string;
+  client_message_id: string;
+  text: string;
+  status: "sent" | "working" | "completed" | "failed" | "rejected" | "canceled";
+  remote_task_id?: string | null;
+  remote_state?: string | null;
+  response_text: string;
+  error: string;
+  untrusted: boolean;
+  created_at?: string | null;
+  updated_at?: string | null;
+  sent_at?: string | null;
+  checked_at?: string | null;
+  idempotent?: boolean;
+}
+
+export interface A2aOutboundRequestList {
+  items: A2aOutboundRequest[];
+  total: number;
+}
+
 export interface A2aPublicationsResult {
   items: A2aPublication[];
   total: number;
@@ -197,6 +259,52 @@ export const agentsAPI = {
   startA2aRequest: (requestId: string) =>
     apiClient<A2aInboundRequest>(
       `/a2a/requests/${encodeURIComponent(requestId)}/start`,
+      { method: "POST" },
+    ),
+  previewA2aOutboundTarget: (cardUrl: string) =>
+    apiClient<A2aOutboundPreview>("/a2a/outbound/targets/preview", {
+      method: "POST",
+      body: { card_url: cardUrl },
+    }),
+  listA2aOutboundTargets: () =>
+    apiClient<A2aOutboundTargetList>("/a2a/outbound/targets"),
+  registerA2aOutboundTarget: (cardUrl: string, expectedSha256: string) =>
+    apiClient<A2aOutboundTarget>("/a2a/outbound/targets", {
+      method: "POST",
+      body: { card_url: cardUrl, expected_card_sha256: expectedSha256 },
+    }),
+  checkA2aOutboundTarget: (targetId: string) =>
+    apiClient<A2aOutboundTargetCheck>(
+      `/a2a/outbound/targets/${encodeURIComponent(targetId)}/check`,
+      { method: "POST" },
+    ),
+  deleteA2aOutboundTarget: (targetId: string) =>
+    apiClient<{ ok: boolean; id: string }>(
+      `/a2a/outbound/targets/${encodeURIComponent(targetId)}`,
+      { method: "DELETE" },
+    ),
+  sendA2aOutboundMessage: (
+    targetId: string,
+    body: { text: string; message_id?: string },
+  ) =>
+    apiClient<A2aOutboundRequest>(
+      `/a2a/outbound/targets/${encodeURIComponent(targetId)}/messages`,
+      { method: "POST", body },
+    ),
+  listA2aOutboundRequests: (
+    params: { target_id?: string; limit?: number } = {},
+  ) => {
+    const query = new URLSearchParams();
+    if (params.target_id) query.set("target_id", params.target_id);
+    if (params.limit) query.set("limit", String(params.limit));
+    const suffix = query.toString();
+    return apiClient<A2aOutboundRequestList>(
+      `/a2a/outbound/requests${suffix ? `?${suffix}` : ""}`,
+    );
+  },
+  refreshA2aOutboundRequest: (requestId: string) =>
+    apiClient<A2aOutboundRequest>(
+      `/a2a/outbound/requests/${encodeURIComponent(requestId)}/refresh`,
       { method: "POST" },
     ),
 };

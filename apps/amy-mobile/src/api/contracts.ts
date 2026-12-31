@@ -229,6 +229,19 @@ export interface MobileMemoryCard {
   conflict_note?: string | null;
 }
 
+export interface MobileMemorySyncResult {
+  cursor: string;
+  full: boolean;
+  resync_required: boolean;
+  has_more: boolean;
+  truncated: boolean;
+  items: MobileMemoryCard[];
+  deleted: string[];
+  events: { seq: number; op: string; memory_id: string | null }[];
+  head_seq: number;
+  server_time?: string | null;
+}
+
 export interface MobileMemoryDigest {
   items: MobileMemoryCard[];
   version: string;

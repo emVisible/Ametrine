@@ -50,6 +50,12 @@ jobs:
         working-directory: apps/backend
       - run: uv run pytest -q
         working-directory: apps/backend
+      - run: uv run python ../../scripts/rag_eval.py --self-test
+        working-directory: apps/backend
+      - run: uv run python ../../scripts/paos_value_eval.py --self-test
+        working-directory: apps/backend
+      - run: uv run python ../../scripts/amy_quality_eval.py --self-test
+        working-directory: apps/backend
 
   frontend:
     runs-on: ubuntu-latest

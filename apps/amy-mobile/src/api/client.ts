@@ -13,6 +13,7 @@ import type {
   MobileMemoryList,
   MobileMemoryRecall,
   MobileMemoryRememberBody,
+  MobileMemorySyncResult,
   MobileMe,
   MobilePushConfig,
   MobileTaskDetail,
@@ -151,6 +152,14 @@ export function createAmyApi(baseUrl: string, token: string) {
       authed<MobileMemoryRecall>(
         `/api/mobile/memory/recall?q=${encodeURIComponent(query)}&limit=${limit}`,
       ),
+    memorySync: (cursor?: string | null, limit = 200) => {
+      const params = new URLSearchParams();
+      if (cursor) params.set("cursor", cursor);
+      params.set("limit", String(limit));
+      return authed<MobileMemorySyncResult>(
+        `/api/mobile/memory/sync?${params.toString()}`,
+      );
+    },
     memoryCompanions: () =>
       authed<{ items: MobileCompanion[]; colors: string[]; default_id: string }>(
         "/api/mobile/memory/companions",

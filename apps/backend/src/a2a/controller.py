@@ -37,6 +37,20 @@ class A2aRequestDispatchIn(BaseModel):
     workspace_id: str | None = Field(None, max_length=64)
 
 
+class A2aOutboundPreviewIn(BaseModel):
+    card_url: str = Field(..., min_length=1, max_length=1024)
+
+
+class A2aOutboundRegisterIn(BaseModel):
+    card_url: str = Field(..., min_length=1, max_length=1024)
+    expected_card_sha256: str = Field(..., min_length=64, max_length=64)
+
+
+class A2aOutboundSendIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2000)
+    message_id: str | None = Field(None, max_length=80)
+
+
 def _no_store(response: JSONResponse) -> JSONResponse:
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -185,6 +199,99 @@ async def a2a_request_start(
     return await A2aService(db).start_request(
         current_user, request_id, supervisor=supervisor
     )
+
+
+@route_a2a.post(
+    "/outbound/targets/preview",
+    summary="[A2A] 出站目标卡片预览（HTTPS + host allowlist + 公网 IP 校验）",
+)
+async def a2a_outbound_preview(
+    body: A2aOutboundPreviewIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await A2aService(db).preview_outbound_target(current_user, body.card_url)
+
+
+@route_a2a.get("/outbound/targets", summary="[A2A] 列出已登记的出站目标")
+async def a2a_outbound_targets(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await A2aService(db).list_outbound_targets(current_user)
+
+
+@route_a2a.post("/outbound/targets", summary="[A2A] 按指纹登记/确认出站目标")
+async def a2a_outbound_register(
+    body: A2aOutboundRegisterIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await A2aService(db).register_outbound_target(
+        current_user,
+        card_url=body.card_url,
+        expected_card_sha256=body.expected_card_sha256,
+    )
+
+
+@route_a2a.post("/outbound/targets/{target_id}/check", summary="[A2A] 重新检查出站目标卡片指纹")
+async def a2a_outbound_check(
+    target_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await A2aService(db).check_outbound_target(current_user, target_id)
+
+
+@route_a2a.delete("/outbound/targets/{target_id}", summary="[A2A] 删除出站目标及其消息记录")
+async def a2a_outbound_delete(
+    target_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await A2aService(db).delete_outbound_target(current_user, target_id)
+
+
+@route_a2a.post(
+    "/outbound/targets/{target_id}/messages",
+    summary="[A2A] 主人显式向出站目标发送 message/send",
+)
+async def a2a_outbound_send(
+    target_id: str,
+    body: A2aOutboundSendIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await A2aService(db).send_outbound_message(
+        current_user,
+        target_id,
+        text=body.text,
+        message_id=body.message_id,
+    )
+
+
+@route_a2a.get("/outbound/requests", summary="[A2A] 列出出站消息记录（远端内容不可信）")
+async def a2a_outbound_requests(
+    target_id: str | None = Query(None, max_length=64),
+    limit: int = Query(50, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await A2aService(db).list_outbound_requests(
+        current_user, target_id=target_id, limit=limit
+    )
+
+
+@route_a2a.post(
+    "/outbound/requests/{request_id}/refresh",
+    summary="[A2A] 手动刷新出站远端任务状态（tasks/get）",
+)
+async def a2a_outbound_refresh(
+    request_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await A2aService(db).refresh_outbound_request(current_user, request_id)
 
 
 @route_a2a.get("/keys", summary="[A2A] 公网签名公钥集合（JWKS 风格，无鉴权）")

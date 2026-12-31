@@ -11,7 +11,10 @@ import { useI18n } from "../../i18n/context";
 import type { MsgKey } from "../../i18n";
 import { paStageKey } from "../../utils/pa";
 import { ErrorNotice } from "../chat";
+import { A2aOutboundSection } from "./A2aOutboundSection";
 import { Loading, StatusBadge } from "../ui";
+
+export const A2A_REQUESTS_POLL_MS = 15_000;
 
 const TTL_OPTIONS: { seconds: number; key: MsgKey }[] = [
   { seconds: 900, key: "agents.ttl15m" },
@@ -312,6 +315,7 @@ export function AgentsPanel() {
         public_id: selectedPublication!.public_id,
       }),
     enabled: Boolean(selectedPublication?.enabled && selectedPublication?.allow_requests),
+    refetchInterval: A2A_REQUESTS_POLL_MS,
   });
   const pendingRequests = requestsQuery.data?.items ?? [];
   const dispatchedQuery = useQuery({
@@ -326,6 +330,7 @@ export function AgentsPanel() {
         public_id: selectedPublication!.public_id,
       }),
     enabled: Boolean(selectedPublication?.enabled && selectedPublication?.allow_requests),
+    refetchInterval: A2A_REQUESTS_POLL_MS,
   });
   const dispatchedRequests = dispatchedQuery.data?.items ?? [];
   const requestCounts =
@@ -762,6 +767,7 @@ export function AgentsPanel() {
                 )}
               </div>
             </div>
+            <A2aOutboundSection />
 
             {issued && (
               <IssuedTokenBox issued={issued} onDismiss={() => setIssued(null)} />

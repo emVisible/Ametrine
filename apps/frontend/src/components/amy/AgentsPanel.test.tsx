@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nCtx } from "../../i18n/context";
 import { translate } from "../../i18n";
-import { AgentsPanel } from "./AgentsPanel";
+import { A2A_REQUESTS_POLL_MS, AgentsPanel } from "./AgentsPanel";
 
 function wrap(client: QueryClient) {
   return renderToStaticMarkup(
@@ -183,6 +183,7 @@ describe("AgentsPanel", () => {
     expect(html).toContain("已转交的外部请求");
     expect(html).toContain("排队中");
     expect(html).toContain("启动任务");
+    expect(A2A_REQUESTS_POLL_MS).toBe(15_000);
   });
 
   it("shows archived hint instead of issuing form for archived agents", () => {
