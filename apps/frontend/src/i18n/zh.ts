@@ -2951,6 +2951,7 @@ export const zh = {
     wrappedKeyPlaceholder: "e2ee-space 必填：客户端为接收方包裹的密钥密文",
     managerOnly: "仅租户所有者/管理员可发起、接受、撤销或轮换合同。",
     createHint: "合同创建后状态为待接受；目标租户管理员在「收到的合同」中接受。",
+    createdUploadFailed: "合同已创建，但密文上传失败：{msg}；请在合同行重新上传密文",
     create: "发起合同",
     creating: "发起中…",
     created: "共享合同已发起，等待接收租户管理员接受",

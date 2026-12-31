@@ -3009,6 +3009,7 @@ export const en: Messages = {
     wrappedKeyPlaceholder: "Required for e2ee-space: client-wrapped key ciphertext for the grantee",
     managerOnly: "Only tenant owners/admins can create, accept, revoke or rotate contracts.",
     createHint: "A new contract starts pending; the grantee tenant admin accepts it under Received contracts.",
+    createdUploadFailed: "Contract created, but ciphertext upload failed: {msg}; re-upload from the contract row",
     create: "Create contract",
     creating: "Creating…",
     created: "Share contract created; waiting for grantee admin acceptance",

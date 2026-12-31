@@ -103,7 +103,10 @@ export function ShareContractsPanel() {
   const [e2eeError, setE2eeError] = useState("");
   const [encrypting, setEncrypting] = useState(false);
   const [decryptPassphrase, setDecryptPassphrase] = useState("");
-  const [decryptError, setDecryptError] = useState("");
+  const [decryptError, setDecryptError] = useState<{
+    contractId: string;
+    message: string;
+  } | null>(null);
   const [decryptedPlaintext, setDecryptedPlaintext] = useState<Record<string, string>>({});
   const [rotatingId, setRotatingId] = useState<string | null>(null);
   const [rotateWrappedKey, setRotateWrappedKey] = useState("");
@@ -187,11 +190,20 @@ export function ShareContractsPanel() {
         mode === "e2ee_space" &&
         e2eeCiphertext.trim()
       ) {
-        await shareAPI.uploadCiphertext(created.id, e2eeCiphertext.trim());
+        try {
+          await shareAPI.uploadCiphertext(created.id, e2eeCiphertext.trim());
+        } catch (err) {
+          return {
+            created,
+            uploadFailed: true as const,
+            uploadError: err instanceof Error ? err.message : "error",
+            pendingCiphertext: e2eeCiphertext.trim(),
+          };
+        }
       }
-      return created;
+      return { created, uploadFailed: false as const };
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
       setWrappedKey("");
       setE2eePassphrase("");
       setE2eePlaintext("");
@@ -204,7 +216,16 @@ export function ShareContractsPanel() {
       setTaskId("");
       setMemoryIds([]);
       invalidate();
-      toast(t("share.created"), "success");
+      if (result.uploadFailed) {
+        setUploadingId(result.created.id);
+        setCiphertext(result.pendingCiphertext);
+        toast(
+          t("share.createdUploadFailed", { msg: result.uploadError }),
+          "error",
+        );
+      } else {
+        toast(t("share.created"), "success");
+      }
     },
     onError: (error: Error) =>
       toast(t("share.createFailed", { msg: error.message }), "error"),
@@ -302,11 +323,11 @@ export function ShareContractsPanel() {
       setDecryptedPlaintext((prev) => ({ ...prev, [contractId]: plaintext }));
       setIssuedCapability(capability);
       setDecryptPassphrase("");
-      setDecryptError("");
+      setDecryptError(null);
       toast(t("share.e2eeDecryptDone"), "success");
     },
-    onError: (error: Error) => {
-      setDecryptError(error.message);
+    onError: (error: Error, vars) => {
+      setDecryptError({ contractId: vars.contractId, message: error.message });
       toast(t("share.e2eeDecryptFailed", { msg: error.message }), "error");
     },
   });
@@ -600,8 +621,8 @@ export function ShareContractsPanel() {
                   : t("share.e2eeDecryptButton")}
               </button>
             </div>
-            {decryptError && (
-              <p className="text-[10px] text-danger">{decryptError}</p>
+            {decryptError?.contractId === contract.id && (
+              <p className="text-[10px] text-danger">{decryptError.message}</p>
             )}
             {decryptedPlaintext[contract.id] !== undefined && (
               <div className="space-y-1">
