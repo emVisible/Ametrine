@@ -198,6 +198,16 @@ async def mobile_memory_recall(
     return await dispatch.memory_recall(db, ctx, q, limit=limit)
 
 
+@route_mobile.get("/memory/sync", summary="[Mobile] 增量同步个人记忆（游标/变更/删除）")
+async def mobile_memory_sync(
+    cursor: Optional[str] = Query(None, max_length=96),
+    limit: int = Query(200, ge=1, le=500),
+    ctx: MobileContext = Depends(get_mobile_context),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    return await mobile_memory.sync(db, ctx, cursor=cursor, limit=limit)
+
+
 @route_mobile.get("/memory/companions", summary="[Mobile] 记忆陪伴角色列表")
 async def mobile_memory_companions(
     ctx: MobileContext = Depends(get_mobile_context),

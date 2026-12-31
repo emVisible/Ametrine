@@ -45,6 +45,7 @@ from .companions import (
 from .erase import erase_memory_item
 from .projection import MemoryProjection, item_to_dict
 from .retrieval import digest_for_user, public_items, recall_for_user
+from .sync import DEFAULT_SYNC_LIMIT, MAX_SYNC_LIMIT, MemorySyncService
 from .worker import enqueue_manual_maintain
 
 route_memory = APIRouter(
@@ -83,6 +84,17 @@ async def get_memory_digest(
 ):
     cid = normalize_companion_id(companion)
     return await digest_for_user(db, current_user, companion_id=cid)
+
+
+@route_memory.get("/sync", summary="[Memory] 增量同步个人记忆（游标/变更/删除，异常自动全量重拉）")
+async def sync_memory(
+    cursor: Optional[str] = Query(None, max_length=96),
+    limit: int = Query(DEFAULT_SYNC_LIMIT, ge=1, le=MAX_SYNC_LIMIT),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_relation_db),
+):
+    tenant_id = await _tenant(db, current_user)
+    return await MemorySyncService(db).sync(tenant_id, cursor=cursor, limit=limit)
 
 
 @route_memory.get("/companions", summary="[Memory] 陪伴角色列表")

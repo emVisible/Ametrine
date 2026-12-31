@@ -31,6 +31,7 @@ describe("personal memory APIs", () => {
         };
       }),
     );
+    await personalAPI.memorySync("v1:12:abcdef0123456789");
     await personalAPI.memoryTimeline({ space: "relationship:amy", limit: 100 });
     await personalAPI.eraseMemory("mem-1");
     await personalAPI.rollbackMaintenance("job-1");
@@ -41,31 +42,34 @@ describe("personal memory APIs", () => {
     await personalAPI.companions();
     await personalAPI.createCompanion({ name: "Lin", tagline: "温柔", color: "sky" });
     await personalAPI.updateCompanion("lin", { name: "Lin", archived: true });
-    expect(calls[0]?.url).toContain("/personal/memory/timeline?space=relationship%3Aamy&limit=100");
-    expect(calls[1]?.url).toContain("/personal/memory/items/mem-1/erase");
-    expect(calls[1]?.init?.method).toBe("POST");
-    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({ confirm: true, reason: "" });
-    expect(calls[2]?.url).toContain("/personal/memory/jobs/job-1/rollback");
+    expect(calls[0]?.url).toContain(
+      "/personal/memory/sync?cursor=v1%3A12%3Aabcdef0123456789",
+    );
+    expect(calls[1]?.url).toContain("/personal/memory/timeline?space=relationship%3Aamy&limit=100");
+    expect(calls[2]?.url).toContain("/personal/memory/items/mem-1/erase");
     expect(calls[2]?.init?.method).toBe("POST");
-    expect(calls[3]?.url).toContain("/personal/memory/export");
-    expect(calls[4]?.url).toContain("/personal/memory/import");
-    expect(JSON.parse(String(calls[4]?.init?.body))).toEqual({
+    expect(JSON.parse(String(calls[2]?.init?.body))).toEqual({ confirm: true, reason: "" });
+    expect(calls[3]?.url).toContain("/personal/memory/jobs/job-1/rollback");
+    expect(calls[3]?.init?.method).toBe("POST");
+    expect(calls[4]?.url).toContain("/personal/memory/export");
+    expect(calls[5]?.url).toContain("/personal/memory/import");
+    expect(JSON.parse(String(calls[5]?.init?.body))).toEqual({
       data: { format: "ametrine.memory.v1", version: 1, items: [] },
       dry_run: true,
     });
-    expect(calls[5]?.url).toContain("/personal/memory/rebuild");
-    expect(calls[5]?.init?.method).toBe("POST");
-    expect(calls[6]?.url).toContain("/personal/memory/jobs?limit=5");
-    expect(calls[7]?.url).toContain("/personal/memory/companions");
+    expect(calls[6]?.url).toContain("/personal/memory/rebuild");
+    expect(calls[6]?.init?.method).toBe("POST");
+    expect(calls[7]?.url).toContain("/personal/memory/jobs?limit=5");
     expect(calls[8]?.url).toContain("/personal/memory/companions");
-    expect(JSON.parse(String(calls[8]?.init?.body))).toEqual({
+    expect(calls[9]?.url).toContain("/personal/memory/companions");
+    expect(JSON.parse(String(calls[9]?.init?.body))).toEqual({
       name: "Lin",
       tagline: "温柔",
       color: "sky",
     });
-    expect(calls[9]?.url).toContain("/personal/memory/companions/lin");
-    expect(calls[9]?.init?.method).toBe("PATCH");
-    expect(JSON.parse(String(calls[9]?.init?.body))).toEqual({ name: "Lin", archived: true });
+    expect(calls[10]?.url).toContain("/personal/memory/companions/lin");
+    expect(calls[10]?.init?.method).toBe("PATCH");
+    expect(JSON.parse(String(calls[10]?.init?.body))).toEqual({ name: "Lin", archived: true });
   });
 });
 

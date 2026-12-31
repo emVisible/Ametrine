@@ -9,6 +9,7 @@ import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n/context";
 import type { User } from "../../types/user";
 import { MemoryHome } from "./MemoryHome";
+import { useMemorySync } from "../../hooks/useMemorySync";
 import { MemorySystemSection } from "./MemorySystemSection";
 import { ResponsePreferencesPanel } from "./ResponsePreferencesPanel";
 import { SoulPrinciplesPanel } from "./SoulPrinciplesPanel";
@@ -153,6 +154,7 @@ type SystemSection = "persona" | "agents" | "memory" | "account";
 
 export function AmyRecords({ tab }: { tab: AmyRecordTab }) {
   const { t } = useI18n();
+  useMemorySync(tab === "memory" || tab === "timeline" || tab === "system");
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { data: user } = useCurrentUser();

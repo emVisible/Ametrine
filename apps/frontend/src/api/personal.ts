@@ -400,6 +400,25 @@ export interface MemoryCard {
   feedback?: Array<{ id: number; signal: string; note: string; source_kind: string; source_id: string; created_at?: string | null }>;
 }
 
+export interface MemorySyncEvent {
+  seq: number;
+  op: string;
+  memory_id: string | null;
+}
+
+export interface MemorySyncResult {
+  cursor: string;
+  full: boolean;
+  resync_required: boolean;
+  has_more: boolean;
+  truncated: boolean;
+  items: MemoryCard[];
+  deleted: string[];
+  events: MemorySyncEvent[];
+  head_seq: number;
+  server_time?: string | null;
+}
+
 export interface MemoryDigest {
   items: MemoryCard[];
   prompt: string;
@@ -598,6 +617,15 @@ export const personalAPI = {
       "/personal/keep",
       { method: "POST", body: { event_id: eventId } },
     ),
+  memorySync: (cursor?: string | null, limit = 200) => {
+    const query = new URLSearchParams();
+    if (cursor) query.set("cursor", cursor);
+    if (limit !== 200) query.set("limit", String(limit));
+    const suffix = query.toString();
+    return apiClient<MemorySyncResult>(
+      `/personal/memory/sync${suffix ? `?${suffix}` : ""}`,
+    );
+  },
   memoryDigest: (companion?: string) =>
     apiClient<MemoryDigest>(
       `/personal/memory/digest${companion ? `?companion=${encodeURIComponent(companion)}` : ""}`,

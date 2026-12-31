@@ -20,6 +20,7 @@ from src.personal.erase import erase_memory_item
 from src.personal.projection import MemoryProjection, item_to_dict
 from src.personal.retrieval import digest_for_user
 from src.personal.service import PersonalService
+from src.personal.sync import MemorySyncService
 from src.user.preferences import user_memory_preferences
 
 from .auth import MobileContext
@@ -285,3 +286,27 @@ async def erase(
     )
     result.pop("changes", None)
     return result
+
+
+async def sync(
+    db: AsyncSession,
+    ctx: MobileContext,
+    *,
+    cursor: str | None = None,
+    limit: int = 200,
+) -> dict[str, Any]:
+    tid = await _tenant_or_none(db, ctx)
+    if tid is None:
+        return {
+            "cursor": "v1:0:-",
+            "full": True,
+            "resync_required": False,
+            "has_more": False,
+            "truncated": False,
+            "items": [],
+            "deleted": [],
+            "events": [],
+            "head_seq": 0,
+            "server_time": None,
+        }
+    return await MemorySyncService(db).sync(tid, cursor=cursor, limit=limit)
